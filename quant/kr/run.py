@@ -1,0 +1,137 @@
+"""한국 종목 순위 실험 실행: python -m quant.kr.run --mode summary|run --period dev|valid --ids ... --out lab-out
+
+자료는 R2(kr/px·kr/fund·kr/corp), 비교용 S&P·거시 지표는 DB. 결과는 건수·비율·수익률만 남긴다(종목 이름·코드 없음). 주문 코드 없음.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from quant.dl.store import R2, configured
+
+from . import lab as L
+from . import panel as P
+
+MACRO = {"oil": ("DCOILWTICO", "pct"), "fx": ("DEXKOUS", "pct"), "us10y": ("DGS10", "diff"), "vix": ("VIXCLS", "level"), "curve": ("T10Y2Y", "level")}
+
+
+def load_all(store, log=print):
+    man = store.get_json("kr/px/manifest.json", {}) or {}
+    months = sorted(k for k in man if len(k) == 7)
+    px = P.load_prices(store, months)
+    fman = store.get_json("kr/fund/manifest.json", {}) or {}
+    fund = P.load_fund(store, sorted(fman))
+    corp = store.get_frame("kr/corp.parquet")
+    corp = corp if corp is not None else pd.DataFrame(columns=["code", "induty_code"])
+    log(f"시세 {len(months)}달 · {len(px):,}줄, 재무 {len(fund):,}줄, 회사 개황 {len(corp):,}곳")
+    return px, fund, corp, man, fman
+
+
+def data_summary(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, p: P.Panel) -> dict:
+    """설계에 쓸 자료 규모(건수·비율만)."""
+    first_seen, last_seen = p.traded.idxmax(), p.traded[::-1].idxmax()
+    end = p.dates[-1]
+    gone = last_seen < end - pd.Timedelta(days=30)
+    common = p.common.reindex(p.codes).fillna(False)
+    by_year = {}
+    for y in sorted(set(p.dates.year)):
+        d = p.dates[p.dates.year == y]
+        t = d[-1]
+        codes = p.codes[(p.traded.loc[t] & common.to_numpy()).to_numpy()]
+        big = P.universe(p, t, min_mcap=1e11, min_value=5e8) if p.dates.get_loc(t) >= 260 else []
+        fa = P.fund_asof(fund, t)
+        by_year[int(y)] = {"days": int(len(d)), "common_traded": int(len(codes)), "universe_1000억_5억": int(len(big)),
+                           "with_fund": int(len(set(codes) & set(fa.index))) if len(fa) else 0,
+                           "with_ttm": int(fa["op_income_ttm"].reindex(codes).notna().sum()) if len(fa) else 0}
+    sec = P.sector_of(corp, p.codes[common.to_numpy()])
+    jumps = (p.ret.abs() > 0.31).sum().sum()
+    return {"first": str(p.dates[0].date()), "last": str(end.date()), "days": int(len(p.dates)), "codes": int(len(p.codes)), "common": int(common.sum()),
+            "gone_codes": int(gone.sum()), "gone_common": int((gone & common.to_numpy()).sum()), "ret_missing": float(px["ret"].isna().mean()),
+            "ret_over_31pct": int(jumps), "sector_known": float((sec != "NA").mean()), "sectors": int(sec.nunique()), "by_year": by_year}
+
+
+def bench_sp500_krw(conn, dates: list[pd.Timestamp], p: P.Panel) -> pd.Series:
+    """같은 보유 구간(신호 다음 날 → 다음 신호 다음 날)의 S&P 500(SPY) 원화 수익. 비교용."""
+    from quant.lab.cli import load_prices
+    prices, fx = load_prices(conn)
+    spy = (prices["SPY"] * fx.reindex(prices.index).ffill()).dropna()
+    out = {}
+    for a, b in zip(dates[:-1], dates[1:]):
+        i, j = p.dates.get_loc(a) + 1, min(p.dates.get_loc(b) + 1, len(p.dates) - 1)
+        s = spy.loc[:p.dates[i]], spy.loc[:p.dates[j]]
+        if len(s[0]) and len(s[1]):
+            out[a] = float(s[1].iloc[-1] / s[0].iloc[-1] - 1)
+    return pd.Series(out)
+
+
+def macro_frame(conn, dates: pd.DatetimeIndex) -> pd.DataFrame:
+    """업종×거시 상호작용용 지표(발표일 기준). 21거래일 변화율·차이 또는 수준."""
+    from quant.forecast.features import asof_series
+    from quant.forecast.run import load_macro
+    raw = load_macro(conn, [v[0] for v in MACRO.values()])
+    out = {}
+    for name, (series, how) in MACRO.items():
+        if series not in raw:
+            continue
+        s = asof_series(raw[series], dates).shift(1)            # 하루 늦춰 쓴다(시차·발표 지연)
+        out[name] = s.pct_change(21) if how == "pct" else s.diff(21) if how == "diff" else s
+    return pd.DataFrame(out, index=dates)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["summary", "run"], default="run")
+    ap.add_argument("--period", default="dev")
+    ap.add_argument("--ids", default="")
+    ap.add_argument("--out", default="lab-out")
+    a = ap.parse_args()
+    if not configured():
+        print("R2 키 없음 → 실행 안 함")
+        return 0
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    px, fund, corp, man, fman = load_all(R2())
+    p = P.Panel.build(px)
+    print(f"패널: {len(p.dates)}일 × {len(p.codes)}종목 ({time.time() - t0:.0f}초)", flush=True)
+    if a.mode == "summary":
+        s = data_summary(px, fund, corp, p)
+        md = ["# 한국 종목 자료 요약", "", f"- 기간 {s['first']} ~ {s['last']} ({s['days']}거래일), 종목 {s['codes']}개(보통주 {s['common']}개)",
+              f"- 지금은 사라진 종목 {s['gone_codes']}개(보통주 {s['gone_common']}개) — 사라지기 전 시세가 들어 있다",
+              f"- 등락률 결측 {s['ret_missing']:.2%}, 하루 ±31% 넘는 등락률 {s['ret_over_31pct']}건(상한가 30% 밖 — 신규 상장일 등)",
+              f"- 업종 코드가 있는 보통주 {s['sector_known']:.0%}, 업종(중분류) {s['sectors']}개", "",
+              "| 연말 | 거래일 | 거래된 보통주 | 후보(시총 1000억·거래대금 5억 이상) | 재무 있는 종목 | 최근 4분기 영업이익 있는 종목 |", "|---|---|---|---|---|---|"]
+        md += [f"| {y} | {v['days']} | {v['common_traded']} | {v['universe_1000억_5억']} | {v['with_fund']} | {v['with_ttm']} |" for y, v in s["by_year"].items()]
+        text = "\n".join(md) + "\n"
+        (out / "kr-summary.md").write_text(text)
+        (out / "kr-summary.json").write_text(json.dumps(s, ensure_ascii=False, indent=1))
+        print(text)
+        return 0
+    from .experiments import run_round
+    sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+    conn = None
+    if os.environ.get("DATABASE_URL"):
+        import psycopg
+        conn = psycopg.connect(os.environ["DATABASE_URL"])
+    try:
+        res = run_round(p, fund, corp, conn, period=a.period, ids={s.strip() for s in a.ids.split(",") if s.strip()}, sha=sha, log=lambda s: print(s, flush=True))
+    finally:
+        if conn is not None:
+            conn.close()
+    (out / f"forecast-{a.period}.md").write_text(res["md"])
+    (out / f"forecast-{a.period}.json").write_text(json.dumps(res["json"], ensure_ascii=False, default=str, indent=1))
+    for k, df in res.get("frames", {}).items():
+        df.to_csv(out / f"monthly-{a.period}-{k}.csv")
+    print(res["md"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
