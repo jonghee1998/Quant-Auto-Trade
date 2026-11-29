@@ -1,0 +1,101 @@
+"""한국 상장사 재무·업종 백필: python -m quant.kr.fund_backfill
+
+OpenDART에서 ① 주요 재무(매출·영업이익·순이익·자본·자산, 분기별)를 2019년부터, ② 회사 개황(업종 코드·시장 구분·결산월)을 받아 R2에 둔다.
+종목코드가 있었던 회사 전부(지금은 상장폐지된 회사 포함)가 대상이다. 재무는 접수일(filed_date)을 같이 저장해, 실험은 접수일 이후에만 쓴다.
+파일: `kr/fund/<연도><분기>.parquet`, `kr/corp.parquet`. 필요한 Secrets: OPENDART_KEY, R2_*. 로그에는 건수만 남긴다.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import time
+from datetime import date
+
+import pandas as pd
+
+from quant.dl.store import R2, configured
+from quant.ingest import dart as D
+from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
+
+FIRST_YEAR = 2019
+CORP_COLS = ["code", "corp_code", "induty_code", "corp_cls", "acc_mt"]
+
+
+def company(fetch: Fetch, key: str, corp_code: str) -> dict | None:
+    """회사 개황 한 건: 업종 코드(표준산업분류), 시장 구분(Y 유가·K 코스닥·N 코넥스·E 기타), 결산월."""
+    d = get_json(fetch, f"{D.BASE}/company.json", {"crtfc_key": key, "corp_code": corp_code}, source="opendart")
+    if str(d.get("status")) != "000":
+        return None
+    return {"corp_code": corp_code, "induty_code": str(d.get("induty_code") or "").strip() or None, "corp_cls": d.get("corp_cls"), "acc_mt": d.get("acc_mt")}
+
+
+def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int, log=print, sleep=time.sleep) -> dict:
+    """이미 받은 회사는 건너뛰고 limit곳까지 더 받는다."""
+    old = store.get_frame("kr/corp.parquet")
+    have = {} if old is None else {r["code"]: r for r in old.to_dict("records")}
+    todo = [c for c in sorted(codes) if c not in have]
+    n = fail = 0
+    for code in todo[:limit]:
+        try:
+            row = company(fetch, key, codes[code])
+        except HttpError:
+            fail += 1
+            if fail >= 10:
+                log("회사 개황: 실패 10번 — 멈춤(한도일 수 있음), 다시 실행하면 이어서 한다")
+                break
+            continue
+        have[code] = {"code": code, **(row or {"corp_code": codes[code], "induty_code": None, "corp_cls": None, "acc_mt": None})}
+        n += 1
+        sleep(0.1)
+    if n:
+        store.put_frame("kr/corp.parquet", pd.DataFrame(list(have.values()), columns=CORP_COLS))
+    with_sector = sum(1 for r in have.values() if r.get("induty_code"))
+    log(f"회사 개황: 이번에 {n}곳 · 누적 {len(have)}/{len(codes)}곳 · 업종 코드 있는 곳 {with_sector} · 실패 {fail}")
+    return {"done": n, "total": len(have), "left": max(len(todo) - n, 0), "with_sector": with_sector}
+
+
+def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, limit: int, log=print, sleep=time.sleep) -> dict:
+    """연도·보고서마다 파일 하나. 받은 파일은 건너뛰되, 최근 2개 연도는 새 공시가 붙으므로 다시 받는다."""
+    manifest = store.get_json("kr/fund/manifest.json", {}) or {}
+    todo = [(y, r) for y in range(FIRST_YEAR, today.year + 1) for r in D.REPORTS
+            if f"{y}{D.REPORTS[r][0]}" not in manifest or y >= today.year - 1]
+    done = 0
+    for y, reprt in todo[:limit]:
+        name = f"{y}{D.REPORTS[reprt][0]}"
+        rows = []
+        try:
+            for i in range(0, len(corps), 100):
+                rows += D.to_rows(D.multi_accounts(fetch, key, corps[i:i + 100], y, reprt), reprt, y)
+                sleep(0.1)
+        except HttpError as e:
+            log(f"{name}: 실패({type(e).__name__}) — 멈춤, 다시 실행하면 이어서 한다")
+            break
+        df = pd.DataFrame(rows)
+        if len(df):
+            store.put_frame(f"kr/fund/{name}.parquet", df)
+        manifest[name] = {"rows": int(len(df)), "codes": int(df["code"].nunique()) if len(df) else 0}
+        store.put_json("kr/fund/manifest.json", manifest)
+        done += 1
+        log(f"{name}: 회사 {manifest[name]['codes']} · 줄 {manifest[name]['rows']}")
+    return {"done": done, "left": max(len(todo) - done, 0), "files": len(manifest)}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--reports", type=int, default=40, help="이번에 받을 (연도·보고서) 수")
+    ap.add_argument("--companies", type=int, default=5000, help="이번에 받을 회사 개황 수")
+    a = ap.parse_args()
+    key = os.environ.get("OPENDART_KEY")
+    if not key or not configured():
+        print("OPENDART_KEY 또는 R2 키 없음 → 건너뜀")
+        return 0
+    fetch, store = requests_fetch(), R2()
+    codes = D.corp_codes(fetch, key)
+    print(f"종목코드가 있는 회사 {len(codes)}곳")
+    print("재무:", fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports))
+    print("개황:", corp_table(fetch, store, key, codes, a.companies))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
