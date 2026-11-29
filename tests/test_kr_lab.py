@@ -314,3 +314,18 @@ def test_targets_screen_and_exclusion_portfolio():
     assert two[t]["score"].isna().mean() == pytest.approx(0.3, abs=0.02)
     m = L.walk(ds, {"kind": "ridge", "groups": ("P",), "min_months": 4, "target": "top20"}, log=QUIET)
     assert len(m) > 3
+
+
+def test_rebalance_cost_and_no_peek_at_stocks_about_to_vanish():
+    assert L.drift_cost(pd.Series([0.0, 0.0]), 0.0, 2, 2, 0.01) == 0.0
+    assert L.drift_cost(pd.Series([0.2, 0.0]), 0.1, 2, 2, 0.01) == pytest.approx((abs(0.6 / 1.1 - 0.5) + abs(0.5 / 1.1 - 0.5)) * 0.01)
+    mk, me, codes = market_toy()
+    a, b, c, d = codes
+    mk.dead.loc[me[0], a] = True                                 # a는 체결일부터 영영 거래가 없다 — 신호일에는 알 수 없다
+    mk.can_buy.loc[me[0], a] = False
+    order = [[a, b, c, d]] * 3
+    r = L.basket(sc(me, codes, order), mk, top=2, keep=2)
+    assert r["fail_buy"].iloc[0] == 1 and r["held"].iloc[0] == 1  # 미리 빼고 다음 순위를 사지 않는다: 그 칸은 현금
+    mk2, _, _ = market_toy()
+    with_cost, without = L.basket(sc(me, codes, order), mk2, top=2, keep=2), L.basket(sc(me, codes, order), mk2, top=2, keep=2, rebal=False)
+    assert with_cost["net"].iloc[1] < without["net"].iloc[1] and with_cost["net"].iloc[0] == without["net"].iloc[0]   # a가 +10% 올라 비중이 벌어졌다
