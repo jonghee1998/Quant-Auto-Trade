@@ -175,10 +175,17 @@ def check_main(out: dict, inp: dict) -> dict:
         news.append({"id": str(x.get("id") or _id(links[0]["url"])), "cat": x["cat"], "title": _s(x.get("title"), f"news[{i}].title", 90),
                      "summary": summary, "meaning": _s(x.get("meaning"), f"news[{i}].meaning", 200),
                      "where": "한국" if x.get("where") == "한국" else "미국",
-                     "outlets": int(x.get("outlets") or len(links)), "links": links})
+                     "outlets": int(x.get("outlets") or len(links)), "links": links, **_score(x)})
     if len(news) < 3:
         raise BriefError("news: 최소 3개")
-    return {"today": today, "market": market, "news": news, "quoteWhy": _quote_why(out.get("quotes"), inp)}
+    skipped: list[str] = []
+    return {"today": today, "market": market, "news": news, "quoteWhy": _quote_why(out.get("quotes"), inp, skipped), "quoteSkipped": skipped}
+
+
+def _score(x: dict) -> dict:
+    """뉴스가 앞으로 주가에 좋은지(+1)·나쁜지(−1)·상관없는지(0). 나중에 실제 수익과 맞춰 볼 기록이다(화면에 안 보임)."""
+    v = x.get("score")
+    return {"score": v} if isinstance(v, int) and not isinstance(v, bool) and v in (-1, 0, 1) else {}
 
 
 def _opt(v: Any, cap: int) -> str | None:
@@ -200,7 +207,7 @@ def _next(x: dict) -> dict:
     return out
 
 
-def _quote_why(quotes: Any, inp: dict) -> dict:
+def _quote_why(quotes: Any, inp: dict, skipped: list | None = None) -> dict:
     """지표별 '오늘 왜 움직였나'. 입력에 있는 지표만, 형식이 틀린 것은 그 지표만 버린다."""
     ids = {q.get("id") for q in inp.get("quotes") or []}
     out = {}
@@ -211,10 +218,11 @@ def _quote_why(quotes: Any, inp: dict) -> dict:
             ev = [{"type": e.get("type") if e.get("type") in EVIDENCE else "기타", "label": _s(e.get("label"), f"{qid}.evidence", 140),
                    "url": _url(e.get("url"))} for e in (x.get("evidence") or [])[:4]]
             if not ev:
-                continue  # 근거 없는 설명은 싣지 않는다
-            out[qid] = {"line": _s(x.get("line"), f"{qid}.line", 60), "text": _s(x.get("text"), f"{qid}.text", 300), "evidence": ev}
-        except (BriefError, AttributeError):
-            continue
+                raise BriefError(f"{qid}: 근거 없음")  # 근거 없는 설명은 싣지 않는다
+            out[qid] = {"line": _s(x.get("line"), f"{qid}.line", 60), "text": _s(x.get("text"), f"{qid}.text", 400), "evidence": ev}
+        except (BriefError, AttributeError) as e:
+            if skipped is not None:
+                skipped.append(str(e))
     return out
 
 
@@ -232,7 +240,7 @@ def check_why(out: dict, inp: dict) -> dict:
             items[key] = {"line": _s(x.get("line"), f"{key}.line", 60), "text": _s(x.get("text"), f"{key}.text", 500),
                           "tags": [str(t)[:12] for t in (x.get("tags") or [])[:4]],
                           "confidence": x.get("confidence") if x.get("confidence") in ("높음", "보통", "낮음") else "낮음",
-                          "evidence": ev}
+                          "evidence": ev, **_score(x)}
         except BriefError:
             continue  # 한 종목이 잘못돼도 나머지는 살린다
     # 조사 없이 같은 문장을 여러 종목에 복사한 것은 버린다(화면에는 아무 말도 안 뜨는 편이 낫다). 이전 날 값도 지우게 키를 남긴다.
@@ -253,7 +261,7 @@ def merge(payload: dict, parts: dict[str, dict], generated_at: str | None = None
     """검사한 부분들을 payload["ai"]에 넣는다. 이번에 없는 부분은 이전 값을 그대로 둔다(일부 실패해도 나머지는 살림)."""
     ai = dict(payload.get("ai") or {})
     if "main" in parts:
-        ai.update(parts["main"])
+        ai.update({k: v for k, v in parts["main"].items() if k != "quoteSkipped"})
     why = dict(ai.get("why") or {})
     for name, part in parts.items():
         if name.startswith("why"):

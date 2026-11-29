@@ -6,8 +6,8 @@ export type Signal = { key: 'trend' | 'breadth' | 'risk'; title: string; good: b
 export type Signals = { state: 'green' | 'yellow' | 'red' | null; good: number; items: Signal[] };
 export type Coverage = Record<string, { shown: number; total?: number; note?: string }>;
 export type NewsLink = { name: string; url: string };
-export type AiNews = { id: string; cat: string; title: string; summary: string[]; meaning: string; where: string; outlets: number; links: NewsLink[] };
-export type AiWhy = { line: string; text: string; tags: string[]; confidence: '높음' | '보통' | '낮음'; evidence: { type: string; label: string; url: string | null }[] };
+export type AiNews = { id: string; cat: string; title: string; summary: string[]; meaning: string; where: string; outlets: number; links: NewsLink[]; /** 기록용 뉴스 점수(화면에 안 씀) */ score?: -1 | 0 | 1 };
+export type AiWhy = { line: string; text: string; tags: string[]; confidence: '높음' | '보통' | '낮음'; evidence: { type: string; label: string; url: string | null }[]; score?: -1 | 0 | 1 };
 /** 지켜볼 일. 예전 글에는 what·why만 있다. */
 export type AiNext = { what: string; why?: string; when?: string; expect?: string; good?: string; bad?: string };
 export type AiQuoteWhy = { line: string; text: string; evidence: AiWhy['evidence'] };

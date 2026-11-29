@@ -139,7 +139,7 @@ def save(conn, d: Path, out=print) -> dict[str, str]:
             if inp.get("date") != str(day):
                 raise BriefError(f"날짜 다름({inp.get('date')} ≠ {day})")
             parts[part] = check_main(res, inp) if part == "main" else check_why(res, inp)
-            status[part] = "ok" if part == "main" else (
+            status[part] = (f"ok (지표 이유 {len(parts[part]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[part]['quoteSkipped'])}" if parts[part]["quoteSkipped"] else "") + ")") if part == "main" else (
                 f"ok {len(parts[part]['items'])}/{len(inp['items'])}개" + (f" (같은 문장·근거 없음으로 버림 {len(parts[part]['dropped'])})" if parts[part]["dropped"] else ""))
         except (BriefError, json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
             status[part] = f"실패: {e}"
