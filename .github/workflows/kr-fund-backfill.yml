@@ -16,9 +16,14 @@ concurrency:
   group: kr-fund-backfill
   cancel-in-progress: false
 jobs:
-  backfill:
+  # 연도마다 작업 하나(OpenDART 응답이 느려 나란히 받는다). 기록 파일이 연도별이라 서로 덮어쓰지 않는다.
+  fund:
     runs-on: ubuntu-latest
     timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,7 +40,37 @@ jobs:
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           REPORTS: ${{ inputs.reports || '8' }}
-          COMPANIES: ${{ inputs.companies || '500' }}
+          YEAR: ${{ matrix.year }}
+          EVENT: ${{ github.event_name }}
         run: |
-          [[ "$REPORTS" =~ ^[0-9]+$ && "$COMPANIES" =~ ^[0-9]+$ ]] || { echo "숫자만"; exit 1; }
-          python -u -m quant.kr.fund_backfill --reports "$REPORTS" --companies "$COMPANIES" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$REPORTS" =~ ^[0-9]+$ ]] || { echo "숫자만"; exit 1; }
+          # 수동 실행은 빠진 것만 채우고, 예약 실행은 최근 2개 연도를 다시 받는다
+          if [ "$EVENT" = "workflow_dispatch" ]; then NR="--no-refresh"; else NR=""; fi
+          python -u -m quant.kr.fund_backfill --reports "$REPORTS" --companies 0 --year "$YEAR" $NR | tee -a "$GITHUB_STEP_SUMMARY"
+  corp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q requests pandas pyarrow boto3
+      - name: Company profiles
+        env:
+          OPENDART_KEY: ${{ secrets.OPENDART_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          COMPANIES: ${{ inputs.companies || '500' }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          [[ "$COMPANIES" =~ ^[0-9]+$ ]] || { echo "숫자만"; exit 1; }
+          python -u -m quant.kr.fund_backfill --reports 0 --companies "$COMPANIES" --shard "$SHARD/6" | tee -a "$GITHUB_STEP_SUMMARY"
