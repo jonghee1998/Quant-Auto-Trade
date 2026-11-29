@@ -3,8 +3,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from quant.kr import experiments as E
 from quant.kr import lab as L
 from quant.kr import panel as P
+
+QUIET = lambda s: None  # noqa: E731
+FILINGS = [("2019-12-31", "2020-03-20"), ("2020-03-31", "2020-05-15"), ("2020-06-30", "2020-08-14"), ("2020-09-30", "2020-11-13"),
+           ("2020-12-31", "2021-03-19"), ("2021-03-31", "2021-05-14"), ("2021-06-30", "2021-08-13"), ("2021-09-30", "2021-11-12"),
+           ("2021-12-31", "2022-03-18"), ("2022-03-31", "2022-05-13")]
 
 
 def synth(n_codes=80, n_days=560, seed=5):
@@ -18,12 +24,12 @@ def synth(n_codes=80, n_days=560, seed=5):
         close = 10000 * np.exp(np.cumsum(r))
         last = n_days if j else 300                              # 첫 종목은 중간에 사라진다
         for i in range(last):
-            rows.append((dates[i], code, f"가짜종목{j}", "KOSPI" if j % 2 else "KOSDAQ", close[i], np.exp(r[i]) - 1, 5e9, 3e11 * (1 + j / n_codes)))
-    px = pd.DataFrame(rows, columns=["date", "code", "name", "market", "close", "ret", "value", "mcap"])
+            rows.append((dates[i], code, f"가짜종목{j}", "KOSPI" if j % 2 else "KOSDAQ", close[i], close[i] * 1.01, close[i] * 0.99, np.exp(r[i]) - 1, 5e9,
+                         3e11 * (1 + j / n_codes)))
+    px = pd.DataFrame(rows, columns=["date", "code", "name", "market", "close", "high", "low", "ret", "value", "mcap"])
     fund = []
     for j in range(n_codes):
-        for q, (pe, filed) in enumerate([("2019-12-31", "2020-03-20"), ("2020-03-31", "2020-05-15"), ("2020-06-30", "2020-08-14"), ("2020-09-30", "2020-11-13"),
-                                         ("2020-12-31", "2021-03-19"), ("2021-03-31", "2021-05-14")]):
+        for q, (pe, filed) in enumerate(FILINGS):
             end = pd.Timestamp(pe)
             for c, v in (("revenue", 1e10), ("op_income", 1e9 * (1 + 0.3 * quality[j]) * (1 + 0.05 * q)), ("net_income", 8e8 * (1 + 0.3 * quality[j]))):
                 fund.append((f"T{j:04d}0", c, pd.Timestamp(filed), end - pd.DateOffset(days=90), end, v, f"{end.year}Q{end.quarter}"))
@@ -32,6 +38,11 @@ def synth(n_codes=80, n_days=560, seed=5):
     fund = pd.DataFrame(fund, columns=["code", "concept", "filed_date", "period_start", "period_end", "value", "fiscal_period"])
     corp = pd.DataFrame({"code": [f"T{j:04d}0" for j in range(n_codes)], "induty_code": [f"{20 + j % 4}110" for j in range(n_codes)]})
     return px, fund, corp, quality
+
+
+def dataset(px, fund, corp, **kw):
+    p = P.Panel.build(px)
+    return p, L.build(p, fund, corp, None, None, start="2021-01-01", end="2030-12-31", min_mcap=1e11, min_value=1e9, log=QUIET, **kw)
 
 
 def test_common_stock_filter():
@@ -47,7 +58,18 @@ def test_fundamentals_use_filing_date_only():
     assert a["op_income_ttm"].isna().all() or (a["op_income_ttm"] != b["op_income_ttm"]).all()
 
 
-def test_features_do_not_change_when_future_prices_change():
+def test_q4_is_annual_minus_nine_months_and_known_only_at_annual_filing():
+    rows = [("TEST010", "op_income", pd.Timestamp("2021-11-12"), pd.Timestamp("2021-01-01"), pd.Timestamp("2021-09-30"), 70.0, "2021Q3"),   # 3분기 누적
+            ("TEST010", "op_income", pd.Timestamp("2022-03-18"), pd.Timestamp("2021-01-01"), pd.Timestamp("2021-12-31"), 100.0, "2021FY"),
+            ("TEST010", "op_income", pd.Timestamp("2022-03-18"), pd.Timestamp("2021-01-01"), pd.Timestamp("2021-09-30"), 70.0, "2021Q3")]
+    f = pd.DataFrame(rows, columns=["code", "concept", "filed_date", "period_start", "period_end", "value", "fiscal_period"])
+    q4 = P.add_q4(f)
+    q4 = q4[q4["fiscal_period"] == "2021Q4"]
+    assert len(q4) == 1 and q4["value"].iloc[0] == pytest.approx(30.0)
+    assert q4["filed_date"].iloc[0] == pd.Timestamp("2022-03-18") and (q4["period_end"] - q4["period_start"]).dt.days.iloc[0] < 100
+
+
+def test_features_and_scores_do_not_change_when_future_prices_change():
     px, fund, corp, _ = synth(n_codes=60)
     p = P.Panel.build(px)
     t = p.month_ends()[18]
@@ -59,6 +81,13 @@ def test_features_do_not_change_when_future_prices_change():
     pd.testing.assert_frame_equal(P.price_features(p, t, codes), P.price_features(p2, t, codes))
     r = P.rank01(P.add_sector(pd.concat([P.price_features(p, t, codes), P.fund_features(p, fund, t, codes)], axis=1), P.sector_of(corp, codes)))
     assert r.select_dtypes("number").min().min() >= 0 and r.select_dtypes("number").max().max() <= 1 and "s_f_roe" in r and "sector" in r
+    exp = {"kind": "ridge", "groups": ("P", "F", "S"), "min_months": 4}
+    d1, d2 = L.build(p, fund, corp, None, None, start="2021-01-01", end="2030-12-31", min_mcap=1e11, min_value=1e9, log=QUIET), None
+    cut = px[px["date"] <= p.dates[p.dates.get_loc(t) + 1]]      # t 다음 거래일 뒤 시세를 통째로 지워도
+    d2 = L.build(P.Panel.build(cut), fund[fund["filed_date"] <= t], corp, None, None, start="2021-01-01", end="2030-12-31", min_mcap=1e11, min_value=1e9, log=QUIET)
+    s1, s2 = L.walk(d1, exp, log=QUIET), L.walk(d2, exp, log=QUIET)
+    assert t in s1 and t in s2
+    pd.testing.assert_series_equal(s1[t]["score"], s2[t]["score"], rtol=1e-6)      # t의 점수는 그대로다
 
 
 def test_forward_return_starts_next_day_and_marks_vanished_stock():
@@ -74,39 +103,172 @@ def test_forward_return_starts_next_day_and_marks_vanished_stock():
     gone = P.forward_return(p, me[k], me[k + 1], p.codes[:1], gone_loss=0.5).iloc[0]
     keep = P.forward_return(p, me[k], me[k + 1], p.codes[:1], gone_loss=0.0).iloc[0]
     assert (1 + gone) == pytest.approx((1 + keep) * 0.5)
+    mk5, mk0 = L.market(p, list(me[:-1]), 0.5), L.market(p, list(me[:-1]), 0.0)
+    c = p.codes[0]
+    assert (1 + mk5.R.loc[me[k], c]) == pytest.approx((1 + mk0.R.loc[me[k], c]) * 0.5)             # 달 행렬도 같은 손실을 넣는다
+    assert bool(mk5.dead.loc[me[k + 2], c]) and not bool(mk5.dead.loc[me[k], c])
 
 
-def test_walk_trains_only_on_finished_labels_and_finds_planted_signal():
-    px, fund, corp, quality = synth()
-    p = P.Panel.build(px)
-    ds = L.build(p, fund, corp, None, start="2021-01-01", min_mcap=1e11, min_value=1e9, log=lambda s: None)
-    seen = {}
-    orig = L.fit_model
+def test_walk_trains_only_on_finished_labels():
+    px, fund, corp, _ = synth()
+    p, ds = dataset(px, fund, corp)
+    seen, orig = [], L.fit_model
 
     def spy(kind, Xtr, ytr, tix, cfg, seed):
-        seen["months"] = int(tix.max()) + 1
+        seen.append(int(tix.max()) + 1)
         return orig(kind, Xtr, ytr, tix, cfg, seed)
     L.fit_model = spy
     try:
-        first = ds.dates[8]
-        sc = L.walk(ds, {"kind": "ridge", "groups": ("P", "F", "S"), "retrain": 100, "min_months": 4}, first=str(first.date()), log=lambda s: None)
+        s1 = L.walk(ds, {"kind": "ridge", "groups": ("P", "F", "S"), "retrain": 100, "min_months": 4}, log=QUIET)
+        k1, n1 = ds.dates.index(min(s1)), seen[0]
+        seen.clear()
+        s3 = L.walk(ds, {"kind": "ridge", "groups": ("P",), "retrain": 100, "min_months": 4, "horizon": 3}, log=QUIET)
+        k3, n3 = ds.dates.index(min(s3)), seen[0]
     finally:
         L.fit_model = orig
-    k = ds.dates.index(sc["date"].min())
-    assert seen["months"] == k - 1                               # 신호 달 k의 모델은 k−2번째 달까지만 본다(라벨이 끝난 달)
-    rule = L.walk(ds, {"kind": "rule", "spec": {"f_roe": 1, "f_g_op": 1}}, first="2021-01-01", log=lambda s: None)
-    ic = L.ic_summary(L.ic_table(rule))
-    assert ic["ic"] > 0.02                                       # 심어 둔 '좋은 회사' 신호를 재무 규칙이 찾는다
-    pf = L.portfolio(rule, top=10, keep=20)
-    hi = L.portfolio(rule, top=10)
-    assert pf["turn"] <= hi["turn"] and pf["months"] == hi["months"] and -1 < pf["mdd"] <= 0   # 계속 들기 규칙은 회전율을 줄인다
-    cost2 = L.portfolio(rule, top=10, cost_mult=2.0)
-    assert cost2["cagr"] < hi["cagr"] <= hi["gross_cagr"] + 1e-12
+    assert n1 == k1 - 1                                          # 1개월 라벨: 신호 달 k의 모델은 k−2번째 달까지
+    assert n3 == k3 - 3                                          # 3개월 라벨: k−4번째 달까지
+    assert list(s1[min(s1)].columns) == ["score", "s0"]
 
 
-def test_stats_and_excess():
+def market_toy():
+    me = list(pd.to_datetime(["2021-01-29", "2021-02-26", "2021-03-31"]))
+    codes = ["TEST01", "TEST02", "TEST03", "TEST04"]
+    f = lambda v: pd.DataFrame(v, index=me, columns=codes)  # noqa: E731
+    R = f([[0.10, 0.0, 0.0, 0.0], [0.0, -0.30, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]])
+    yes = f(np.ones((3, 4), dtype=bool))
+    return L.Market(me, R, yes.copy(), yes.copy(), f(np.zeros((3, 4), dtype=bool)), f(np.ones((3, 4)))), me, codes
+
+
+def sc(me, codes, order):
+    return {t: pd.DataFrame({"score": [o.index(c) * -1.0 for c in codes]}, index=codes) for t, o in zip(me, order)}
+
+
+def test_limit_up_cannot_buy_and_limit_down_or_halt_cannot_sell():
+    mk, me, codes = market_toy()
+    a, b, c, d = codes
+    mk.can_buy.loc[me[0], a] = False                             # 1위가 상한가로 끝남 → 못 산다(그 칸은 현금)
+    mk.can_sell.loc[me[1], b] = False                            # 들고 있던 종목이 하한가·거래정지 → 못 판다(계속 든다)
+    r = L.basket(sc(me, codes, [[a, b, c, d], [c, d, a, b], [c, d, a, b]]), mk, top=2, keep=2)
+    assert r["fail_buy"].iloc[0] == 1 and r["held"].iloc[0] == 1 and r["gross"].iloc[0] == pytest.approx(0.0)   # a의 +10%는 못 먹는다
+    assert r["stuck"].iloc[1] == 1 and r["gross"].iloc[1] == pytest.approx(-0.30 / 2)                        # b의 −30%를 그대로 맞는다
+    assert r["net"].iloc[1] < r["gross"].iloc[1] and r["turn"].iloc[1] == pytest.approx(0.5)                 # 칸이 하나뿐이라 c만 산다
+    mk.dead.loc[me[2], b] = True
+    r2 = L.basket(sc(me, codes, [[a, b, c, d], [c, d, a, b], [c, d, a, b]]), mk, top=2, keep=2)
+    assert r2["held"].iloc[2] == 2 and r2["stuck"].iloc[2] == 0  # 사라진 종목은 바구니에서 빠진다(손실은 그 전 달 수익에 들어 있다)
+
+
+def test_keep_rule_cost_lag_and_third_rotation():
+    px, fund, corp, _ = synth()
+    p, ds = dataset(px, fund, corp)
+    mk = L.market(p, ds.dates)
+    rule = L.walk(ds, {"kind": "rule", "spec": {"p_r1m": -1}}, log=QUIET)
+    hi, lo = L.basket(rule, mk, top=10, keep=10), L.basket(rule, mk, top=10, keep=30)
+    assert lo["turn"].mean() < hi["turn"].mean() and len(lo) == len(hi) == len(mk.me)       # 계속 들기 규칙은 회전율을 줄인다
+    c2 = L.basket(rule, mk, top=10, keep=10, cost_mult=2.0)
+    assert (c2["net"] <= hi["net"] + 1e-12).all() and (hi["net"] <= hi["gross"] + 1e-12).all()
+    assert len(L.basket(rule, mk, top=10, keep=10, lag=1)) == len(hi) - 1                   # 한 달 늦게: 첫 달은 점수가 없다
+    th = L.basket(rule, mk, top=9, keep=18, third=True)
+    assert th["turn"].iloc[3:].max() <= 3 / 9 + 1e-9 and th["held"].iloc[3:].max() <= 9     # 매달 1/3만 바꾼다
+    univ = {t: ds.X[t].index for t in ds.dates}
+    eq, cap = L.bench_eq(univ, mk), L.bench_cap(univ, mk)
+    assert len(eq) == len(cap) == len(mk.me) and eq.notna().all()
+    rnd = L.random_baskets({t: univ[t] for t in mk.me}, mk, n=5, top=10, keep=20)
+    assert len(rnd) == 5 and np.isfinite(rnd).all()
+    large = {t: univ[t][:20] for t in ds.dates}
+    assert L.basket(rule, mk, top=10, keep=20, allowed=large)["held"].max() <= 10
+
+
+def test_planted_signal_is_found_and_judged():
+    px, fund, corp, _ = synth()
+    p, ds = dataset(px, fund, corp)
+    mk = L.market(p, ds.dates)
+    rule = L.walk(ds, {"kind": "rule", "spec": {"f_roe": 1, "f_g_op": 1}}, log=QUIET)
+    ic = L.ic_table(rule, mk)
+    assert ic["ic"].mean() > 0.02 and {"top_all", "spread"} <= set(ic.columns)      # 심어 둔 '좋은 회사' 신호를 재무 규칙이 찾는다
+    fam = L.walk(ds, {"kind": "family", "families": [{"f_roe": 1}, {"p_r1m": -1}]}, log=QUIET)
+    t = ds.dates[0]
+    assert fam[t]["score"].equals((L.rule_score(ds.X[t], {"f_roe": 1}) + L.rule_score(ds.X[t], {"p_r1m": -1})) / 2)
+    assert L.rule_score(ds.X[t], {"p_r1m": -1}).equals(1 - ds.X[t]["p_r1m"])
+
+
+def test_round_cuts_prices_after_period_and_reports_without_codes():
+    px, fund, corp, _ = synth(n_days=700)
+    old = dict(E.PERIODS), E.START, dict(E.UNIV), dict(E.LARGE)
+    E.PERIODS["dev"] = ("2021-01-01", "2022-03-31", "2022-05")
+    E.UNIV, E.LARGE = {"min_mcap": 1e11, "min_value": 1e9}, {"min_mcap": 4e11, "min_value": 1e9}
+    try:
+        res = E.run_round(px.copy(), fund, corp, None, period="dev", ids={"K1_R1", "K1_R4", "K1_L1"}, sha="test", log=QUIET)
+    finally:
+        E.PERIODS.clear(); E.PERIODS.update(old[0]); E.UNIV, E.LARGE = old[2], old[3]
+    cut = E.cut_date(pd.DatetimeIndex(sorted(px["date"].unique())), "2022-05")
+    assert res["json"]["meta"]["data_cut"] == str(cut.date()) and cut < px["date"].max()        # 구간 뒤 시세는 읽지 않는다
+    rows = {r["id"]: r for r in res["json"]["rows"]}
+    assert set(rows) == {"K1_R1", "K1_R4", "K1_L1"} and "m" in rows["K1_R1"] and rows["K1_R1"]["stage"]
+    assert rows["K1_R1"]["m"]["months"] >= 12 and set(rows["K1_R1"]["elig"]) == set("1234567")
+    assert "가짜종목" not in res["md"] and "T0001" not in res["md"] and "T0001" not in str(res["json"])   # 종목 이름·코드는 남기지 않는다
+    assert all(set(df.columns) >= {"net", "eq", "cap"} for df in res["frames"].values())
+
+
+def test_experiment_table_matches_plan():
+    assert E.PLAN_ISSUE == 123 and len(E.EXPS) == 15 and sum(len(v) for v in E.ABLATE.values()) == 12
+    assert E.N_TRIALS == 232 and (E.TOP, E.KEEP, E.GONE) == (30, 60, 0.5)
+    assert E.BY_ID["K1_H3"]["horizon"] == 3 and E.BY_ID["K1_H3"]["third"] and E.BY_ID["K1_B2"]["sector"]
+    assert (L.FEE, L.SLIP, L.SELL_TAX) == (0.00015, 0.0015, 0.0020)
+
+
+def test_judges():
+    m = {"ic": 0.03, "ic_t": 2.5, "top_all": 0.004, "spread": 0.01, "months": 40, "basket": {"cagr": 0.15, "mdd": -0.2, "turn": 0.3, "fail_buy": 0, "stuck": 0},
+         "eq": {"cagr": 0.08, "mdd": -0.25}, "excess": {"mean": 0.005, "t": 2.4, "mean_2x": 0.003, "gross_mean": 0.007}, "alpha": {"alpha": 0.004, "t": 2.0},
+         "above_rnd95": True, "halves": [0.004, 0.006], "drop_best3": 0.001, "lag1": 0.003, "gone100": 0.004, "neighbors": {"top20": 0.004, "top50": 0.003, "large": -0.001}}
+    j = E.judge_dev({"kind": "rule", "needs": "P"}, m, True)
+    assert j["eligible"] and j["stage"] == "자격 충족" and not j["fails"]
+    j2 = E.judge_dev({"kind": "rule", "needs": "P"}, {**m, "ic_t": 1.2}, True)
+    assert j2["stage"] == "1단계(예측력)" and not j2["eligible"] and any("①" in w for w in j2["why"])
+    j3 = E.judge_dev({"kind": "rule", "needs": "P"}, {**m, "excess": {**m["excess"], "mean": -0.001}}, True)
+    assert j3["stage"] == "2단계(비용)" and any("③" in w for w in j3["why"])
+    j4 = E.judge_dev({"kind": "boost", "needs": "FS"}, {**m, "seeds_same": 3}, True)
+    assert j4["stage"] == "1단계(예측력)"                          # 씨앗 5개 중 4개 미만이 같은 방향
+    j5 = E.judge_dev({"kind": "rule", "needs": "P"}, {**m, "lag1": -0.001}, True)
+    assert j5["stage"] == "3단계(자격)" and j5["fails"] == ["6"]
+    rows = [{"id": "K1_R8", "g": "R", "eligible": True, "m": {"excess": {"t": 2.2}}, "common": {"t": 2.6}},
+            {"id": "K1_R1", "g": "R", "eligible": True, "m": {"excess": {"t": 2.9}}, "common": {"t": 2.0}},
+            {"id": "K1_L2", "g": "L", "eligible": True, "m": {"excess": {"t": 2.5}}, "common": {"t": 2.5}},
+            {"id": "K1_B1", "g": "B", "eligible": True, "m": {"excess": {"t": 3.0}}, "common": {"t": 3.0}}]
+    assert E.promote(rows) == {"R": "K1_R1", "L": None, "B": "K1_B1"}   # 릿지는 복합 규칙(공통 창 t 2.6)을 못 넘어 올리지 않는다
+
+
+def test_stats_tstat_dsr():
     r = pd.Series([0.1, -0.05, 0.02, 0.03, -0.2, 0.1])
     s = L.stats(r)
     assert s["months"] == 6 and s["mdd"] == pytest.approx(0.95 * 1.02 * 1.03 * 0.8 - 1)   # 첫 달 고점(1.1) 대비
     e = L.excess_t(r + 0.01, r)
     assert e["mean"] is None or e["mean"] == pytest.approx(0.01)
+    x = pd.Series(np.random.default_rng(0).normal(0.01, 0.02, 48))
+    assert L.tstat(x) > 2 and L.tstat(x, 2) == pytest.approx(L.tstat(x), rel=0.5)
+    assert L.dsr_monthly(x, 232, 0.01) < L.dsr_monthly(x, 27, 0.01) <= 1                  # 시도가 많을수록 깎인다
+
+
+def test_macro_groups_sector_category_and_sp_benchmark():
+    from quant.kr.run import sp_holding_returns
+    px, fund, corp, _ = synth(n_codes=70)
+    p = P.Panel.build(px)
+    rng = np.random.default_rng(1)
+    lev = pd.DataFrame({"oil": 70 * np.exp(np.cumsum(0.01 * rng.standard_normal(len(p.dates)))), "fx": 1200 * np.exp(np.cumsum(0.003 * rng.standard_normal(len(p.dates)))),
+                        "us10y": 2 + np.cumsum(0.02 * rng.standard_normal(len(p.dates)))}, index=p.dates)
+    chg = pd.DataFrame({"oil": lev["oil"].pct_change(21), "vix": 20.0}, index=p.dates)
+    ds = L.build(p, fund, corp, chg, lev, start="2021-01-01", end="2030-12-31", min_mcap=1e11, min_value=1e9, log=QUIET)
+    t = ds.dates[3]
+    X = ds.X[t]
+    assert {"x_oil", "x_fx", "x_us10y", "x_sum", "m_oil", "m_vix", "sector_id"} <= set(X.columns) and X["m_vix"].nunique() == 1
+    lev2 = lev.copy()
+    lev2.loc[lev2.index > t] *= 3                                # 신호일 뒤 거시 값이 바뀌어도 민감도는 그대로
+    codes = X.index
+    pd.testing.assert_frame_equal(P.macro_sensitivity(p, lev, t, codes), P.macro_sensitivity(p, lev2, t, codes))
+    s = L.walk(ds, {"kind": "boost", "groups": ("P", "M"), "sector": True, "cfg": {"trees": 10}, "min_months": 4, "retrain": 100}, seeds=(0, 1), log=QUIET)
+    assert list(s[max(s)].columns) == ["score", "s0", "s1"]
+    spy = pd.Series(np.linspace(100, 200, len(p.dates)), index=p.dates)
+    me = list(p.month_ends())
+    r = sp_holding_returns(spy, p, me)
+    i, j = p.dates.get_loc(me[2]) + 1, p.dates.get_loc(me[3]) + 1
+    assert me[-1] not in r.index and r[me[2]] == pytest.approx(spy.iloc[j] / spy.iloc[i] - 1)
