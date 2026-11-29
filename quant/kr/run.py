@@ -61,32 +61,39 @@ def data_summary(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, p: P.
             "ret_over_31pct": int(jumps), "sector_known": float((sec != "NA").mean()), "sectors": int(sec.nunique()), "by_year": by_year}
 
 
-def bench_sp500_krw(conn, dates: list[pd.Timestamp], p: P.Panel) -> pd.Series:
-    """같은 보유 구간(신호 다음 날 → 다음 신호 다음 날)의 S&P 500(SPY) 원화 수익. 비교용."""
+def bench_sp500_krw(conn, p: P.Panel, signals: list) -> pd.Series:
+    """같은 보유 구간(신호 다음 날 종가 → 다음 신호 다음 날 종가)의 S&P 500(SPY) 원화 수익. 세금을 빼지 않은 비교용."""
     from quant.lab.cli import load_prices
     prices, fx = load_prices(conn)
     spy = (prices["SPY"] * fx.reindex(prices.index).ffill()).dropna()
-    out = {}
-    for a, b in zip(dates[:-1], dates[1:]):
-        i, j = p.dates.get_loc(a) + 1, min(p.dates.get_loc(b) + 1, len(p.dates) - 1)
-        s = spy.loc[:p.dates[i]], spy.loc[:p.dates[j]]
-        if len(s[0]) and len(s[1]):
-            out[a] = float(s[1].iloc[-1] / s[0].iloc[-1] - 1)
-    return pd.Series(out)
+    return sp_holding_returns(spy, p, signals)
 
 
-def macro_frame(conn, dates: pd.DatetimeIndex) -> pd.DataFrame:
-    """업종×거시 상호작용용 지표(발표일 기준). 21거래일 변화율·차이 또는 수준."""
+def sp_holding_returns(spy: pd.Series, p: P.Panel, signals: list) -> pd.Series:
+    me, out = list(p.month_ends()), {}
+    for t in signals:
+        k, i = me.index(t), p.dates.get_loc(t) + 1
+        if k + 1 >= len(me) or p.dates.get_loc(me[k + 1]) + 1 >= len(p.dates):
+            continue
+        a, b = spy.loc[:p.dates[i]], spy.loc[:p.dates[p.dates.get_loc(me[k + 1]) + 1]]      # 그날까지 알려진 마지막 값
+        if len(a) and len(b):
+            out[t] = float(b.iloc[-1] / a.iloc[-1] - 1)
+    return pd.Series(out, dtype=float)
+
+
+def macro_frames(conn, dates: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(거시 변화, 거시 수준). 발표일 기준으로 맞추고 하루 늦춰 쓴다. 변화: 21거래일 변화율·차이 또는 수준(m_*용), 수준: 민감도(x_*)용."""
     from quant.forecast.features import asof_series
     from quant.forecast.run import load_macro
     raw = load_macro(conn, [v[0] for v in MACRO.values()])
-    out = {}
+    chg, lev = {}, {}
     for name, (series, how) in MACRO.items():
         if series not in raw:
             continue
         s = asof_series(raw[series], dates).shift(1)            # 하루 늦춰 쓴다(시차·발표 지연)
-        out[name] = s.pct_change(21) if how == "pct" else s.diff(21) if how == "diff" else s
-    return pd.DataFrame(out, index=dates)
+        lev[name] = s
+        chg[name] = s.pct_change(21) if how == "pct" else s.diff(21) if how == "diff" else s
+    return pd.DataFrame(chg, index=dates), pd.DataFrame(lev, index=dates)
 
 
 def main() -> int:
@@ -103,9 +110,9 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     px, fund, corp, man, fman = load_all(R2())
-    p = P.Panel.build(px)
-    print(f"패널: {len(p.dates)}일 × {len(p.codes)}종목 ({time.time() - t0:.0f}초)", flush=True)
     if a.mode == "summary":
+        p = P.Panel.build(px)
+        print(f"패널: {len(p.dates)}일 × {len(p.codes)}종목 ({time.time() - t0:.0f}초)", flush=True)
         s = data_summary(px, fund, corp, p)
         md = ["# 한국 종목 자료 요약", "", f"- 기간 {s['first']} ~ {s['last']} ({s['days']}거래일), 종목 {s['codes']}개(보통주 {s['common']}개)",
               f"- 지금은 사라진 종목 {s['gone_codes']}개(보통주 {s['gone_common']}개) — 사라지기 전 시세가 들어 있다",
@@ -125,7 +132,7 @@ def main() -> int:
         import psycopg
         conn = psycopg.connect(os.environ["DATABASE_URL"])
     try:
-        res = run_round(p, fund, corp, conn, period=a.period, ids={s.strip() for s in a.ids.split(",") if s.strip()}, sha=sha, log=lambda s: print(s, flush=True))
+        res = run_round(px, fund, corp, conn, period=a.period, ids={s.strip() for s in a.ids.split(",") if s.strip()}, sha=sha, log=lambda s: print(s, flush=True))
     finally:
         if conn is not None:
             conn.close()

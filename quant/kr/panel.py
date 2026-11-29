@@ -27,7 +27,25 @@ def load_fund(store, names: list[str]) -> pd.DataFrame:
     df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["code", "concept", "filed_date", "period_start", "period_end", "value"])
     for c in ("filed_date", "period_start", "period_end"):
         df[c] = pd.to_datetime(df[c])
-    return df
+    return add_q4(df)
+
+
+def add_q4(f: pd.DataFrame) -> pd.DataFrame:
+    """4분기 흐름값 = 1년 − 3분기 누적(같은 회사·같은 해 끝). 접수일은 사업보고서 날짜(그 전에는 알 수 없었다)."""
+    if not len(f):
+        return f
+    flow = f[f["concept"].isin(FLOW) & f["period_start"].notna()]
+    days = (flow["period_end"] - flow["period_start"]).dt.days
+    last = lambda d: d.sort_values("filed_date").drop_duplicates(["code", "concept", "period_end"], keep="last")  # noqa: E731
+    fy, nine = last(flow[days.between(350, 380)]), last(flow[days.between(260, 290)])
+    m = fy.merge(nine[["code", "concept", "period_end", "value"]].rename(columns={"period_end": "pe_9m", "value": "value_9m"}), on=["code", "concept"])
+    m = m[(m["period_end"] - m["pe_9m"]).dt.days.between(80, 100)]          # 3분기 누적이 끝나고 석 달 뒤가 사업연도 끝
+    if not len(m):
+        return f
+    q4 = m.drop(columns=["value_9m", "pe_9m"]).assign(value=m["value"] - m["value_9m"],
+                                                      period_start=m["period_end"] - pd.DateOffset(months=3) + pd.DateOffset(days=1),
+                                                      fiscal_period=m["period_end"].dt.year.astype(str) + "Q4")
+    return pd.concat([f, q4], ignore_index=True)
 
 
 def is_common(code: pd.Series, name: pd.Series) -> pd.Series:
@@ -48,6 +66,8 @@ class Panel:
     traded: pd.DataFrame    # 그날 거래 줄이 있었나
     market: pd.Series       # 종목 → 마지막으로 본 시장
     common: pd.Series       # 종목 → 보통주인가
+    high: pd.DataFrame = None
+    low: pd.DataFrame = None
 
     @classmethod
     def build(cls, px: pd.DataFrame) -> "Panel":
@@ -57,7 +77,16 @@ class Panel:
         traded = close.notna()
         adj = (1 + ret.fillna(0)).cumprod().where(traded.cummax())      # 상장 전은 NaN, 그 뒤는 이어 감
         last = px.sort_values("date").groupby("code").last()
-        return cls(ret.index, ret.columns, ret, adj, close, value, mcap.ffill(), traded, last["market"], is_common(last.index.to_series(), last["name"]))
+        has_hl = "high" in px.columns and "low" in px.columns
+        return cls(ret.index, ret.columns, ret, adj, close, value, mcap.ffill(), traded, last["market"], is_common(last.index.to_series(), last["name"]),
+                   piv("high") if has_hl else None, piv("low") if has_hl else None)
+
+    def limit_flags(self, i: int, lim: float = 0.295) -> tuple[pd.Series, pd.Series]:
+        """i번째 날: (살 수 있나, 팔 수 있나). 상한가로 끝났으면 못 사고, 하한가로 끝났거나 거래가 없으면 못 판다."""
+        tr, r, c = self.traded.iloc[i], self.ret.iloc[i], self.close.iloc[i]
+        up = (r >= lim) & (self.high.iloc[i] == c) if self.high is not None else (r >= lim)
+        dn = (r <= -lim) & (self.low.iloc[i] == c) if self.low is not None else (r <= -lim)
+        return tr & ~up.fillna(False), tr & ~dn.fillna(False)
 
     def month_ends(self) -> pd.DatetimeIndex:
         s = pd.Series(self.dates, index=self.dates)
@@ -189,3 +218,31 @@ def forward_return(p: Panel, t: pd.Timestamp, t_next: pd.Timestamp, codes: pd.In
     r = a.iloc[j] / a.iloc[i] - 1
     gone = ~p.traded[codes].iloc[j:].any() if j < len(p.dates) - 1 else pd.Series(False, index=codes)
     return r.where(~gone, (1 + r) * (1 - gone_loss) - 1)
+
+
+def macro_sensitivity(p: Panel, levels: pd.DataFrame, t: pd.Timestamp, codes: pd.Index, window: int = 250) -> pd.DataFrame:
+    """종목별 거시 민감도 × 최근 거시 변화(x_*): 신호일까지 window거래일의 주간 수익을 유가·원달러·미 10년 금리의 주간 변화에 회귀한 기울기에
+    그 지표의 최근 21일 변화를 곱한다. levels: 날짜×(oil, fx, us10y) 수준(이미 발표일 기준으로 맞춘 값). 전부 t일까지의 값만 쓴다."""
+    i = p.dates.get_loc(t)
+    cols = [c for c in ("oil", "fx", "us10y") if c in levels.columns]
+    if i < window or not cols:
+        return pd.DataFrame(index=codes)
+    idx = np.arange(i - window, i + 1, 5)
+    a = p.adj[codes].iloc[idx]
+    Y = (a / a.shift(1) - 1).iloc[1:]
+    L = levels[cols].reindex(p.dates).ffill().iloc[idx]
+    chg = pd.DataFrame({c: (L[c].diff() if c == "us10y" else L[c].pct_change()) for c in cols}).iloc[1:]
+    ok = chg.notna().all(axis=1).to_numpy()
+    if ok.sum() < 30:
+        return pd.DataFrame(index=codes)
+    X = np.column_stack([np.ones(ok.sum()), chg.to_numpy()[ok]])
+    Yv = Y.to_numpy()[ok]
+    good = np.isfinite(Yv).all(axis=0)
+    beta = np.full((len(cols), len(codes)), np.nan)
+    beta[:, good] = np.linalg.lstsq(X, Yv[:, good], rcond=None)[0][1:]
+    full = levels[cols].reindex(p.dates).ffill()
+    j = max(i - 21, 0)
+    recent = np.array([(full[c].iloc[i] - full[c].iloc[j]) if c == "us10y" else (full[c].iloc[i] / full[c].iloc[j] - 1) for c in cols])
+    out = pd.DataFrame({f"x_{c}": beta[k] * recent[k] for k, c in enumerate(cols)}, index=codes)
+    out["x_sum"] = out.sum(axis=1, min_count=1)
+    return out
