@@ -196,8 +196,11 @@ def train_reg(kind: str, kw: dict, X: np.ndarray, y: np.ndarray, t: np.ndarray, 
     X, y, t = X[ok], y[ok], t[ok]
     tr, va = split_tail(t)
     sc = scaler(X[tr], standardize)
-    Xt, yt = torch.from_numpy(sc(X[tr])), torch.from_numpy(y[tr].astype(np.float32))
-    Xv, yv = torch.from_numpy(sc(X[va])), torch.from_numpy(y[va].astype(np.float32))
+    # 목표도 학습 표본의 평균·표준편차로 맞춘다. 로그 변동성은 평균이 −2쯤이라, 그대로 두면 0에서 출발한 신경망이
+    # 12에폭 안에 평균조차 따라가지 못한다(8차 첫 실행에서 MLP·이미지 CNN이 그 때문에 HAR보다 훨씬 나빴다 — docs/LAB_RESULTS.md).
+    ym, ys = float(np.mean(y[tr])), float(np.std(y[tr])) or 1.0
+    Xt, yt = torch.from_numpy(sc(X[tr])), torch.from_numpy(((y[tr] - ym) / ys).astype(np.float32))
+    Xv, yv = torch.from_numpy(sc(X[va])), torch.from_numpy(((y[va] - ym) / ys).astype(np.float32))
     net = make_net(kind, X.shape[1:], **kw)
     mse = torch.nn.functional.mse_loss
     net = _loop(torch, net, len(Xt), lambda b: mse(net(Xt[b]), yt[b]),
@@ -205,7 +208,7 @@ def train_reg(kind: str, kw: dict, X: np.ndarray, y: np.ndarray, t: np.ndarray, 
 
     def predict(A: np.ndarray) -> np.ndarray:
         with torch.no_grad():
-            return _batched(torch, net, torch.from_numpy(sc(A))).numpy().astype(float)
+            return _batched(torch, net, torch.from_numpy(sc(A))).numpy().astype(float) * ys + ym
     return predict
 
 
