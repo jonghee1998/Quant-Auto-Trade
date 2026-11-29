@@ -285,7 +285,7 @@ def decile_profile(scores: dict, mk: Market, col: str = "score", bins: int = 10)
         ok = y.notna() & d[col].notna()
         if ok.sum() < 5 * bins:
             continue
-        b = np.minimum((d.loc[ok, col].rank(pct=True, method="first") * bins).astype(int), bins - 1)
+        b = ((d.loc[ok, col].rank(method="first") - 1) * bins // int(ok.sum())).astype(int)
         acc.append((y[ok] - y[ok].mean()).groupby(b.to_numpy()).mean().reindex(range(bins)))
     return [float(v) for v in pd.concat(acc, axis=1).mean(axis=1)] if acc else []
 
