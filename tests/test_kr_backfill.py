@@ -61,3 +61,30 @@ def test_run_skips_done_months_and_refreshes_current_month():
     B.run(f3, st, "가짜키", date(2020, 3, 5), limit=5, log=lambda s: None, sleep=lambda s: None)
     assert f3.calls and all(c.startswith("202003") for c in f3.calls)           # 이번 달만 다시 받는다
     assert list(st.files["kr/px/2020-03.parquet"].columns) == B.COLS
+
+
+def test_fund_backfill_files_and_company_table_resume():
+    from quant.kr import fund_backfill as FB
+
+    def fetch(url, params=None, headers=None):
+        if url.endswith("company.json"):
+            ok = params["corp_code"] != "00000002"
+            return Response(200, json.dumps({"status": "000" if ok else "013", "induty_code": "26110", "corp_cls": "Y", "acc_mt": "12"}))
+        item = {"stock_code": "TEST01", "account_nm": "매출액", "fs_div": "CFS", "thstrm_dt": "2020.01.01 ~ 2020.03.31", "thstrm_amount": "1,000",
+                "rcept_no": "20200515000001"}
+        return Response(200, json.dumps({"status": "000", "list": [item] if params["reprt_code"] == "11013" else []}))
+
+    class Store(FakeStore):
+        def get_frame(self, name):
+            return self.files.get(name)
+
+    st = Store()
+    out = FB.fund_files(fetch, st, "가짜키", ["00000001"], date(2020, 6, 1), limit=3, log=lambda s: None, sleep=lambda s: None)
+    assert out["done"] == 3 and out["left"] == 5                          # 2019·2020년 × 보고서 4개 = 8개 중 3개
+    codes = {"TEST01": "00000001", "TEST02": "00000002"}
+    a = FB.corp_table(fetch, st, "가짜키", codes, limit=1, log=lambda s: None, sleep=lambda s: None)
+    b = FB.corp_table(fetch, st, "가짜키", codes, limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert (a["done"], a["left"], b["done"], b["left"]) == (1, 1, 1, 0) and b["with_sector"] == 1   # 받은 회사는 건너뛰고, 개황이 없는 회사도 줄은 남긴다
+    assert list(st.files["kr/corp.parquet"].columns) == FB.CORP_COLS
+    q1 = FB.fund_files(fetch, Store(), "가짜키", ["00000001"], date(2020, 6, 1), limit=8, log=lambda s: None, sleep=lambda s: None)
+    assert q1["done"] == 8
