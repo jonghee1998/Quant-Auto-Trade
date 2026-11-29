@@ -180,3 +180,77 @@ def test_quote_skipped_reasons_not_saved():
     m = B.check_main({**GOOD_MAIN, "quotes": {"korea": {"line": "합성", "text": "가" * 401, "evidence": [{"type": "뉴스", "label": "합성"}]}}}, inp)
     assert m["quoteWhy"] == {} and "400자" in m["quoteSkipped"][0]
     assert "quoteSkipped" not in B.merge({}, {"main": m})["ai"]
+
+
+# ------------------------------------------------------------------ 뉴스 점수 장부(계획 #151)
+def test_score_rows_fresh_null_and_item_info():
+    from quant.brief.core import SCORE_COLS, rules_version, score_counts, score_rows
+    ai = {"generatedAt": "2026-12-01T16:10+09:00", "date": "2026-12-01",
+          "news": [{"id": "n1", "where": "미국", "cat": "거시", "outlets": 4, "score": 1}, {"id": "n2", "where": "한국", "cat": "기업", "outlets": 2}],
+          "why": {"KR:TEST01": {"score": -1, "confidence": "보통"}, "US:TEST02": {"score": 0, "confidence": "낮음"}, "KR:TEST03": {"confidence": "낮음"}}}
+    parts = {"main": {}, "why-kr-stock-1": {"items": {"KR:TEST01": {}, "KR:TEST03": {}}}}
+    inputs = {"why-kr-stock-1": {"items": [{"key": "KR:TEST01", "kind": "주식", "news": [{}, {}], "lists": ["1개월 강한 2위", "6개월 약한 1위"]},
+                                           {"key": "KR:TEST03", "kind": "주식", "news": [], "lists": ["3개월 약한 4위"]}]}}
+    rows = score_rows(ai, "2026-12-01", parts=parts, inputs=inputs, run_id="123", rules="abc", model="m")
+    by = {r["key"]: r for r in rows}
+    assert set(rows[0]) == set(SCORE_COLS) and len(rows) == 5
+    assert by["n1"]["score"] == 1 and by["n1"]["fresh"] is True and by["n1"]["market"] == "미국" and by["n1"]["outlets"] == 4
+    assert by["n2"]["score"] is None                                 # 점수 칸이 없으면 0이 아니라 빈칸
+    a = by["KR:TEST01"]
+    assert (a["fresh"], a["part"], a["item_kind"], a["n_news"], a["side"], a["market"]) == (True, "why-kr-stock-1", "주식", 2, "둘 다", "한국")
+    assert by["US:TEST02"]["fresh"] is False and by["US:TEST02"]["score"] == 0 and by["US:TEST02"]["part"] is None    # 이번에 안 쓴 종목 = 넘어온 값
+    assert by["KR:TEST03"]["score"] is None and by["KR:TEST03"]["side"] == "약한" and by["KR:TEST03"]["n_news"] == 0
+    old = score_rows(ai, "2026-12-01")                               # 옛 기록 옮기기: 새로 썼는지 모른다
+    assert all(r["fresh"] is None and r["rules_version"] is None for r in old)
+    c = score_counts(rows)
+    assert c["날짜 수"] == 1 and c["뉴스"] == {"+1": 1, "0": 0, "−1": 0, "빈칸": 1, "새로 쓴 것": 2, "넘어온 것": 0}
+    assert c["종목"]["−1"] == 1 and c["종목"]["0"] == 1 and c["종목"]["빈칸"] == 1 and c["종목"]["넘어온 것"] == 1
+    md = "## 앞\n글\n\n## 뉴스 점수(`score`) — 기록용\n규칙 1\n\n## 뒤\n다른 글\n"
+    assert rules_version(md) == rules_version(md.replace("다른 글", "바뀐 글")) != rules_version(md.replace("규칙 1", "규칙 2"))   # 그 절이 바뀔 때만 달라진다
+    assert len(rules_version(md)) == 12
+
+
+class _ScoreConn:
+    """가짜 DB: brief_scores에 들어간 줄과 daily_brief 조회만 흉내 낸다."""
+
+    def __init__(self, days, have=(), fail=False):
+        self.days, self.have, self.fail, self.rows, self.rolled = days, set(have), fail, [], False
+        self._last = None
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, q, args=None):
+        self._last = [(d,) for d in self.have] if "distinct brief_date" in q else list(self.days) if "from daily_brief" in q else []
+
+    def executemany(self, q, rows):
+        if self.fail:
+            raise RuntimeError("표 없음")
+        assert q.startswith("insert into brief_scores")              # 추가만 한다(update·delete 없음)
+        self.rows += rows
+
+    def fetchall(self):
+        return self._last
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        self.rolled = True
+
+
+def test_score_ledger_backfill_is_append_only_and_failure_is_harmless():
+    import datetime as dt
+    from quant.brief.run import _insert_scores, backfill_scores
+    ai = {"generatedAt": "2026-11-29T16:00+09:00", "news": [{"id": "n1", "where": "미국", "score": 1}], "why": {"KR:TEST01": {"score": 0}}}
+    d1, d2 = dt.date(2026, 11, 29), dt.date(2026, 11, 30)
+    conn = _ScoreConn([(d1, ai), (d2, ai)], have=[d1])
+    assert backfill_scores(conn, out=lambda s: None) == 2 and len(conn.rows) == 2          # 이미 옮긴 날은 건너뛴다
+    bad = _ScoreConn([], fail=True)
+    assert _insert_scores(bad, [{"kind": "뉴스", "key": "n", "brief_date": "2026-12-01"}]) == 0 and bad.rolled   # 장부 저장이 실패해도 예외를 내지 않는다
