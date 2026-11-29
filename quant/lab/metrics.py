@@ -204,3 +204,43 @@ def summary(nav: pd.Series, bench: pd.Series) -> dict:
         "ulcer": ulcer_index(nav),
         "bench_ulcer": ulcer_index(bench),
     }
+
+
+# ------------------------------------------------------------------ 8차(계획 #109): 예측 성적
+def qlike(real_var, pred_var) -> float:
+    """변동성 예측 손실 QLIKE = 평균(σ²/ĥ − ln(σ²/ĥ) − 1). 낮을수록 좋고, 완벽하면 0."""
+    r, p = np.asarray(real_var, dtype=float), np.asarray(pred_var, dtype=float)
+    ok = np.isfinite(r) & np.isfinite(p) & (r > 0) & (p > 0)
+    if not ok.any():
+        return float("nan")
+    x = r[ok] / p[ok]
+    return float(np.mean(x - np.log(x) - 1))
+
+
+def qlike_each(real_var, pred_var) -> np.ndarray:
+    x = np.asarray(real_var, dtype=float) / np.asarray(pred_var, dtype=float)
+    return x - np.log(x) - 1
+
+
+def pinball(y, q_pred, tau: float) -> float:
+    """분위수 예측 손실(핀볼). 낮을수록 좋다."""
+    y, q = np.asarray(y, dtype=float), np.asarray(q_pred, dtype=float)
+    ok = np.isfinite(y) & np.isfinite(q)
+    if not ok.any():
+        return float("nan")
+    d = y[ok] - q[ok]
+    return float(np.mean(np.maximum(tau * d, (tau - 1) * d)))
+
+
+def diebold_mariano(loss_model, loss_bench, lags: int = 5) -> float:
+    """기준선 손실 − 모델 손실의 평균이 0보다 큰가(HAC t값). 양수면 모델이 낫다."""
+    d = np.asarray(loss_bench, dtype=float) - np.asarray(loss_model, dtype=float)
+    d = d[np.isfinite(d)]
+    n = len(d)
+    if n < lags + 5:
+        return float("nan")
+    e = d - d.mean()
+    var = float(e @ e) / n
+    for k in range(1, lags + 1):
+        var += 2 * (1 - k / (lags + 1)) * float(e[k:] @ e[:-k]) / n
+    return float(d.mean() / np.sqrt(var / n)) if var > 0 else float("nan")

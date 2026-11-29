@@ -707,12 +707,132 @@ def _round7(a, conn, prices, fx, mf, sha, out: Path) -> int:
     return 0 if any("error" not in r for r in res["rows"]) else 1
 
 
+def _plain(v):
+    """jsonb에 넣을 수 있게: NaN·무한대 → None, numpy 값 → 파이썬 값, 목록·사전 안까지."""
+    if isinstance(v, dict):
+        return {str(k): _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (int, np.integer)):
+        return int(v)
+    if isinstance(v, (float, np.floating)):
+        return float(v) if np.isfinite(v) else None
+    return v if v is None or isinstance(v, str) else str(v)
+
+
+def _round8(a, conn, prices, fx, mf, sha, out: Path) -> int:
+    """8차(계획 #109): --ids가 있으면 그 실험들을 학습해 예측을 저장, 빈칸이면 집계(학습 없이 저장된 예측으로 관문·백테스트·자격). 주문 코드 없음."""
+    import time as _time
+    from . import features8 as F8
+    from . import synthetic as SYN
+    from . import walk8 as W8
+    from .features import asof_series
+    from .round8 import (BY_ID, N_TRIALS8, NOTE, ROUND8, Frame, ablate, aggregate, daily_frames, data_gate, p5_spec, strip, table8)
+    from .rules7 import ASSETS8
+    t0 = _time.time()
+    prices = prices.loc[:W8.DATA_END]
+    fx = fx.loc[:W8.DATA_END]
+    idx = prices.index
+    series = F8.G4_SERIES + ["DTB3", "IR3TIB01KRM156N"]
+    raw = load_macro(conn, series)
+    macro = {k: asof_series(raw[k], idx) for k in series if k in raw}
+    codes = sorted(set(F8.POOL) | set(ASSETS8) | {"SHY", "SSO"})
+    data = W8.Data.build(F8.load_ohlcv(conn, codes), macro, idx)
+    gate0 = data_gate(data)
+    print(f"0단계 자료 관문: {gate0}", flush=True)
+    if not gate0["pass"] or not gate0["g3_ok"] or "SHY" not in data.close:
+        print("멈춤: 자료 관문 미달 — ingest를 긴 기간(days 15200, sources tiingo,fred)으로 다시 돌린다")
+        return 1
+    us3m = macro["DTB3"]
+    div = load_div_yield(conn)
+    px = prices.copy()
+    if "IR3TIB01KRM156N" in macro:
+        px["KRWCASH"] = SYN.build(prices, fx, macro["IR3TIB01KRM156N"], us3m)["KRWCASH"]
+    syn2 = SYN.leveraged2x(prices["SPY"], us3m)
+    tr = SYN.same_day_slope(syn2, prices["SSO"].loc["2006-07-01":"2017-12-31"]) if "SSO" in prices and prices["SSO"].notna().any() else {"n": 0, "g": None}
+    verdict = SYN.leverage_verdict(tr)
+    sso_ok = verdict["status"] == "확인됨"
+    if (verdict.get("deduct") or 0) > 0:
+        syn2 = SYN.haircut(syn2.dropna(), verdict["deduct"]).reindex(idx)
+    px["SSO"] = SYN.splice(syn2, prices["SSO"]).reindex(idx) if "SSO" in prices else syn2
+    print(f"SSO 합성 2배 검산: {verdict}", flush=True)
+    store = W8.DbStore(conn)
+    version = W8.pred_version()
+    data_date = str(data.index[-1].date())
+    ids = [s.strip() for s in a.ids.split(",") if s.strip()]
+    years, end = (W8.DEV_YEARS, "2017-12-31") if a.period == "dev" else (W8.VALID_YEARS, W8.DATA_END)
+    log = lambda s: print(s, flush=True)  # noqa: E731
+    reg = DbRegistry(conn)
+    if ids:     # ---------- 학습(예측 저장)
+        fr = Frame(data)
+        done = []
+        for spec in [s for s in ROUND8 if s.id in ids]:
+            if spec.kind == "ens":
+                continue
+            assets = ("SPY",)
+            if spec.kind == "slots":
+                spec, assets = p5_spec(data, store, fr), ASSETS8
+            done.append(W8.train_exp(spec, data, store, years, end, version=version, clock_start=t0, assets=assets, log=log))
+        lines = [f"# 실험실 8차 학습 — {a.period} (설계 #{PLAN_ISSUE})", "", f"예측 코드 버전 {version} · 자료 끝 {data_date} · 0단계 {gate0}", "",
+                 "| 실험 | 끝낸 (조합·블록) | 남은 것 | 시간 초과로 멈춤 | 줄인 설정 |", "|---|---|---|---|---|"]
+        lines += [f"| {d['id']} | {d['blocks_done']} | {d['blocks_left']} | {'예' if d['stopped'] else '아니오'} | {d['note'] or '없음'} |" for d in done]
+        if a.period == "dev" and "R8_V1" in ids:    # 첫 실행에서 구조 관문(BVX)을 본다 — 미달이면 V3~V7은 돌리지 않는다
+            g1 = aggregate(data, store, px, fx, period="dev", div=div, sso_ok=sso_ok, only={"R8_V1", "R8_V2", "R8_Q1", "R8_P1"}, log=log)
+            lines += ["", f"**1단계 구조 관문(BVX)**: {'통과 — V3~V7 진행' if g1['gate1']['pass'] else '미달 — V3~V7은 돌리지 않는다'} {g1['gate1']}", "",
+                      table8(strip(g1), "dev", PLAN_ISSUE, gate0, {"주의": "첫 실행의 중간 표(①만) — 판정은 집계 실행으로"})]
+        md = "\n".join(lines) + "\n"
+        (out / f"forecast-{a.period}.md").write_text(md)
+        (out / f"train-{a.period}.json").write_text(json.dumps({"done": done, "gate0": gate0, "pred_version": version, "data_date": data_date},
+                                                              ensure_ascii=False, default=str, indent=1))
+        print(md)
+        return 0 if all(d["blocks_left"] == 0 for d in done) else 0
+    # ---------- 집계
+    db_trials = reg.distinct_trials()
+    n = max(db_trials, N_TRIALS8)
+    res = aggregate(data, store, px, fx, period=a.period, div=div, sso_ok=sso_ok, n_trials=n, log=log)
+    if res["mixed"]:
+        print(f"멈춤: 예측 코드 버전·자료 날짜가 섞였다 {res['mixed']} — 그 실험을 다시 학습한 뒤 집계한다")
+        return 1
+    extra = {"SSO 합성 2배 검산": verdict, "0단계": gate0, "예측 코드 버전": version}
+    if a.period == "dev":
+        fr = Frame(data)
+        ab = {}
+        for r in res["rows"]:
+            if not r["benchmark"] and r.get("gate2") and r.get("chosen") and BY_ID[r["id"]].combos and _time.time() - t0 < 100 * 60:
+                last = r["chosen"].get(max(k for k in r["chosen"] if isinstance(k, int)))
+                ab[r["id"]] = ablate(BY_ID[r["id"]], last, data, fr, log)
+        extra["빼기 실험(예측 성적, 낮을수록 좋음 — P는 −샤프가 아닌 샤프)"] = ab or "관문을 넘은 실험 없음"
+    for k, df in daily_frames(res).items():
+        df.to_csv(out / f"daily-{a.period}-{k}.csv", index_label="date")
+    for r in res["rows"]:
+        if "error" in r or r["oracle"] or "bt" not in r:
+            continue
+        m = {k: v for k, v in r["bt"]["c1t1"].items() if not k.startswith("_")}
+        m.update({"pred": r.get("pred"), "closed_at": r.get("closed_at"), "elig": r.get("elig"), "passes": r.get("passes"), "score": r.get("score"),
+                  "tax0_cagr": r["bt"]["c1t0"]["liq_cagr"], "nocost_cagr": r["bt"]["c0t0"]["liq_cagr"], "cap1_cagr": (r["bt"].get("cap1") or {}).get("liq_cagr"),
+                  "dsr_alpha": r.get("dsr_alpha")})
+        reg.add(Experiment(r["id"] if not r["benchmark"] else f"R8_{r['id']}", r["hypothesis"],
+                           _plain({"group": r["family"], "plan": PLAN_ISSUE, "combos": r.get("combos"), "chosen": r.get("chosen")}), a.period, data_date, sha,
+                           _plain(m), False))
+    conn.commit()
+    strip(res)
+    md = table8(res, a.period, PLAN_ISSUE, gate0, extra)
+    meta = {"plan_issue": PLAN_ISSUE, "round": 8, "code_version": sha, "pred_version": version, "data_date": data_date, "period": a.period, "note": NOTE,
+            "n_trials": n, "db_distinct_trials": db_trials, "sso_ok": sso_ok}
+    (out / f"forecast-{a.period}.md").write_text(md)
+    (out / f"forecast-{a.period}.json").write_text(json.dumps({"meta": meta, **res, "gate0": gate0, "extra": extra}, ensure_ascii=False, default=str, indent=1))
+    print(md)
+    return 0 if any("error" not in r for r in res["rows"]) else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--period", choices=["dev", "valid"], default="dev")
     ap.add_argument("--ids", default="", help="쉼표로 고르기(빈칸=2차 11개 전부, 기준선은 늘 같이)")
     ap.add_argument("--out", default="lab-out")
-    ap.add_argument("--round", type=int, choices=[1, 2, 3, 4, 5, 6, 7], default=7)
+    ap.add_argument("--round", type=int, choices=[1, 2, 3, 4, 5, 6, 7, 8], default=8)
     a = ap.parse_args()
     url = os.environ.get("DATABASE_URL")
     if not url:
@@ -738,6 +858,8 @@ def main() -> int:
             return _round6(a, conn, prices, fx, mf, sha, out)
         if a.round == 7:
             return _round7(a, conn, prices, fx, mf, sha, out)
+        if a.round == 8:
+            return _round8(a, conn, prices, fx, mf, sha, out)
         div = load_div_yield(conn)
         pick = {s.strip() for s in a.ids.split(",") if s.strip()}
         exps = [e for e in ROUND2 if not pick or e.id in pick]
