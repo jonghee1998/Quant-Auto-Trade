@@ -38,4 +38,4 @@ jobs:
           COMPANIES: ${{ inputs.companies || '500' }}
         run: |
           [[ "$REPORTS" =~ ^[0-9]+$ && "$COMPANIES" =~ ^[0-9]+$ ]] || { echo "숫자만"; exit 1; }
-          python -m quant.kr.fund_backfill --reports "$REPORTS" --companies "$COMPANIES" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -u -m quant.kr.fund_backfill --reports "$REPORTS" --companies "$COMPANIES" | tee -a "$GITHUB_STEP_SUMMARY"
