@@ -52,8 +52,8 @@ def test_common_stock_filter():
 
 def test_fundamentals_use_filing_date_only():
     px, fund, corp, _ = synth(n_codes=6)
-    a = P.fund_asof(fund, pd.Timestamp("2020-08-13"))           # 2분기 보고서(8-14 접수) 전날
-    b = P.fund_asof(fund, pd.Timestamp("2020-08-14"))
+    a = P.fund_asof(fund, pd.Timestamp("2020-08-14"))           # 2분기 보고서 접수 당일(8-14)에는 아직 쓰지 않는다
+    b = P.fund_asof(fund, pd.Timestamp("2020-08-15"))
     assert a["op_income_q"].iloc[0] != b["op_income_q"].iloc[0]  # 접수일이 돼야 새 분기가 보인다
     assert a["op_income_ttm"].isna().all() or (a["op_income_ttm"] != b["op_income_ttm"]).all()
 
@@ -314,3 +314,80 @@ def test_targets_screen_and_exclusion_portfolio():
     assert two[t]["score"].isna().mean() == pytest.approx(0.3, abs=0.02)
     m = L.walk(ds, {"kind": "ridge", "groups": ("P",), "min_months": 4, "target": "top20"}, log=QUIET)
     assert len(m) > 3
+
+
+def test_rebalance_cost_and_no_peek_at_stocks_about_to_vanish():
+    assert L.drift_cost(pd.Series([0.0, 0.0]), 0.0, 2, 2, 0.01) == 0.0
+    assert L.drift_cost(pd.Series([0.2, 0.0]), 0.1, 2, 2, 0.01) == pytest.approx((abs(0.6 / 1.1 - 0.5) + abs(0.5 / 1.1 - 0.5)) * 0.01)
+    mk, me, codes = market_toy()
+    a, b, c, d = codes
+    mk.dead.loc[me[0], a] = True                                 # a는 체결일부터 영영 거래가 없다 — 신호일에는 알 수 없다
+    mk.can_buy.loc[me[0], a] = False
+    order = [[a, b, c, d]] * 3
+    r = L.basket(sc(me, codes, order), mk, top=2, keep=2)
+    assert r["fail_buy"].iloc[0] == 1 and r["held"].iloc[0] == 1  # 미리 빼고 다음 순위를 사지 않는다: 그 칸은 현금
+    mk2, _, _ = market_toy()
+    with_cost, without = L.basket(sc(me, codes, order), mk2, top=2, keep=2), L.basket(sc(me, codes, order), mk2, top=2, keep=2, rebal=False)
+    assert with_cost["net"].iloc[1] < without["net"].iloc[1] and with_cost["net"].iloc[0] == without["net"].iloc[0]   # a가 +10% 올라 비중이 벌어졌다
+
+
+def test_round2_engine_trade_months_filing_day_and_gone_mask():
+    px, fund, corp, _ = synth()
+    p, ds = dataset(px, fund, corp)
+    mk = L.market(p, ds.dates)
+    rule = L.walk(ds, {"kind": "rule", "spec": {"p_r1m": -1}}, log=QUIET)
+    q = L.basket(rule, mk, top=10, keep=10, trade_months=(3, 5, 8, 11))
+    off = q[[t.month not in (3, 5, 8, 11) for t in q.index]].iloc[1:]
+    assert (off["turn"] == 0).all() and (off["net"] == off["gross"]).all() and q["turn"].iloc[0] == 1.0      # 교체 달이 아니면 매매 0(첫 달만 바구니를 만든다)
+    assert q[[t.month in (3, 5, 8, 11) for t in q.index]]["turn"].sum() > 0
+    a = P.fund_asof(fund, pd.Timestamp("2020-08-14"))            # 접수 당일은 쓰지 않는다(M3)
+    assert (a["last_filed"] < pd.Timestamp("2020-08-14")).all()
+    i = 290                                                      # 첫 종목은 300번째 날부터 거래가 없다
+    g = P.gone_mask(p, i, 310)
+    assert bool(g[p.codes[0]]) and g.sum() == 1
+    assert not P.gone_mask(p, i, len(p.dates) - 5).any()         # 자료 끝 20일 안은 아직 모른다
+    d = L.down_capture(pd.Series([0.01, -0.01, 0.02]), pd.Series([0.02, -0.03, -0.01]))
+    assert d["months"] == 2 and d["mean"] == pytest.approx(0.005) and d["base"] == pytest.approx(-0.02)
+
+
+def test_round2_mix_judges_and_promotion():
+    from quant.kr import experiments2 as E2
+    idx = pd.date_range("2021-01-31", periods=24, freq="ME")
+    flat = E2.mix_sp(pd.Series(0.0, index=idx), pd.Series(0.0, index=idx))
+    assert flat["tax"] == 0 and flat["after_tax_cagr"] < 0 and flat["mdd"] > -0.01          # 수익 0이면 세금 0, 비용만큼만 줄어든다
+    small = E2.mix_sp(pd.Series(0.0, index=idx), pd.Series(0.0005, index=idx), w=1.0)        # 1억 × 약 1.2% = 공제(250만) 아래
+    assert small["tax"] == 0
+    big = E2.mix_sp(pd.Series(0.0, index=idx), pd.Series(0.02, index=idx), w=1.0)
+    assert big["tax"] > 0 and big["after_tax_cagr"] < 1.02 ** 12 - 1
+    assert E2.judge_mix({"after_tax_cagr": 0.10, "mdd": -0.10}, {"after_tax_cagr": 0.105, "mdd": -0.14})["pass"]
+    assert not E2.judge_mix({"after_tax_cagr": 0.08, "mdd": -0.10}, {"after_tax_cagr": 0.105, "mdd": -0.14})["pass"]
+    m = {"months": 12, "excess": {"mean": 0.004, "mean_2x": 0.003, "win": 8, "t": 1.2}, "basket": {"mdd": -0.10}, "base": {"mdd": -0.12}, "down": {"mean": -0.02, "base": -0.03}}
+    assert E2.judge_valid({"id": "K2_C2"}, m, None)["name"] == "장부 후보"              # 검증 12달의 숫자만 받는다(개발 숫자는 들어갈 자리가 없다)
+    assert not E2.judge_valid({"id": "K2_C2"}, {**m, "excess": {**m["excess"], "win": 6}}, None)["pass"]
+    eff = {"diff": -0.001, "mdd_diff": 0.01}
+    assert E2.judge_valid({"id": "K2_S1", "pair": "BR6"}, m, eff)["pass"] and not E2.judge_valid({"id": "K2_S1", "pair": "BR6"}, m, {"diff": -0.003, "mdd_diff": 0.01})["pass"]
+    row = lambda i, g, t, **kw: {"id": i, "g": g, "eligible": True, "m": {"common": {"t": t}}, **kw}  # noqa: E731
+    rows = [row("K2_C2", "C", 2.0), row("K2_S2", "C", 2.2, model=True, pair="BR6", effect={"effect": True}),
+            row("K2_S1", "C", 2.6, pair="BR6", effect={"effect": False}), row("K2_E1", "W", 2.5, model=True), row("BR6", "C", 9.0)]
+    assert E2.promote(rows) == {"C": "K2_C2", "W": "K2_E1"}      # 모델은 규칙보다 0.3 이상 높아야, 거르기는 효과가 있어야, 기준선은 올리지 않는다
+    assert len(E2.EXPS) == 15 and E2.N_TRIALS == 265 and E2.PLAN_ISSUE == 130
+
+
+def test_round2_runs_and_valid_only_accepts_promoted_ids():
+    from quant.kr import experiments2 as E2
+    px, fund, corp, _ = synth(n_days=700)
+    old = dict(E.PERIODS), dict(E.UNIV), dict(E.LARGE)
+    E.PERIODS["dev"], E.PERIODS["valid"] = ("2021-01-01", "2022-01-31", "2022-03"), ("2022-02-01", "2022-07-31", "2022-09")
+    E.UNIV, E.LARGE = {"min_mcap": 1e11, "min_value": 1e9}, {"min_mcap": 4e11, "min_value": 1e9}
+    try:
+        res = E2.run_round(px.copy(), fund, corp, None, period="dev", ids={"K2_S1", "K2_C1", "K2_E2", "K2_Q2"}, sha="test", log=QUIET)
+        with pytest.raises(SystemExit):
+            E2.run_round(px.copy(), fund, corp, None, period="valid", ids={"K2_S1"}, sha="test", log=QUIET, promoted=["K2_C2"])
+        v = E2.run_round(px.copy(), fund, corp, None, period="valid", ids={"K2_S1"}, sha="test", log=QUIET, promoted=["K2_S1"])
+    finally:
+        E.PERIODS.clear(); E.PERIODS.update(old[0]); E.UNIV, E.LARGE = old[1], old[2]
+    rows = {r["id"]: r for r in res["json"]["rows"]}
+    assert {"K2_S1", "K2_C1", "K2_E2", "K2_Q2", "BR6", "K2_Q1"} <= set(rows) and "effect" in rows["K2_S1"] and set(rows["K2_S1"]["elig"]) == {f"D{i}" for i in range(1, 8)}
+    assert "가짜종목" not in res["md"] and "T0001" not in str(res["json"])
+    vr = {r["id"]: r for r in v["json"]["rows"]}
+    assert "valid" in vr["K2_S1"] and "valid" not in vr["BR6"] and vr["K2_S1"]["m"]["months"] <= 6

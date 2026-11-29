@@ -128,8 +128,8 @@ def price_features(p: Panel, t: pd.Timestamp, codes: pd.Index) -> pd.DataFrame:
 
 
 def fund_asof(fund: pd.DataFrame, t: pd.Timestamp) -> pd.DataFrame:
-    """t일까지 접수된 재무만으로: 최근 4분기 합(TTM), 1년 전 같은 분기 대비 증가율, 최근 자본·자산."""
-    f = fund[(fund["filed_date"] <= t) & ~fund["fiscal_period"].astype(str).str.contains("누적")] if len(fund) else fund
+    """t일 전에 접수된 재무만으로(당일 접수는 다음 날부터 — 장 마감 뒤 공시일 수 있다): 최근 4분기 합(TTM), 1년 전 같은 분기 대비 증가율, 최근 자본·자산."""
+    f = fund[(fund["filed_date"] < t) & ~fund["fiscal_period"].astype(str).str.contains("누적")] if len(fund) else fund
     if not len(f):
         return pd.DataFrame()
     flow = f[f["concept"].isin(FLOW)].copy()
@@ -216,8 +216,17 @@ def forward_return(p: Panel, t: pd.Timestamp, t_next: pd.Timestamp, codes: pd.In
         return pd.Series(np.nan, index=codes)
     a = p.adj[codes]
     r = a.iloc[j] / a.iloc[i] - 1
-    gone = ~p.traded[codes].iloc[j:].any() if j < len(p.dates) - 1 else pd.Series(False, index=codes)
+    gone = gone_mask(p, i, j).reindex(codes).fillna(False)
     return r.where(~gone, (1 + r) * (1 - gone_loss) - 1)
+
+
+def gone_mask(p: Panel, i: int, j: int, wait: int = 20) -> pd.Series:
+    """i~j 사이에 사라졌나: 그 구간에 거래가 있었는데 j일부터 wait거래일 동안 거래가 한 번도 없다. j 뒤 wait일까지만 본다(그 뒤 일은 쓰지 않는다).
+    자료가 j + wait일까지 없으면 아직 모른다(False)."""
+    if j + wait >= len(p.dates):
+        return pd.Series(False, index=p.codes)
+    tr = p.traded.to_numpy()
+    return pd.Series(tr[i:j].any(axis=0) & ~tr[j:j + wait + 1].any(axis=0), index=p.codes)
 
 
 def macro_sensitivity(p: Panel, levels: pd.DataFrame, t: pd.Timestamp, codes: pd.Index, window: int = 250) -> pd.DataFrame:

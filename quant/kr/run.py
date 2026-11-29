@@ -138,14 +138,18 @@ def main() -> int:
         (out / "kr-summary.json").write_text(json.dumps(s, ensure_ascii=False, indent=1))
         print(text)
         return 0
-    from .experiments import run_round
+    ids = {s.strip() for s in a.ids.split(",") if s.strip()}
+    if any(i.startswith("K2") for i in ids):                             # 2차(설계 #130): ids가 K2로 시작(K2만 쓰면 전부)
+        from .experiments2 import run_round
+    else:
+        from .experiments import run_round
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
     conn = None
     if os.environ.get("DATABASE_URL"):
         import psycopg
         conn = psycopg.connect(os.environ["DATABASE_URL"])
     try:
-        res = run_round(px, fund, corp, conn, period=a.period, ids={s.strip() for s in a.ids.split(",") if s.strip()}, sha=sha, log=lambda s: print(s, flush=True))
+        res = run_round(px, fund, corp, conn, period=a.period, ids=ids, sha=sha, log=lambda s: print(s, flush=True))
     finally:
         try:
             if conn is not None:
