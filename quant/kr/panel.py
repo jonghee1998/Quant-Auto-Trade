@@ -114,7 +114,8 @@ def fund_asof(fund: pd.DataFrame, t: pd.Timestamp) -> pd.DataFrame:
         last4 = g.tail(4)
         n4 = last4.groupby("code")["value"].count()
         ttm = last4.groupby("code")["value"].sum().where(n4 == 4)
-        span = last4.groupby("code")["period_end"].agg(lambda s: (s.max() - s.min()).days)
+        pe = last4.groupby("code")["period_end"]
+        span = (pe.max() - pe.min()).dt.days
         ttm = ttm.where(span.reindex(ttm.index) <= 300)                  # 이어진 4분기일 때만
         fyc = fy[fy["concept"] == c].sort_values("period_end").groupby("code").tail(1).set_index("code")["value"]
         out[f"{c}_ttm"] = ttm.combine_first(fyc)                          # 분기가 모자라면 최근 사업연도 값

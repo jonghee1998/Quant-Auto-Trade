@@ -38,7 +38,7 @@ def data_summary(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, p: P.
     """설계에 쓸 자료 규모(건수·비율만)."""
     first_seen, last_seen = p.traded.idxmax(), p.traded[::-1].idxmax()
     end = p.dates[-1]
-    gone = last_seen < end - pd.Timedelta(days=30)
+    gone = last_seen < end - pd.DateOffset(days=30)
     common = p.common.reindex(p.codes).fillna(False)
     by_year = {}
     for y in sorted(set(p.dates.year)):
