@@ -206,6 +206,8 @@ def run_round(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, conn, *,
     late = float(((fund["filed_date"] - fund["period_end"]).dt.days > 120).mean()) if len(fund) else None
     base = {"eq": L.bench_eq(univ, mk), "eq2": L.bench_eq(univ, mk, 2.0), "cap": L.bench_cap(univ, mk), "eq100": L.bench_eq(univ, mks[1.0]),
             "eq0": L.bench_eq(univ, mks[0.0]), "large": large, "sp": bench_sp500_krw(conn, p, mk.me) if conn is not None else None, "rnd": {}}
+    if conn is not None:
+        conn.commit()                                                    # 읽기만 했다 — 열린 거래를 닫아 둔다(오래 두면 DB가 연결을 끊는다)
     rows, frames, score_cache = [], {}, {}
     todo = [e for e in EXPS if not ids or e["id"] in ids]
     for e in todo:
@@ -275,11 +277,15 @@ def run_round(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, conn, *,
     if conn is not None:
         from quant.forecast.run import _plain
         from quant.lab.registry import DbRegistry, Experiment
+
+        from .run import fresh_conn
+        conn = fresh_conn(conn)                                          # 계산이 길어 처음 연결은 끊겨 있을 수 있다
         reg = DbRegistry(conn)
         for r in ok:
             reg.add(Experiment(r["id"], r["name"], {"group": r["g"], "plan": PLAN_ISSUE, "track": "kr"}, period, str(p.dates[-1].date()), sha,
                                _plain({k: v for k, v in r["m"].items() if not k.startswith("_")} | {"stage": r.get("stage"), "valid": r.get("valid")}), False))
         conn.commit()
+        conn.close()
     for r in ok:
         for k in [k for k in r["m"] if k.startswith("_")]:
             r["m"].pop(k)
