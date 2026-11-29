@@ -172,3 +172,17 @@ def test_oracle_and_closed_rows_are_never_promoted():
     assert p == {"VQ": "R8_V2", "P": None}                  # 신탁 상한은 빠지고, 점수가 비슷하면 단순한 쪽, 닫힌 것은 안 올린다
     assert R.verdict({"1": True, "2": True, "3": False}) == "탈락"
     assert R.verdict({k: True for k in "1234567"}) == "후보" and R.verdict({**{k: True for k in "12345"}, "6": False, "7": True}) == "보류"
+
+
+def test_missing_shelter_history_falls_back_to_bill_rate_and_tiny_train_gives_nan():
+    idx, o, macro = synth()
+    o = {k: v.copy() for k, v in o.items()}
+    o["SHY"].iloc[:900] = np.nan                           # 대피처 ETF가 아직 없던 때
+    d = W.Data.build(o, macro, idx)
+    y = d.label("SPY", "excess", 21)
+    assert np.isfinite(y[400:800]).all()                   # 그때도 라벨이 있다(국채 금리로 대신)
+    a = W.weekly_aux(d, "SPY", d.wpos[:150])
+    assert np.allclose(a["shy"][:50], 0.02 / 52)           # 연 2% 금리 → 주 0.02/52
+    spec = R.Spec("T_B", "V", "boost", "합성", ({"name": "b", "groups": ("g2",), "depth": 2, "lr": 0.05, "trees": 5},))
+    out = W.fit_predict(spec, dict(spec.combos[0]), d, d.vf["SPY"] + 60, d.wpos[-3:], 0, {"step": 5, "epochs": 1})
+    assert np.isnan(out).all()                             # 학습 표본이 200개도 안 되면 예측을 비운다
