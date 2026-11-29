@@ -3,7 +3,7 @@ import { Back, Connecting, TermsLink } from '../../../components/ui';
 import Spark from '../../../components/Spark';
 import { getMarket } from '../../../lib/source';
 import { getDetail } from '../../../lib/detail';
-import { num, pct, quoteDigits } from '../../../lib/format';
+import { num, pct, quoteDigits, sentences } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +19,8 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
   const det = q ? det0 : null;
   const lv = det?.level;
   const dg = quoteDigits(id, q?.unit);
+  const why = q ? d.ai.quoteWhy?.[id] : undefined;
+  const [whyFirst, ...whyRest] = why ? sentences(why.text) : [];
   return (
     <main className="page">
       <Back href="/" label="시장" />
@@ -27,6 +29,29 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
         <div className="b" style={{ fontSize: 28, marginTop: 4 }}>{num(q.value, dg)}{q.unit ?? ''}</div>
         <div className="sub">{q.note ?? `한 달 ${pct(q.m1)}, 1년 ${pct(q.y1, 0)}`}</div>
       </div>}
+      {why && q && (
+        <>
+          <section className="card dark brief">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="sub">{(q.change ?? 0) >= 0 ? '오늘 왜 올랐나' : '오늘 왜 내렸나'}</span>
+              <span className="tag">AI 해석</span>
+            </div>
+            <p className="lead" style={{ fontSize: 18 }}>{whyFirst}</p>
+            {whyRest.length > 0 && <div className="read" style={{ marginTop: 8 }}><ul>{whyRest.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+          </section>
+          <section className="card">
+            <h2>근거</h2>
+            {why.evidence.map((e) => (
+              <div key={e.label} className="row" style={{ fontSize: 14, alignItems: 'flex-start' }}>
+                <span style={{ display: 'flex', gap: 8, alignItems: 'baseline', lineHeight: 1.5 }}><span className="tag" style={{ flex: 'none' }}>{e.type}</span><span>{e.label}</span></span>
+                {e.url && <a href={e.url} target="_blank" rel="noopener noreferrer" className="sub" style={{ flex: 'none', textDecoration: 'underline' }}>출처</a>}
+              </div>
+            ))}
+            <div className="sub" style={{ marginTop: 6 }}>AI 해석은 틀릴 수 있어요.</div>
+          </section>
+        </>
+      )}
+      {q && !why && !d.sample && <div className="muted" style={{ margin: '12px 16px 0' }}>오늘 움직인 이유는 AI가 근거를 찾은 지표에만 떠요.</div>}
       {q && (det && lv ? (
         <section className="card">
           <h2>1년 흐름</h2>

@@ -53,8 +53,11 @@ export default async function Today() {
             {AI.today.next.length > 0 && <div className="nexthead">지켜볼 일</div>}
             {AI.today.next.map((x) => (
               <div key={x.what} className="next">
-                <div className="what">{x.what}</div>
-                <div className="why">{x.why}</div>
+                <div className="what">{x.when && <span className="when">{x.when}</span>}{x.what}</div>
+                {x.expect && <div className="why">{x.expect}</div>}
+                {x.good && <div className="case"><span className="mark up">좋으면</span><span>{x.good}</span></div>}
+                {x.bad && <div className="case"><span className="mark down">나쁘면</span><span>{x.bad}</span></div>}
+                {x.why && <div className="why">{x.why}</div>}
               </div>
             ))}
           </>

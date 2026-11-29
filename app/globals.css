@@ -100,6 +100,11 @@ details.round[open] > summary .chev { transform:rotate(90deg); }
 .brief .next { margin-top:10px; padding-left:12px; border-left:2px solid #3A3F49; font-size:14px; line-height:1.55; }
 .brief .next .what { font-weight:500; }
 .brief .next .why { color:var(--dark-sub); margin-top:1px; }
+.brief .next .when { display:inline-block; margin-right:8px; padding:1px 7px; border-radius:6px; background:#2C3038; font-size:12px; font-weight:500; color:#E4E6EA; vertical-align:1px; }
+.brief .next .case { display:flex; gap:8px; align-items:baseline; margin-top:3px; color:#D9DCE2; }
+.brief .next .mark { flex:none; font-size:12px; font-weight:600; }
+.brief .next .mark.up { color:#FF8A80; }
+.brief .next .mark.down { color:#8AB4FF; }
 
 /* 신호등: 세 등 가운데 켜진 하나만 밝게 */
 .lamp { display:inline-flex; gap:4px; padding:4px 6px; border-radius:999px; background:var(--ink); }
