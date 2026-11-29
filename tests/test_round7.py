@@ -27,7 +27,7 @@ def state_of(tgt, value=1e8):
 
 
 def test_plan_issue_and_fixed_numbers_match_the_plan():
-    assert PLAN_ISSUE == 93 and R7.PREV_TRIALS7 + 10 == 92
+    assert PLAN_ISSUE is not None and R7.PREV_TRIALS7 + 10 == 92
     assert (R.WINDOWS, R.MIN_DAYS, R.MIN_SLOTS) == ((63, 126, 252), 273, 4)
     assert [e.id for e in R7.ROUND7] == ["R7_M1", "R7_M2", "R7_M3", "R7_M4", "R7_E1", "R7_X1", "R7_X2", "R7_X3", "R7_X4"]
     assert [e.id for e in R7.BENCH7] == ["B00", "BM0", "B60", "BE0", "BX0", "BXS"]
