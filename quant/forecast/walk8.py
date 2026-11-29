@@ -175,7 +175,8 @@ def fit_predict(spec, combo: dict, data: Data, rpos: int, pred_pos: np.ndarray, 
         return f(P).reshape(len(pred_pos), 1)
     if kind in ("pos_mlp", "pos_seq"):
         X, aux, t_end = position_segments(data, pool, rpos, combo, kind)
-        f = M.train_pos(combo["net"], combo.get("kw", {}), X, aux, t_end, seed, loss=combo["loss"], tax=combo["tax"], lo=combo.get("lo", 0.3), epochs=epochs)
+        f = M.train_pos(combo["net"], combo.get("kw", {}), X, aux, t_end, seed, loss=combo["loss"], tax=combo["tax"], lo=combo.get("lo", 0.3), epochs=epochs,
+                        excess=combo.get("excess", False), mean_pen=combo.get("mean_pen", 0.0), ann=combo.get("ann", False))
         P = np.stack([position_inputs(data, a, pred_pos, combo, kind) for a in assets], axis=1)
         return f(P.reshape((-1,) + P.shape[2:])).reshape(len(pred_pos), len(assets))
     raise ValueError(kind)
@@ -188,14 +189,16 @@ def position_inputs(data: Data, t: str, pos: np.ndarray, combo: dict, kind: str)
     return F.windows(data.seq[t], pos, combo.get("window", 63))
 
 
-def weekly_aux(data: Data, t: str, w: np.ndarray) -> dict[str, np.ndarray]:
-    """주간 손실 재료(위치 w[1:]에 대해): 자산 수익, SHY 수익, 빌린 몫 비용(금리 + 연 1.39%), 미실현 이익 대용."""
+def weekly_aux(data: Data, t: str, w: np.ndarray, delay: int = 0) -> dict[str, np.ndarray]:
+    """주간 손실 재료(위치 w[1:]에 대해): 자산 수익, SHY 수익, 빌린 몫 비용(금리 + 연 1.39%), 미실현 이익 대용.
+    delay=1(9차): 주 마지막 거래일 w에 정한 노출이 w+1 종가 → 다음 주 w+1 종가 수익을 받는다(엔진의 다음 거래일 체결과 같음). 미실현 이익 대용도 w+1 기준."""
     c, s = data.close[t], data.close["SHY"]
     rf = data.rf()[w[1:]] / 52
-    back = np.maximum(w[1:] - 252, 0)
-    r252 = c[w[1:]] / c[back] - 1
-    shy = s[w[1:]] / s[w[:-1]] - 1
-    return {"r": c[w[1:]] / c[w[:-1]] - 1, "shy": np.where(np.isfinite(shy), shy, rf), "lev": rf + M.LEV_FEE / 52,     # SHY가 없던 때는 국채 금리
+    a, b = np.minimum(w[:-1] + delay, len(c) - 1), np.minimum(w[1:] + delay, len(c) - 1)
+    back = np.maximum(b - 252, 0)
+    r252 = c[b] / c[back] - 1
+    shy = s[b] / s[a] - 1
+    return {"r": c[b] / c[a] - 1, "shy": np.where(np.isfinite(shy), shy, rf), "lev": rf + M.LEV_FEE / 52,     # SHY가 없던 때는 국채 금리
             "gain": np.clip(np.nan_to_num(r252 / (1 + r252), nan=0.0), 0, 1)}
 
 
@@ -203,11 +206,12 @@ def position_segments(data: Data, pool: list[str], rpos: int, combo: dict, kind:
     """풀 자산마다 52주 이어진 구간(가장 최근부터 거꾸로, 겹치지 않게). 주 위치는 다시 학습하는 날 − 5거래일까지만."""
     Xs, auxs, ends = [], {k: [] for k in ("r", "shy", "lev", "gain")}, []
     need = combo.get("window", 63) if kind == "pos_seq" else 0
+    delay = combo.get("delay", 0)
     for t in pool:
-        w = data.wpos[(data.wpos >= max(data.vf[t], need)) & (data.wpos <= rpos - EMBARGO)]
+        w = data.wpos[(data.wpos >= max(data.vf[t], need)) & (data.wpos <= rpos - EMBARGO - delay)]      # 마지막 w + delay ≤ 다시 학습하는 날 − 5거래일
         if len(w) < M.SEG + 1:
             continue
-        a = weekly_aux(data, t, w)
+        a = weekly_aux(data, t, w, delay)
         x = position_inputs(data, t, w[1:], combo, kind)
         n = (len(w) - 1) // M.SEG
         off = (len(w) - 1) - n * M.SEG
@@ -245,14 +249,14 @@ class MemStore:
 
 
 class DbStore(MemStore):
-    def __init__(self, conn):
-        self.conn = conn
+    def __init__(self, conn, round_no: int = ROUND):
+        self.conn, self.round = conn, round_no
         with conn.cursor() as cur:
             cur.execute(DDL)
         conn.commit()
 
     def put(self, exp, combo, dates, vals, version, data_date, note=None):
-        rows = [(ROUND, exp, combo, pd.Timestamp(d).date(), [float(x) for x in v], version, data_date, note) for d, v in zip(dates, vals)]
+        rows = [(self.round, exp, combo, pd.Timestamp(d).date(), [float(x) for x in v], version, data_date, note) for d, v in zip(dates, vals)]
         with self.conn.cursor() as cur:
             cur.executemany("""insert into lab_preds (round, exp, combo, date, vals, code_version, data_date, note) values (%s,%s,%s,%s,%s,%s,%s,%s)
                                on conflict (round, exp, combo, date) do update set vals = excluded.vals, code_version = excluded.code_version,
@@ -261,14 +265,14 @@ class DbStore(MemStore):
 
     def get(self, exp: str) -> pd.DataFrame:
         with self.conn.cursor() as cur:
-            cur.execute("select combo, date, vals, code_version, data_date, note from lab_preds where round = %s and exp = %s", (ROUND, exp))
+            cur.execute("select combo, date, vals, code_version, data_date, note from lab_preds where round = %s and exp = %s", (self.round, exp))
             df = pd.DataFrame(cur.fetchall(), columns=["combo", "date", "vals", "code_version", "data_date", "note"])
         df["date"] = pd.to_datetime(df["date"])
         return df
 
     def exps(self) -> list[str]:
         with self.conn.cursor() as cur:
-            cur.execute("select distinct exp from lab_preds where round = %s", (ROUND,))
+            cur.execute("select distinct exp from lab_preds where round = %s", (self.round,))
             return sorted(r[0] for r in cur.fetchall())
 
 

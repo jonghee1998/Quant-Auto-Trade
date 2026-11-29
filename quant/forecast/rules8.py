@@ -20,6 +20,18 @@ def vol_to_exposure(pred_logvol: pd.Series, ref: pd.Series, lo: float = E_LO, hi
     return e.where(np.isfinite(e), 1.0)
 
 
+def inv_vol_matched(spy_close: pd.Series, window: int, dates: pd.DatetimeIndex, *, lo: float = E_LO, hi: float = 1.5, min_days: int = 252,
+                    start: str = "1994-01-01") -> pd.Series:
+    """9차 N 묶음: 평균 노출을 1로 맞춘 변동성 맞추기. E = clip((1 ÷ 변동성) ÷ (그날까지 '1 ÷ 변동성'의 평균), lo, hi).
+    평균은 start부터 그날까지 늘려 가며 구한다(미래를 쓰지 않는다). min_days가 쌓이기 전은 E = 1."""
+    r = np.log(spy_close / spy_close.shift(1))
+    vol = np.sqrt((r ** 2).rolling(window, min_periods=window).mean() * 252).clip(lower=1e-4)      # features8.rv와 같은 식
+    iv = (1.0 / vol).loc[pd.Timestamp(start):]
+    avg = iv.expanding(min_periods=min_days).mean()
+    e = (iv / avg).clip(lo, hi)
+    return e.where(np.isfinite(e), 1.0).reindex(dates).fillna(1.0)
+
+
 def quantile_to_logvol(q_pred: pd.Series, z: float, h: int = 21) -> pd.Series:
     """나쁜 쪽 분위수 예측 → 연율 변동성의 로그: |분위수| ÷ z값 × √(252/h)."""
     return np.log((q_pred.abs() / z * np.sqrt(252 / h)).clip(lower=1e-4))

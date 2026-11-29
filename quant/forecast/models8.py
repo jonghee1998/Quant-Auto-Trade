@@ -230,10 +230,29 @@ def net_returns(E, r, shy, lev, gain, tax: bool, xp=None):
     return out
 
 
+def pos_loss(E, aux: dict, *, loss: str, tax: bool, excess: bool = False, mean_pen: float = 0.0, ann: bool = False, xp=None):
+    """직접 포지션 손실. 기본(8차): −순 샤프(또는 −순 소르티노). 9차(계획 #116): excess면 주간 순수익에서 그 주 SHY 수익을 빼고,
+    ann이면 √52를 곱해 연율로, mean_pen이면 λ × (노출 평균 − 1)²을 더한다(붙어 버리는 해 막기)."""
+    nr = net_returns(E, aux["r"], aux["shy"], aux["lev"], aux["gain"], tax, xp=xp)
+    if excess:
+        nr = nr - aux["shy"][:, 1:]
+    nr = nr.reshape(-1)
+    mu = nr.mean()
+    if xp is None:
+        sd = nr.std(ddof=1) if loss == "sharpe" else np.sqrt((np.minimum(nr, 0.0) ** 2).mean())
+    else:
+        sd = nr.std() if loss == "sharpe" else xp.sqrt((xp.clamp(nr, max=0.0) ** 2).mean())
+    out = -(np.sqrt(52.0) if ann else 1.0) * mu / (sd + 1e-6)
+    if mean_pen:
+        out = out + mean_pen * (E.mean() - 1.0) ** 2
+    return out
+
+
 def train_pos(kind: str, kw: dict, X: np.ndarray, aux: dict[str, np.ndarray], t_end: np.ndarray, seed: int, *, loss: str, tax: bool,
-              lo: float = 0.3, epochs: int = EPOCHS):
+              lo: float = 0.3, epochs: int = EPOCHS, excess: bool = False, mean_pen: float = 0.0, ann: bool = False):
     """직접 포지션(Deep Momentum 계열). X: (구간, 52주, …입력), aux: r·shy·lev·gain (구간, 52주), t_end: 구간 끝의 시간 위치.
-    손실 = −순 샤프 또는 −순 소르티노(비용, tax면 세금 대용까지). 돌려주는 것: f(X 표본들) → z(0~1)."""
+    손실 = −순 샤프 또는 −순 소르티노(비용, tax면 세금 대용까지). excess·mean_pen·ann은 pos_loss 참고(기본값이면 8차와 같다).
+    돌려주는 것: f(X 표본들) → z(0~1)."""
     torch = setup(seed)
     tr, va = split_tail(t_end)
     flat = X[tr].reshape((-1,) + X.shape[2:])
@@ -249,10 +268,7 @@ def train_pos(kind: str, kw: dict, X: np.ndarray, aux: dict[str, np.ndarray], t_
     def objective(xb, ab):
         n, w = xb.shape[0], xb.shape[1]
         z = torch.sigmoid(net(xb.reshape((n * w,) + tuple(xb.shape[2:])))).reshape(n, w)
-        nr = net_returns(lo + z, ab["r"], ab["shy"], ab["lev"], ab["gain"], tax, xp=torch).reshape(-1)
-        mu = nr.mean()
-        sd = nr.std() if loss == "sharpe" else torch.sqrt((torch.clamp(nr, max=0.0) ** 2).mean())
-        return -mu / (sd + 1e-6)
+        return pos_loss(lo + z, ab, loss=loss, tax=tax, excess=excess, mean_pen=mean_pen, ann=ann, xp=torch)
 
     seg_batch = max(2, BATCH // SEG)
     net = _loop(torch, net, len(Xt), lambda b: objective(Xt[b], {k: v[b] for k, v in At.items()}),
