@@ -139,7 +139,9 @@ def main() -> int:
         print(text)
         return 0
     ids = {s.strip() for s in a.ids.split(",") if s.strip()}
-    if any(i.startswith("K2") for i in ids):                             # 2차(설계 #130): ids가 K2로 시작(K2만 쓰면 전부)
+    if any(i.startswith("K3") for i in ids):                             # 3차(설계 #134): K2_E2 검산·분해, 개발 구간만
+        from .experiments3 import run_round
+    elif any(i.startswith("K2") for i in ids):                             # 2차(설계 #130): ids가 K2로 시작(K2만 쓰면 전부)
         from .experiments2 import run_round
     else:
         from .experiments import run_round

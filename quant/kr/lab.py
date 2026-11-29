@@ -166,12 +166,14 @@ class Market:
     can_sell: pd.DataFrame
     dead: pd.DataFrame          # 그 신호일 전에 이미 사라졌나
     mcap: pd.DataFrame          # 신호일 시가총액
+    px: pd.DataFrame = None     # 체결일 종가(1주 단위 매매용)
+    val20: pd.DataFrame = None  # 신호일까지 20거래일 평균 거래대금
 
 
 def market(p: P.Panel, signals: list, gone_loss: float = 0.5) -> Market:
     me = list(p.month_ends())
     last = pd.Series(np.where(p.traded.any(), len(p.dates) - 1 - np.argmax(p.traded.to_numpy()[::-1], axis=0), -1), index=p.codes)
-    R, B, S, D, MC, keep = {}, {}, {}, {}, {}, []
+    R, B, S, D, MC, PX, V20, keep = {}, {}, {}, {}, {}, {}, {}, []
     for t in signals:
         k = me.index(t)
         i = p.dates.get_loc(t) + 1
@@ -186,9 +188,11 @@ def market(p: P.Panel, signals: list, gone_loss: float = 0.5) -> Market:
         D[t] = last < i
         B[t], S[t] = p.limit_flags(i)
         MC[t] = p.mcap.loc[t]
+        PX[t] = p.close.iloc[i]
+        V20[t] = p.value.iloc[max(i - 20, 0):i].mean()
         keep.append(t)
     f = lambda d: pd.DataFrame(d).T  # noqa: E731
-    return Market(keep, f(R), f(B).astype(bool), f(S).astype(bool), f(D).astype(bool), f(MC))
+    return Market(keep, f(R), f(B).astype(bool), f(S).astype(bool), f(D).astype(bool), f(MC), f(PX), f(V20))
 
 
 # ------------------------------------------------------------------ 바구니
@@ -263,15 +267,17 @@ def basket(scores: dict, mk: Market, *, top: int = 30, keep: int = 60, cost_mult
     return pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame(columns=["gross", "net", "turn", "held", "fail_buy", "stuck"])
 
 
-def bench_eq(universe: dict, mk: Market, cost_mult: float = 1.0) -> pd.Series:
+def bench_eq(universe: dict, mk: Market, cost_mult: float = 1.0, mask: pd.DataFrame | None = None) -> pd.Series:
     """후보 전체 같은 비중(매달 다시 맞춤). 비용은 들고 나는 종목 몫만."""
     buy, sell = (FEE + SLIP) * cost_mult, (FEE + SLIP) * cost_mult + SELL_TAX
     out, prev, last = {}, None, None
     for t in mk.me:
-        if t not in universe:
+        if t not in universe or not len(universe[t]):
             continue
         u = universe[t]
         r = mk.R.loc[t].reindex(u)
+        if mask is not None:
+            r = r[~mask.loc[t].reindex(u).fillna(False).to_numpy()]
         turn = len(set(u) - set(prev)) / len(u) if prev is not None else 1.0
         cost = turn * (buy + sell)
         if last is not None:
@@ -282,7 +288,8 @@ def bench_eq(universe: dict, mk: Market, cost_mult: float = 1.0) -> pd.Series:
     return pd.Series(out)
 
 
-def exclusion(scores: dict, mk: Market, *, drop: float = 0.2, back: float | None = None, weight: str = "eq", cost_mult: float = 1.0, lag: int = 0) -> pd.DataFrame:
+def exclusion(scores: dict, mk: Market, *, drop: float = 0.2, back: float | None = None, weight: str = "eq", cost_mult: float = 1.0, lag: int = 0,
+              allowed: dict | None = None, mask: pd.DataFrame | None = None) -> pd.DataFrame:
     """거르기 포트폴리오: 점수 하위 drop 비율만 빼고 나머지를 전부 든다(같은 비중 eq 또는 시가총액 가중 cap).
     back(> drop)을 주면 한번 빠진 종목은 점수 순위가 back 위로 올라와야 다시 산다(들락날락 줄이기). 못 파는 종목은 계속 든다.
     돌려주는 것: 달별 gross·net·turn(새로 산 비율)·held."""
@@ -299,6 +306,9 @@ def exclusion(scores: dict, mk: Market, *, drop: float = 0.2, back: float | None
         held = {c for c in held if not dead.get(c, True)}
         good = set(r.index[r > drop])
         enter = set(r.index[r > (back if back is not None else drop)])
+        if allowed is not None:                                          # 순위는 전체 기준 그대로, 드는 대상만 좁힌다
+            ok = set(allowed[t])
+            good, enter = good & ok, enter & ok
         stay = held & good
         stuck = {c for c in held - good if not cs.get(c, False)}
         bought = {c for c in enter - held if cb.get(c, False)} if held else {c for c in good if cb.get(c, False)}
@@ -307,6 +317,9 @@ def exclusion(scores: dict, mk: Market, *, drop: float = 0.2, back: float | None
         if not new:
             continue
         idx = sorted(new)
+        if mask is not None:                                             # 가린 종목-달은 그달 비중에서 뺀다(진단용)
+            hide = mask.loc[t]
+            idx = [c for c in idx if not hide.get(c, False)] or idx
         w = pd.Series(1.0, index=idx) if weight == "eq" else mk.mcap.loc[t].reindex(idx).fillna(0.0)
         w = w / w.sum() if w.sum() > 0 else pd.Series(1.0 / len(idx), index=idx)
         ret = mk.R.loc[t].reindex(idx).fillna(0.0)
@@ -371,6 +384,97 @@ def decile_profile(scores: dict, mk: Market, col: str = "score", bins: int = 10)
         b = ((d.loc[ok, col].rank(method="first") - 1) * bins // int(ok.sum())).astype(int)
         acc.append((y[ok] - y[ok].mean()).groupby(b.to_numpy()).mean().reindex(range(bins)))
     return [float(v) for v in pd.concat(acc, axis=1).mean(axis=1)] if acc else []
+
+
+def ols_hac(y: np.ndarray, X: np.ndarray, lags: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    """최소제곱 회귀(상수항은 X에 넣어서 준다)와 Newey-West 표준오차의 t값. → (계수, t값)."""
+    y, X = np.asarray(y, dtype=float), np.asarray(X, dtype=float)
+    n, k = X.shape
+    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    u = y - X @ beta
+    xu = X * u[:, None]
+    S = xu.T @ xu
+    for lag in range(1, lags + 1):
+        g = xu[lag:].T @ xu[:-lag]
+        S += (1 - lag / (lags + 1)) * (g + g.T)
+    bread = np.linalg.inv(X.T @ X)
+    cov = bread @ S @ bread * n / max(n - k, 1)
+    return beta, beta / np.sqrt(np.diag(cov))
+
+
+def lots_book(month: list[dict], *, n: int, capital: float, seed: int, screen: bool = True, stratify: bool = False, drop: float = 0.2, back: float = 0.3,
+              tax_by_year: dict | None = None) -> dict:
+    """정수 주 장부(설계 #134): 거르기 통과 종목에서 n개를 무작위로 뽑아 1주 단위로 든다. 비중 되돌리기 없음.
+    month: 달마다 {t, rank(종목 번호 → 점수 순위 0~1, 후보가 아니면 NaN), px, R, can_buy, can_sell, dead, val20, sector} — 전부 같은 길이의 numpy 배열.
+    screen=False(짝): 거르기 없이 후보 전체에서 뽑고 후보에서 빠질 때만 판다. 돌려주는 것: 달 순수익 배열과 요약(현금 비중·보유 수·회전율·최대 비중·거래대금 1% 안 비율)."""
+    rng = np.random.default_rng(seed)
+    cost = FEE + SLIP
+    val: dict[int, float] = {}
+    cash, nets, cash_w, held_n, turn, maxw, liq_ok, liq_all, no_buy = float(capital), [], [], [], [], [], 0, 0, 0
+    for m in month:
+        rank, px, R = m["rank"], m["px"], m["R"]
+        tax = (tax_by_year or {}).get(m["t"].year, SELL_TAX)
+        start = cash + sum(val.values())
+        for c in list(val):                                             # 팔기
+            gone = m["dead"][c]
+            out = np.isnan(rank[c]) or (screen and rank[c] <= drop)
+            if gone:
+                cash += val.pop(c)                                      # 사라진 종목: 손실은 지난달 수익에 이미 들어 있다
+            elif out and m["can_sell"][c]:
+                cash += val.pop(c) * (1 - cost - tax)
+        total = cash + sum(val.values())
+        slot = total / n
+        empty = n - len(val)
+        bought = 0.0
+        if empty > 0:
+            pool = np.flatnonzero((rank > (back if screen else -1.0)) & (px <= slot))
+            pool = pool[~np.isin(pool, list(val))] if val else pool
+            no_buy += int(((rank > (back if screen else -1.0)) & ~(px <= slot)).sum())
+            if stratify and len(pool):
+                passed = np.flatnonzero(rank > (drop if screen else -1.0))
+                sec, cnt = np.unique(m["sector"][passed], return_counts=True)
+                raw = cnt / cnt.sum() * n
+                tgt = np.floor(raw).astype(int)
+                for i in np.argsort(-(raw - tgt), kind="stable")[: n - tgt.sum()]:
+                    tgt[i] += 1
+                need = dict(zip(sec.tolist(), tgt.tolist()))
+                for c in val:
+                    need[m["sector"][c]] = need.get(m["sector"][c], 0) - 1
+                by = {}
+                for c in rng.permutation(pool):
+                    by.setdefault(m["sector"][c], []).append(int(c))
+                picks = []
+                for _ in range(empty):
+                    cand = [s_ for s_ in by if by[s_]]
+                    if not cand:
+                        break
+                    s_ = max(cand, key=lambda z: (need.get(z, 0), -z))
+                    picks.append(by[s_].pop())
+                    need[s_] = need.get(s_, 0) - 1
+            else:
+                picks = [int(c) for c in rng.permutation(pool)[:empty]]
+            for c in picks:
+                if not m["can_buy"][c]:
+                    continue                                            # 상한가·거래 없음: 그 칸은 현금
+                q = int(slot // (px[c] * (1 + cost)))                    # 칸 금액 안에서 비용까지 내고 살 수 있는 주 수
+                spend = q * px[c] * (1 + cost)
+                if q <= 0 or spend > cash:
+                    continue
+                cash -= spend
+                val[c] = q * px[c]
+                bought += q * px[c]
+        after = cash + sum(val.values())
+        for c, v in val.items():
+            liq_all += 1
+            liq_ok += int(v <= 0.01 * m["val20"][c])
+        cash_w.append(cash / after if after > 0 else 1.0); held_n.append(len(val)); turn.append(bought / total if total > 0 else 0.0)
+        maxw.append(max(val.values()) / after if val and after > 0 else 0.0)
+        for c in val:
+            r = R[c]
+            val[c] *= 1 + (r if np.isfinite(r) else 0.0)
+        nets.append((cash + sum(val.values())) / start - 1 if start > 0 else 0.0)
+    return {"net": np.array(nets), "cash": float(np.mean(cash_w)), "held": float(np.mean(held_n)), "turn": float(np.mean(turn[1:])) if len(turn) > 1 else 0.0,
+            "maxw": float(np.max(maxw)) if maxw else 0.0, "liq_ok": liq_ok / liq_all if liq_all else 1.0, "no_buy": no_buy / max(len(month), 1)}
 
 
 def down_capture(r: pd.Series, base: pd.Series) -> dict:
