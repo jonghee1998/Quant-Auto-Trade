@@ -69,18 +69,26 @@ class Panel:
     high: pd.DataFrame = None
     low: pd.DataFrame = None
     shares: pd.DataFrame = None    # 상장주식수(없으면 None)
+    volume: pd.DataFrame = None    # 거래량(없으면 None)
+    listed: pd.DataFrame = None    # 그날 종가 줄이 있었나(거래정지여도 True). 사라짐·죽음 판단은 이것으로 한다
 
     @classmethod
-    def build(cls, px: pd.DataFrame) -> "Panel":
+    def build(cls, px: pd.DataFrame, traded_by: str = "rows") -> "Panel":
+        """traded_by="rows": 거래됨 = 종가 줄이 있다(1~3차 그대로). "volume": 줄이 있고 거래량 > 0(거래량이 비면 거래대금 > 0) — 거래정지일은 거래 없음."""
         px = px[px["market"].isin(MARKETS)].drop_duplicates(["date", "code"])
         piv = lambda c: px.pivot(index="date", columns="code", values=c).sort_index()  # noqa: E731
         ret, close, value, mcap = piv("ret"), piv("close"), piv("value"), piv("mcap")
-        traded = close.notna()
-        adj = (1 + ret.fillna(0)).cumprod().where(traded.cummax())      # 상장 전은 NaN, 그 뒤는 이어 감
+        listed = close.notna()
+        volume = piv("volume") if "volume" in px.columns else None
+        traded = listed
+        if traded_by == "volume":
+            v = volume if volume is not None else value
+            traded = listed & (v.where(v.notna(), value) > 0)
+        adj = (1 + ret.fillna(0)).cumprod().where(listed.cummax())      # 상장 전은 NaN, 그 뒤는 이어 감
         last = px.sort_values("date").groupby("code").last()
         has_hl = "high" in px.columns and "low" in px.columns
         return cls(ret.index, ret.columns, ret, adj, close, value, mcap.ffill(), traded, last["market"], is_common(last.index.to_series(), last["name"]),
-                   piv("high") if has_hl else None, piv("low") if has_hl else None, piv("shares") if "shares" in px.columns else None)
+                   piv("high") if has_hl else None, piv("low") if has_hl else None, piv("shares") if "shares" in px.columns else None, volume, listed)
 
     def limit_flags(self, i: int, lim: float = 0.295) -> tuple[pd.Series, pd.Series]:
         """i번째 날: (살 수 있나, 팔 수 있나). 상한가로 끝났으면 못 사고, 하한가로 끝났거나 거래가 없으면 못 판다."""
@@ -226,7 +234,7 @@ def gone_mask(p: Panel, i: int, j: int, wait: int = 20) -> pd.Series:
     자료가 j + wait일까지 없으면 아직 모른다(False)."""
     if j + wait >= len(p.dates):
         return pd.Series(False, index=p.codes)
-    tr = p.traded.to_numpy()
+    tr = (p.listed if p.listed is not None else p.traded).to_numpy()      # 거래정지는 사라짐이 아니다(줄이 있으면 살아 있다)
     return pd.Series(tr[i:j].any(axis=0) & ~tr[j:j + wait + 1].any(axis=0), index=p.codes)
 
 
