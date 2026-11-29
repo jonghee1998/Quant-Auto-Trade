@@ -33,7 +33,7 @@ def synth(n=1800, seed=3, codes=("SPY", "QQQ", "SHY")):
 
 def test_plan_and_trial_count():
     assert PLAN_ISSUE == 109
-    assert R.N_COMBOS == 68 and R.PREV_TRIALS8 + R.N_COMBOS + 3 + 17 + 3 == R.N_TRIALS8 == 183
+    assert R.N_COMBOS == 68 and R.PREV_TRIALS8 + R.N_COMBOS + 3 + 17 + 3 + R.RERUN_TRIALS8 == R.N_TRIALS8 == 205
     assert len({c["name"] for s in R.ROUND8 for c in s.combos}) == sum(len(s.combos) for s in R.ROUND8)   # 조합 이름이 겹치지 않는다
 
 
@@ -186,3 +186,13 @@ def test_missing_shelter_history_falls_back_to_bill_rate_and_tiny_train_gives_na
     spec = R.Spec("T_B", "V", "boost", "합성", ({"name": "b", "groups": ("g2",), "depth": 2, "lr": 0.05, "trees": 5},))
     out = W.fit_predict(spec, dict(spec.combos[0]), d, d.vf["SPY"] + 60, d.wpos[-3:], 0, {"step": 5, "epochs": 1})
     assert np.isnan(out).all()                             # 학습 표본이 200개도 안 되면 예측을 비운다
+
+
+def test_nn_regression_reaches_the_target_level():
+    """목표 평균이 0에서 먼 값(로그 변동성 ≈ −2)이어도 몇 에폭 만에 그 수준을 맞힌다(목표 표준화)."""
+    rng = np.random.default_rng(1)
+    X = rng.standard_normal((1500, 6)).astype(np.float32)
+    y = -2.0 + 0.3 * X[:, 0] + 0.05 * rng.standard_normal(1500)
+    f = M.train_reg("mlp", {"widths": (8, 4), "dropout": 0.0}, X, y, np.arange(1500), 0, epochs=3)
+    pred = f(X[-200:])
+    assert abs(pred.mean() - y[-200:].mean()) < 0.1 and np.corrcoef(pred, y[-200:])[0, 1] > 0.8

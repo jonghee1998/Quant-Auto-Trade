@@ -26,7 +26,8 @@ from .rules7 import ASSETS8
 from .rules8 import E_HI, E_LO, Exposure, Slots8, quantile_to_logvol, trend_exposure, vol_to_exposure
 
 PREV_TRIALS8 = 92
-N_TRIALS8 = 183                      # 92 + 탐색 68 + 기준선 3 + 상한 1.0 쌍둥이 17 + 원화 대피처 쌍둥이 최대 3
+RERUN_TRIALS8 = 22                   # 신경망 회귀(V3~V7)의 목표 표준화를 고친 뒤 다시 돌린 조합 수(8+4+4+4+2) — 시도 수에 더한다
+N_TRIALS8 = 183 + RERUN_TRIALS8      # 92 + 탐색 68 + 기준선 3 + 상한 1.0 쌍둥이 17 + 원화 대피처 쌍둥이 최대 3 (+ 다시 돌린 22)
 CAPITAL = 100_000_000.0
 Z_TAU = {0.05: 1.6449, 0.10: 1.2816}
 DEV_EPISODES = {"2007–09": ("2007-10-09", "2009-03-09"), "2010": ("2010-04-23", "2010-07-02"), "2011": ("2011-04-29", "2011-10-03"),
