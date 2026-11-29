@@ -67,7 +67,7 @@ def match_rate(p: P.Panel, sus: pd.DataFrame) -> float | None:
 
 def with_returns(p: P.Panel, ret: pd.DataFrame) -> P.Panel:
     """등락률만 바꾼 패널(이어 붙인 지수도 다시 계산). 후보를 정하는 시총·거래대금·종가는 그대로."""
-    return replace(p, ret=ret, adj=(1 + ret.fillna(0)).cumprod().where(p.traded.cummax()))
+    return replace(p, ret=ret, adj=(1 + ret.fillna(0)).cumprod().where((p.listed if p.listed is not None else p.traded).cummax()))
 
 
 def lowvol_frames(p: P.Panel, dates: list) -> tuple[dict, dict, dict]:

@@ -172,7 +172,8 @@ class Market:
 
 def market(p: P.Panel, signals: list, gone_loss: float = 0.5) -> Market:
     me = list(p.month_ends())
-    last = pd.Series(np.where(p.traded.any(), len(p.dates) - 1 - np.argmax(p.traded.to_numpy()[::-1], axis=0), -1), index=p.codes)
+    alive = p.listed if p.listed is not None else p.traded
+    last = pd.Series(np.where(alive.any(), len(p.dates) - 1 - np.argmax(alive.to_numpy()[::-1], axis=0), -1), index=p.codes)
     R, B, S, D, MC, PX, V20, keep = {}, {}, {}, {}, {}, {}, {}, []
     for t in signals:
         k = me.index(t)
@@ -267,13 +268,15 @@ def basket(scores: dict, mk: Market, *, top: int = 30, keep: int = 60, cost_mult
     return pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame(columns=["gross", "net", "turn", "held", "fail_buy", "stuck"])
 
 
-def bench_eq(universe: dict, mk: Market, cost_mult: float = 1.0, mask: pd.DataFrame | None = None) -> pd.Series:
-    """후보 전체 같은 비중(매달 다시 맞춤). 비용은 들고 나는 종목 몫만."""
-    buy, sell = (FEE + SLIP) * cost_mult, (FEE + SLIP) * cost_mult + SELL_TAX
+def bench_eq(universe: dict, mk: Market, cost_mult: float = 1.0, mask: pd.DataFrame | None = None, slip: float | None = None,
+             tax_by_year: dict | None = None) -> pd.Series:
+    """후보 전체 같은 비중(매달 다시 맞춤). 비용은 들고 나는 종목 몫과 비중 되돌리기."""
+    buy = (FEE + (SLIP if slip is None else slip)) * cost_mult
     out, prev, last = {}, None, None
     for t in mk.me:
         if t not in universe or not len(universe[t]):
             continue
+        sell = buy + (tax_by_year or {}).get(t.year, SELL_TAX)
         u = universe[t]
         r = mk.R.loc[t].reindex(u)
         if mask is not None:
@@ -289,17 +292,19 @@ def bench_eq(universe: dict, mk: Market, cost_mult: float = 1.0, mask: pd.DataFr
 
 
 def exclusion(scores: dict, mk: Market, *, drop: float = 0.2, back: float | None = None, weight: str = "eq", cost_mult: float = 1.0, lag: int = 0,
-              allowed: dict | None = None, mask: pd.DataFrame | None = None) -> pd.DataFrame:
+              allowed: dict | None = None, mask: pd.DataFrame | None = None, slip: float | None = None, tax_by_year: dict | None = None,
+              trades: list | None = None) -> pd.DataFrame:
     """거르기 포트폴리오: 점수 하위 drop 비율만 빼고 나머지를 전부 든다(같은 비중 eq 또는 시가총액 가중 cap).
     back(> drop)을 주면 한번 빠진 종목은 점수 순위가 back 위로 올라와야 다시 산다(들락날락 줄이기). 못 파는 종목은 계속 든다.
     돌려주는 것: 달별 gross·net·turn(새로 산 비율)·held."""
-    buy, sell = (FEE + SLIP) * cost_mult, (FEE + SLIP) * cost_mult + SELL_TAX
+    buy = (FEE + (SLIP if slip is None else slip)) * cost_mult
     held: set = set()
     rows, prev = [], None
     for n, t in enumerate(mk.me):
         src = mk.me[n - lag] if n - lag >= 0 else None
         if src is None or src not in scores:
             continue
+        sell = buy + (tax_by_year or {}).get(t.year, SELL_TAX)
         s = scores[src]["score"].dropna()
         r = s.rank(pct=True)
         cb, cs, dead = mk.can_buy.loc[t], mk.can_sell.loc[t], mk.dead.loc[t]
@@ -314,6 +319,8 @@ def exclusion(scores: dict, mk: Market, *, drop: float = 0.2, back: float | None
         bought = {c for c in enter - held if cb.get(c, False)} if held else {c for c in good if cb.get(c, False)}
         sold = held - stay - stuck
         new = stay | stuck | bought
+        if trades is not None:
+            trades.append((t, sorted(bought), sorted(sold)))
         if not new:
             continue
         idx = sorted(new)
@@ -475,6 +482,49 @@ def lots_book(month: list[dict], *, n: int, capital: float, seed: int, screen: b
         nets.append((cash + sum(val.values())) / start - 1 if start > 0 else 0.0)
     return {"net": np.array(nets), "cash": float(np.mean(cash_w)), "held": float(np.mean(held_n)), "turn": float(np.mean(turn[1:])) if len(turn) > 1 else 0.0,
             "maxw": float(np.max(maxw)) if maxw else 0.0, "liq_ok": liq_ok / liq_all if liq_all else 1.0, "no_buy": no_buy / max(len(month), 1)}
+
+
+def drift_book(month: list[dict], *, screen: bool = False, rebalance: str = "never", drop: float = 0.2, back: float = 0.3, slip: float | None = None,
+               tax_by_year: dict | None = None) -> dict:
+    """금액 단위 장부(설계 #138): 후보에 새로 들어온 종목만 사고, 후보에서 빠지거나(거르기면 순위 ≤ drop) 할 때만 판다.
+    rebalance: never(안 되돌림) · quarter(3·6·9·12월 말 신호) · month(매달) — 되돌리는 달에는 사고팔 수 있는 보유 종목과 현금을 같은 금액으로 맞춘다.
+    month: experiments3.month_arrays의 달별 배열. 돌려주는 것: 달 순수익 배열, 평균 현금 비중·회전율·보유 수."""
+    cost = FEE + (SLIP if slip is None else slip)
+    val, cash = np.zeros(len(month[0]["rank"])) if month else np.zeros(0), 1.0
+    nets, cash_w, turn, held_n = [], [], [], []
+    for k, m in enumerate(month):
+        rank, t = m["rank"], m["t"]
+        tax = (tax_by_year or {}).get(t.year, SELL_TAX)
+        start = cash + val.sum()
+        held = val > 0
+        dead = held & m["dead"]
+        cash += val[dead].sum(); val[dead] = 0.0                         # ① 손실은 지난달 수익에 이미 들어 있다
+        held = val > 0
+        out = held & (np.isnan(rank) | ((rank <= drop) if screen else False)) & m["can_sell"]
+        cash += val[out].sum() * (1 - cost - tax); val[out] = 0.0       # ② 판다
+        held = val > 0
+        enter = (rank > ((drop if k == 0 else back) if screen else -1.0)) & ~held & m["can_buy"]
+        nb, traded = int(enter.sum()), float(0.0)
+        if nb:                                                           # ③ 새로 들어온 종목만 산다
+            per = min((cash + val.sum()) / (int(held.sum()) + nb), cash / (nb * (1 + cost)))
+            val[enter] = per
+            cash -= per * nb * (1 + cost)
+            traded += per * nb
+        if rebalance == "month" or (rebalance == "quarter" and t.month in (3, 6, 9, 12)):
+            T = (val > 0) & m["can_buy"] & m["can_sell"]                 # ④ 사고팔 수 있는 보유 종목(+현금)을 같은 금액으로
+            if T.sum():
+                target = (val[T].sum() + cash) / T.sum()
+                d = target - val[T]
+                fee = np.where(d > 0, d * cost, -d * (cost + tax)).sum()
+                val[T] = target - fee / T.sum()
+                cash = 0.0
+                traded += float(np.abs(d).sum()) / 2
+        tot = cash + val.sum()
+        cash_w.append(cash / tot if tot > 0 else 1.0); held_n.append(int((val > 0).sum())); turn.append(traded / tot if tot > 0 else 0.0)
+        val *= 1 + np.where(np.isfinite(m["R"]), m["R"], 0.0)
+        nets.append((cash + val.sum()) / start - 1 if start > 0 else 0.0)
+    return {"net": np.array(nets), "cash": float(np.mean(cash_w)) if cash_w else 0.0, "turn": float(np.mean(turn[1:])) if len(turn) > 1 else 0.0,
+            "held": float(np.mean(held_n)) if held_n else 0.0}
 
 
 def down_capture(r: pd.Series, base: pd.Series) -> dict:
