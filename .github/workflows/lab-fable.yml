@@ -19,7 +19,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   judge:
-    if: (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_dispatch' && inputs.task == 'judge')
+    # 8차의 학습 실행(ids에 R8_…가 있는 것)은 예측만 저장하므로 판정하지 않는다 — 집계 실행(ids 빈칸)만 판정한다.
+    if: (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && !contains(github.event.workflow_run.display_title, 'R8_')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'judge')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
