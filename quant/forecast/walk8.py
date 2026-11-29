@@ -24,6 +24,7 @@ VALID_YEARS = (2018, 2020, 2022)
 FIRST_SCORED = 2004                 # 개발 성적표는 2004년 블록부터(2000~2003은 조합 고르기용)
 DATA_END = "2022-12-31"             # 홀드아웃(2023~)은 읽지도 않는다
 EMBARGO, TAIL = 5, 26
+MIN_TRAIN = 200
 INNER_LIMIT_S = 150 * 60
 ROUND = 8
 DDL = """create table if not exists lab_preds (
@@ -86,10 +87,18 @@ class Data:
             return F.fwd_logvol(c, h).to_numpy()
         if kind == "ret":
             return F.fwd_ret(c, h).to_numpy()
-        if kind == "excess":   # 다음 h일 (종목 − SHY) 초과수익 ÷ 변동성
+        if kind == "excess":   # 다음 h일 (종목 − SHY) 초과수익 ÷ 변동성. SHY가 없던 때(2002-07 전)는 3개월 국채 금리로 대신한다
             v = F.rv(c, 21).to_numpy() * np.sqrt(h / F.ANN)
-            return (F.fwd_ret(c, h).to_numpy() - F.fwd_ret(pd.Series(self.close["SHY"]), h).to_numpy()) / np.where(v > 0, v, np.nan)
+            shy = F.fwd_ret(pd.Series(self.close["SHY"]), h).to_numpy()
+            shy = np.where(np.isfinite(shy), shy, self.rf() * h / F.ANN)
+            return (F.fwd_ret(c, h).to_numpy() - shy) / np.where(v > 0, v, np.nan)
         raise ValueError(kind)
+
+    def rf(self) -> np.ndarray:
+        """3개월 국채 금리(연율, 소수). 없으면 0."""
+        if "DTB3" not in self.macro:
+            return np.zeros(len(self.index))
+        return np.nan_to_num(self.macro["DTB3"].ffill().to_numpy(dtype=float), nan=0.0) / 100
 
     def image(self, t: str, p: int, window: int) -> np.ndarray:
         k = (t, p, window)
@@ -134,6 +143,8 @@ def fit_predict(spec, combo: dict, data: Data, rpos: int, pred_pos: np.ndarray, 
         X = X[:, keep]
         ok = np.isfinite(y) & np.isfinite(X).any(axis=1)
         X, y, tt = X[ok], y[ok], tt[ok]
+        if len(y) < MIN_TRAIN:      # 학습 표본이 모자란 블록은 예측을 비운다(그 블록은 성적·선택에서 빠진다)
+            return np.full((len(pred_pos), len(assets)), np.nan)
         P = np.stack([data.tab[a][pred_pos][:, ci][:, keep] for a in assets], axis=1)     # (날, 자산, 특성)
         flat = P.reshape(-1, P.shape[2])
         if kind == "ridge":
@@ -157,6 +168,8 @@ def fit_predict(spec, combo: dict, data: Data, rpos: int, pred_pos: np.ndarray, 
             Xs.append(np.stack([data.image(t, int(i), L) for i in p]) if kind == "img" else F.windows(data.seq[t], p, L))
             ys.append(data.label(t, "vol")[p]); ts.append(p)
         X, y, tt = np.concatenate(Xs), np.concatenate(ys), np.concatenate(ts)
+        if np.isfinite(y).sum() < MIN_TRAIN:
+            return np.full((len(pred_pos), 1), np.nan)
         P = (np.stack([data.image("SPY", int(i), L) for i in pred_pos]) if kind == "img" else F.windows(data.seq["SPY"], pred_pos, L))
         f = M.train_reg(combo["net"], combo.get("kw", {}), X, y, tt, seed, epochs, standardize=kind != "img")
         return f(P).reshape(len(pred_pos), 1)
@@ -178,10 +191,11 @@ def position_inputs(data: Data, t: str, pos: np.ndarray, combo: dict, kind: str)
 def weekly_aux(data: Data, t: str, w: np.ndarray) -> dict[str, np.ndarray]:
     """주간 손실 재료(위치 w[1:]에 대해): 자산 수익, SHY 수익, 빌린 몫 비용(금리 + 연 1.39%), 미실현 이익 대용."""
     c, s = data.close[t], data.close["SHY"]
-    rf = np.nan_to_num(data.macro["DTB3"].to_numpy(dtype=float)[w[1:]], nan=0.0) / 100 / 52 if "DTB3" in data.macro else np.zeros(len(w) - 1)
+    rf = data.rf()[w[1:]] / 52
     back = np.maximum(w[1:] - 252, 0)
     r252 = c[w[1:]] / c[back] - 1
-    return {"r": c[w[1:]] / c[w[:-1]] - 1, "shy": np.nan_to_num(s[w[1:]] / s[w[:-1]] - 1, nan=0.0), "lev": rf + M.LEV_FEE / 52,
+    shy = s[w[1:]] / s[w[:-1]] - 1
+    return {"r": c[w[1:]] / c[w[:-1]] - 1, "shy": np.where(np.isfinite(shy), shy, rf), "lev": rf + M.LEV_FEE / 52,     # SHY가 없던 때는 국채 금리
             "gain": np.clip(np.nan_to_num(r252 / (1 + r252), nan=0.0), 0, 1)}
 
 
