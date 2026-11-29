@@ -29,9 +29,12 @@ def company(fetch: Fetch, key: str, corp_code: str) -> dict | None:
     return {"corp_code": corp_code, "induty_code": str(d.get("induty_code") or "").strip() or None, "corp_cls": d.get("corp_cls"), "acc_mt": d.get("acc_mt")}
 
 
-def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int, log=print, sleep=time.sleep) -> dict:
-    """이미 받은 회사는 건너뛰고 limit곳까지 더 받는다."""
-    old = store.get_frame("kr/corp.parquet")
+def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int, log=print, sleep=time.sleep, shard: tuple[int, int] = (0, 1)) -> dict:
+    """이미 받은 회사는 건너뛰고 limit곳까지 더 받는다. shard=(i, n): 종목을 n조각으로 나눠 i번째만(여러 작업이 나란히 받게, 파일도 조각마다)."""
+    i, n_sh = shard
+    name = "kr/corp.parquet" if n_sh == 1 else f"kr/corp/{i}.parquet"
+    codes = {c: v for k, (c, v) in enumerate(sorted(codes.items())) if k % n_sh == i}
+    old = store.get_frame(name)
     have = {} if old is None else {r["code"]: r for r in old.to_dict("records")}
     todo = [c for c in sorted(codes) if c not in have]
     n = fail = 0
@@ -48,17 +51,23 @@ def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int,
         n += 1
         sleep(0.1)
     if n:
-        store.put_frame("kr/corp.parquet", pd.DataFrame(list(have.values()), columns=CORP_COLS))
+        store.put_frame(name, pd.DataFrame(list(have.values()), columns=CORP_COLS))
     with_sector = sum(1 for r in have.values() if r.get("induty_code"))
     log(f"회사 개황: 이번에 {n}곳 · 누적 {len(have)}/{len(codes)}곳 · 업종 코드 있는 곳 {with_sector} · 실패 {fail}")
     return {"done": n, "total": len(have), "left": max(len(todo) - n, 0), "with_sector": with_sector}
 
 
-def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, limit: int, log=print, sleep=time.sleep) -> dict:
-    """연도·보고서마다 파일 하나. 받은 파일은 건너뛰되, 최근 2개 연도는 새 공시가 붙으므로 다시 받는다."""
-    manifest = store.get_json("kr/fund/manifest.json", {}) or {}
-    todo = [(y, r) for y in range(FIRST_YEAR, today.year + 1) for r in D.REPORTS
-            if f"{y}{D.REPORTS[r][0]}" not in manifest or y >= today.year - 1]
+def fund_names(today: date) -> list[str]:
+    return [f"{y}{D.REPORTS[r][0]}" for y in range(FIRST_YEAR, today.year + 1) for r in D.REPORTS]
+
+
+def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, limit: int, log=print, sleep=time.sleep, years: list[int] | None = None,
+               refresh: bool = True) -> dict:
+    """연도·보고서마다 파일 하나, 기록은 연도마다(여러 작업이 연도별로 나란히 받아도 서로 덮어쓰지 않게).
+    받은 파일은 건너뛰되, refresh면 최근 2개 연도는 새 공시가 붙으므로 다시 받는다."""
+    ys = years or list(range(FIRST_YEAR, today.year + 1))
+    mans = {y: store.get_json(f"kr/fund/manifest-{y}.json", {}) or {} for y in ys}
+    todo = [(y, r) for y in ys for r in D.REPORTS if f"{y}{D.REPORTS[r][0]}" not in mans[y] or (refresh and y >= today.year - 1)]
     done = 0
     for y, reprt in todo[:limit]:
         name = f"{y}{D.REPORTS[reprt][0]}"
@@ -73,17 +82,20 @@ def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, lim
         df = pd.DataFrame(rows)
         if len(df):
             store.put_frame(f"kr/fund/{name}.parquet", df)
-        manifest[name] = {"rows": int(len(df)), "codes": int(df["code"].nunique()) if len(df) else 0}
-        store.put_json("kr/fund/manifest.json", manifest)
+        mans[y][name] = {"rows": int(len(df)), "codes": int(df["code"].nunique()) if len(df) else 0}
+        store.put_json(f"kr/fund/manifest-{y}.json", mans[y])
         done += 1
-        log(f"{name}: 회사 {manifest[name]['codes']} · 줄 {manifest[name]['rows']}")
-    return {"done": done, "left": max(len(todo) - done, 0), "files": len(manifest)}
+        log(f"{name}: 회사 {mans[y][name]['codes']} · 줄 {mans[y][name]['rows']}")
+    return {"done": done, "left": max(len(todo) - done, 0), "files": sum(len(m) for m in mans.values())}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--reports", type=int, default=40, help="이번에 받을 (연도·보고서) 수")
     ap.add_argument("--companies", type=int, default=5000, help="이번에 받을 회사 개황 수")
+    ap.add_argument("--year", type=int, default=0, help="이 연도 재무만(0=전부)")
+    ap.add_argument("--shard", default="0/1", help="회사 개황 조각 i/n")
+    ap.add_argument("--no-refresh", action="store_true", help="이미 받은 파일은 최근 연도라도 다시 받지 않는다")
     a = ap.parse_args()
     key = os.environ.get("OPENDART_KEY")
     if not key or not configured():
@@ -92,8 +104,12 @@ def main() -> int:
     fetch, store = requests_fetch(), R2()
     codes = D.corp_codes(fetch, key)
     print(f"종목코드가 있는 회사 {len(codes)}곳")
-    print("재무:", fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports))
-    print("개황:", corp_table(fetch, store, key, codes, a.companies))
+    if a.reports:
+        print("재무:", fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports, years=[a.year] if a.year else None,
+                              refresh=not a.no_refresh))
+    if a.companies:
+        i, n = (int(x) for x in a.shard.split("/"))
+        print("개황:", corp_table(fetch, store, key, codes, a.companies, shard=(i, n)))
     return 0
 
 

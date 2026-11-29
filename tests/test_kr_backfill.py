@@ -88,3 +88,9 @@ def test_fund_backfill_files_and_company_table_resume():
     assert list(st.files["kr/corp.parquet"].columns) == FB.CORP_COLS
     q1 = FB.fund_files(fetch, Store(), "가짜키", ["00000001"], date(2020, 6, 1), limit=8, log=lambda s: None, sleep=lambda s: None)
     assert q1["done"] == 8
+    st2 = Store()
+    y = FB.fund_files(fetch, st2, "가짜키", ["00000001"], date(2020, 6, 1), limit=9, years=[2019], refresh=False, log=lambda s: None, sleep=lambda s: None)
+    again = FB.fund_files(fetch, st2, "가짜키", ["00000001"], date(2020, 6, 1), limit=9, years=[2019], refresh=False, log=lambda s: None, sleep=lambda s: None)
+    assert y["done"] == 4 and again["done"] == 0 and "kr/fund/manifest-2019.json" in st2.json       # 연도별 기록, 받은 것은 건너뜀
+    sh = FB.corp_table(fetch, Store(), "가짜키", codes, limit=5, shard=(1, 2), log=lambda s: None, sleep=lambda s: None)
+    assert sh["total"] == 1                                                                           # 조각마다 자기 몫만
