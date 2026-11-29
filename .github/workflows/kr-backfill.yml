@@ -36,4 +36,4 @@ jobs:
           MONTHS: ${{ inputs.months || '2' }}
         run: |
           [[ "$MONTHS" =~ ^[0-9]+$ ]] || { echo "months 는 숫자"; exit 1; }
-          python -m quant.kr.backfill --months "$MONTHS" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -u -m quant.kr.backfill --months "$MONTHS" | tee -a "$GITHUB_STEP_SUMMARY"

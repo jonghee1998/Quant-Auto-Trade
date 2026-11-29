@@ -48,7 +48,7 @@ jobs:
           IDS: ${{ inputs.ids }}
         run: |
           set -o pipefail
-          python -m quant.kr.run --mode "$MODE" --period "$PERIOD" --ids "$IDS" --out lab-out | tee "$RUNNER_TEMP/log.txt"
+          python -u -m quant.kr.run --mode "$MODE" --period "$PERIOD" --ids "$IDS" --out lab-out | tee "$RUNNER_TEMP/log.txt"
           cat lab-out/*.md >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: always()
