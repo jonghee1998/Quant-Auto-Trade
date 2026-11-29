@@ -485,9 +485,10 @@ def lots_book(month: list[dict], *, n: int, capital: float, seed: int, screen: b
 
 
 def drift_book(month: list[dict], *, screen: bool = False, rebalance: str = "never", drop: float = 0.2, back: float = 0.3, slip: float | None = None,
-               tax_by_year: dict | None = None) -> dict:
+               tax_by_year: dict | None = None, sweep_cash: bool = False) -> dict:
     """금액 단위 장부(설계 #138): 후보에 새로 들어온 종목만 사고, 후보에서 빠지거나(거르기면 순위 ≤ drop) 할 때만 판다.
     rebalance: never(안 되돌림) · quarter(3·6·9·12월 말 신호) · month(매달) — 되돌리는 달에는 사고팔 수 있는 보유 종목과 현금을 같은 금액으로 맞춘다.
+    sweep_cash=True: 사고 남은 현금을 살 수 있는 보유 종목에 지금 비중대로 나눠 넣는다(비용 포함) — 거르기 쪽에만 현금이 쌓여 내린 장에서 유리해지는 것을 막는 비교용(판정 #140).
     month: experiments3.month_arrays의 달별 배열. 돌려주는 것: 달 순수익 배열, 평균 현금 비중·회전율·보유 수."""
     cost = FEE + (SLIP if slip is None else slip)
     val, cash = np.zeros(len(month[0]["rank"])) if month else np.zeros(0), 1.0
@@ -519,6 +520,13 @@ def drift_book(month: list[dict], *, screen: bool = False, rebalance: str = "nev
                 val[T] = target - fee / T.sum()
                 cash = 0.0
                 traded += float(np.abs(d).sum()) / 2
+        if sweep_cash and cash > 1e-12:
+            T = (val > 0) & m["can_buy"]
+            if T.sum():
+                add = cash / (1 + cost)
+                val[T] += add * val[T] / val[T].sum()
+                traded += add
+                cash = 0.0
         tot = cash + val.sum()
         cash_w.append(cash / tot if tot > 0 else 1.0); held_n.append(int((val > 0).sum())); turn.append(traded / tot if tot > 0 else 0.0)
         val *= 1 + np.where(np.isfinite(m["R"]), m["R"], 0.0)
@@ -545,6 +553,14 @@ def tstat(x: pd.Series, nw_lags: int = 0) -> float:
     for k in range(1, nw_lags + 1):
         var += 2 * (1 - k / (nw_lags + 1)) * float(e[k:] @ e[:-k]) / n
     return float(x.mean() / np.sqrt(var / n)) if var > 0 else float("nan")
+
+
+def tstat_safe(x: pd.Series, nw_lags: int = 3) -> float:
+    """판정용 t: 보통 t와 Newey-West t 중 절댓값이 작은 쪽(판정 #140 — 달마다 엇갈리는 차이 수익은 Newey-West가 더 크게 나온다)."""
+    a, b = tstat(x), tstat(x, nw_lags)
+    if not (a == a and b == b):
+        return a if a == a else b
+    return a if abs(a) <= abs(b) else b
 
 
 def stats(r: pd.Series) -> dict:
@@ -577,7 +593,8 @@ def alpha_vs(r: pd.Series, eq: pd.Series, cap: pd.Series) -> dict:
 
 
 def dsr_monthly(x: pd.Series, n_trials: int, trial_var: float) -> float:
-    """달 초과수익의 우연 보정 샤프(DSR): n_trials번 시도 중 가장 좋은 것이 우연히 낼 샤프를 넘을 확률."""
+    """달 초과수익의 우연 보정 샤프(DSR): n_trials번 시도 중 가장 좋은 것이 우연히 낼 샤프를 넘을 확률.
+    trial_var(시도 간 샤프 분산)는 1/달 수보다 작으면 1/달 수를 쓴다. 라운드마다 값이 흔들리지 않게 앞으로는 trial_var=0(= 1/달 수)으로 통일한다(판정 #140)."""
     from statistics import NormalDist
     x = pd.Series(x).dropna()
     n = len(x)

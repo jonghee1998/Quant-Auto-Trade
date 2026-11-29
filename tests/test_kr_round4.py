@@ -132,3 +132,21 @@ def test_round4_runs_dev_only_without_codes():
     assert h0["판정 가능"] and h0["거래량 0인 줄 수"] == 20 and h0["V 패널 재개일(5거래일 넘게 쉬다 재개) 건수"] == 1
     assert res["json"]["conclusion"]["code"] in {"오류", "가", "나", "다"} and res["json"]["extra"]["기준 측정"].startswith("V 패널")
     assert "가짜종목" not in res["md"] and "T0001" not in str(res["json"]) and "T0005" not in res["md"]
+
+
+def test_measurement_tools_after_judgment_140():
+    x = pd.Series([0.02, -0.01] * 20) + 0.004                    # 달마다 엇갈리는 차이 수익: Newey-West t가 보통 t보다 크다
+    assert L.tstat(x, 3) > L.tstat(x) and L.tstat_safe(x) == pytest.approx(L.tstat(x))
+    y = pd.Series(np.repeat([0.02, -0.01], 20)) + 0.004          # 뭉쳐 다니면 반대
+    assert L.tstat_safe(y) == pytest.approx(min(L.tstat(y), L.tstat(y, 3)))
+    n = 6
+    rank = [0.9, 0.8, 0.7, 0.6, 0.5, 0.1]
+    ms = [toy_month("2021-01-29", rank, [1.0] * n, [0.0] * n), toy_month("2021-02-26", [0.9, 0.8, 0.7, 0.6, 0.15, 0.1], [1.0] * n, [0.0] * n),
+          toy_month("2021-03-31", [0.9, 0.8, 0.7, 0.6, 0.15, 0.1], [1.0] * n, [0.0] * n)]
+    plain, swept = L.drift_book(ms, screen=True), L.drift_book(ms, screen=True, sweep_cash=True)
+    assert plain["cash"] > 0.05 and swept["cash"] == pytest.approx(0.0, abs=1e-9)    # 거르기로 판 돈이 현금으로 쌓이지 않게
+    from quant.kr.run import data_summary
+    px = halted_px()
+    px.loc[(px["code"] == "TEST020") & (px["date"] == px["date"].unique()[20]), "ret"] = 0.05   # 거래량 0인데 등락률이 있는 줄 하나
+    s = data_summary(px, pd.DataFrame(), pd.DataFrame(columns=["code", "induty_code"]), P.Panel.build(px))
+    assert s["zero_volume"]["rows"] == 30 and s["zero_volume"]["ret_nonzero"] == 1 and s["zero_volume"]["close_unchanged"] == 1
