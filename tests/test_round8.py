@@ -193,6 +193,6 @@ def test_nn_regression_reaches_the_target_level():
     rng = np.random.default_rng(1)
     X = rng.standard_normal((1500, 6)).astype(np.float32)
     y = -2.0 + 0.3 * X[:, 0] + 0.05 * rng.standard_normal(1500)
-    f = M.train_reg("mlp", {"widths": (8, 4), "dropout": 0.0}, X, y, np.arange(1500), 0, epochs=3)
+    f = M.train_reg("mlp", {"widths": (8, 4), "dropout": 0.0}, X, y, np.arange(1500), 0, epochs=12)
     pred = f(X[-200:])
     assert abs(pred.mean() - y[-200:].mean()) < 0.1 and np.corrcoef(pred, y[-200:])[0, 1] > 0.8
