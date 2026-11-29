@@ -163,3 +163,20 @@ def test_quote_why_keeps_known_ids_with_evidence_only():
     assert B.check_main(GOOD_MAIN, inp)["quoteWhy"] == {}      # 안 쓰면 빈 값(어제 이유가 남지 않게 덮어쓴다)
     merged = B.merge({"ai": {"quoteWhy": {"vix": ok}}}, {"main": B.check_main(GOOD_MAIN, inp)})
     assert merged["ai"]["quoteWhy"] == {}
+
+
+def test_score_kept_only_when_minus1_0_plus1():
+    news = [{**GOOD_MAIN["news"][0], "score": v} for v in (1, 2, True)]
+    m = B.check_main({**GOOD_MAIN, "news": news}, MAIN_IN)
+    assert m["news"][0]["score"] == 1 and "score" not in m["news"][1] and "score" not in m["news"][2]
+    inp = {"items": [{"key": "KR:TEST01"}]}
+    ok = {"line": "합성 이유", "text": "합성 설명", "tags": [], "confidence": "보통", "score": -1,
+          "evidence": [{"type": "뉴스", "label": "합성 기사", "url": "https://e.example/w"}]}
+    assert B.check_why({"items": {"KR:TEST01": ok}}, inp)["items"]["KR:TEST01"]["score"] == -1
+
+
+def test_quote_skipped_reasons_not_saved():
+    inp = {**MAIN_IN, "quotes": [{"id": "korea"}]}
+    m = B.check_main({**GOOD_MAIN, "quotes": {"korea": {"line": "합성", "text": "가" * 401, "evidence": [{"type": "뉴스", "label": "합성"}]}}}, inp)
+    assert m["quoteWhy"] == {} and "400자" in m["quoteSkipped"][0]
+    assert "quoteSkipped" not in B.merge({}, {"main": m})["ai"]
