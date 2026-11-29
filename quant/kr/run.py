@@ -96,6 +96,19 @@ def macro_frames(conn, dates: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.DataFr
     return pd.DataFrame(chg, index=dates), pd.DataFrame(lev, index=dates)
 
 
+def fresh_conn(old=None):
+    """오래 걸린 계산 뒤 기록용 새 DB 연결(예전 연결은 닫는다). 테스트에서 넘긴 가짜 연결은 그대로 쓴다."""
+    if not os.environ.get("DATABASE_URL") or (old is not None and not hasattr(old, "pgconn")):
+        return old
+    import psycopg
+    try:
+        if old is not None:
+            old.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return psycopg.connect(os.environ["DATABASE_URL"])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["summary", "run"], default="run")
@@ -134,8 +147,11 @@ def main() -> int:
     try:
         res = run_round(px, fund, corp, conn, period=a.period, ids={s.strip() for s in a.ids.split(",") if s.strip()}, sha=sha, log=lambda s: print(s, flush=True))
     finally:
-        if conn is not None:
-            conn.close()
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:  # noqa: BLE001
+            pass
     (out / f"forecast-{a.period}.md").write_text(res["md"])
     (out / f"forecast-{a.period}.json").write_text(json.dumps(res["json"], ensure_ascii=False, default=str, indent=1))
     for k, df in res.get("frames", {}).items():
