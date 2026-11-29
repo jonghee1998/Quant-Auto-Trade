@@ -272,3 +272,13 @@ def test_macro_groups_sector_category_and_sp_benchmark():
     r = sp_holding_returns(spy, p, me)
     i, j = p.dates.get_loc(me[2]) + 1, p.dates.get_loc(me[3]) + 1
     assert me[-1] not in r.index and r[me[2]] == pytest.approx(spy.iloc[j] / spy.iloc[i] - 1)
+
+
+def test_decile_profile_orders_low_to_high():
+    mk, me, codes = market_toy()
+    codes = [f"TEST{i:02d}" for i in range(60)]
+    R = pd.DataFrame([np.linspace(-0.1, 0.1, 60)] * 3, index=me, columns=codes)
+    mk = L.Market(me, R, R > -9, R > -9, R > 9, R * 0 + 1)
+    s = {t: pd.DataFrame({"score": np.arange(60.0)}, index=codes) for t in me}
+    d = L.decile_profile(s, mk)
+    assert len(d) == 10 and d[0] < 0 < d[-1] and d == sorted(d) and abs(sum(d)) < 1e-9

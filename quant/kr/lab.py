@@ -275,6 +275,21 @@ def ic_table(scores: dict, mk: Market, col: str = "score", labels: dict | None =
     return pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame(columns=["ic", "n", "top_all", "spread"])
 
 
+def decile_profile(scores: dict, mk: Market, col: str = "score", bins: int = 10) -> list[float]:
+    """점수 10분위별 '다음 달 수익 − 후보 평균'의 달 평균(낮은 점수 → 높은 점수). 어느 쪽(나쁜 것 거르기/좋은 것 고르기)에서 맞히는지 본다."""
+    acc = []
+    for t, d in scores.items():
+        if col not in d or t not in mk.R.index:
+            continue
+        y = mk.R.loc[t].reindex(d.index)
+        ok = y.notna() & d[col].notna()
+        if ok.sum() < 5 * bins:
+            continue
+        b = ((d.loc[ok, col].rank(method="first") - 1) * bins // int(ok.sum())).astype(int)
+        acc.append((y[ok] - y[ok].mean()).groupby(b.to_numpy()).mean().reindex(range(bins)))
+    return [float(v) for v in pd.concat(acc, axis=1).mean(axis=1)] if acc else []
+
+
 def tstat(x: pd.Series, nw_lags: int = 0) -> float:
     """평균의 t값. nw_lags > 0이면 Newey-West(겹치는 라벨)."""
     x = pd.Series(x).dropna().to_numpy(dtype=float)

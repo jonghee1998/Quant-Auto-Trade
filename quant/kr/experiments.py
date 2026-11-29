@@ -115,6 +115,8 @@ def evaluate(e: dict, scores: dict, ds: L.Dataset, mks: dict, base: dict, months
         out["sp"] = L.stats(sp)
         out["vs_sp"] = {"cagr_gap": (out["basket"]["cagr"] - out["sp"]["cagr"]) if out["sp"]["cagr"] is not None else None,
                         "mdd_gap": (out["basket"]["mdd"] - out["sp"]["mdd"]) if out["sp"]["mdd"] is not None else None}
+    out["deciles"] = L.decile_profile({t: sub[t] for t in use}, mk)                      # 보고용(고르는 데 쓰지 않는다)
+    out["by_year"] = {int(y): float(v) for y, v in ex.groupby(ex.index.year).mean().items()}
     out["_ex"], out["_net"] = ex, b1["net"]
     return out
 
@@ -320,6 +322,11 @@ def table(rows: list[dict], period: str, gate: dict, promo: dict | None, extra: 
                   f"{_p(m['halves'][0], 2)} / {_p(m['halves'][1], 2)} | {_p(m['drop_best3'], 2)} | {_p(m['lag1'], 2)} | {_p(m['gone100'], 2)} | "
                   f"{_p(nb['top20'], 2)} / {_p(nb['top50'], 2)} / {_p(nb['large'], 2)} | {m['basket']['fail_buy']} / {m['basket']['stuck']} | "
                   f"{(r.get('dsr') or {}).get('누적', float('nan')):.2f} / {(r.get('dsr') or {}).get('이번', float('nan')):.2f} | {'; '.join(r.get('why', [])) or '—'} |")
+    L_ += ["", "## 점수 10분위별 다음 달 수익 − 후보 평균(월, 낮은 점수 → 높은 점수) · 연도별 월 초과수익 — 보고용", "", "| 실험 | 10분위(1 → 10) | 연도별 |", "|---|---|---|"]
+    for r in rows:
+        m = r.get("m")
+        if m and "error" not in m:
+            L_.append(f"| {r['id']} | {' '.join(f'{v * 100:+.1f}' for v in m.get('deciles', []))} | {' · '.join(f'{y}: {_p(v, 2)}' for y, v in m.get('by_year', {}).items())} |")
     if promo is not None:
         L_ += ["", f"## 검증으로 올리기: 규칙 → {promo.get('R') or '없음'} · 선형 → {promo.get('L') or '없음'} · 비선형 → {promo.get('B') or '없음'}"]
     L_ += ["", "## 그 밖", ""] + [f"- {k}: {v}" for k, v in extra.items()]
