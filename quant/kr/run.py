@@ -54,11 +54,24 @@ def data_summary(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, p: P.
         by_year[int(y)] = {"days": int(len(d)), "common_traded": int(len(codes)), "universe_1000억_5억": int(len(big)),
                            "with_fund": int(len(set(codes) & set(fa.index))) if len(fa) else 0,
                            "with_ttm": int(fa["op_income_ttm"].reindex(codes).notna().sum()) if len(fa) else 0}
+    zero = {}
+    if "volume" in px.columns:                                           # 거래량 0인 줄(거래정지로 보이는 줄) — 건수·비율만
+        d = px.sort_values(["code", "date"])
+        prev_close, prev_sh = d.groupby("code")["close"].shift(1), (d.groupby("code")["shares"].shift(1) if "shares" in d.columns else None)
+        z = d[d["volume"].notna() & (d["volume"] <= 0)]
+        nz = z[z["ret"].fillna(0).abs() > 1e-12]
+        raw = nz["close"] / prev_close.reindex(nz.index) - 1
+        sh = ((nz["shares"] / prev_sh.reindex(nz.index) - 1).abs() >= 0.005) if prev_sh is not None else pd.Series(False, index=nz.index)
+        zero = {"rows": int(len(z)), "share_of_all": float(len(z) / max(len(d), 1)), "ret_nonzero": int(len(nz)),
+                "ret_matches_close_change": int(((nz["ret"] - raw).abs() <= 0.005).sum()), "close_unchanged": int((raw.abs() <= 1e-9).sum()),
+                "shares_changed": int(sh.sum()), "abs_ret_over_10pct": int((nz["ret"].abs() >= 0.10).sum()), "abs_ret_under_1pct": int((nz["ret"].abs() < 0.01).sum()),
+                "ret_nonzero_by_year": {int(y): int(n) for y, n in nz["date"].dt.year.value_counts().sort_index().items()},
+                "value_positive": int((nz["value"].fillna(0) > 0).sum()) if "value" in nz.columns else None}
     sec = P.sector_of(corp, p.codes[common.to_numpy()])
     jumps = (p.ret.abs() > 0.31).sum().sum()
     return {"first": str(p.dates[0].date()), "last": str(end.date()), "days": int(len(p.dates)), "codes": int(len(p.codes)), "common": int(common.sum()),
             "gone_codes": int(gone.sum()), "gone_common": int((gone & common.to_numpy()).sum()), "ret_missing": float(px["ret"].isna().mean()),
-            "ret_over_31pct": int(jumps), "sector_known": float((sec != "NA").mean()), "sectors": int(sec.nunique()), "by_year": by_year}
+            "ret_over_31pct": int(jumps), "sector_known": float((sec != "NA").mean()), "sectors": int(sec.nunique()), "by_year": by_year, "zero_volume": zero}
 
 
 def bench_sp500_krw(conn, p: P.Panel, signals: list) -> pd.Series:
@@ -133,6 +146,12 @@ def main() -> int:
               f"- 업종 코드가 있는 보통주 {s['sector_known']:.0%}, 업종(중분류) {s['sectors']}개", "",
               "| 연말 | 거래일 | 거래된 보통주 | 후보(시총 1000억·거래대금 5억 이상) | 재무 있는 종목 | 최근 4분기 영업이익 있는 종목 |", "|---|---|---|---|---|---|"]
         md += [f"| {y} | {v['days']} | {v['common_traded']} | {v['universe_1000억_5억']} | {v['with_fund']} | {v['with_ttm']} |" for y, v in s["by_year"].items()]
+        z = s.get("zero_volume") or {}
+        if z:
+            md += ["", "## 거래량 0인 줄(거래정지로 보이는 줄)", "", f"- 전체 {z['rows']:,}줄({z['share_of_all']:.2%}), 그중 등락률이 0이 아닌 줄 {z['ret_nonzero']:,}개",
+                   f"- 등락률이 0이 아닌 줄의 내역: 등락률이 종가 변화와 맞음 {z['ret_matches_close_change']:,} · 종가는 그대로 {z['close_unchanged']:,} · 주식수 바뀜 {z['shares_changed']:,} · "
+                   f"절댓값 10% 이상 {z['abs_ret_over_10pct']:,} · 1% 미만 {z['abs_ret_under_1pct']:,} · 거래대금은 있음 {z['value_positive']}",
+                   f"- 연도별: {z['ret_nonzero_by_year']}"]
         text = "\n".join(md) + "\n"
         (out / "kr-summary.md").write_text(text)
         (out / "kr-summary.json").write_text(json.dumps(s, ensure_ascii=False, indent=1))
