@@ -156,8 +156,7 @@ def check_main(out: dict, inp: dict) -> dict:
     t = out.get("today") or {}
     today = {"what": _s(t.get("what"), "today.what", 160), "why": _s(t.get("why"), "today.why", 200),
              "why_news": [i for i in (t.get("why_news") or []) if i in news_ids][:3],
-             "next": [{"what": _s(x.get("what"), "today.next.what", 100), "why": _s(x.get("why"), "today.next.why", 160)}
-                      for x in (t.get("next") or [])[:3]]}
+             "next": [_next(x) for x in (t.get("next") or [])[:3]]}
     if not today["next"]:
         raise BriefError("today.next: 최소 1개")
     m = out.get("market") or {}
@@ -179,7 +178,44 @@ def check_main(out: dict, inp: dict) -> dict:
                      "outlets": int(x.get("outlets") or len(links)), "links": links})
     if len(news) < 3:
         raise BriefError("news: 최소 3개")
-    return {"today": today, "market": market, "news": news}
+    return {"today": today, "market": market, "news": news, "quoteWhy": _quote_why(out.get("quotes"), inp)}
+
+
+def _opt(v: Any, cap: int) -> str | None:
+    """있으면 쓰고, 없거나 너무 길면 버리는 칸."""
+    return v.strip() if isinstance(v, str) and v.strip() and len(v.strip()) <= cap else None
+
+
+def _next(x: dict) -> dict:
+    """지켜볼 일: 언제·무엇·시장 예상·좋은 경우·나쁜 경우. 좋은/나쁜 경우를 둘 다 썼으면 why는 없어도 된다."""
+    out = {"what": _s(x.get("what"), "today.next.what", 60)}
+    for k, cap in (("when", 20), ("expect", 80), ("good", 90), ("bad", 90)):
+        if (v := _opt(x.get(k), cap)):
+            out[k] = v
+    if "good" in out and "bad" in out:
+        if (v := _opt(x.get("why"), 160)):
+            out["why"] = v
+    else:
+        out["why"] = _s(x.get("why"), "today.next.why", 160)
+    return out
+
+
+def _quote_why(quotes: Any, inp: dict) -> dict:
+    """지표별 '오늘 왜 움직였나'. 입력에 있는 지표만, 형식이 틀린 것은 그 지표만 버린다."""
+    ids = {q.get("id") for q in inp.get("quotes") or []}
+    out = {}
+    for qid, x in (quotes if isinstance(quotes, dict) else {}).items():
+        if qid not in ids or not isinstance(x, dict):
+            continue
+        try:
+            ev = [{"type": e.get("type") if e.get("type") in EVIDENCE else "기타", "label": _s(e.get("label"), f"{qid}.evidence", 140),
+                   "url": _url(e.get("url"))} for e in (x.get("evidence") or [])[:4]]
+            if not ev:
+                continue  # 근거 없는 설명은 싣지 않는다
+            out[qid] = {"line": _s(x.get("line"), f"{qid}.line", 60), "text": _s(x.get("text"), f"{qid}.text", 300), "evidence": ev}
+        except (BriefError, AttributeError):
+            continue
+    return out
 
 
 def check_why(out: dict, inp: dict) -> dict:

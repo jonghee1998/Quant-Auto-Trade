@@ -143,3 +143,23 @@ def test_item_news_search_uses_naver_with_keys_else_google_news():
     def broken(url, params=None, headers=None):
         return Response(500, "x")
     assert R._search_item_news(items * 4, "2026-11-27", {}, broken, **quiet) == {}                     # 실패해도 멈추지 않고 빈 값
+
+
+def test_next_new_shape_and_old_shape():
+    new = {"when": "12월 9일(수)", "what": "합성 금리 결정", "expect": "동결 예상", "good": "인하 신호면 좋아요", "bad": "인상 얘기면 나빠요"}
+    m = B.check_main({**GOOD_MAIN, "today": {**GOOD_MAIN["today"], "next": [new, GOOD_MAIN["today"]["next"][0]]}}, MAIN_IN)
+    assert m["today"]["next"][0] == new                       # 좋은/나쁜 경우가 있으면 why 없이도 통과
+    assert m["today"]["next"][1] == {"what": "고용 지표", "why": "강하면 금리 인하가 늦어져요."}
+    with pytest.raises(B.BriefError):                         # 좋은 경우만 있고 why도 없으면 거절
+        B.check_main({**GOOD_MAIN, "today": {**GOOD_MAIN["today"], "next": [{"what": "합성 일정", "good": "좋아요"}]}}, MAIN_IN)
+
+
+def test_quote_why_keeps_known_ids_with_evidence_only():
+    inp = {**MAIN_IN, "quotes": [{"id": "korea"}, {"id": "vix"}, {"id": "usdkrw"}]}
+    ok = {"line": "합성 이유", "text": "합성 설명이에요.", "evidence": [{"type": "뉴스", "label": "합성 기사", "url": "https://e.example/q"}]}
+    out = {**GOOD_MAIN, "quotes": {"korea": ok, "없는지표": ok, "vix": {**ok, "evidence": []}, "usdkrw": {**ok, "line": ""}}}
+    m = B.check_main(out, inp)
+    assert list(m["quoteWhy"]) == ["korea"] and m["quoteWhy"]["korea"]["evidence"][0]["url"] == "https://e.example/q"
+    assert B.check_main(GOOD_MAIN, inp)["quoteWhy"] == {}      # 안 쓰면 빈 값(어제 이유가 남지 않게 덮어쓴다)
+    merged = B.merge({"ai": {"quoteWhy": {"vix": ok}}}, {"main": B.check_main(GOOD_MAIN, inp)})
+    assert merged["ai"]["quoteWhy"] == {}
