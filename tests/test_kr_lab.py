@@ -282,3 +282,35 @@ def test_decile_profile_orders_low_to_high():
     s = {t: pd.DataFrame({"score": np.arange(60.0)}, index=codes) for t in me}
     d = L.decile_profile(s, mk)
     assert len(d) == 10 and d[0] < 0 < d[-1] and d == sorted(d) and abs(sum(d)) < 1e-9
+
+
+def test_targets_screen_and_exclusion_portfolio():
+    y = pd.Series(np.arange(10.0), index=[f"TEST{i:02d}" for i in range(10)])
+    assert L.target(y, "top20").sum() == 3 and L.target(y, "floor30").min() == pytest.approx(0.3) and L.target(y).max() == 1.0
+    pick, screen = pd.Series(np.arange(10.0)[::-1], index=y.index), y
+    sc2 = L.screened(pick, screen, 0.3)
+    assert sc2.isna().sum() == 3 and sc2.idxmax() == "TEST03"            # 거르기 하위 30%(00~02)는 고르기 1위여도 빠진다
+    me = list(pd.to_datetime(["2021-01-29", "2021-02-26", "2021-03-31"]))
+    codes = list(y.index)
+    R = pd.DataFrame([[-0.2, -0.1] + [0.01] * 8] * 3, index=me, columns=codes)
+    yes = pd.DataFrame(True, index=me, columns=codes)
+    mk = L.Market(me, R, yes.copy(), yes.copy(), ~yes, pd.DataFrame([np.arange(1.0, 11.0)] * 3, index=me, columns=codes))
+    s = {t: pd.DataFrame({"score": y}) for t in me}
+    ex = L.exclusion(s, mk, drop=0.2)
+    assert (ex["held"] == 8).all() and ex["gross"].iloc[0] == pytest.approx(0.01) and ex["turn"].iloc[1] == 0 and ex["net"].iloc[1] == pytest.approx(0.01)
+    cap = L.exclusion(s, mk, drop=0.2, weight="cap")
+    assert cap["gross"].iloc[0] == pytest.approx(0.01)
+    s[me[1]] = pd.DataFrame({"score": y.iloc[::-1].to_numpy()}, index=codes)   # 둘째 달: 순서가 뒤집힌다 → 08·09가 빠지고 00·01이 들어온다
+    mk.can_sell.loc[me[1], "TEST09"] = False
+    ex2 = L.exclusion(s, mk, drop=0.2)
+    assert ex2["held"].iloc[1] == 9 and ex2["stuck"].iloc[1] == 1 and ex2["net"].iloc[1] < ex2["gross"].iloc[1]
+    b = L.basket({t: pd.DataFrame({"score": sc2}) for t in me}, mk, top=9, keep=9)
+    assert b["held"].max() == 7                                          # 점수 없는 종목은 칸이 남아도 사지 않는다
+    px, fund, corp, _ = synth()
+    p, ds = dataset(px, fund, corp)
+    r1, r2 = L.walk(ds, {"kind": "rule", "spec": {"p_vol3m": -1}}, log=QUIET), L.walk(ds, {"kind": "rule", "spec": {"f_roe": 1}}, log=QUIET)
+    two = L.walk(ds, {"kind": "two", "screen_scores": r1, "pick_scores": r2, "drop": 0.3}, log=QUIET)
+    t = ds.dates[2]
+    assert two[t]["score"].isna().mean() == pytest.approx(0.3, abs=0.02)
+    m = L.walk(ds, {"kind": "ridge", "groups": ("P",), "min_months": 4, "target": "top20"}, log=QUIET)
+    assert len(m) > 3

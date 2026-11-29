@@ -66,9 +66,15 @@ def cols_of(X: pd.DataFrame, groups: tuple[str, ...]) -> list[str]:
     return [c for c in X.columns if c.startswith(pre)]
 
 
-def target(y: pd.Series) -> pd.Series:
-    """학습 목표: 그달 후보 안에서의 수익 순위(0~1). 시장 전체 등락은 지워진다."""
-    return y.rank(pct=True)
+def target(y: pd.Series, kind: str = "rank") -> pd.Series:
+    """학습 목표: 그달 후보 안에서의 수익 순위(0~1). 시장 전체 등락은 지워진다.
+    kind: rank(순위 그대로) · top20(상위 20%면 1, 아니면 0 — 좋은 쪽만 가려낸다) · floor30(하위 30%는 모두 0.3 — 나쁜 쪽끼리의 순서는 배우지 않는다)."""
+    r = y.rank(pct=True)
+    if kind == "top20":
+        return (r >= 0.8).astype(float).where(r.notna())
+    if kind == "floor30":
+        return r.clip(lower=0.3)
+    return r
 
 
 # ------------------------------------------------------------------ 점수 매기기
@@ -81,6 +87,12 @@ def rule_score(X: pd.DataFrame, spec: dict) -> pd.Series:
 def family_score(X: pd.DataFrame, families: list[dict]) -> pd.Series:
     """가족 점수(각 규칙 점수)의 그냥 평균."""
     return sum(rule_score(X, f) for f in families) / len(families)
+
+
+def screened(pick: pd.Series, screen: pd.Series, drop: float) -> pd.Series:
+    """두 단계: screen 점수 하위 drop 비율을 뺀 뒤 pick 점수로 줄 세운다(빠진 종목은 점수 없음 → 사지 않는다)."""
+    ok = screen.rank(pct=True) > drop
+    return pick.where(ok.reindex(pick.index).fillna(False))
 
 
 def fit_model(kind: str, Xtr: pd.DataFrame, ytr: pd.Series, t_idx: np.ndarray, cfg: dict, seed: int):
@@ -118,13 +130,18 @@ def walk(ds: Dataset, exp: dict, *, seeds: tuple[int, ...] = SEEDS, log=print) -
         if kind == "family":
             out[t] = pd.DataFrame({"score": family_score(X, exp["families"])})
             continue
+        if kind == "two":                                               # 거르기(screen) → 고르기(pick). 둘 다 이미 낸 점수({날짜: DataFrame})
+            sc_, pk_ = exp["screen_scores"].get(t), exp["pick_scores"].get(t)
+            if sc_ is not None and pk_ is not None:
+                out[t] = pd.DataFrame({"score": screened(pk_["score"].reindex(X.index), sc_["score"].reindex(X.index), exp.get("drop", 0.3))})
+            continue
         cols = cols_of(X, tuple(exp["groups"])) + (["sector_id"] if exp.get("sector") else [])
         if fns is None or since >= exp.get("retrain", 3):
             tr = [d for d in ds.dates[:max(k - h, 0)] if d in lab]            # 라벨이 t 전에 끝난 달만(1개월: t−2월까지, 3개월: t−4월까지)
             if len(tr) <= exp.get("min_months", 12):
                 continue
             Xtr = pd.concat([ds.X[d].reindex(columns=cols) for d in tr])
-            ytr = pd.concat([target(lab[d]) for d in tr])
+            ytr = pd.concat([target(lab[d], exp.get("target", "rank")) for d in tr])
             tix = np.concatenate([np.full(len(ds.X[d]), i) for i, d in enumerate(tr)])
             ok = ytr.notna().to_numpy()
             fns = [fit_model(kind, Xtr[ok], ytr[ok], tix[ok], exp.get("cfg", {}), sd) for sd in (seeds if kind != "ridge" else seeds[:1])]
@@ -185,7 +202,7 @@ def basket(scores: dict, mk: Market, *, top: int = 30, keep: int = 60, cost_mult
         src = mk.me[n - lag] if n - lag >= 0 else None
         if src is None or src not in scores:
             continue
-        s = scores[src]["score"]
+        s = scores[src]["score"].dropna()                               # 점수 없는 종목(두 단계에서 걸러진 것)은 사지 않는다
         if allowed is not None:
             s = s[s.index.isin(allowed[t])]
         s = s[~mk.dead.loc[t].reindex(s.index).fillna(True).to_numpy()]
@@ -237,6 +254,43 @@ def bench_eq(universe: dict, mk: Market, cost_mult: float = 1.0) -> pd.Series:
         out[t] = float(r.mean()) - turn * (buy + sell)
         prev = u
     return pd.Series(out)
+
+
+def exclusion(scores: dict, mk: Market, *, drop: float = 0.2, back: float | None = None, weight: str = "eq", cost_mult: float = 1.0, lag: int = 0) -> pd.DataFrame:
+    """거르기 포트폴리오: 점수 하위 drop 비율만 빼고 나머지를 전부 든다(같은 비중 eq 또는 시가총액 가중 cap).
+    back(> drop)을 주면 한번 빠진 종목은 점수 순위가 back 위로 올라와야 다시 산다(들락날락 줄이기). 못 파는 종목은 계속 든다.
+    돌려주는 것: 달별 gross·net·turn(새로 산 비율)·held."""
+    buy, sell = (FEE + SLIP) * cost_mult, (FEE + SLIP) * cost_mult + SELL_TAX
+    held: set = set()
+    rows = []
+    for n, t in enumerate(mk.me):
+        src = mk.me[n - lag] if n - lag >= 0 else None
+        if src is None or src not in scores:
+            continue
+        s = scores[src]["score"].dropna()
+        s = s[~mk.dead.loc[t].reindex(s.index).fillna(True).to_numpy()]
+        r = s.rank(pct=True)
+        cb, cs, dead = mk.can_buy.loc[t], mk.can_sell.loc[t], mk.dead.loc[t]
+        held = {c for c in held if not dead.get(c, True)}
+        good = set(r.index[r > drop])
+        enter = set(r.index[r > (back if back is not None else drop)])
+        stay = held & good
+        stuck = {c for c in held - good if not cs.get(c, False)}
+        bought = {c for c in enter - held if cb.get(c, False)} if held else {c for c in good if cb.get(c, False)}
+        sold = held - stay - stuck
+        new = stay | stuck | bought
+        if not new:
+            continue
+        idx = sorted(new)
+        w = pd.Series(1.0, index=idx) if weight == "eq" else mk.mcap.loc[t].reindex(idx).fillna(0.0)
+        w = w / w.sum() if w.sum() > 0 else pd.Series(1.0 / len(idx), index=idx)
+        ret = mk.R.loc[t].reindex(idx).fillna(0.0)
+        gross = float((ret * w).sum())
+        cost = float(w.reindex(sorted(bought)).sum()) * buy + (len(sold) / max(len(held), 1)) * sell if held else buy
+        rows.append({"date": t, "gross": gross, "net": gross - cost, "turn": float(w.reindex(sorted(bought)).sum()) if held else 1.0, "held": len(new),
+                     "fail_buy": 0, "stuck": len(stuck)})
+        held = new
+    return pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame(columns=["gross", "net", "turn", "held", "fail_buy", "stuck"])
 
 
 def bench_cap(universe: dict, mk: Market) -> pd.Series:
