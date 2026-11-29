@@ -196,3 +196,7 @@ def test_nn_regression_reaches_the_target_level():
     f = M.train_reg("mlp", {"widths": (8, 4), "dropout": 0.0}, X, y, np.arange(1500), 0, epochs=12)
     pred = f(X[-200:])
     assert abs(pred.mean() - y[-200:].mean()) < 0.1 and np.corrcoef(pred, y[-200:])[0, 1] > 0.8
+
+
+def test_mape_of_volatility_forecast():
+    assert R.mape_vol(np.log([0.10, 0.20]), np.log([0.12, 0.15])) == pytest.approx((0.2 + 0.25) / 2)

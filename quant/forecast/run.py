@@ -779,9 +779,9 @@ def _round8(a, conn, prices, fx, mf, sha, out: Path) -> int:
                  "| 실험 | 끝낸 (조합·블록) | 남은 것 | 시간 초과로 멈춤 | 줄인 설정 |", "|---|---|---|---|---|"]
         lines += [f"| {d['id']} | {d['blocks_done']} | {d['blocks_left']} | {'예' if d['stopped'] else '아니오'} | {d['note'] or '없음'} |" for d in done]
         if a.period == "dev" and "R8_V1" in ids:    # 첫 실행에서 구조 관문(BVX)을 본다 — 미달이면 V3~V7은 돌리지 않는다
-            g1 = aggregate(data, store, px, fx, period="dev", div=div, sso_ok=sso_ok, only={"R8_V1", "R8_V2", "R8_Q1", "R8_P1"}, log=log)
+            g1 = aggregate(data, store, px, fx, period="dev", div=div, sso_ok=sso_ok, only=set(ids), log=log)   # 고른 실험만 중간 표로
             lines += ["", f"**1단계 구조 관문(BVX)**: {'통과 — V3~V7 진행' if g1['gate1']['pass'] else '미달 — V3~V7은 돌리지 않는다'} {g1['gate1']}", "",
-                      table8(strip(g1), "dev", PLAN_ISSUE, gate0, {"주의": "첫 실행의 중간 표(①만) — 판정은 집계 실행으로"})]
+                      table8(strip(g1), "dev", PLAN_ISSUE, gate0, {"주의": "학습 실행의 중간 표(고른 실험만) — 판정은 집계 실행으로"})]
         md = "\n".join(lines) + "\n"
         (out / f"forecast-{a.period}.md").write_text(md)
         (out / f"train-{a.period}.json").write_text(json.dumps({"done": done, "gate0": gate0, "pred_version": version, "data_date": data_date},

@@ -147,6 +147,13 @@ class Frame:
         return -Z_TAU[tau] * np.exp(self.har) * np.sqrt(F.H / F.ANN)
 
 
+def mape_vol(real_logvol, pred_logvol) -> float:
+    """변동성(연율) 예측의 평균 절대 백분율 오차: 평균(|예측 − 실제| ÷ 실제)."""
+    r, p = np.exp(np.asarray(real_logvol, dtype=float)), np.exp(np.asarray(pred_logvol, dtype=float))
+    ok = np.isfinite(r) & np.isfinite(p) & (r > 0)
+    return float(np.mean(np.abs(p[ok] - r[ok]) / r[ok])) if ok.any() else float("nan")
+
+
 def sharpe_w(x: pd.Series) -> float:
     x = x.dropna()
     return float(x.mean() / x.std() * np.sqrt(52)) if len(x) > 10 and x.std() > 0 else float("nan")
@@ -214,6 +221,7 @@ def gate_pred(spec: Spec, st: dict, fr: Frame, period: str) -> dict:
         sq = [qlike(fr.var.reindex(d), np.exp(2 * s)) for s in seeds]
         ok = ql <= base * 0.98 and dm == dm and dm >= 1.65 and sum(x < base for x in sq) >= 4
         return {"pass": bool(ok), "metric": "QLIKE", "model": ql, "base": base, "gain": 1 - ql / base, "dm_t": dm, "seeds": sq,
+                "mape": mape_vol(fr.logvol.reindex(d), m), "corr": float(np.corrcoef(fr.logvol.reindex(d).to_numpy(), m.to_numpy())[0, 1]),
                 "seed_sd": float(np.std(sq)), "seeds_better": int(sum(x < base for x in sq)), "n": int(len(d))}
     if spec.family == "Q":
         by = {c["name"]: c for c in spec.combos}
@@ -408,7 +416,8 @@ def aggregate(data: W.Data, store, px: pd.DataFrame, fx: pd.Series, *, period: s
         if bid in ("BV0", "BV1"):
             d = dev_mask(fr, d_all, period)
             p = (fr.bv0 if bid == "BV0" else fr.har).reindex(d)
-            row["pred"] = {"metric": "QLIKE", "model": qlike(fr.var.reindex(d), np.exp(2 * p)), "n": int(len(d))}
+            row["pred"] = {"metric": "QLIKE", "model": qlike(fr.var.reindex(d), np.exp(2 * p)), "n": int(len(d)),
+                           "mape": mape_vol(fr.logvol.reindex(d), p), "corr": float(np.corrcoef(fr.logvol.reindex(d).to_numpy(), p.to_numpy())[0, 1])}
         finish(row, backtests(bid, expo))
         rows.append(row)
         log(f"{bid}: 청산 {row['bt']['c1t1']['liq_cagr'] * 100:+.2f}% (S&P {row['bt']['c1t1']['bench_liq_cagr'] * 100:+.2f}%), 세금 0 "
@@ -669,7 +678,7 @@ def table8(res: dict, period: str, plan: int, gate0: dict, extra: dict) -> str:
          f"- 1단계 구조 관문(BVX, 세금 0·비용만): {'통과' if res['gate1']['pass'] else '미달'} — 완벽히 맞힌 경우 연 {_pct(res['gate1']['cagr'])} "
          f"(S&P {_pct(res['gate1']['spy'])}), 최악 {_pct(res['gate1']['mdd'], 0)} (S&P {_pct(res['gate1']['spy_mdd'], 0)})",
          f"- SSO: {'사용' if res['sso_ok'] else '검산 미확인 → 상한 1.0'} · 예측 코드 버전 {res['pred_version']} · 자료 끝 {res['data_date']}", ""]
-    L += ["## 예측력(2단계)", "", "| 실험 | 잣대 | 모델 | 기준 | 나아진 정도 | DM t | 시드(기준보다 나음) | 시드 흩어짐 | 관문 |", "|---|---|---|---|---|---|---|---|---|"]
+    L += ["## 예측력(2단계)", "", "| 실험 | 잣대 | 모델 | 기준 | 나아진 정도 | DM t | 시드(기준보다 나음) | 시드 흩어짐 | 관문 | MAPE | 상관 |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         p = r.get("pred") or {}
         if "error" in r:
@@ -679,7 +688,8 @@ def table8(res: dict, period: str, plan: int, gate0: dict, extra: dict) -> str:
             L.append(f"| {r['id']} | {p['metric']} | {p['model']:.4f} | {p.get('base', float('nan')):.4f} | "
                      f"{'—' if g is None else (_pct(g, 1) if p['metric'] != '순 샤프(비용만)' else f'{g:+.2f}')} | "
                      f"{'—' if p.get('dm_t') is None else format(p['dm_t'], '.2f')} | {p.get('seeds_better', '—')}/5 | "
-                     f"{'—' if p.get('seed_sd') is None else format(p['seed_sd'], '.4f')} | {'통과' if p.get('pass') else ('—' if r['benchmark'] else '미달')} |")
+                     f"{'—' if p.get('seed_sd') is None else format(p['seed_sd'], '.4f')} | {'통과' if p.get('pass') else ('—' if r['benchmark'] else '미달')} | "
+                     f"{'—' if p.get('mape') is None else _pct(p['mape'], 1, False)} | {'—' if p.get('corr') is None else format(p['corr'], '.2f')} |")
     L += ["", "## 수익 분해와 자격" if period == "dev" else "## 수익 분해와 통과", "",
           "| 실험 | 비용 0·세금 0 | 비용만 | 비용 + 세금 | S&P(같은 조건) | 최악 원화/달러 | S&P 최악 | 상한 1.0 | 연 매매 | 어디서 닫혔나 | 못 넘은 번호 |",
           "|---|---|---|---|---|---|---|---|---|---|---|"]
