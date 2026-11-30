@@ -273,3 +273,59 @@ def merge(payload: dict, parts: dict[str, dict], generated_at: str | None = None
     if data_date:
         ai["date"] = data_date  # 어느 날 데이터로 썼나(같은 데이터면 예약 실행이 다시 쓰지 않게)
     return {**payload, "ai": ai}
+
+
+# ------------------------------------------------------------------ 뉴스 점수 장부(계획 #151)
+SCORE_COLS = ("generated_at", "data_date", "brief_date", "run_id", "kind", "key", "market", "item_kind", "score", "confidence", "outlets", "cat",
+              "fresh", "part", "n_news", "side", "rules_version", "model")
+
+
+def rules_version(text: str) -> str:
+    """docs/BRIEF.md의 '뉴스 점수' 절(다음 ## 제목 전까지) 내용 해시 앞 12자. 평가 기간에 지침이 바뀌었는지 가려낸다."""
+    import hashlib
+    m = re.search(r"^## 뉴스 점수.*?(?=^## )", text, flags=re.S | re.M)
+    return hashlib.sha256((m.group(0) if m else "").strip().encode()).hexdigest()[:12]
+
+
+def _side(lists: list[str]) -> str | None:
+    s = {x for x in ("강한", "약한") for l in lists or [] if x in l}
+    return "둘 다" if len(s) == 2 else next(iter(s), None)
+
+
+def score_rows(ai: dict, brief_date: str, *, parts: dict | None = None, inputs: dict | None = None, run_id: str | None = None,
+               rules: str | None = None, model: str | None = None) -> list[dict]:
+    """저장된 ai(뉴스·종목 이유) → 점수 장부 줄. parts·inputs(이번 실행에서 검사한 부분과 그 입력)가 있으면 '이번에 새로 썼나'(fresh)와
+    종목 정보(종류·뉴스 수·강한/약한)를 채운다. 없으면(옛 기록 옮기기) 그 칸은 비운다. 점수 칸이 없으면 score는 None(0과 구분)."""
+    base = {"generated_at": ai.get("generatedAt"), "data_date": ai.get("date"), "brief_date": brief_date, "run_id": run_id, "rules_version": rules, "model": model}
+    known = parts is not None
+    rows = []
+    main_fresh = ("main" in parts) if known else None
+    for n in ai.get("news") or []:
+        rows.append({**base, "kind": "뉴스", "key": str(n.get("id")), "market": n.get("where"), "item_kind": None, "score": n.get("score"), "confidence": None,
+                     "outlets": n.get("outlets"), "cat": n.get("cat"), "fresh": main_fresh, "part": "main" if main_fresh else None, "n_news": None, "side": None})
+    where = {}
+    if known:
+        for name, part in parts.items():
+            if name.startswith("why"):
+                src = {e["key"]: e for e in ((inputs or {}).get(name) or {}).get("items", [])}
+                for k in part.get("items", {}):
+                    where[k] = (name, src.get(k) or {})
+    for k, x in (ai.get("why") or {}).items():
+        name, e = where.get(k, (None, {}))
+        rows.append({**base, "kind": "종목", "key": k, "market": "한국" if k.startswith("KR:") else "미국" if k.startswith("US:") else None,
+                     "item_kind": e.get("kind"), "score": x.get("score"), "confidence": x.get("confidence"), "outlets": None, "cat": None,
+                     "fresh": (name is not None) if known else None, "part": name, "n_news": len(e["news"]) if "news" in e else None, "side": _side(e.get("lists"))})
+    return rows
+
+
+def score_counts(rows: list[dict]) -> dict:
+    """건수만(수익·가격과 맞추지 않는다): 날짜 수, 종류별 +1/0/−1/빈칸, 이번에 새로 쓴 비율."""
+    out = {"날짜 수": len({r["brief_date"] for r in rows}), "줄 수": len(rows)}
+    for kind in ("뉴스", "종목"):
+        rs = [r for r in rows if r["kind"] == kind]
+        c = {lab: sum(1 for r in rs if r["score"] == v) for lab, v in (("+1", 1), ("0", 0), ("−1", -1), ("빈칸", None))}
+        c["새로 쓴 것"] = sum(1 for r in rs if r.get("fresh") is True)
+        c["넘어온 것"] = sum(1 for r in rs if r.get("fresh") is False)
+        out[kind] = c
+    return out
+

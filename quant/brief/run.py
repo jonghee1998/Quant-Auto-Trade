@@ -2,6 +2,8 @@
 
 python -m quant.brief.run prepare --dir brief-io
 python -m quant.brief.run save --dir brief-io
+python -m quant.brief.run backfill-scores      # 뉴스 점수 장부로 옛 기록 옮기기(한 번, 여러 번 돌려도 같다)
+python -m quant.brief.run score-counts         # 장부 건수만(가격을 읽지 않는다)
 """
 from __future__ import annotations
 
@@ -10,7 +12,8 @@ import json
 import os
 from pathlib import Path
 
-from .core import BriefError, check_main, check_why, cluster_news, match_news, merge, split_parts, trend_targets
+from .core import (SCORE_COLS, BriefError, check_main, check_why, cluster_news, match_news, merge, rules_version, score_counts, score_rows, split_parts,
+                   trend_targets)
 
 
 def _latest(conn) -> tuple:
@@ -126,9 +129,61 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None) -> di
     return sizes
 
 
-def save(conn, d: Path, out=print) -> dict[str, str]:
+BRIEF_MD = Path(__file__).resolve().parents[2] / "docs" / "BRIEF.md"
+SCORES_FROM = "2026-11-29"      # 뉴스 점수 기록을 시작한 날
+
+
+def _rules() -> str | None:
+    try:
+        return rules_version(BRIEF_MD.read_text())
+    except OSError:
+        return None
+
+
+def _insert_scores(conn, rows: list[dict]) -> int:
+    """점수 장부에 줄을 추가만 한다. 표가 아직 없거나 실패해도 브리핑 저장은 그대로 둔다."""
+    if not rows:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            cur.executemany(f"insert into brief_scores ({', '.join(SCORE_COLS)}) values ({', '.join(['%s'] * len(SCORE_COLS))})",
+                            [tuple(r.get(c) for c in SCORE_COLS) for r in rows])
+        conn.commit()
+        return len(rows)
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        print(f"뉴스 점수 장부: 저장 실패({type(e).__name__}) — 브리핑은 저장됨")
+        return 0
+
+
+def backfill_scores(conn, out=print) -> int:
+    """이미 쌓인 날(2026-11-29~)의 daily_brief.payload.ai를 점수 장부로 옮긴다. 장부에 그 날짜가 이미 있으면 건너뛴다(여러 번 돌려도 같다)."""
+    with conn.cursor() as cur:
+        cur.execute("select distinct brief_date from brief_scores")
+        have = {r[0] for r in cur.fetchall()}
+        cur.execute("select date, payload -> 'ai' from daily_brief where date >= %s and payload ? 'ai' order by date", (SCORES_FROM,))
+        days = [(d, ai) for d, ai in cur.fetchall() if d not in have and ai]
+    n = 0
+    for d, ai in days:
+        ai = ai if isinstance(ai, dict) else json.loads(ai)
+        n += _insert_scores(conn, score_rows(ai, str(d)))
+    out(f"뉴스 점수 장부: {len(days)}일 · {n}줄 옮김(이미 있던 날 {len(have)}일은 건너뜀)")
+    return n
+
+
+def counts(conn, out=print) -> dict:
+    """건수만 본다(가격·수익을 읽지 않는다) — 평가 전에 허용된 유일한 확인."""
+    with conn.cursor() as cur:
+        cur.execute("select brief_date, kind, score, fresh from brief_scores")
+        rows = [dict(zip(("brief_date", "kind", "score", "fresh"), r)) for r in cur.fetchall()]
+    c = score_counts(rows)
+    out(f"뉴스 점수 장부 건수: {json.dumps(c, ensure_ascii=False)}")
+    return c
+
+
+def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
     day, payload = _latest(conn)
-    parts, status = {}, {}
+    parts, status, inputs = {}, {}, {}
     for part in sorted(f.name[3:-5] for f in d.glob("in-*.json")):   # 나뉜 부분(why-kr-stock-1 …)까지 있는 대로
         fin, fout = d / f"in-{part}.json", d / f"out-{part}.json"
         if not fin.exists() or not fout.exists():
@@ -139,6 +194,7 @@ def save(conn, d: Path, out=print) -> dict[str, str]:
             if inp.get("date") != str(day):
                 raise BriefError(f"날짜 다름({inp.get('date')} ≠ {day})")
             parts[part] = check_main(res, inp) if part == "main" else check_why(res, inp)
+            inputs[part] = inp
             status[part] = (f"ok (지표 이유 {len(parts[part]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[part]['quoteSkipped'])}" if parts[part]["quoteSkipped"] else "") + ")") if part == "main" else (
                 f"ok {len(parts[part]['items'])}/{len(inp['items'])}개" + (f" (같은 문장·근거 없음으로 버림 {len(parts[part]['dropped'])})" if parts[part]["dropped"] else ""))
         except (BriefError, json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
@@ -150,12 +206,21 @@ def save(conn, d: Path, out=print) -> dict[str, str]:
         with conn.cursor() as cur:
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
         conn.commit()
+        n = _insert_scores(conn, score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
+                                            model=env.get("BRIEF_MODEL")))
+        out(f"뉴스 점수 장부: {n}줄 추가")
+        if n:
+            try:
+                backfill_scores(conn, out)      # 장부가 생기기 전에 쌓인 날을 한 번 옮긴다(이미 있는 날은 건너뜀)
+            except Exception as e:  # noqa: BLE001
+                conn.rollback()
+                out(f"뉴스 점수 장부: 옛 기록 옮기기 실패({type(e).__name__})")
     return status
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["prepare", "save"])
+    ap.add_argument("cmd", choices=["prepare", "save", "backfill-scores", "score-counts"])
     ap.add_argument("--dir", default="brief-io")
     ap.add_argument("--skip-if-done", action="store_true", help="이 날짜 데이터로 이미 썼으면 건너뜀(예약 실행)")
     a = ap.parse_args()
@@ -164,6 +229,12 @@ def main() -> int:
         if a.cmd == "prepare":
             sizes = prepare(conn, Path(a.dir), force=not a.skip_if_done)
             print("입력:", sizes or "이미 이 날짜 데이터로 씀 — 건너뜀")
+            return 0
+        if a.cmd == "backfill-scores":
+            backfill_scores(conn)
+            return 0
+        if a.cmd == "score-counts":
+            counts(conn)
             return 0
         st = save(conn, Path(a.dir))
         return 0 if any(v.startswith("ok") for v in st.values()) else 1
