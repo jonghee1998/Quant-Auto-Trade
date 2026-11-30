@@ -129,8 +129,14 @@ def main() -> int:
         from . import fund_old
         alive = fund_old.alive_codes(store)
         listed, cover = fund_old.listed_by_month(store, a.year, codes, alive)
+        api = None
+        if a.year >= FIRST_YEAR:                                         # API가 있는 해: XBRL에서 꺼낸 값을 API 값과 맞춰 본다(파서 검증)
+            from . import xbrl
+            api = xbrl.api_index([store.get_frame(f"kr/fund/{y}{t}.parquet")
+                                  for y, t in ((a.year - 1, "FY"), (a.year, "Q1"), (a.year, "Q2"), (a.year, "Q3"), (a.year, "FY"))])
         fund_old.probe(fetch, key, a.year, max(20, min(a.reports * 10, 300)) if a.reports else 150, fund_old.alive_corps(store, codes),
-                       corps=set(codes.values()), listed=listed, sectors=fund_old.sectors(store), cover=cover)
+                       corps=set(codes.values()), listed=listed, sectors=fund_old.sectors(store), cover=cover, api=api,
+                       stock_of={corp: code for code, corp in codes.items()})
         return 0
     if a.reports:
         res = fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports, years=[a.year] if a.year else None,

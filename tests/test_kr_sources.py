@@ -361,7 +361,8 @@ def test_old_fund_gate_counts_only_listed_candidate_size_filings():
     assert out["멈춤"] is None and out["시세 종목 → 고유번호 연결"] == {"사라진 종목 중 아는 비율": 1.0}
     text = json.dumps(out, ensure_ascii=False) + "".join(logs)
     assert _no_ids(text) and not _no_ids('"00000001"') and not _no_ids("20120401000001")   # 고유번호·접수번호는 결과물에 없다(검사 자체도 확인)
-    assert "요약 — 관문[상장 중·후보 크기" in logs[-1] and "차이 -25.0%p" in logs[-1] and "미달" in logs[-1]
+    summary = next(line for line in logs if "요약 — 관문" in line)
+    assert "요약 — 관문[상장 중·후보 크기" in summary and "차이 -25.0%p" in summary and "미달" in summary
 
     # 상장 여부를 모르면(시세 파일 없음) 전부를 한 층으로 보고, 그렇게 봤다고 적는다
     out2 = FO.probe(fetch, "KEY", 2012, 20, alive, log=QUIET, sleep=NOSLEEP)
@@ -492,6 +493,104 @@ def test_fund_backfill_probe_only_rules():
     assert probe_only(2017, 0, 0, "kr-data") and probe_only(2017, 0, 0, None)
     assert not probe_only(2017, 8, 0, "kr-data") and not probe_only(2017, 0, 500, "kr-data")
     assert not probe_only(2019, 0, 0, "kr-fund-backfill") and not probe_only(0, 0, 0, "kr-data")
+
+
+def _instance(contexts, facts):
+    """그럴듯한 XBRL 인스턴스 ZIP: contexts {id: (시작, 끝) 또는 (None, 시점), 차원 목록}, facts [(요소, 맥락 id, 값)]."""
+    import io
+    import zipfile
+    ctx = []
+    for cid, (start, end, dims) in contexts.items():
+        period = f"<xbrli:startDate>{start}</xbrli:startDate><xbrli:endDate>{end}</xbrli:endDate>" if start else f"<xbrli:instant>{end}</xbrli:instant>"
+        seg = "".join(f'<xbrldi:explicitMember dimension="{d}">{m}</xbrldi:explicitMember>' for d, m in dims)
+        ctx.append(f'<xbrli:context id="{cid}"><xbrli:entity><xbrli:identifier scheme="http://x">TEST</xbrli:identifier>'
+                   + (f"<xbrli:segment>{seg}</xbrli:segment>" if seg else "") + f"</xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>")
+    body = ('<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" '
+            'xmlns:ifrs="http://x/ifrs" xmlns:dart="http://x/dart" xmlns:ext="http://x/ext" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+            + "".join(ctx) + '<xbrli:unit id="KRW"><xbrli:measure>iso4217:KRW</xbrli:measure></xbrli:unit>'
+            + "".join(f'<{t} contextRef="{c}" unitRef="KRW" decimals="-6">{v}</{t}>' for t, c, v in facts) + "</xbrli:xbrl>")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("entity00000001_2012-09-30.xbrl", body)
+    return buf.getvalue()
+
+
+AX = "ifrs:ConsolidatedAndSeparateFinancialStatementsAxis"
+
+
+def _q3_instance(cons_explicit=True):
+    """3분기 보고서 모양: 연결(축 없음 또는 명시적 연결)과 별도(명시적), 3개월·9개월 누적·1년 전 같은 분기·부문별 값이 섞여 있다."""
+    c = [(AX, "ifrs:ConsolidatedMember")] if cons_explicit else []
+    o = [(AX, "ifrs:SeparateMember")]
+    contexts = {"Q3": ("2012-07-01", "2012-09-30", c), "Q3_9m": ("2012-01-01", "2012-09-30", c), "PQ3": ("2011-07-01", "2011-09-30", c),
+                "END": (None, "2012-09-30", c), "Q3_O": ("2012-07-01", "2012-09-30", o), "END_O": (None, "2012-09-30", o),
+                "Q3_SEG": ("2012-07-01", "2012-09-30", c + [("ifrs:SegmentsAxis", "ext:WidgetMember")])}
+    facts = [("ifrs:Revenue", "Q3", "1000000000"), ("ifrs:Revenue", "Q3_9m", "2900000000"), ("ifrs:Revenue", "PQ3", "800000000"),
+             ("ifrs:Revenue", "Q3_SEG", "400000000"), ("dart:OperatingIncomeLoss", "Q3", "-50000000"), ("ifrs:ProfitLoss", "Q3", "30000000"),
+             ("ifrs:Equity", "END", "5000000000"), ("ifrs:Assets", "END", "9000000000"),
+             ("ifrs:Revenue", "Q3_O", "700000000"), ("dart:OperatingIncomeLoss", "Q3_O", "20000000"), ("ifrs:ProfitLoss", "Q3_O", "10000000"),
+             ("ifrs:Equity", "END_O", "4000000000"), ("ifrs:Assets", "END_O", "6000000000")]
+    return _instance(contexts, facts)
+
+
+def test_xbrl_values_pick_period_and_consolidation_like_the_api():
+    """XBRL에서 다섯 계정 값을 꺼낸다: 보고서 기간 끝에 끝나는 3개월(9개월 누적도 따로)·그 시점, 부문별 값은 빼고, 연결 → 축 없음 → 별도 순서로 고른다."""
+    from datetime import date
+
+    from quant.kr import xbrl as X
+    assert X.period_end("분기보고서 (2012.09)") == date(2012, 9, 30) and X.period_end("사업보고서 (2012.02)") == date(2012, 2, 29)
+    assert X.span_of(date(2012, 7, 1), date(2012, 9, 30)) == "3m" and X.span_of(None, date(2012, 9, 30)) == "at"
+    assert X.span_of(date(2012, 1, 1), date(2012, 6, 30)) is None       # 반기 누적(6개월)은 쓰지 않는다
+    files, cands = X.candidates(_q3_instance(), "분기보고서 (2012.09)")
+    assert files == 1
+    assert cands[("revenue", "3m", "CFS")] == {"value": 1e9, "how": "exact", "n": 1}         # 1년 전·부문별 값은 섞이지 않는다
+    assert cands[("revenue", "9m", "CFS")]["value"] == 2.9e9 and cands[("op_income", "3m", "CFS")]["value"] == -5e7
+    var, vals = X.choose(cands)
+    assert var == "CFS" and vals[("equity", "at")] == 5e9 and vals[("revenue", "3m")] == 1e9
+    var, vals = X.choose(X.candidates(_q3_instance(cons_explicit=False), "분기보고서 (2012.09)")[1])
+    assert var == "none" and vals[("assets", "at")] == 9e9                # 축이 없는 값(이 축의 기본값은 연결)
+    only_sep = {k: v for k, v in cands.items() if k[2] == "OFS"}
+    assert X.choose(only_sep) == ("OFS", {("revenue", "3m"): 7e8, ("op_income", "3m"): 2e7, ("net_income", "3m"): 1e7,
+                                          ("equity", "at"): 4e9, ("assets", "at"): 6e9})
+    clash = _instance({"A": ("2012-07-01", "2012-09-30", []), "B": ("2012-07-01", "2012-09-30", [])},
+                      [("ifrs:Revenue", "A", "100"), ("ifrs:Revenue", "B", "200"), ("ext:entity00000001_Revenue", "A", "300")])
+    got = X.candidates(clash, "분기보고서 (2012.09)")[1][("revenue", "3m", "none")]
+    assert got == {"value": None, "how": "exact", "n": 2}                 # 같은 자리에 다른 값 → 고르지 않는다(확장 요소는 표준 이름이 없을 때만)
+    ext = _instance({"A": ("2012-07-01", "2012-09-30", [])}, [("ext:entity00000001_Revenue", "A", "300")])
+    assert X.candidates(ext, "분기보고서 (2012.09)")[1][("revenue", "3m", "none")] == {"value": 300.0, "how": "suffix", "n": 1}
+    assert X.target_span("사업보고서 (2012.12)", "revenue") == "12m" and X.target_span("분기보고서 (2012.09)", "assets") == "at"
+    assert X.close(1_000_000_000, 1_004_000_000) and not X.close(1_000_000_000, 1_010_000_000) and X.close(0.0, 0.4)
+
+
+def test_old_fund_probe_checks_xbrl_values_against_the_api():
+    """API가 있는 해에는 XBRL에서 꺼낸 값을 API 값과 맞춰 본다 — 같은 접수인지, 틀리면 다른 변형이 맞았는지까지. 값 자체는 결과물에 남기지 않는다."""
+    import pandas as pd
+
+    from quant.kr import fund_old as FO
+    from quant.kr import xbrl as X
+    listing = [_filing(i, "분기보고서 (2012.09)", "20121114") for i in (1, 2, 3)]
+    files = {1: _q3_instance(), 2: _q3_instance(cons_explicit=False), 3: _q3_instance()}
+    fetch, _ = _dart(listing, lambda p: files[int(p["rcept_no"][-4:])])
+    rows = []
+    for code, filed, rev in (("TEST10", "2012-11-14", 1e9), ("TEST20", "2012-11-14", 7e8), ("TEST30", "2013-01-10", 1e9)):
+        rows += [{"code": code, "concept": "revenue", "period_start": "2012-07-01", "period_end": "2012-09-30", "filed_date": filed, "value": rev},
+                 {"code": code, "concept": "assets", "period_start": None, "period_end": "2012-09-30", "filed_date": filed, "value": 9e9}]
+    api = X.api_index([pd.DataFrame(rows), None])
+    assert api[("TEST10", "revenue", date(2012, 9, 30), "3m")] == {"2012-11-14": 1e9} and ("TEST10", "assets", date(2012, 9, 30), "at") in api
+    logs = []
+    out = FO.probe(fetch, "KEY", 2012, 20, {f"{i:08d}" for i in (1, 2, 3)}, log=logs.append, sleep=NOSLEEP, api=api,
+                   stock_of={"00000001": "TEST10", "00000002": "TEST20", "00000003": "TEST30"})
+    v = out["값 꺼내기(관문 표본 중 받은 것)"]
+    assert v["보고서"] == 3 and v["고른 변형"] == {"CFS": 2, "none": 1} and v["다섯 다 꺼낸 비율"] == 1.0
+    m = v["API와 맞춰 보기"]["revenue"]
+    assert m["API 있음"] == 3 and m["같은 접수"] == 2 and m["같음(같은 접수)"] == 1 and m["다름(같은 접수)"] == 1
+    assert m["다른 변형이면 같음"] == {"OFS": 1}                           # TEST20: API는 별도 값 — 축 없는 값을 연결로 본 규칙이 틀린 경우를 잡는다
+    assert m["API가 다른 접수(정정본)"] == 1 and m["그중 같음"] == 1 and m["같음 비율(같은 접수)"] == 0.5
+    assert v["API와 맞춰 보기"]["assets"]["같음(같은 접수)"] == 2 and v["API와 맞춰 보기"]["equity"]["API 있음"] == 0   # 자산은 두 변형 값이 같게 넣었다
+    line = next(x for x in logs if "값 꺼내기 —" in x)
+    assert "다섯 다 100.0%" in line and "revenue 50.0%(2건)" in line
+    text = json.dumps(out, ensure_ascii=False) + "".join(logs)
+    assert _no_ids(text) and "1000000000" not in text and "TEST10" not in text   # 값·종목코드는 남기지 않는다
 
 
 def test_filings_ask_all_corp_classes_so_delisted_companies_are_included():
