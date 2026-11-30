@@ -48,6 +48,21 @@ def test_krx_day_rows_parse_commas_dashes_and_keep_key_in_header():
     assert num("1,234") == 1234.0 and num("-") is None and num("") is None and num(None) is None
 
 
+def test_krx_day_rows_handle_real_field_shapes():
+    """실제 응답(2015-06-15 확인)은 ISU_SRT_CD·ISU_ABBRV 없이 ISU_CD(6자리)·ISU_NM·SECT_TP_NM으로 온다."""
+    real = {k: v for k, v in krx_row("005930").items() if k not in ("ISU_SRT_CD", "ISU_ABBRV")}
+    real["ISU_CD"], real["SECT_TP_NM"] = "005930", "제조업"
+    isin_only = {k: v for k, v in krx_row("000660").items() if k not in ("ISU_SRT_CD", "ISU_ABBRV")}
+    isin_only["ISU_CD"] = "KR7000660001"
+    rows = day_rows(fake_krx({"KOSPI": [real, isin_only]}), "KOSPI", date(2015, 6, 15), "K")
+    assert [r["code"] for r in rows] == ["005930", "000660"]          # ISIN만 와도 가운데 6자리로 가린다
+    assert rows[0]["isin"] is None and rows[1]["isin"] == "KR7000660001"
+    assert rows[0]["name"] == "가짜종목에이" and rows[0]["close"] == 10500.0
+    out = probe(fake_krx({"KOSPI": [real], "KOSDAQ": [real]}), date(2015, 6, 15), "K", log=QUIET)
+    assert out["KOSPI"]["모르는 필드"] == [] and out["KOSPI"]["코드 가려낸 줄"] == 1
+    assert out["KOSPI"]["종목 이름 칸"] == ["ISU_CD", "ISU_NM"]
+
+
 def test_krx_holiday_is_empty_and_wrong_date_stops():
     f = fake_krx({})
     assert day_rows(f, "KOSPI", date(2015, 1, 1), "K") == []         # 휴장일: 빈 응답
