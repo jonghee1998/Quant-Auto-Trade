@@ -115,6 +115,10 @@ def main() -> int:
     fetch, store = requests_fetch(), R2()
     codes = D.corp_codes(fetch, key)
     print(f"종목코드가 있는 회사 {len(codes)}곳")
+    if a.year and a.year < FIRST_YEAR:                                   # 2015 전은 재무 API가 없다 → XBRL 원본 경로가 열려 있는지 표본으로만 잰다(자료 관문)
+        from . import fund_old
+        fund_old.probe(fetch, key, a.year, max(20, min(a.reports * 10, 200)), fund_old.alive_corps(store, codes))
+        return 0
     if a.reports:
         res = fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports, years=[a.year] if a.year else None,
                          refresh=not a.no_refresh)
