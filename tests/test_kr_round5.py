@@ -197,3 +197,15 @@ def test_g0_uses_uncut_prices():
     src = inspect.getsource(E5.run_round)
     assert "px_all = px" in src and "g0_replication(px_all" in src
     assert src.index("px_all = px") < src.index("px = px[px[\"date\"] <= cut]")   # 끊기 전에 원본을 따로 둔다
+
+
+def test_short_section_b_is_not_a_hard_stop():
+    """구간 B가 36달 미만이면 '재무 계열 판정 불가'로 가야 한다 — 관문 미달로 전체를 멈추면 안 된다(설계 #159 사전 등록 갈래)."""
+    import inspect
+    src = inspect.getsource(E5.run_round)
+    g2 = src[src.index('gates["G2 후보 수"]'):src.index('gates["G3')]
+    cond = g2[g2.index('"pass"'):g2.index("}\n")]
+    assert "36" not in cond                                              # 36달 조건이 관문 통과 조건에 들어가면 안 된다
+    assert "med_univ >= 100" in cond and "len(months_a) >= 60" in cond
+    assert 'if len(months_b) >= 36:' in src                              # 재무 실험은 그때만 돌린다
+    assert E5.judge_c1({"excess": 0.01, "t": 5.0, "se": 0.001, "months": 31})["code"] == "판정 불가"
