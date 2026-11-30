@@ -89,6 +89,17 @@ def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, lim
     return {"done": done, "left": max(len(todo) - done, 0), "files": sum(len(m) for m in mans.values())}
 
 
+def mark_refreshed(store, res: dict, today: date, year: int, refresh: bool) -> list[int]:
+    """새 공시를 다시 받는 실행(refresh)이 남김없이 끝났으면 그 연도에 '갱신한 날'을 남긴다 — `kr/fund/refreshed-<연도>.json`.
+    주문 없는 장부(설계 #172)는 신호일 뒤에 이 표시가 생겨야 그 달을 적는다. 연도마다 파일을 따로 둬 나란히 도는 작업이 서로 덮어쓰지 않는다."""
+    if not refresh or res.get("left", 1) != 0:
+        return []
+    years = [year] if year else [today.year - 1, today.year]
+    for y in years:
+        store.put_json(f"kr/fund/refreshed-{y}.json", {"at": today.isoformat()})
+    return years
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--reports", type=int, default=40, help="이번에 받을 (연도·보고서) 수")
@@ -105,8 +116,10 @@ def main() -> int:
     codes = D.corp_codes(fetch, key)
     print(f"종목코드가 있는 회사 {len(codes)}곳")
     if a.reports:
-        print("재무:", fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports, years=[a.year] if a.year else None,
-                              refresh=not a.no_refresh))
+        res = fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports, years=[a.year] if a.year else None,
+                         refresh=not a.no_refresh)
+        print("재무:", res)
+        mark_refreshed(store, res, date.today(), a.year, refresh=not a.no_refresh)
     if a.companies:
         i, n = (int(x) for x in a.shard.split("/"))
         print("개황:", corp_table(fetch, store, key, codes, a.companies, shard=(i, n)))

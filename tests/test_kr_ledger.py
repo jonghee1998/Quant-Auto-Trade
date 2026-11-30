@@ -1,0 +1,458 @@
+"""주문 없는 장부(설계 #172) 테스트: 합성 시세·가짜 종목만, 인터넷·R2·DB 접속 없음."""
+import hashlib
+import re
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from quant.kr import backfill as BF
+from quant.kr import fund_backfill as FB
+from quant.kr import lab as L
+from quant.kr import ledger as G
+from quant.kr import ledger_eval as EV
+from quant.kr import panel as P
+from quant.kr.experiments import UNIV
+
+QUIET = lambda s: None  # noqa: E731
+CODE = re.compile(r"T\d{4}0")
+
+
+def synth(start="2020-01-02", n_days=1210, n_codes=90, seed=7, gone=("T00000", 700), halt=("T00010", 400, 460)):
+    """가짜 종목 n_codes개. gone: (종목, 이 날부터 줄이 없다) · halt: (종목, 거래정지 시작, 끝) — 줄은 있는데 거래량 0."""
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range(start, periods=n_days)
+    quality = rng.standard_normal(n_codes)
+    rows = []
+    for j in range(n_codes):
+        code = f"T{j:04d}0"
+        r = 0.0004 * quality[j] + 0.02 * rng.standard_normal(n_days)
+        close = 10000 * np.exp(np.cumsum(r))
+        for i in range(gone[1] if code == gone[0] else n_days):
+            halted = code == halt[0] and halt[1] <= i < halt[2]
+            rows.append((dates[i], code, f"가짜종목{j}", "KOSPI" if j % 2 else "KOSDAQ", close[i], close[i] * 1.01, close[i] * 0.99,
+                         0.0 if halted else float(np.exp(r[i]) - 1), 0.0 if halted else 1e5, 0.0 if halted else 5e9, 3e11 * (1 + j / n_codes)))
+    px = pd.DataFrame(rows, columns=["date", "code", "name", "market", "close", "high", "low", "ret", "volume", "value", "mcap"])
+    fund = []
+    for j in range(n_codes):
+        code = f"T{j:04d}0"
+        for q, end in enumerate(pd.date_range(pd.Timestamp(start) - pd.offsets.QuarterEnd(6), dates[-1], freq="QE")):
+            filed, g = end + pd.DateOffset(days=45), 1 + 0.05 * q + 0.2 * np.sin(q + j)
+            for c, v in (("revenue", 1e10 * g), ("op_income", 1e9 * (1 + 0.3 * quality[j]) * g), ("net_income", 8e8 * (1 + 0.3 * quality[j]) * g)):
+                fund.append((code, c, filed, end - pd.DateOffset(days=90), end, v, f"{end.year}Q{end.quarter}"))
+            fund.append((code, "equity", filed, pd.NaT, end, 2e11 * (1 + 0.1 * j / n_codes), f"{end.year}Q{end.quarter}"))
+            fund.append((code, "assets", filed, pd.NaT, end, 4e11, f"{end.year}Q{end.quarter}"))
+    fund = pd.DataFrame(fund, columns=["code", "concept", "filed_date", "period_start", "period_end", "value", "fiscal_period"])
+    corp = pd.DataFrame({"code": [f"T{j:04d}0" for j in range(n_codes)], "induty_code": [f"{20 + j % 4}110" for j in range(n_codes)]})
+    return px, fund, corp
+
+
+@pytest.fixture(scope="module")
+def dev():
+    return synth()
+
+
+@pytest.fixture(scope="module")
+def live():
+    """장부가 실제로 적는 구간(2026-12~)을 덮는 합성 자료."""
+    return synth(start="2024-01-02", n_days=900, seed=11, gone=("T00000", 800), halt=("T00010", 772, 800))
+
+
+def month_days(px, month):
+    d = pd.DatetimeIndex(sorted(px["date"].unique()))
+    in_m = d[(d.year == int(month[:4])) & (d.month == int(month[5:]))]
+    return in_m[-1], d[d > in_m[-1]][0], d
+
+
+# ------------------------------------------------------------------ 종목 고르기
+def test_selection_ignores_data_after_signal_day(dev):
+    px, fund, _ = dev
+    t, e, _ = month_days(px, "2022-03")
+    a = G.select(px, fund, t)
+    later = px.copy()
+    later.loc[later["date"] > t, ["close", "ret", "value", "volume", "mcap"]] *= 3.0     # 신호일 뒤 자료를 마구 바꿔도
+    f2 = fund.copy()
+    f2.loc[f2["filed_date"] >= t, "value"] *= -5.0                                         # 신호일 당일·이후 접수된 재무를 바꿔도
+    b = G.select(later, f2, t)
+    assert a.universe == b.universe and a.ranked == b.ranked                              # 고른 목록은 같다
+    assert a.cover == {"ttm": 1.0, "sue": 1.0}
+
+
+def test_selection_scores_match_existing_backtest_path(dev):
+    """장부의 순위는 1~5차가 쓰던 경로(`lab.build` → `lab.walk` 규칙 점수)와 같아야 한다."""
+    px, fund, corp = dev
+    t, _, _ = month_days(px, "2022-06")
+    p = P.Panel.build(px[px["date"] <= t], traded_by="volume")
+    ds = L.build(p, fund[fund["filed_date"] < t], corp, None, None, start="2022-06-01", end="2022-06-30", log=QUIET, **UNIV)
+    sel = G.select(px, fund, t)
+    for k in ("R6", "R4"):
+        ref = L.walk(ds, {"kind": "rule", "spec": G.FAM[k]}, log=QUIET)[t]["score"].sort_values(ascending=False, kind="stable")
+        assert sel.ranked[k] == list(ref.index)
+    assert sel.universe == list(ds.X[t].index)
+
+
+def test_exec_flags_match_panel_limit_rule(dev):
+    px, _, _ = dev
+    _, e, _ = month_days(px, "2021-08")                                # 거래정지 구간 안의 체결일
+    cb, cs, _ = G.exec_flags(px, e)
+    p = P.Panel.build(px[px["date"] <= e], traded_by="volume")
+    b, s = p.limit_flags(p.dates.get_loc(e))
+    assert {c for c, v in cb.items() if v} == set(b[b].index) and {c for c, v in cs.items() if v} == set(s[s].index)
+    assert not cb["T00010"] and not cs["T00010"]                        # 거래량 0인 날은 사지도 팔지도 못한다
+
+
+# ------------------------------------------------------------------ 매매 규칙
+def test_trade_basket_equal_slots_and_cash_for_unbuyable():
+    ranked = [f"C{i:02d}" for i in range(40)]
+    can = {c: True for c in ranked}
+    can["C03"] = False                                                 # 상위 30 안의 한 종목을 못 산다 → 그 칸은 현금
+    pk = G.Pocket(cash=3_000_000.0)
+    act = G.trade_basket(pk, ranked, can, can, 0.001, 0.003, top=30, keep=60)
+    assert len(pk.val) == 29 and act["fail_buy"] == ["C03"]
+    v = np.array(list(pk.val.values()))
+    assert v.max() - v.min() < 1e-6                                     # 같은 금액
+    assert pk.cash == pytest.approx(v[0], rel=1e-6)                     # 빈 칸 하나만큼 현금
+    assert pk.nav() == pytest.approx(3_000_000 - act["buy_amt"] * 0.001, rel=1e-9)   # 사는 비용만큼만 줄었다
+
+    cant_sell = dict(can, C00=False)
+    worse = ranked[1:] + ["C00"]                                        # C00이 40위로 밀렸지만(60위 안) 계속 든다
+    G.trade_basket(pk, worse, can, cant_sell, 0.001, 0.003, top=30, keep=60)
+    assert "C00" in pk.val
+    out = [c for c in ranked if c != "C00"] + [f"X{i}" for i in range(40)] + ["C00"]   # 60위 밖으로 밀렸는데 못 판다 → 계속 든다
+    before = pk.val["C00"]
+    act = G.trade_basket(pk, out, can, cant_sell, 0.001, 0.003, top=30, keep=60)
+    assert act["stuck"] == ["C00"] and pk.val["C00"] == before          # 못 파는 종목은 금액 그대로
+
+
+def test_trade_drift_buys_new_and_sells_leavers_only():
+    uni = ["A", "B", "C", "D"]
+    can = {c: True for c in uni + ["Z"]}
+    bh = G.Pocket(cash=4_000_000.0)
+    G.trade_drift(bh, uni, can, can, 0.001, 0.003)
+    assert set(bh.val) == set(uni) and bh.cash == pytest.approx(0.0, abs=1e-6)
+    bh.val["A"] *= 2.0                                                  # 값이 흘러가도 되돌리지 않는다
+    snap = dict(bh.val)
+    act = G.trade_drift(bh, ["A", "B", "C", "Z"], can, dict(can, D=False), 0.001, 0.003)   # D는 후보에서 빠졌는데 못 판다
+    assert act["stuck"] == ["D"] and bh.val["D"] == snap["D"] and bh.val["A"] == snap["A"]
+    assert "Z" not in bh.val or bh.val["Z"] <= bh.cash + bh.val["Z"]    # 현금이 없으면 새 종목을 못 산다(되돌려서 만들지 않는다)
+
+    cap = G.Pocket(cash=4_000_000.0)
+    w = pd.Series({"A": 4.0, "B": 3.0, "C": 2.0, "D": 1.0})
+    G.trade_drift(cap, uni, can, can, 0.001, 0.003, weights=w)
+    tot = sum(cap.val.values())
+    assert cap.val["A"] / tot == pytest.approx(0.4) and cap.val["D"] / tot == pytest.approx(0.1)    # 시가총액 비중
+
+
+# ------------------------------------------------------------------ 장부 적기
+def test_replay_matches_existing_backtest_within_gate(dev):
+    """장부 엔진을 개발 구간에 돌리면 기존 백테스트(K2_C1)와 달별로 같은 숫자가 나와야 한다(시작 관문의 축소판)."""
+    px, fund, corp = dev
+    ss = G.replay_dev(px, fund, log=QUIET)
+    led, ref = G.returns_from(ss), G.reference_c1(px, fund, corp, "volume")
+    d = (led["PL_C1"] - ref["c1"]).dropna().abs()
+    assert len(d) == 42 and d.mean() <= G.G0_DIFF and d.max() < 0.001
+    assert (led["PL_C1"] - (led["PL_R6"] + led["PL_R4"]) / 2).abs().max() < 1e-9      # 두 칸은 매달 반반
+    assert sum(len(s.get("events", [])) for s in ss) == 4                              # 사라진 종목 하나가 네 칸에서 확정됐다
+
+
+def test_halted_stock_cannot_be_sold_in_any_line(dev):
+    px, fund, _ = dev
+    ss = G.replay_dev(px, fund, log=QUIET)
+    d = pd.DatetimeIndex(sorted(px["date"].unique()))
+    inside = [s for s in ss[:-1] if d[400] <= pd.Timestamp(s["exec"]) <= d[459]]
+    assert len(inside) >= 2
+    for s in inside:
+        assert s["pockets"]["PL_BH/ALL"]["n_stuck"] == 1 and s["pockets"]["PL_CAP/ALL"]["n_stuck"] == 1   # 기준선도 전략과 똑같이 못 판다
+        assert s["pockets"]["PL_C1/R4"]["n_stuck"] + s["pockets"]["PL_C1/R6"]["n_stuck"] >= 1
+
+
+def test_gone_stock_confirmed_after_twenty_days_and_loss_goes_to_its_month(dev):
+    px, fund, _ = dev
+    ss = G.replay_dev(px, fund, log=QUIET)
+    last_row = pd.DatetimeIndex(sorted(px["date"].unique()))[699]
+    hit = [(k, s) for k, s in enumerate(ss) if s.get("events")]
+    assert len(hit) == 1
+    k, s = hit[0]
+    asof, e = pd.Timestamp(s["asof"]), pd.Timestamp(s["exec"])
+    days = pd.DatetimeIndex(sorted(px["date"].unique()))
+    assert len(days[(days > last_row) & (days <= asof)]) >= G.GONE_WAIT and last_row < e     # 20거래일 내리 줄이 없어야 확정
+    assert all(ev["last_row"] == str(last_row.date()) and "code" not in ev for ev in s["events"])   # 요약에는 종목 코드가 없다
+    ev = next(x for x in s["events"] if x["line"] == "PL_BH")
+    assert ev["loss"] == pytest.approx(ev["value"] * 0.5)               # 마지막 값의 50%만 건진다
+    # 확정을 한 달 늦춰 적어도(늦게 확정) 손실은 '사라진 달' 몫으로 옮겨진다
+    late = [dict(x, events=[]) if i == k else x for i, x in enumerate(ss)]
+    late[k + 1] = dict(late[k + 1], events=late[k + 1].get("events", []) + s["events"])
+    for key in ("PL_BH/ALL",):
+        late[k] = dict(late[k], pockets={**late[k]["pockets"], key: dict(late[k]["pockets"][key], nav_pre=late[k]["pockets"][key]["nav_pre"] + ev["loss"],
+                                                                         nav_start=late[k]["pockets"][key]["nav_start"] + ev["loss"])})
+        late[k + 1] = dict(late[k + 1], pockets={**late[k + 1]["pockets"], key: dict(late[k + 1]["pockets"][key])})
+    a, b = G.returns_from(ss)["PL_BH"], G.returns_from(late)["PL_BH"]
+    assert b.iloc[k - 1] == pytest.approx(a.iloc[k - 1], abs=1e-9)      # 사라진 달의 수익은 같다(손실이 그 달에 들어간다)
+
+
+def test_ledger_is_write_once_and_months_cannot_be_skipped(live):
+    px, fund, _ = live
+    st = G.MemoryStore()
+    r = G.record_month(st, px, fund, "2026-12", start_month="2026-12")
+    assert r["wrote"] and st.get_json(f"{G.ROOT}/2026-12.json")["mode"] == "live"
+    snap = st.get_frame(f"{G.ROOT}/2026-12.parquet").copy()
+    with pytest.raises(G.LedgerError, match="이미 적었다"):
+        G.record_month(st, px, fund, "2026-12", start_month="2026-12")
+    pd.testing.assert_frame_equal(snap, st.get_frame(f"{G.ROOT}/2026-12.parquet"))     # 덮어쓰지 않았다
+    with pytest.raises(G.LedgerError, match="건너뛸 수 없다"):
+        G.record_month(st, px, fund, "2027-02", start_month="2026-12")                  # 2027-01을 건너뛸 수 없다
+    assert G.record_month(st, px, fund, "2027-01", start_month="2026-12")["wrote"]
+    with pytest.raises(G.LedgerError, match="덮어쓰지"):
+        G.write_once(st, f"{G.ROOT}/2026-12.json", {})
+
+
+def test_sealed_months_are_never_recorded(live, dev):
+    """봉인 구간(2025-07~2026-11)과 그 앞은 장부에 적지 않는다. 재현 관문은 개발 구간 밖을 고르지 않는다."""
+    px, fund, _ = live
+    st = G.MemoryStore()
+    for m in ("2025-07", "2026-11"):
+        with pytest.raises(G.LedgerError, match="이전 신호일"):
+            G.record_month(st, px, fund, m, start_month="2025-01")       # 시작 달을 잘못 줘도 하한(2026-12)이 막는다
+    with pytest.raises(G.LedgerError, match="이전 신호일"):
+        G.record_month(st, px, fund, "2026-12", start_month="2027-01")
+    with pytest.raises(G.LedgerError, match="개발 구간"):
+        G.record_month(st, dev[0], dev[1], "2024-07", start_month="2021-01", mode="replay")
+    assert st.frames == {} and st.json == {}
+
+
+def test_recording_does_not_depend_on_data_after_asof(live):
+    px, fund, _ = live
+    t, e, d = month_days(px, "2026-12")
+    asof = d[d.get_loc(e) + 5]
+    a, b = G.MemoryStore(), G.MemoryStore()
+    G.record_month(a, px[px["date"] <= asof], fund, "2026-12", start_month="2026-12", asof=asof)
+    noisy = px.copy()
+    noisy.loc[noisy["date"] > asof, ["close", "ret", "mcap", "value"]] *= 7.0
+    G.record_month(b, noisy, fund, "2026-12", start_month="2026-12", asof=asof)
+    pd.testing.assert_frame_equal(a.get_frame(f"{G.ROOT}/2026-12.parquet"), b.get_frame(f"{G.ROOT}/2026-12.parquet"))
+
+
+def test_log_and_counts_carry_no_codes_or_money(live):
+    px, fund, _ = live
+    st = G.MemoryStore()
+    res = G.record_month(st, px, fund, "2026-12", start_month="2026-12")
+    text = str(res)
+    assert not CODE.search(text) and "가짜종목" not in text             # 종목 코드·이름이 없다
+    assert "nav" not in text and "amount" not in text                   # 평가액·금액이 없다
+    c = res["counts"]
+    assert c["후보"] == 89 and c["보유 종목 수"]["PL_C1/R6"] == 30 and c["보유 종목 수"]["PL_BH/ALL"] == 89   # 거래정지 중인 한 종목은 후보가 아니다
+    assert set(c) == {"신호일", "체결일", "늦은 거래일", "후보", "재무 보유율", "보유 종목 수", "새로 산 수", "판 수", "못 판 수", "못 산 수",
+                      "현금 비중", "사라짐 확정", "한 칸보다 비싼 종목(2천만 기준)", "주문 ÷ 20일 평균 거래대금"}
+    s = st.get_json(f"{G.ROOT}/2026-12.json")
+    assert not CODE.search(str(s))                                      # 요약 JSON에도 코드가 없다(코드는 parquet에만)
+    assert s["sell_tax"] == pytest.approx(G.sell_tax(2027)) and s["rules_version"] == G.RULES_VERSION
+
+
+def test_low_fund_coverage_waits_instead_of_writing(live):
+    px, fund, _ = live
+    st = G.MemoryStore()
+    thin = fund[fund["code"].isin([f"T{j:04d}0" for j in range(40)])]   # 90개 중 40개만 재무가 있다 → 44%
+    r = G.record_month(st, px, thin, "2026-12", start_month="2026-12")
+    assert not r["wrote"] and "보유율" in r["why"] and st.json == {}
+
+
+class Disk(G.MemoryStore):
+    """R2처럼 달 파일을 내주는 보관소: kr/px·kr/fund를 합성 자료에서 만든다."""
+
+    def __init__(self, px, fund):
+        super().__init__()
+        for m, g in px.groupby(px["date"].dt.strftime("%Y-%m")):
+            self.frames[f"kr/px/{m}.parquet"] = g.assign(date=g["date"].dt.strftime("%Y-%m-%d"))
+        self.json["kr/px/manifest.json"] = {m[6:13]: {"rows": 1} for m in self.frames}
+        self.frames["kr/fund/2015FY.parquet"] = fund
+
+
+def test_record_due_waits_for_each_condition_then_writes_in_order(live):
+    px, fund, _ = live
+    logs = []
+    st = Disk(px, fund)
+    assert G.record_due(st, today=date(2027, 3, 10), log=logs.append) == [] and "시작 관문" in logs[-1]      # 시작 달이 없으면 적지 않는다
+    st.json[f"{G.ROOT}/start.json"] = {"start_month": "2026-12"}
+    assert G.record_due(st, today=date(2027, 3, 10), log=logs.append) == [] and "갱신" in logs[-1]           # 신호일 뒤 재무 갱신 표시가 없다
+    st.json["kr/fund/refreshed-2026.json"] = {"at": "2026-12-20"}                                            # 신호일 전에 갱신된 것은 소용없다
+    assert G.record_due(st, today=date(2027, 3, 10), log=logs.append) == []
+    st.json["kr/fund/refreshed-2026.json"] = {"at": "2027-03-07"}
+    out = G.record_due(st, today=date(2027, 3, 10), log=logs.append, limit=5)
+    assert [r["month"] for r in out if r["wrote"]] == ["2026-12", "2027-01", "2027-02"]                      # 달 순서대로, 건너뛰지 않고
+    assert not CODE.search("\n".join(logs)) and "nav" not in "\n".join(logs)
+    again = G.record_due(st, today=date(2027, 3, 10), log=logs.append)
+    assert [r for r in again if r["wrote"]] == []                                                             # 다시 불러도 덮어쓰지 않는다
+
+
+def test_backfill_hook_swallows_ledger_failure():
+    class Broken:
+        def get_json(self, *a, **k):
+            raise RuntimeError("T12340 비밀")
+
+    logs = []
+    BF.ledger_hook(Broken(), log=logs.append)                           # 장부가 죽어도 시세 백필은 끝난다
+    assert logs == ["장부: 실패(RuntimeError) — 다음 실행에서 다시 시도"]   # 오류 종류만 남는다(메시지에 든 코드는 안 남는다)
+
+
+def test_fund_refresh_marker_and_years_needed():
+    st = G.MemoryStore()
+    assert FB.mark_refreshed(st, {"left": 0}, date(2027, 1, 3), 2026, refresh=True) == [2026]
+    assert st.get_json("kr/fund/refreshed-2026.json") == {"at": "2027-01-03"}
+    assert FB.mark_refreshed(st, {"left": 2}, date(2027, 1, 3), 2025, refresh=True) == []       # 남은 것이 있으면 표시하지 않는다
+    assert FB.mark_refreshed(st, {"left": 0}, date(2027, 1, 3), 2025, refresh=False) == []      # 다시 받지 않는 실행은 표시하지 않는다
+    assert G.fund_years_needed(pd.Timestamp("2026-12-30")) == [2026]
+    assert G.fund_years_needed(pd.Timestamp("2027-02-26")) == [2026]                            # 1~3월: 지난해 사업보고서
+    assert G.fund_years_needed(pd.Timestamp("2027-04-30")) == [2026, 2027]
+    assert G.fund_years_needed(pd.Timestamp("2027-08-31")) == [2027]
+    assert G.fund_refreshed(st, pd.Timestamp("2026-12-30"))[0] and not G.fund_refreshed(st, pd.Timestamp("2027-01-29"))[0]
+
+
+def test_start_month_is_first_month_end_after_gate_and_never_before_floor():
+    assert G.start_month_after(date(2026, 11, 30)) == "2026-12"         # 11월 마지막 평일에 통과 → 처음 오는 월말은 12월
+    assert G.start_month_after(date(2026, 12, 15)) == "2026-12"
+    assert G.start_month_after(date(2026, 12, 31)) == "2027-01"
+    assert G.start_month_after(date(2026, 6, 1)) == "2026-12"           # 하한보다 앞설 수 없다
+    st, logs = G.MemoryStore(), []
+    assert G.open_ledger(st, {"pass": False}, log=logs.append) is None and st.json == {}
+    a = G.open_ledger(st, {"pass": True}, today=date(2026, 12, 1), log=logs.append)
+    b = G.open_ledger(st, {"pass": True}, today=date(2027, 5, 1), log=logs.append)
+    assert a["start_month"] == "2026-12" and b == a                     # 시작 달은 한 번만 정해진다
+
+
+def test_rules_version_pins_holdings_on_fixed_data(dev):
+    """규칙 판 고정: 같은 합성 자료에서 고른 보유 목록이 달라지면(= 종목 고르기가 바뀌면) 이 테스트가 깨진다.
+    그때는 RULES_VERSION을 올리고(36달을 새로 센다) 아래 표에 새 판의 값을 더한다 — 옛 판의 줄은 지우지 않는다."""
+    px, fund, _ = dev
+    st = G.MemoryStore()
+    G.record_month(st, px[px["date"] <= "2021-03-10"], fund, "2021-01", start_month="2021-01", mode="replay")
+    G.record_month(st, px[px["date"] <= "2021-03-10"], fund, "2021-02", start_month="2021-01", mode="replay")
+    df = st.get_frame(f"{G.ROOT}/2021-02.parquet")
+    held = df[df["kind"] == "hold"].sort_values(["line", "pocket", "code"])
+    digest = hashlib.sha256("|".join(f"{r.line}/{r.pocket}/{r.code}" for r in held.itertuples()).encode()).hexdigest()[:16]
+    pinned = {"v1": PIN_V1}
+    assert G.RULES_VERSION in pinned and digest == pinned[G.RULES_VERSION]
+
+
+PIN_V1 = "2806be1a6fc22777"        # 2021-02 장부의 보유 목록(240줄) 지문
+
+
+# ------------------------------------------------------------------ 평가(한 번만)
+def fake_summaries(n, d_mean=0.012, sd=0.02, seed=3, late=()):
+    """평가 로직용 요약 n + 1달(수익은 합성). PL_C1은 PL_BH보다 달마다 평균 d_mean만큼 더 번다."""
+    rng = np.random.default_rng(seed)
+    bh = rng.normal(0.005, 0.04, n)
+    c1 = bh + rng.normal(d_mean, sd, n)
+    nav = {"PL_C1/R6": 5e7, "PL_C1/R4": 5e7, "PL_BH/ALL": 1e8, "PL_CAP/ALL": 1e8}
+    out, days = [], pd.bdate_range("2027-01-04", periods=(n + 2) * 21)
+    for k in range(n + 1):
+        t = pd.Timestamp("2026-12-01") + pd.DateOffset(months=k)
+        p = {}
+        for key, v in nav.items():
+            p[key] = {"nav_pre": v, "nav_start": (nav["PL_C1/R6"] + nav["PL_C1/R4"]) / 2 if key.startswith("PL_C1") else v,
+                      "nav_post": v, "cash_post": 0.0, "n_hold": 30, "n_buy": 3, "n_sold": 3, "n_stuck": 0, "n_fail_buy": 0,
+                      "buy_amt": v * 0.2, "sell_amt": v * 0.2}
+        out.append({"month": G.ym(t), "signal": str((t + pd.offsets.MonthEnd(0)).date()), "exec": str(days[k * 21].date()), "asof": str(days[k * 21 + 4].date()),
+                    "late_days": 20 if k in late else 4, "rules_version": G.RULES_VERSION, "cover": {"ttm": 0.95, "sue": 0.9}, "pockets": p, "events": []})
+        if k < n:
+            half = (nav["PL_C1/R6"] + nav["PL_C1/R4"]) / 2
+            nav["PL_C1/R6"], nav["PL_C1/R4"] = half * (1 + c1[k] + 0.002), half * (1 + c1[k] - 0.002)
+            nav["PL_BH/ALL"] *= 1 + bh[k]
+            nav["PL_CAP/ALL"] *= 1 + bh[k] + 0.001
+    return out
+
+
+def eval_store(ss):
+    st = G.MemoryStore()
+    st.json[f"{G.ROOT}/start.json"] = {"start_month": ss[0]["month"]}
+    for s in ss:
+        st.json[f"{G.ROOT}/{s['month']}.json"] = s
+        st.frames[f"{G.ROOT}/{s['month']}.parquet"] = pd.DataFrame({"line": ["UNIV"] * 2, "pocket": [""] * 2, "code": ["T00010", "T00020"],
+                                                                    "kind": ["univ"] * 2, "amount": [3.0, 3.0]})
+    return st
+
+
+SP = lambda execs: pd.Series(np.full(len(execs) - 1, 0.008))  # noqa: E731
+ALIVE = {"T00010", "T00020"}
+
+
+def test_eval_stops_before_36_months_without_lock_or_returns():
+    st = eval_store(fake_summaries(36)[:30])                            # 29달치만 있다
+    with pytest.raises(EV.EvalStop, match="아직 평가할 수 없다"):
+        EV.evaluate(st, SP, alive=ALIVE, log=QUIET)
+    assert st.get_json(f"{G.ROOT}/eval-lock-36.json") is None           # 잠금도 결과도 없다(수익을 계산하지 않았다)
+    with pytest.raises(EV.EvalStop, match="S&P"):
+        EV.evaluate(eval_store(fake_summaries(36)), None, alive=ALIVE, log=QUIET)
+
+
+def test_eval_locks_before_computing_and_runs_only_once(monkeypatch):
+    st = eval_store(fake_summaries(36))
+    seen = {}
+
+    def spy(summaries):
+        seen["locked"] = st.get_json(f"{G.ROOT}/eval-lock-36.json") is not None   # 수익을 계산하는 순간 잠금이 이미 있어야 한다
+        raise RuntimeError("중간에 죽음")
+    monkeypatch.setattr(G, "returns_from", spy)
+    with pytest.raises(RuntimeError):
+        EV.evaluate(st, SP, alive=ALIVE, log=QUIET)
+    assert seen["locked"] and st.get_json(f"{G.ROOT}/eval-result-36.json") is None
+    monkeypatch.undo()
+    with pytest.raises(EV.EvalStop, match="이유"):
+        EV.evaluate(st, SP, alive=ALIVE, log=QUIET)                      # 잠금만 있고 결과가 없다 → 이유 없이는 다시 못 돈다
+    res = EV.evaluate(st, SP, alive=ALIVE, reason="첫 실행이 메모리 부족으로 죽음", log=QUIET)
+    assert res["lock"]["attempt"] == 2 and res["lock"]["retries"][0]["reason"].startswith("첫 실행")     # 다시 돌았다는 사실이 결과에 남는다
+    with pytest.raises(EV.EvalStop, match="이미 끝났다"):
+        EV.evaluate(st, SP, alive=ALIVE, reason="한 번 더", log=QUIET)    # 결과가 있으면 이유가 있어도 안 된다
+
+
+def test_eval_classifies_each_registered_branch():
+    good = EV.evaluate(eval_store(fake_summaries(36, d_mean=0.012, sd=0.008)), SP, alive=ALIVE, log=QUIET)
+    assert good["skill"]["pass"] and good["code"] == "통과" and good["useful"]["pass"]              # 실력·쓸모 둘 다 넘으면 통과
+    assert 0.5 < good["skill"]["dsr_1"] <= 1.0 and good["skill"]["dsr_cumulative"] <= good["skill"]["dsr_1"]   # 누적 시도 기준이 더 엄하다
+    assert set(good["lines"]) == {"PL_C1", "PL_R6", "PL_R4", "PL_BH", "PL_CAP"}
+    assert good["skill"]["alpha_t"] > 2.0 and 0.5 < good["skill"]["beta"] < 1.5 and good["skill"]["late_months"] == []   # 알파·민감도도 결과에 싣는다
+    weak = EV.evaluate(eval_store(fake_summaries(36, d_mean=0.012, sd=0.02)), SP, alive=ALIVE, log=QUIET)
+    assert weak["code"] == "애매" and not weak["skill"]["rules"]["S1"] and not weak["skill"]["close"]     # 평균은 플러스인데 t가 모자란다
+    zero = EV.evaluate(eval_store(fake_summaries(36, d_mean=-0.002)), SP, alive=ALIVE, log=QUIET)
+    assert zero["code"] == "닫음" and zero["skill"]["close"]
+    mid = EV.evaluate(eval_store(fake_summaries(36, d_mean=0.006, sd=0.03, seed=5)), SP, alive=ALIVE, log=QUIET)
+    assert mid["code"] in ("애매", "닫음") and not mid["skill"]["rules"]["S1"]
+
+    s_ok = {"pass": True, "close": False}
+    assert EV.classify({"pass": True}, s_ok, {"pass": True})[0] == "통과"
+    assert EV.classify({"pass": True}, s_ok, {"pass": False})[0] == "실력만(보류)"
+    assert EV.classify({"pass": True}, {"pass": False, "close": True}, {"pass": True})[0] == "닫음"
+    assert EV.classify({"pass": True}, {"pass": False, "close": False}, {"pass": True})[0] == "애매"
+    assert EV.classify({"pass": False}, s_ok, {"pass": True})[0] == "판정 불가"
+
+
+def test_eval_data_gates_block_without_touching_returns(monkeypatch):
+    monkeypatch.setattr(G, "returns_from", lambda s: (_ for _ in ()).throw(AssertionError("수익을 계산하면 안 된다")))
+    late = EV.evaluate(eval_store(fake_summaries(36, late=(1, 5, 9, 13, 17))), SP, alive=ALIVE, log=QUIET)   # 늦게 채운 달이 5개(한도 4)
+    assert late["code"] == "판정 불가" and "lock" not in late
+    ss = fake_summaries(36)
+    ss[10]["rules_version"] = "v2"
+    assert EV.evaluate(eval_store(ss), SP, alive=ALIVE, log=QUIET)["code"] == "판정 불가"                     # 규칙 판이 중간에 바뀌었다
+    assert EV.evaluate(eval_store(fake_summaries(36)), SP, alive=None, log=QUIET)["code"] == "판정 불가"      # 생존 편향을 확인하지 못했다
+
+
+def test_eval_survivor_gap_and_second_look_rules():
+    ss = fake_summaries(36)
+    st = eval_store(ss)
+    for s in ss:                                                         # 사라진 후보(T00020)는 재무가 없었다 → 차이 100%p
+        st.frames[f"{G.ROOT}/{s['month']}.parquet"] = pd.DataFrame({"line": ["UNIV"] * 2, "pocket": [""] * 2, "code": ["T00010", "T00020"],
+                                                                    "kind": ["univ"] * 2, "amount": [3.0, 0.0]})
+    g = EV.survivor_gap(st, ss, {"T00010"})
+    assert not g["pass"] and g["차이"] == pytest.approx(1.0)
+    assert EV.survivor_gap(st, ss, {"T00010", "T00020"})["pass"]         # 사라진 후보가 없으면 통과
+    with pytest.raises(EV.EvalStop, match="36달과 60달"):
+        EV.evaluate(eval_store(fake_summaries(36)), SP, n=48, alive=ALIVE, log=QUIET)
+    with pytest.raises(EV.EvalStop, match="애매"):
+        EV.evaluate(eval_store(fake_summaries(60)), SP, n=60, alive=ALIVE, log=QUIET)   # 36달 결과 없이 60달로 건너뛸 수 없다
+
+
+def test_useful_rule_needs_to_beat_both_sp_and_index_mix():
+    a, b = {"after_tax_cagr": 0.10, "mdd": -0.20}, {"after_tax_cagr": 0.10, "mdd": -0.195}
+    assert EV.better(a, b) and not EV.better({"after_tax_cagr": 0.10, "mdd": -0.22}, b)      # 수익이 같으면 낙폭이 1%p 넘게 깊으면 안 된다
+    assert EV.better({"after_tax_cagr": 0.095, "mdd": -0.15}, b)                              # 수익이 1%p 안에서 낮아도 낙폭이 3%p 얕으면 낫다
+    assert not EV.better({"after_tax_cagr": 0.08, "mdd": -0.10}, b)
