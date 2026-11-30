@@ -209,3 +209,17 @@ def test_short_section_b_is_not_a_hard_stop():
     assert "med_univ >= 100" in cond and "len(months_a) >= 60" in cond
     assert 'if len(months_b) >= 36:' in src                              # 재무 실험은 그때만 돌린다
     assert E5.judge_c1({"excess": 0.01, "t": 5.0, "se": 0.001, "months": 31})["code"] == "판정 불가"
+
+
+def test_alpha_on_returns_t_value_not_alpha_over_t():
+    """첫 5차 실행에서 알파 t가 0.0으로 찍혔다: ols_hac가 주는 t값을 표준오차로 잘못 알고 다시 나눴다.
+    알파가 뚜렷한 합성 자료에서 t가 크게 나와야 하고, 알파가 없으면 작아야 한다."""
+    rng = np.random.RandomState(7)
+    x = pd.Series(rng.normal(0.0, 0.04, 120), index=months(120))
+    y = 0.004 + 1.0 * x + pd.Series(rng.normal(0.0, 0.005, 120), index=x.index)
+    out = E5.alpha_on(y, x)
+    assert out["alpha"] == pytest.approx(0.004, abs=0.0015) and out["beta"] == pytest.approx(1.0, abs=0.05)
+    assert out["alpha_t"] > 5.0                                          # 0.004 ÷ (0.005/√120) ≈ 8.8
+    flat = E5.alpha_on(1.0 * x + pd.Series(rng.normal(0.0, 0.005, 120), index=x.index), x)
+    assert abs(flat["alpha_t"]) < 3.0
+    assert E5.alpha_on(y.iloc[:5], x.iloc[:5]) == {"alpha": None, "alpha_t": None, "beta": None}

@@ -315,8 +315,8 @@ def alpha_on(y: pd.Series, x: pd.Series) -> dict:
     if len(d) < 12:
         return {"alpha": None, "alpha_t": None, "beta": None}
     X = np.column_stack([np.ones(len(d)), d["x"].to_numpy()])
-    beta, se = L.ols_hac(d["y"].to_numpy(), X, lags=3)
-    return {"alpha": float(beta[0]), "alpha_t": float(beta[0] / se[0]) if se[0] > 0 else None, "beta": float(beta[1])}
+    beta, tval = L.ols_hac(d["y"].to_numpy(), X, lags=3)                # ols_hac는 (계수, t값)을 준다 — 표준오차가 아니다
+    return {"alpha": float(beta[0]), "alpha_t": float(tval[0]) if np.isfinite(tval[0]) else None, "beta": float(beta[1])}
 
 
 def cash_mix(cap: pd.Series, rf: pd.Series | None, w: float = MIX_W) -> pd.Series:

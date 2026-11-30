@@ -61,7 +61,10 @@ function RoundCard({ r, open }: { r: Round; open: boolean }) {
       </summary>
       <p style={{ marginTop: 10, fontSize: 14, lineHeight: 1.6 }}>{r.conclusion}</p>
       <div className="muted" style={{ marginTop: 6 }}>
-        {r.basis} <a href={REPO + r.judgeIssue} style={{ textDecoration: 'underline' }}>판정 #{r.judgeIssue}</a>
+        {r.basis}{' '}
+        {r.judgeIssue > 0
+          ? <a href={REPO + r.judgeIssue} style={{ textDecoration: 'underline' }}>판정 #{r.judgeIssue}</a>
+          : <span>판정 요청 중</span>}
       </div>
       <div style={{ marginTop: 6, borderTop: '1px solid var(--line)' }}>
         {r.exps.map((e) => <Exp key={e.id} e={e} />)}
