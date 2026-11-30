@@ -14,6 +14,10 @@ FLOW = ("revenue", "op_income", "net_income")
 MARKETS = ("KOSPI", "KOSDAQ")
 
 
+LIMIT_CHANGE = pd.Timestamp("2015-06-15")   # 이날부터 가격제한폭 ±15% → ±30%
+LIMIT_OLD, LIMIT_NEW = 0.145, 0.295
+
+
 def load_prices(store, months: list[str]) -> pd.DataFrame:
     parts = [store.get_frame(f"kr/px/{m}.parquet") for m in months]
     df = pd.concat([p for p in parts if p is not None and len(p)], ignore_index=True)
@@ -90,8 +94,11 @@ class Panel:
         return cls(ret.index, ret.columns, ret, adj, close, value, mcap.ffill(), traded, last["market"], is_common(last.index.to_series(), last["name"]),
                    piv("high") if has_hl else None, piv("low") if has_hl else None, piv("shares") if "shares" in px.columns else None, volume, listed)
 
-    def limit_flags(self, i: int, lim: float = 0.295) -> tuple[pd.Series, pd.Series]:
-        """i번째 날: (살 수 있나, 팔 수 있나). 상한가로 끝났으면 못 사고, 하한가로 끝났거나 거래가 없으면 못 판다."""
+    def limit_flags(self, i: int, lim: float | None = None) -> tuple[pd.Series, pd.Series]:
+        """i번째 날: (살 수 있나, 팔 수 있나). 상한가로 끝났으면 못 사고, 하한가로 끝났거나 거래가 없으면 못 판다.
+        lim=None이면 그날의 제도에 맞는 폭을 쓴다: 2015-06-15 전 ±15%, 그 뒤 ±30%(끝자리 잘림을 감안해 0.145·0.295)."""
+        if lim is None:
+            lim = LIMIT_OLD if self.dates[i] < LIMIT_CHANGE else LIMIT_NEW
         tr, r, c = self.traded.iloc[i], self.ret.iloc[i], self.close.iloc[i]
         up = (r >= lim) & (self.high.iloc[i] == c) if self.high is not None else (r >= lim)
         dn = (r <= -lim) & (self.low.iloc[i] == c) if self.low is not None else (r <= -lim)

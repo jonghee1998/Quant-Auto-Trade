@@ -252,3 +252,34 @@ def test_fund_backfill_starts_at_2015():
     from quant.kr import fund_backfill as FB
     names = FB.fund_names(date(2026, 11, 30))
     assert "2015FY" in names and "2014FY" not in names               # 설계 #159: 2015 사업연도부터
+
+
+def test_filings_cache_skips_received_years():
+    """12년치는 한 시간 넘게 걸린다 → 받아 둔 해는 건너뛰고, 올해는 저장하지 않는다."""
+    class Store:
+        def __init__(self):
+            self.json = {}
+
+        def get_json(self, name, default=None):
+            return self.json.get(name, default)
+
+        def put_json(self, name, obj):
+            self.json[name] = obj
+
+    page = {"status": "000", "total_page": 1, "list": [{"corp_code": "00001", "rcept_no": "20160318000001",
+                                                        "rcept_dt": "20160318", "report_nm": "사업보고서 (2015.12)"}]}
+    calls = []
+
+    def fetch(url, params=None, headers=None, timeout=None):
+        calls.append(1)
+        return Response(200, json.dumps(page).encode(), {})
+    st = Store()
+    a = R.filings(fetch, "KEY", 2016, 2016, log=QUIET, sleep=NOSLEEP, cache=st)
+    n1 = len(calls)
+    b = R.filings(fetch, "KEY", 2016, 2016, log=QUIET, sleep=NOSLEEP, cache=st)
+    assert a == b and len(calls) == n1                                   # 두 번째는 호출 0
+    assert "kr/revisions/filings-2016.json" in st.json
+
+    this_year = date.today().year
+    R.filings(fetch, "KEY", this_year, this_year, log=QUIET, sleep=NOSLEEP, cache=st)
+    assert f"kr/revisions/filings-{this_year}.json" not in st.json       # 올해는 저장 안 함

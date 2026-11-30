@@ -206,11 +206,14 @@ def drift_cost(prev_ret: pd.Series, prev_gross: float, slots_prev: int, slots_ne
 
 
 def basket(scores: dict, mk: Market, *, top: int = 30, keep: int = 60, cost_mult: float = 1.0, lag: int = 0, allowed: dict | None = None,
-           third: bool = False, rebal: bool = True, trade_months: tuple[int, ...] | None = None) -> pd.DataFrame:
+           third: bool = False, rebal: bool = True, trade_months: tuple[int, ...] | None = None,
+           tax_by_year: dict | None = None) -> pd.DataFrame:
     """달 수익(비용 전·후)·회전율·못 산 칸·못 판 종목 수.
     third=True(3개월 보유): 바구니를 3묶음(top/3개씩)으로 나눠 매달 한 묶음만 새 점수로 바꾼다.
     trade_months: 주어지면 신호일의 달이 여기 들 때만 사고판다(첫 바구니는 첫 달에 만든다). 그 밖의 달은 매매 0, 비중은 흘러가는 대로."""
-    buy, sell = (FEE + SLIP) * cost_mult, (FEE + SLIP) * cost_mult + SELL_TAX
+    buy = (FEE + SLIP) * cost_mult
+    sell_of = lambda t_: buy + (tax_by_year or {}).get(t_.year, SELL_TAX)   # noqa: E731  연도별 거래세(주면), 없으면 기본값
+    sell = buy + SELL_TAX
     held: list[str] = []
     tr: list[list[str]] = [[], [], []]
     rows, w = [], None                                                  # w = 이번 달을 시작하는 비중(지난달 수익으로 흘러간 값). 나머지는 현금
@@ -258,6 +261,7 @@ def basket(scores: dict, mk: Market, *, top: int = 30, keep: int = 60, cost_mult
         r = mk.R.loc[t].reindex(new_held).fillna(0.0)
         gross = float(r.sum() / slots) if slots else 0.0
         sold_w = float(w.reindex(sold).fillna(1.0 / slots).sum()) if w is not None else len(sold) / slots
+        sell = sell_of(t)
         cost = len(bought) * buy / slots + sold_w * sell if slots else 0.0
         if rebal and w is not None:                                     # 계속 드는 종목을 같은 비중으로 되돌리는 매매(흘러간 비중 − 목표)
             kept = [c for c in new_held if c in w.index]

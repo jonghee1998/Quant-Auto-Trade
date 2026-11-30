@@ -22,6 +22,8 @@ from datetime import date, timedelta
 
 import pandas as pd
 
+from typing import Callable
+
 from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
 BASE = "https://opendart.fss.or.kr/api"
@@ -33,12 +35,14 @@ KINDS = {"사업보고서": "FY", "반기보고서": "Q2", "분기보고서": "Q
 THRESHOLD = 0.05                           # 이 비율을 넘으면 실적·가치 계열은 조건부로 둔다
 
 
-def list_page(fetch: Fetch, key: str, bgn: str, end: str, corp_cls: str, page: int, size: int = 100) -> dict:
-    """정기공시 목록 한 장. 상태 013(자료 없음)은 빈 장으로 돌려준다."""
+def list_page(fetch: Fetch, key: str, bgn: str, end: str, corp_cls: str, page: int, size: int = 100, retries: int = 5,
+              sleep: Callable[[float], None] = time.sleep) -> dict:
+    """정기공시 목록 한 장. 상태 013(자료 없음)은 빈 장으로 돌려준다.
+    한 번에 1,000번 넘게 부르는 작업이라 연결 실패·시간 초과는 넉넉히 다시 시도한다(한 번 끊기면 처음부터 받아야 해서)."""
     data = get_json(fetch, f"{BASE}/list.json",
                     {"crtfc_key": key, "bgn_de": bgn, "end_de": end, "corp_cls": corp_cls, "pblntf_ty": PERIODIC,
                      "last_reprt_at": "N", "page_no": page, "page_count": size, "sort": "date", "sort_mth": "asc"},
-                    source="opendart/list")
+                    source="opendart/list", retries=retries, sleep=sleep)
     st = str(data.get("status"))
     if st == "013":
         return {"list": [], "total_page": 0}
@@ -61,10 +65,18 @@ def windows(y: int, today: date | None = None) -> list[tuple[str, str]]:
     return out
 
 
-def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sleep=time.sleep) -> list[dict]:
-    """해 단위로 정기공시 전부(원본 + 정정). 돌려주는 줄: corp_code·접수번호·접수일·보고서 이름·정정인가."""
+def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sleep=time.sleep, cache=None) -> list[dict]:
+    """해 단위로 정기공시 전부(원본 + 정정). 돌려주는 줄: corp_code·접수번호·접수일·보고서 이름·정정인가.
+    cache(R2 store)를 주면 해마다 받아 둔 목록을 저장하고, 다시 실행하면 그 해는 건너뛴다(12년치는 한 시간 넘게 걸린다)."""
     out, calls = [], 0
     for y in range(year_from, year_to + 1):
+        keep = cache is not None and y < (date.today().year)              # 올해는 공시가 계속 붙으니 저장하지 않는다
+        got = cache.get_json(f"kr/revisions/filings-{y}.json", None) if keep else None
+        if got:
+            out += got
+            log(f"{y}년 정기공시: 받아 둔 {len(got)}줄 씀 (누적 {len(out)})")
+            continue
+        year_rows = []
         for bgn, end in windows(y):
             for cls in CORP_CLS:
                 page, total = 1, 1
@@ -73,12 +85,15 @@ def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sle
                     calls += 1
                     for it in d.get("list") or []:
                         nm = str(it.get("report_nm") or "").strip()
-                        out.append({"corp": it.get("corp_code"), "rcept": str(it.get("rcept_no") or ""),
-                                    "rcept_dt": str(it.get("rcept_dt") or ""), "name": nm,
-                                    "revised": bool(REVISED.match(nm)), "cls": cls})
+                        year_rows.append({"corp": it.get("corp_code"), "rcept": str(it.get("rcept_no") or ""),
+                                          "rcept_dt": str(it.get("rcept_dt") or ""), "name": nm,
+                                          "revised": bool(REVISED.match(nm)), "cls": cls})
                     total = int(d.get("total_page") or 0)
                     page += 1
                     sleep(0.1)
+        out += year_rows
+        if keep:
+            cache.put_json(f"kr/revisions/filings-{y}.json", year_rows)
         log(f"{y}년 정기공시: 누적 {len(out)}줄 (호출 {calls})")
     return out
 
@@ -231,14 +246,16 @@ def main() -> int:
     fetch = requests_fetch()
     from quant.ingest.dart import corp_codes
     codes = corp_codes(fetch, key)
-    rows = filings(fetch, key, a.y0, a.y1)
-    fund, ranks = [], None
+    store = None
     if a.source == "r2":
         from quant.dl.store import R2, configured
         if not configured():
             print("R2 키 없음 → 실험실 재무 파일을 읽을 수 없다")
             return 0
         store = R2()
+    rows = filings(fetch, key, a.y0, a.y1, cache=store)
+    fund, ranks = [], None
+    if a.source == "r2":
         fund = r2_fundamentals(store, a.y0, a.y1, codes)
         ranks = mcap_ranks(store, sorted({int(str(f["period"])[:4]) for f in fund}))
     elif os.environ.get("DATABASE_URL"):
