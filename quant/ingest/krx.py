@@ -16,10 +16,25 @@ BASE = "https://data-dbg.krx.co.kr/svc/apis"
 MARKETS = {"KOSPI": "sto/stk_bydd_trd", "KOSDAQ": "sto/ksq_bydd_trd"}
 FIRST = date(2010, 1, 4)
 # KRX 필드 → 우리 열. 명세가 바뀌어도 아는 이름만 쓰고 모르는 이름은 probe가 알려 준다.
-FIELDS = {"ISU_SRT_CD": "code", "ISU_CD": "isin", "ISU_ABBRV": "name", "ISU_NM": "name_full", "MKT_NM": "market_nm",
-          "TDD_OPNPRC": "open", "TDD_HGPRC": "high", "TDD_LWPRC": "low", "TDD_CLSPRC": "close",
+FIELDS = {"MKT_NM": "market_nm", "TDD_OPNPRC": "open", "TDD_HGPRC": "high", "TDD_LWPRC": "low", "TDD_CLSPRC": "close",
           "CMPPREVDD_PRC": "chg", "FLUC_RT": "flt_rt", "ACC_TRDVOL": "volume", "ACC_TRDVAL": "value",
           "MKTCAP": "mcap", "LIST_SHRS": "shares"}
+# 종목을 가리키는 이름은 서비스마다 다르다: 단축코드가 ISU_SRT_CD로 따로 오기도 하고, ISU_CD 한 칸에 6자리 단축코드나
+# 12자리 ISIN으로 오기도 한다. 그래서 이름이 아니라 값의 모양으로 가린다.
+CODE_KEYS = ("ISU_SRT_CD", "ISU_CD", "SRTN_CD")
+NAME_KEYS = ("ISU_ABBRV", "ISU_NM", "HTS_KOR_ISNM")
+KNOWN_EXTRA = {"BAS_DD", "SECT_TP_NM"}          # 아는 필드지만 우리 열로 쓰지 않는다
+
+
+def ident(r: dict) -> tuple[str | None, str | None, str | None]:
+    """한 줄에서 (단축코드, ISIN, 이름). ISIN만 오면 가운데 6자리가 단축코드다(KR7005930003 → 005930)."""
+    vals = [str(r.get(k) or "").strip() for k in CODE_KEYS]
+    code = next((v for v in vals if len(v) == 6 and v.isalnum()), None)
+    isin = next((v for v in vals if len(v) == 12 and v.isalnum()), None)
+    if code is None and isin:
+        code = isin[3:9]
+    name = next((str(r.get(k)).strip() for k in NAME_KEYS if str(r.get(k) or "").strip()), None)
+    return code, isin, name
 
 
 def num(v) -> float | None:
@@ -55,12 +70,11 @@ def day_rows(fetch: Fetch, market: str, d: date, key: str) -> list[dict]:
     out = []
     for r in raw_day(fetch, market, d, key):
         v = {dst: r.get(src) for src, dst in FIELDS.items()}
-        code = str(v.get("code") or "").strip()
-        if len(code) != 6:
+        code, isin, name = ident(r)
+        if not code:
             continue
         flt = num(v.get("flt_rt"))
-        out.append({"date": d.isoformat(), "code": code, "isin": str(v.get("isin") or "").strip() or None,
-                    "name": str(v.get("name") or v.get("name_full") or "").strip() or None, "market": market,
+        out.append({"date": d.isoformat(), "code": code, "isin": isin, "name": name, "market": market,
                     "open": num(v.get("open")), "high": num(v.get("high")), "low": num(v.get("low")), "close": num(v.get("close")),
                     "chg": num(v.get("chg")), "ret": None if flt is None else flt / 100.0,
                     "volume": num(v.get("volume")), "value": num(v.get("value")),
@@ -80,7 +94,10 @@ def probe(fetch: Fetch, d: date, key: str, log=print) -> dict:
         keys = sorted({k for r in raw for k in r})
         rows = day_rows(fetch, market, d, key)
         filled = {c: sum(1 for r in rows if r.get(c) is not None) for c in ("close", "ret", "volume", "value", "shares", "mcap")}
-        out[market] = {"줄 수": len(raw), "필드 수": len(keys), "모르는 필드": [k for k in keys if k not in FIELDS and k != "BAS_DD"],
-                       "없는 필드": [k for k in FIELDS if k not in keys], "값이 있는 줄": filled}
+        out[market] = {"줄 수": len(raw), "필드 수": len(keys),
+                       "모르는 필드": [k for k in keys if k not in FIELDS and k not in KNOWN_EXTRA and k not in CODE_KEYS + NAME_KEYS],
+                       "없는 필드": [k for k in FIELDS if k not in keys],
+                       "종목 이름 칸": [k for k in CODE_KEYS + NAME_KEYS if k in keys],
+                       "코드 가려낸 줄": len(rows), "값이 있는 줄": filled}
         log(f"krx probe {market} {d}: {out[market]}")
     return out
