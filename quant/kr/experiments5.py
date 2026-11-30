@@ -342,6 +342,7 @@ def run_round(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, conn, *,
     start, end, cut_ym = OOS
     px["date"] = pd.to_datetime(px["date"])
     cut = E1.cut_date(pd.DatetimeIndex(sorted(px["date"].unique())), cut_ym)
+    px_all = px                                                          # G0 재현(개발 구간 2021~2024)에만 쓴다 — 밖 표본 측정에는 쓰지 않는다
     px = px[px["date"] <= cut]                                           # 이 달 뒤 시세는 읽지 않는다
     fund = fund[fund["filed_date"] <= cut] if len(fund) else fund
     p = P.Panel.build(px, traded_by="volume")                            # V 패널(거래량 > 0일 때만 거래됨) — 4차 이후 기준
@@ -349,7 +350,7 @@ def run_round(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, conn, *,
 
     gates = {"G1 출처 이음새": g1_source(px, p)}
     log(f"G1: {gates['G1 출처 이음새']}")
-    gates["G0 재현"] = g0_replication(px, log=log)
+    gates["G0 재현"] = g0_replication(px_all, log=log)                   # 개발 구간을 다시 계산하는 검산이라 끊지 않은 시세를 쓴다
 
     ds = L.build(p, fund, corp, None, None, start=DATA_START, end=end, gone_loss=GONE, log=log, **E1.UNIV)
     mks = {g: L.market(p, ds.dates, g) for g in (GONE, 1.0)}
