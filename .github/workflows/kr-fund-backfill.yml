@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        year: [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
+        year: [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027, 2028, 2029, 2030]
     steps:
       - uses: actions/checkout@v4
         with:
