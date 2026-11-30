@@ -1,0 +1,57 @@
+name: kr-data
+# 한국 자료 보강: ① KRX OPEN API로 2010~2019 전 종목 시세 백필 ② OpenDART 정정공시 대조(진단).
+# task=krx-probe 로 먼저 응답 형식을 확인한 뒤 task=krx 로 받는다. 로그에는 건수만 남긴다(종목 이름·코드 없음).
+# 필요한 Secrets: KRX_API_KEY(①), OPENDART_KEY·DATABASE_URL(②), R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET(①)
+run-name: "kr-data ${{ inputs.task }}"
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: '할 일'
+        type: choice
+        default: krx-probe
+        options: [krx-probe, krx, revisions]
+      months: { description: 'krx: 이번에 받을 달 수(전부는 120)', default: '24' }
+      years: { description: 'revisions: 볼 연도 범위(예 2021-2026)', default: '2021-2026' }
+permissions:
+  contents: read
+concurrency:
+  group: kr-data
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q requests pandas pyarrow boto3 psycopg[binary]
+      - name: Run
+        env:
+          KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
+          OPENDART_KEY: ${{ secrets.OPENDART_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          TASK: ${{ inputs.task }}
+          MONTHS: ${{ inputs.months }}
+          YEARS: ${{ inputs.years }}
+        run: |
+          set -o pipefail
+          case "$TASK" in
+            krx-probe)
+              python -u -m quant.kr.krx_backfill --probe | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            krx)
+              [[ "$MONTHS" =~ ^[0-9]+$ ]] || { echo "months 는 숫자"; exit 1; }
+              python -u -m quant.kr.krx_backfill --months "$MONTHS" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            revisions)
+              [[ "$YEARS" =~ ^[0-9]{4}-[0-9]{4}$ ]] || { echo "years 는 2021-2026 형식"; exit 1; }
+              python -u -m quant.kr.revisions --from "${YEARS%-*}" --to "${YEARS#*-}" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "모르는 task: $TASK"; exit 1 ;;
+          esac
