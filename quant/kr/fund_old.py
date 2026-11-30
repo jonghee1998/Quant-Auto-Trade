@@ -329,7 +329,11 @@ def extract(b: bytes, r: dict, api: dict | None, stock_of: dict | None) -> dict:
                 alt = next((v for v in X.VARIANTS if v != var and (cands.get((k, sp, v)) or {}).get("value") is not None
                             and X.close(cands[(k, sp, v)]["value"], av)), None)
                 cmp_ = ("다름", same, alt)
-        out[k] = {"got": mine is not None, "amb": amb, "how": (cands.get((k, sp, var)) or {}).get("how"), "cmp": cmp_}
+        hint = None
+        if cmp_ and cmp_[1] and cmp_[0] != "같음" and not cmp_[2]:        # 같은 접수인데 못 꺼냈거나 다르고, 다른 변형도 안 맞으면: API 값을 가진 이름을 찾아 본다
+            hint = sorted(X.names_with(b, r["name"], sp, av))
+        out[k] = {"got": mine is not None, "amb": amb, "how": (cands.get((k, sp, var)) or {}).get("how"),
+                  "rank": (cands.get((k, sp, var)) or {}).get("rank"), "cmp": cmp_, "hint": hint, "corp": r["corp"]}
     return out
 
 
@@ -342,7 +346,8 @@ def values_report(got: list[dict], with_api: bool) -> dict:
            "계정별 꺼낸 비율": {k: sum(v[k]["got"] for v in xs) / len(xs) for k in CONCEPTS},
            "다섯 다 꺼낸 비율": sum(all(v[k]["got"] for k in CONCEPTS) for v in xs) / len(xs),
            "모호(같은 자리에 다른 값)": {k: sum(v[k]["amb"] for v in xs) for k in CONCEPTS},
-           "확장 요소로 꺼낸 것": {k: sum(v[k]["how"] == "suffix" for v in xs) for k in CONCEPTS}}
+           "확장 요소로 꺼낸 것": {k: sum(v[k]["how"] == "suffix" for v in xs) for k in CONCEPTS},
+           "옛 이름(뒤 순위)으로 꺼낸 것": {k: sum((v[k]["how"] == "exact" and (v[k]["rank"] or 0) > 0) for v in xs) for k in CONCEPTS}}
     if with_api:
         m = {}
         for k in CONCEPTS:
@@ -353,6 +358,10 @@ def values_report(got: list[dict], with_api: bool) -> dict:
                     "다른 변형이면 같음": dict(Counter(c[2] for c in same if c[0] == "다름" and c[2])),
                     "API가 다른 접수(정정본)": len(cs) - len(same), "그중 같음": sum(c[0] == "같음" for c in cs if not c[1])}
             m[k]["같음 비율(같은 접수)"] = m[k]["같음(같은 접수)"] / len(same) if same else None
+            names = Counter()
+            for corp, hint in {(v[k]["corp"], tuple(v[k]["hint"])) for v in xs if v[k].get("hint")}:   # 회사마다 한 번
+                names.update(hint)
+            m[k]["API 값을 가진 이름(회사 수)"] = dict(sorted(((nm, c) for nm, c in names.items() if c >= NAME_MIN), key=lambda kv: (-kv[1], kv[0]))[:NAME_TOP])
         out["API와 맞춰 보기"] = m
     return out
 
