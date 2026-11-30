@@ -33,6 +33,7 @@ from xml.etree import ElementTree as ET
 from quant.ingest.http import Fetch, HttpError, get_bytes
 
 from . import revisions as R
+from . import xbrl as X
 
 BASE = "https://opendart.fss.or.kr/api"
 REPRT = {"03": "11013", "06": "11012", "09": "11014", "12": "11011"}     # 12월 결산일 때 보고서 기간의 달 → 보고서 코드
@@ -41,8 +42,7 @@ KINDS = ("사업보고서", "반기보고서", "분기보고서")
 FIN = ("64", "65", "66")                                                 # 금융·보험업(KSIC 앞 두 자리). 지주회사(64992)도 여기 든다
 SIZE = {"min_mcap": 1e11, "min_value": 5e8}                              # 실험의 후보 문턱(experiments.UNIV)
 # 주요 계정을 가리키는 XBRL 요소 이름(끝이 이것과 같으면 그 계정으로 본다 — 접두어는 해마다 다르다)
-CONCEPTS = {"revenue": ("Revenue", "Revenues", "SalesRevenue"), "op_income": ("OperatingIncomeLoss", "OperatingProfitLoss"),
-            "net_income": ("ProfitLoss",), "equity": ("Equity",), "assets": ("Assets",)}
+CONCEPTS = X.CONCEPTS
 # 못 찾았을 때 '이 이름이 그 계정일 수 있다'고 후보로 볼 이름 조각(소문자). 진단용 — 판정에는 쓰지 않는다
 STEMS = {"revenue": ("revenue", "sales"), "op_income": ("operating",), "net_income": ("profitloss", "netincome", "netprofit"),
          "equity": ("equity", "capital"), "assets": ("assets",)}
@@ -209,12 +209,14 @@ def view(recs: list[dict], pops: dict[tuple, int], keep) -> dict:
 
 
 def probe(fetch: Fetch, key: str, year: int, n: int, alive_corps: set | None, log=print, sleep=time.sleep, corps: set | None = None,
-          listed: dict | None = None, sectors: dict | None = None, cover: dict | None = None) -> dict:
+          listed: dict | None = None, sectors: dict | None = None, cover: dict | None = None, api: dict | None = None,
+          stock_of: dict | None = None) -> dict:
     """year년에 접수된 정기보고서를 (상장 여부 × 크기 × 지금 살아 있나)로 나눠 층마다 표본을 뽑고 XBRL 원본 경로를 잰다.
     alive_corps: 지금도 시세가 있는 회사의 고유번호. corps: 종목코드가 있었던 회사의 고유번호(법인 구분 없이 받은 뒤 이 회사들만 남긴다).
     listed: {'2012-03': {고유번호: 후보 크기였나}} — 그달 시세가 있던 회사만(`listed_by_month`). sectors: 고유번호 → 업종 코드(KSIC).
     cover: 그해 시세가 있던 종목 가운데 고유번호를 아는 비율(`listed_by_month`가 준다) — 표본에 아예 들어오지 못한 회사가 얼마나 되는지 함께 적는다.
-    n: 상장 중인 층마다 뽑을 건수(그 밖의 층은 n/4 — 관문에는 쓰지 않고 어떤 보고서였는지만 본다)."""
+    n: 상장 중인 층마다 뽑을 건수(그 밖의 층은 n/4 — 관문에는 쓰지 않고 어떤 보고서였는지만 본다).
+    api·stock_of: (2015년부터) API에서 받은 값(`xbrl.api_index`)과 고유번호 → 종목코드 — 주면 XBRL에서 꺼낸 값을 API 값과 맞춰 본다(파서 검증)."""
     rows = R.filings(fetch, key, year, year, log=lambda s: None, sleep=sleep, keep=corps)
     fy = fy_ends(rows)
     groups: dict[tuple, list[dict]] = {}
@@ -258,7 +260,8 @@ def probe(fetch: Fetch, key: str, year: int, n: int, alive_corps: set | None, lo
             elif b is not None:
                 status["ZIP에 인스턴스 없음"] += 1
             recs.append({"g": g, "ok": bool(files), "full": bool(files and all(c[k] > 0 for k in CONCEPTS)), "fin": fin(r["corp"]),
-                         "dec": f == "12", "kind": kind_of(r["name"]), **{k: bool(c.get(k)) for k in CONCEPTS}})
+                         "dec": f == "12", "kind": kind_of(r["name"]), **{k: bool(c.get(k)) for k in CONCEPTS},
+                         "vx": extract(b, r, api, stock_of) if files else None})
     pops = lambda keep_row: {g: sum(1 for r in rs if keep_row(r)) for g, rs in groups.items()}  # noqa: E731
     allpop = pops(lambda r: True)
     in_gate = [x for x in recs if gate(x["g"])]
@@ -281,7 +284,8 @@ def probe(fetch: Fetch, key: str, year: int, n: int, alive_corps: set | None, lo
            "인스턴스 문서 수(3은 3개 이상)": dict(sorted(n_files.items())),
            "계정별 있는 비율(관문 표본 중 받은 것)": {k: _share(got, k) for k in CONCEPTS} if got else {},
            "못 찾은 계정의 후보 이름(회사 수)": {k: dict(sorted(((nm, v) for nm, v in c.items() if v >= NAME_MIN), key=lambda kv: (-kv[1], kv[0]))[:NAME_TOP])
-                                      for k, c in cand.items()}}
+                                      for k, c in cand.items()},
+           "값 꺼내기(관문 표본 중 받은 것)": values_report(got, api is not None)}
     out["pass"] = bool(out["관문"]["pass"] and not stop)
     log(f"{year}년 재무 자료 관문(XBRL 원본 경로): {out}")
     pct = lambda v: "—" if v is None else f"{v * 100:.1f}%"  # noqa: E731
@@ -292,6 +296,64 @@ def probe(fetch: Fetch, key: str, year: int, n: int, alive_corps: set | None, lo
         f" · 차이 {gap(s)} · 주요 계정 5개 {pct(s['주요 계정 5개(모집단 가중)'])} → {'통과' if out['pass'] else '미달'}"
         f"{' (멈춤: ' + str(stop) + ')' if stop else ''} | 참고 차이: 상장 중 전체 {gap(out['상장 중 전체(참고)'])} · 1차처럼 전부 {gap(out['1차처럼 전부(참고)'])}"
         f" · 금융업 제외 {gap(out['관문·금융업 제외(참고)'])}")
+    vr = out["값 꺼내기(관문 표본 중 받은 것)"]
+    if vr:
+        match = vr.get("API와 맞춰 보기") or {}
+        log(f"{year}년 값 꺼내기 — 다섯 다 {pct(vr['다섯 다 꺼낸 비율'])} · 고른 변형 {vr['고른 변형']}"
+            + (" | API와 같음(같은 접수): " + " · ".join(f"{k} {pct(m['같음 비율(같은 접수)'])}({m['같은 접수']}건)" for k, m in match.items()) if match else ""))
+    return out
+
+
+def extract(b: bytes, r: dict, api: dict | None, stock_of: dict | None) -> dict:
+    """받은 XBRL 하나에서 다섯 계정 값을 꺼내고(변형은 `xbrl.choose`), API 값이 있으면 맞춰 본다. 값 자체는 남기지 않는다(맞았나만)."""
+    _, cands = X.candidates(b, r["name"])
+    var, vals = X.choose(cands)
+    end = X.period_end(r["name"])
+    d8 = str(r.get("rcept_dt") or "")
+    filed = f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}"
+    out = {"_var": var}
+    for k in CONCEPTS:
+        sp = X.target_span(r["name"], k)
+        mine = vals.get((k, sp))
+        amb = any(d["value"] is None for (kk, s_, _v), d in cands.items() if kk == k and s_ == sp)
+        cmp_ = None
+        ref = (api or {}).get(((stock_of or {}).get(r["corp"]), k, end, sp)) if api is not None else None
+        if ref:
+            same = filed in ref
+            av = ref[filed] if same else ref[max(ref)]
+            if mine is None:
+                cmp_ = ("못 꺼냄", same, None)
+            elif X.close(mine, av):
+                cmp_ = ("같음", same, None)
+            else:
+                alt = next((v for v in X.VARIANTS if v != var and (cands.get((k, sp, v)) or {}).get("value") is not None
+                            and X.close(cands[(k, sp, v)]["value"], av)), None)
+                cmp_ = ("다름", same, alt)
+        out[k] = {"got": mine is not None, "amb": amb, "how": (cands.get((k, sp, var)) or {}).get("how"), "cmp": cmp_}
+    return out
+
+
+def values_report(got: list[dict], with_api: bool) -> dict:
+    """받은 보고서들의 값 꺼내기 성적: 고른 변형, 계정별로 꺼낸 비율·모호·확장 요소로 꺼낸 비율, (API가 있으면) 맞춘 결과."""
+    xs = [x["vx"] for x in got if x.get("vx")]
+    if not xs:
+        return {}
+    out = {"보고서": len(xs), "고른 변형": dict(Counter(v["_var"] or "없음" for v in xs)),
+           "계정별 꺼낸 비율": {k: sum(v[k]["got"] for v in xs) / len(xs) for k in CONCEPTS},
+           "다섯 다 꺼낸 비율": sum(all(v[k]["got"] for k in CONCEPTS) for v in xs) / len(xs),
+           "모호(같은 자리에 다른 값)": {k: sum(v[k]["amb"] for v in xs) for k in CONCEPTS},
+           "확장 요소로 꺼낸 것": {k: sum(v[k]["how"] == "suffix" for v in xs) for k in CONCEPTS}}
+    if with_api:
+        m = {}
+        for k in CONCEPTS:
+            cs = [v[k]["cmp"] for v in xs if v[k]["cmp"]]
+            same = [c for c in cs if c[1]]
+            m[k] = {"API 있음": len(cs), "같은 접수": len(same), "같음(같은 접수)": sum(c[0] == "같음" for c in same),
+                    "다름(같은 접수)": sum(c[0] == "다름" for c in same), "못 꺼냄(같은 접수)": sum(c[0] == "못 꺼냄" for c in same),
+                    "다른 변형이면 같음": dict(Counter(c[2] for c in same if c[0] == "다름" and c[2])),
+                    "API가 다른 접수(정정본)": len(cs) - len(same), "그중 같음": sum(c[0] == "같음" for c in cs if not c[1])}
+            m[k]["같음 비율(같은 접수)"] = m[k]["같음(같은 접수)"] / len(same) if same else None
+        out["API와 맞춰 보기"] = m
     return out
 
 
