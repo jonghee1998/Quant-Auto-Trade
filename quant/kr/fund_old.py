@@ -66,9 +66,10 @@ def sample(rows: list[dict], n: int) -> list[dict]:
     return sorted(ok, key=lambda r: hashlib.sha256(r["rcept"].encode()).hexdigest())[:n]
 
 
-def probe(fetch: Fetch, key: str, year: int, n: int, alive_corps: set | None, log=print, sleep=time.sleep) -> dict:
-    """year년에 접수된 정기보고서 표본 n건으로 XBRL 원본 경로를 잰다. alive_corps: 지금도 시세가 있는 회사의 고유번호(생존 편향 비교용)."""
-    rows = R.filings(fetch, key, year, year, log=lambda s: None, sleep=sleep)
+def probe(fetch: Fetch, key: str, year: int, n: int, alive_corps: set | None, log=print, sleep=time.sleep, corps: set | None = None) -> dict:
+    """year년에 접수된 정기보고서 표본 n건으로 XBRL 원본 경로를 잰다. alive_corps: 지금도 시세가 있는 회사의 고유번호(생존 편향 비교용).
+    corps: 종목코드가 있었던 회사의 고유번호 — 상장폐지된 회사도 표본에 들어오게 법인 구분 없이 받은 뒤 이 회사들만 남긴다."""
+    rows = R.filings(fetch, key, year, year, log=lambda s: None, sleep=sleep, keep=corps)
     picks = sample(rows, n)
     got, full, status, by = 0, 0, {}, {"alive": [0, 0], "gone": [0, 0]}
     found = {k: 0 for k in CONCEPTS}

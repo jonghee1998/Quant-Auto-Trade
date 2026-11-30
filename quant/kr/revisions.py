@@ -27,7 +27,9 @@ from typing import Callable
 from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
 BASE = "https://opendart.fss.or.kr/api"
-CORP_CLS = ("Y", "K")                      # 유가증권 · 코스닥
+CORP_CLS = (None,)                          # 법인 구분을 걸지 않는다. 구분은 '지금' 기준이라 상장폐지된 회사는 '기타(E)'로 바뀐다 —
+                                            # 유가(Y)·코스닥(K)만 물으면 **사라진 회사의 공시가 통째로 빠진다**(2026-11-30 자료 관문에서 확인)
+CACHE = "kr/revisions/filings-all"          # 법인 구분 없이 받은 목록(옛 Y·K 목록 `filings-<연도>.json`과 섞지 않는다)
 PERIODIC = "A"                             # 정기공시(사업·반기·분기보고서)
 REVISED = re.compile(r"^\[[^\]]*정정[^\]]*\]")     # [기재정정]·[첨부정정] …
 PERIOD = re.compile(r"\((\d{4})\.(\d{2})\)")       # 사업보고서 (2023.12)
@@ -35,12 +37,12 @@ KINDS = {"사업보고서": "FY", "반기보고서": "Q2", "분기보고서": "Q
 THRESHOLD = 0.05                           # 이 비율을 넘으면 실적·가치 계열은 조건부로 둔다
 
 
-def list_page(fetch: Fetch, key: str, bgn: str, end: str, corp_cls: str, page: int, size: int = 100, retries: int = 5,
+def list_page(fetch: Fetch, key: str, bgn: str, end: str, corp_cls: str | None, page: int, size: int = 100, retries: int = 5,
               sleep: Callable[[float], None] = time.sleep) -> dict:
     """정기공시 목록 한 장. 상태 013(자료 없음)은 빈 장으로 돌려준다.
     한 번에 1,000번 넘게 부르는 작업이라 연결 실패·시간 초과는 넉넉히 다시 시도한다(한 번 끊기면 처음부터 받아야 해서)."""
     data = get_json(fetch, f"{BASE}/list.json",
-                    {"crtfc_key": key, "bgn_de": bgn, "end_de": end, "corp_cls": corp_cls, "pblntf_ty": PERIODIC,
+                    {"crtfc_key": key, "bgn_de": bgn, "end_de": end, **({"corp_cls": corp_cls} if corp_cls else {}), "pblntf_ty": PERIODIC,
                      "last_reprt_at": "N", "page_no": page, "page_count": size, "sort": "date", "sort_mth": "asc"},
                     source="opendart/list", retries=retries, sleep=sleep)
     st = str(data.get("status"))
@@ -65,13 +67,14 @@ def windows(y: int, today: date | None = None) -> list[tuple[str, str]]:
     return out
 
 
-def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sleep=time.sleep, cache=None) -> list[dict]:
+def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sleep=time.sleep, cache=None, keep: set | None = None) -> list[dict]:
     """해 단위로 정기공시 전부(원본 + 정정). 돌려주는 줄: corp_code·접수번호·접수일·보고서 이름·정정인가.
-    cache(R2 store)를 주면 해마다 받아 둔 목록을 저장하고, 다시 실행하면 그 해는 건너뛴다(12년치는 한 시간 넘게 걸린다)."""
+    cache(R2 store)를 주면 해마다 받아 둔 목록을 저장하고, 다시 실행하면 그 해는 건너뛴다(12년치는 한 시간 넘게 걸린다).
+    keep: 이 고유번호들의 줄만 남긴다(종목코드가 있었던 회사 — 상장폐지된 회사 포함). 법인 구분 없이 받으면 비상장 회사가 많이 섞여 온다."""
     out, calls = [], 0
     for y in range(year_from, year_to + 1):
-        keep = cache is not None and y < (date.today().year)              # 올해는 공시가 계속 붙으니 저장하지 않는다
-        got = cache.get_json(f"kr/revisions/filings-{y}.json", None) if keep else None
+        keep_year = cache is not None and y < (date.today().year)         # 올해는 공시가 계속 붙으니 저장하지 않는다
+        got = cache.get_json(f"{CACHE}-{y}.json", None) if keep_year else None
         if got:
             out += got
             log(f"{y}년 정기공시: 받아 둔 {len(got)}줄 씀 (누적 {len(out)})")
@@ -85,15 +88,17 @@ def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sle
                     calls += 1
                     for it in d.get("list") or []:
                         nm = str(it.get("report_nm") or "").strip()
+                        if keep is not None and it.get("corp_code") not in keep:
+                            continue
                         year_rows.append({"corp": it.get("corp_code"), "rcept": str(it.get("rcept_no") or ""),
                                           "rcept_dt": str(it.get("rcept_dt") or ""), "name": nm,
-                                          "revised": bool(REVISED.match(nm)), "cls": cls})
+                                          "revised": bool(REVISED.match(nm)), "cls": cls or it.get("corp_cls")})
                     total = int(d.get("total_page") or 0)
                     page += 1
                     sleep(0.1)
         out += year_rows
-        if keep:
-            cache.put_json(f"kr/revisions/filings-{y}.json", year_rows)
+        if keep_year:
+            cache.put_json(f"{CACHE}-{y}.json", year_rows)
         log(f"{y}년 정기공시: 누적 {len(out)}줄 (호출 {calls})")
     return out
 
@@ -253,7 +258,11 @@ def main() -> int:
             print("R2 키 없음 → 실험실 재무 파일을 읽을 수 없다")
             return 0
         store = R2()
-    rows = filings(fetch, key, a.y0, a.y1, cache=store)
+    rows = filings(fetch, key, a.y0, a.y1, cache=store, keep=set(codes.values()))
+    by_cls = {}
+    for r in rows:
+        by_cls[str(r.get("cls"))] = by_cls.get(str(r.get("cls")), 0) + 1
+    print(f"공시 목록의 법인 구분(지금 기준): {by_cls} — E(기타)는 상장폐지된 회사가 대부분이다")
     fund, ranks = [], None
     if a.source == "r2":
         fund = r2_fundamentals(store, a.y0, a.y1, codes)

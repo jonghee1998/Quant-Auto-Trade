@@ -278,11 +278,11 @@ def test_filings_cache_skips_received_years():
     n1 = len(calls)
     b = R.filings(fetch, "KEY", 2016, 2016, log=QUIET, sleep=NOSLEEP, cache=st)
     assert a == b and len(calls) == n1                                   # 두 번째는 호출 0
-    assert "kr/revisions/filings-2016.json" in st.json
+    assert "kr/revisions/filings-all-2016.json" in st.json
 
     this_year = date.today().year
     R.filings(fetch, "KEY", this_year, this_year, log=QUIET, sleep=NOSLEEP, cache=st)
-    assert f"kr/revisions/filings-{this_year}.json" not in st.json       # 올해는 저장 안 함
+    assert f"kr/revisions/filings-all-{this_year}.json" not in st.json   # 올해는 저장 안 함
 
 
 def _xbrl_zip(tags):
@@ -311,7 +311,7 @@ def test_old_fund_probe_counts_xbrl_availability_without_codes():
     def fetch(url, params=None, headers=None, timeout=None):
         p = dict(params or {})
         if url.endswith("list.json"):
-            first = p["bgn_de"] == "20120401" and p["corp_cls"] == "Y"
+            first = p["bgn_de"] == "20120401"
             return Response(200, json.dumps({"status": "000" if first else "013", "total_page": 1, "list": listing if first else []}), b"")
         seen.append(p)
         gone = int(p["rcept_no"][-4:]) >= 5                              # 뒤쪽 회사(사라진 쪽)는 파일이 없다
@@ -328,3 +328,23 @@ def test_old_fund_probe_counts_xbrl_availability_without_codes():
     assert "0000000" not in text and "20120401000" not in text           # 고유번호·접수번호는 결과물에 없다
     assert [r["rcept"] for r in FO.sample([{"rcept": "b", "name": "사업보고서 (2011.12)", "revised": False},
                                            {"rcept": "a", "name": "사업보고서 (2011.12)", "revised": True}], 5)] == ["b"]
+
+
+
+def test_filings_ask_all_corp_classes_so_delisted_companies_are_included():
+    """법인 구분(Y·K)은 '지금' 기준이라 상장폐지된 회사는 E(기타)다. 구분을 걸면 사라진 회사의 공시가 통째로 빠진다 → 걸지 않고, 종목코드가 있었던 회사만 남긴다."""
+    listing = [{"corp_code": "00000001", "corp_cls": "Y", "rcept_no": "20160318000001", "rcept_dt": "20160318", "report_nm": "사업보고서 (2015.12)"},
+               {"corp_code": "00000002", "corp_cls": "E", "rcept_no": "20160318000002", "rcept_dt": "20160318", "report_nm": "사업보고서 (2015.12)"},   # 상장폐지된 회사
+               {"corp_code": "00000009", "corp_cls": "E", "rcept_no": "20160318000009", "rcept_dt": "20160318", "report_nm": "사업보고서 (2015.12)"}]   # 종목코드가 없던 비상장 회사
+    seen = []
+
+    def fetch(url, params=None, headers=None, timeout=None):
+        p = dict(params or {})
+        seen.append(p)
+        first = p["bgn_de"] == "20160101"
+        return Response(200, json.dumps({"status": "000" if first else "013", "total_page": 1, "list": listing if first else []}), b"")
+    rows = R.filings(fetch, "KEY", 2016, 2016, log=QUIET, sleep=NOSLEEP, keep={"00000001", "00000002"})
+    assert all("corp_cls" not in p for p in seen)                        # 법인 구분을 걸지 않는다
+    assert [r["corp"] for r in rows] == ["00000001", "00000002"]         # 사라진 회사는 남고, 종목코드가 없던 회사는 빠진다
+    assert [r["cls"] for r in rows] == ["Y", "E"]
+    assert len(R.filings(fetch, "KEY", 2016, 2016, log=QUIET, sleep=NOSLEEP)) == 3    # keep을 안 주면 전부
