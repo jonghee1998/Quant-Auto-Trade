@@ -540,6 +540,37 @@ def drift_book(month: list[dict], *, screen: bool = False, rebalance: str = "nev
             "held": float(np.mean(held_n)) if held_n else 0.0}
 
 
+def cap_book(month: list[dict], *, slip: float | None = None, tax_by_year: dict | None = None) -> dict:
+    """시가총액 비중 금액 장부(판정 #170): 새로 후보에 든 종목을 시총 비중만큼 사고 빠진 종목만 판다(되돌리지 않음 — 시총 가중은 값이 흘러가며 저절로 유지된다).
+    `drift_book`과 같은 장부라 전략과 대우가 같다: **못 파는 종목은 계속 들고, 비용도 같은 표로 문다.** `bench_cap`(비용 0·후보에서 빠지면 멈춘 가격에 판 것으로 침)을
+    앞으로의 측정에서 대신한다. month: `experiments3.month_arrays`의 달별 배열(mcap 포함)."""
+    cost = FEE + (SLIP if slip is None else slip)
+    val, cash = np.zeros(len(month[0]["rank"])) if month else np.zeros(0), 1.0
+    nets, cash_w, held_n = [], [], []
+    for m in month:
+        rank, t = m["rank"], m["t"]
+        tax = (tax_by_year or {}).get(t.year, SELL_TAX)
+        start = cash + val.sum()
+        dead = (val > 0) & m["dead"]
+        cash += val[dead].sum(); val[dead] = 0.0                         # 손실은 지난달 수익에 이미 들어 있다
+        out = (val > 0) & np.isnan(rank) & m["can_sell"]
+        cash += val[out].sum() * (1 - cost - tax); val[out] = 0.0
+        held = val > 0
+        enter = ~np.isnan(rank) & ~held & m["can_buy"]
+        w = np.where(held | enter, np.nan_to_num(m["mcap"]), 0.0)
+        if enter.any() and w.sum() > 0:
+            amt = (cash + val.sum()) * np.where(enter, w, 0.0) / w.sum()
+            need = amt.sum() * (1 + cost)
+            k = min(1.0, cash / need) if need > 0 else 0.0
+            val[enter] = amt[enter] * k
+            cash -= amt.sum() * k * (1 + cost)
+        tot = cash + val.sum()
+        cash_w.append(cash / tot if tot > 0 else 1.0); held_n.append(int((val > 0).sum()))
+        val *= 1 + np.where(np.isfinite(m["R"]), m["R"], 0.0)
+        nets.append((cash + val.sum()) / start - 1 if start > 0 else 0.0)
+    return {"net": np.array(nets), "cash": float(np.mean(cash_w)) if cash_w else 0.0, "held": float(np.mean(held_n)) if held_n else 0.0}
+
+
 def down_capture(r: pd.Series, base: pd.Series) -> dict:
     """기준선이 내린 달(수익 < 0)의 평균 수익: 실험·기준선·달 수."""
     d = pd.concat([r, base], axis=1, keys=["r", "b"]).dropna()

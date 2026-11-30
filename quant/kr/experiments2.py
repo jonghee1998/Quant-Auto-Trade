@@ -264,7 +264,8 @@ def nofund_check(ds: L.Dataset, mk: L.Market, months: list) -> dict:
 def _db_trials(conn) -> int:
     try:
         with conn.cursor() as cur:
-            cur.execute("select count(*) from experiments where not final")
+            from .oneshot import NOT_LOCK
+            cur.execute("select count(*) from experiments where not final and " + NOT_LOCK)   # 잠금 줄은 시도가 아니다
             return int(cur.fetchone()[0])
     except Exception:  # noqa: BLE001
         return 0
