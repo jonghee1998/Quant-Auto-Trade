@@ -285,50 +285,213 @@ def test_filings_cache_skips_received_years():
     assert f"kr/revisions/filings-all-{this_year}.json" not in st.json   # 올해는 저장 안 함
 
 
-def _xbrl_zip(tags):
+def _xbrl_zip(*instances):
+    """인스턴스 문서 여러 개가 든 가짜 XBRL ZIP. instances: 문서마다의 요소 이름 목록."""
     import io
     import zipfile
-    body = '<xbrl xmlns:ifrs="http://x/ifrs" xmlns:dart="http://x/dart"><context id="c1"/>' + "".join(f"<{t}>1</{t}>" for t in tags) + "</xbrl>"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("entity00000001_2012-12-31.xbrl", body)
+        for i, tags in enumerate(instances):
+            body = ('<xbrl xmlns:ifrs="http://x/ifrs" xmlns:dart="http://x/dart" xmlns:kgaap="http://x/kgaap" xmlns:ext="http://x/ext"><context id="c1"/>'
+                    + "".join(f"<{t}>1</{t}>" for t in tags) + "</xbrl>")
+            z.writestr(f"entity00000001_2012-12-31_{i}.xbrl", body)
         z.writestr("entity00000001_2012-12-31.xsd", "<schema/>")
     return buf.getvalue()
 
 
-def test_old_fund_probe_counts_xbrl_availability_without_codes():
-    """2015 전 재무 자료 관문: XBRL 원본 경로가 열려 있나, 주요 계정이 다 있나, 사라진 회사도 받아지나 — 건수·비율만."""
-    from quant.kr import fund_old as FO
-    full = _xbrl_zip(["ifrs:Revenue", "dart:OperatingIncomeLoss", "ifrs:ProfitLoss", "ifrs:Equity", "ifrs:Assets"])
-    assert FO.concepts_in(full) == {"instance": True, "contexts": 1, "revenue": 1, "op_income": 1, "net_income": 1, "equity": 1, "assets": 1}
-    assert FO.concepts_in(_xbrl_zip(["ifrs:Assets"]))["revenue"] == 0 and FO.concepts_in(b"PK-broken") == {"instance": False}
-    assert FO.reprt_code("사업보고서 (2012.12)") == "11011" and FO.reprt_code("분기보고서 (2012.09)") == "11014" and FO.reprt_code("기타") is None
+FULL = ["ifrs:Revenue", "dart:OperatingIncomeLoss", "ifrs:ProfitLoss", "ifrs:Equity", "ifrs:Assets"]
+NO_FILE = b"<result><status>014</status><message>no file</message></result>"
 
-    listing = [{"corp_code": f"{i:08d}", "rcept_no": f"2012040100{i:04d}", "rcept_dt": "20120401", "report_nm": "사업보고서 (2011.12)"} for i in range(1, 9)]
-    listing.append({"corp_code": "00000001", "rcept_no": "20120601000099", "rcept_dt": "20120601", "report_nm": "[기재정정]사업보고서 (2011.12)"})
+
+def _dart(listing, xbrl):
+    """가짜 OpenDART: 공시 목록은 접수일이 물은 구간에 드는 줄만, XBRL은 xbrl(params) → 바이트. 물은 XBRL 요청을 seen에 모은다."""
     seen = []
 
     def fetch(url, params=None, headers=None, timeout=None):
         p = dict(params or {})
         if url.endswith("list.json"):
-            first = p["bgn_de"] == "20120401"
-            return Response(200, json.dumps({"status": "000" if first else "013", "total_page": 1, "list": listing if first else []}), b"")
+            rows = [r for r in listing if p["bgn_de"] <= r["rcept_dt"] <= p["end_de"]]
+            return Response(200, json.dumps({"status": "000" if rows else "013", "total_page": 1, "list": rows}), b"")
         seen.append(p)
-        gone = int(p["rcept_no"][-4:]) >= 5                              # 뒤쪽 회사(사라진 쪽)는 파일이 없다
-        return Response(200, "", b"<result><status>014</status><message>no file</message></result>" if gone else full)
+        return Response(200, "", xbrl(p))
+    return fetch, seen
 
+
+def _no_ids(text):
+    """결과물에 고유번호(8자리)·접수번호(14자리)가 따로 떨어진 숫자로 없나. 소수의 긴 자릿수(0.30000000000000004)는 세지 않는다."""
+    import re
+    return not re.findall(r"(?<![\d.])(?:\d{8}|\d{14})(?!\d)", text)
+
+
+def _filing(corp, name, day="20120401"):
+    return {"corp_code": f"{corp:08d}", "rcept_no": f"{day}00{corp:04d}", "rcept_dt": day, "report_nm": name}
+
+
+def test_old_fund_gate_counts_only_listed_candidate_size_filings():
+    """2015 전 재무 자료 관문: 실험이 쓰는 것은 상장 중이고 후보 크기인 회사의 재무뿐이다 — 상장폐지 뒤에 낸 보고서나 문턱 아래 회사의 보고서에
+    XBRL이 없는 것을 관문에 넣지 않는다. 다른 보기(상장 중 전체·1차처럼 전부·금융업 제외)도 함께 낸다. 결과물에는 건수·비율만."""
+    from quant.kr import fund_old as FO
+    listing = [_filing(i, "사업보고서 (2011.12)") for i in (1, 2, 3, 4, 5, 6, 7, 8, 11)]
+    listing.append({**_filing(1, "[기재정정]사업보고서 (2011.12)", "20120601"), "rcept_no": "20120601000099"})
+    full = _xbrl_zip(FULL)
+    fetch, seen = _dart(listing, lambda p: NO_FILE if int(p["rcept_no"][-4:]) in (6, 7, 8, 11) else full)
+    corp = lambda i: f"{i:08d}"  # noqa: E731
+    listed = {"2012-04": {**{corp(i): True for i in (1, 2, 3, 4, 11)}, corp(5): False, corp(6): False}}   # 7·8은 이미 상장폐지, 5·6은 문턱 아래
+    alive = {corp(i) for i in (1, 2, 3, 5, 11)}
     logs = []
-    out = FO.probe(fetch, "KEY", 2012, 20, {f"{i:08d}" for i in range(1, 5)}, log=logs.append, sleep=NOSLEEP)
-    assert out["표본"] == 8 and out["그중 원본"] == 8 and out["정기보고서(접수 기준)"] == 9          # 정정 보고서는 표본에서 뺀다
-    assert out["XBRL 원본을 받은 비율"] == 0.5 and out["응답 상태"] == {"000": 4, "014": 4}
-    assert out["살아남은 회사"]["받은 비율"] == 1.0 and out["사라진 회사"]["받은 비율"] == 0.0 and out["생존 편향 차이"] == 1.0
-    assert not out["pass"]                                               # 받는 비율도, 생존 편향 차이도 관문 밖
-    assert all(p["reprt_code"] == "11011" for p in seen)
+    out = FO.probe(fetch, "KEY", 2012, 20, alive, log=logs.append, sleep=NOSLEEP, listed=listed,
+                   sectors={**{corp(i): "26410" for i in range(1, 9)}, corp(11): "64110"}, cover={"사라진 종목 중 아는 비율": 1.0})
+    assert out["정기보고서(접수 기준)"] == 10 and out["그중 원본"] == 9                              # 정정 보고서는 표본에서 뺀다
+    assert out["모집단"] == {"상장 아님·사라짐": 2, "상장 중·작음·사라짐": 1, "상장 중·작음·살아남음": 1, "상장 중·후보 크기·사라짐": 1, "상장 중·후보 크기·살아남음": 4}
+    assert out["표본"]["상장 아님·사라짐"] == {"건수": 2, "받은 비율": 0.0, "주요 계정 5개": 0.0}      # 따로 세되 관문에는 넣지 않는다
+    gate = out["관문"]
+    assert out["관문 정의"].startswith("상장 중·후보 크기") and gate["살아남음"]["받은 비율"] == 0.75 and gate["사라짐"]["받은 비율"] == 1.0
+    assert gate["차이"] == pytest.approx(-0.25) and gate["차이 표준오차"] == pytest.approx((0.75 * 0.25 / 4) ** 0.5)
+    assert gate["받은 비율(모집단 가중)"] == pytest.approx(0.8) and gate["주요 계정 5개(모집단 가중)"] == pytest.approx(0.8)
+    assert not out["pass"]                                                # 금융업까지 넣은 관문은 차이가 10%p 밖
+    ex = out["관문·금융업 제외(참고)"]
+    assert ex["살아남음"] == {"모집단": 3, "표본": 3, "받은 비율": 1.0, "주요 계정 5개": 1.0} and ex["차이"] == 0.0 and ex["pass"]   # 참고일 뿐 관문은 아니다
+    allon = out["상장 중 전체(참고)"]
+    assert allon["살아남음"]["받은 비율"] == pytest.approx(0.8) and allon["사라짐"]["받은 비율"] == pytest.approx(0.5)   # 층을 모집단 크기로 가중
+    assert allon["차이 표준오차"] == pytest.approx(((4 / 5) ** 2 * 0.75 * 0.25 / 4) ** 0.5)
+    assert out["1차처럼 전부(참고)"]["사라짐"]["받은 비율"] == pytest.approx(0.25) and out["1차처럼 전부(참고)"]["차이"] == pytest.approx(0.55)
+    assert out["관문 표본 나눠 보기"]["금융업"] == {"표본": 1, "받은 비율": 0.0} and out["관문 표본 나눠 보기"]["업종 모름"]["표본"] == 0
+    assert out["관문 표본 나눠 보기"]["보고서 종류"] == {"사업보고서": {"표본": 5, "받은 비율": 0.8}}
+    assert out["응답 상태"] == {"000": 5, "014": 4} and out["다른 보고서 코드로 다시 물은 건수"] == 4 and out["그렇게 받은 건수"] == 0
+    assert out["멈춤"] is None and out["시세 종목 → 고유번호 연결"] == {"사라진 종목 중 아는 비율": 1.0}
     text = json.dumps(out, ensure_ascii=False) + "".join(logs)
-    assert "0000000" not in text and "20120401000" not in text           # 고유번호·접수번호는 결과물에 없다
+    assert _no_ids(text) and not _no_ids('"00000001"') and not _no_ids("20120401000001")   # 고유번호·접수번호는 결과물에 없다(검사 자체도 확인)
+    assert "요약 — 관문[상장 중·후보 크기" in logs[-1] and "차이 -25.0%p" in logs[-1] and "미달" in logs[-1]
+
+    # 상장 여부를 모르면(시세 파일 없음) 전부를 한 층으로 보고, 그렇게 봤다고 적는다
+    out2 = FO.probe(fetch, "KEY", 2012, 20, alive, log=QUIET, sleep=NOSLEEP)
+    assert out2["관문 정의"].startswith("상장 여부 모름 전부") and out2["관문"]["사라짐"]["받은 비율"] == 0.25 and not out2["pass"]
     assert [r["rcept"] for r in FO.sample([{"rcept": "b", "name": "사업보고서 (2011.12)", "revised": False},
                                            {"rcept": "a", "name": "사업보고서 (2011.12)", "revised": True}], 5)] == ["b"]
 
+
+def test_old_fund_probe_does_not_count_errors_as_missing_files():
+    """키·호출 한도 같은 오류는 '파일 없음'이 아니다 — 한도(020)가 오면 멈추고 판정하지 않는다. 연결 실패는 표본에서 빼고 센다."""
+    from quant.kr import fund_old as FO
+    full = _xbrl_zip(FULL)
+    limit = b"<result><status>020</status><message>limit</message></result>"
+    listing = [_filing(i, "사업보고서 (2011.12)") for i in (1, 2, 3)]
+    fetch, _ = _dart(listing, lambda p: limit)
+    out = FO.probe(fetch, "KEY", 2012, 20, {"00000001"}, log=QUIET, sleep=NOSLEEP)
+    assert out["멈춤"] == "020" and out["응답 상태"] == {"020": 1} and not out["pass"] and sum(v["건수"] for v in out["표본"].values()) == 0
+
+    def flaky(url, params=None, headers=None, timeout=None):
+        if url.endswith("list.json"):
+            return fetch(url, params, headers, timeout)
+        return Response(404, "", b"") if params["rcept_no"].endswith("0002") else Response(200, "", full)
+    out = FO.probe(flaky, "KEY", 2012, 20, {"00000001", "00000002", "00000003"}, log=QUIET, sleep=NOSLEEP)
+    assert out["응답 상태"] == {"000": 2, "연결 실패": 1} and out["관문"]["살아남음"] == {"모집단": 3, "표본": 2, "받은 비율": 1.0, "주요 계정 5개": 1.0}
+
+    calls = iter([NO_FILE, limit])                                       # 다시 묻다가 한도가 오면 그 상태를 돌려준다
+    assert FO.xbrl_any(lambda u, p=None, h=None, t=None: Response(200, "", next(calls)), "KEY", "x", "11011", sleep=NOSLEEP) == (None, "020", 1, False)
+
+
+def test_old_fund_probe_asks_with_the_right_report_code_and_retries_others():
+    """보고서 코드는 기간의 '달'이 아니라 보고서 종류와 결산월로 정한다(3월 결산 회사의 12월 분기보고서는 3분기). 그래도 '파일 없음'이면 다른 코드로 물어 본다."""
+    from quant.kr import fund_old as FO
+    assert FO.reprt_code("사업보고서 (2012.12)") == "11011" and FO.reprt_code("분기보고서 (2012.09)") == "11014" and FO.reprt_code("기타") is None
+    assert FO.reprt_code("사업보고서 (2012.03)", "03") == "11011" and FO.reprt_code("반기보고서 (2012.09)", "03") == "11012"
+    assert FO.reprt_code("분기보고서 (2012.06)", "03") == "11013" and FO.reprt_code("분기보고서 (2011.12)", "03") == "11014"
+    assert FO.reprt_code("분기보고서 (2012.06)") == "11012"               # 결산월을 모르면 달로 짐작한다(틀리면 다른 코드로 다시 묻는다)
+    listing = [_filing(9, "분기보고서 (2011.12)", "20120214"), _filing(9, "사업보고서 (2012.03)", "20120629"), _filing(10, "분기보고서 (2012.06)", "20120814")]
+    assert FO.fy_ends([{"corp": "00000009", "name": "사업보고서 (2012.03)"}, {"corp": "00000010", "name": "분기보고서 (2012.06)"}]) == {"00000009": "03"}
+    want = {"201202140000" + "09": "11014", "201206290000" + "09": "11011", "201208140000" + "10": "11013"}
+    full = _xbrl_zip(FULL)
+    fetch, seen = _dart(listing, lambda p: full if want[p["rcept_no"]] == p["reprt_code"] else NO_FILE)
+    out = FO.probe(fetch, "KEY", 2012, 20, {"00000009", "00000010"}, log=QUIET, sleep=NOSLEEP)
+    asked = {}
+    for p in seen:
+        asked.setdefault(p["rcept_no"], []).append(p["reprt_code"])
+    assert asked["20120214000009"] == ["11014"] and asked["20120629000009"] == ["11011"]            # 결산월로 맞는 코드를 한 번에 묻는다
+    assert asked["20120814000010"] == ["11012", "11011", "11013"]                                   # 결산월을 모르는 회사는 다른 코드로 받았다
+    assert out["다른 보고서 코드로 다시 물은 건수"] == 1 and out["그렇게 받은 건수"] == 1 and out["응답 상태"] == {"000": 2, "014": 1}
+    assert out["관문"]["살아남음"]["받은 비율"] == 1.0
+    assert out["관문 표본 나눠 보기"]["12월 결산 아님"] == {"표본": 2, "받은 비율": 1.0}
+    assert out["관문 표본 나눠 보기"]["보고서 종류"] == {"사업보고서": {"표본": 1, "받은 비율": 1.0}, "분기보고서": {"표본": 2, "받은 비율": 1.0}}
+
+
+def test_old_fund_probe_reads_every_instance_and_names_candidates_by_company():
+    """ZIP 안 인스턴스 문서를 전부 합쳐 본다(재무상태표와 손익계산서가 다른 문서에 있을 수 있다). 못 찾은 계정은 후보 요소 이름을 **회사 수**로 세어 적되,
+    한 회사만 쓰는 이름은 적지 않고 긴 숫자(회사 고유번호)는 가린다."""
+    from quant.kr import fund_old as FO
+    split = _xbrl_zip(["ifrs:Equity", "ifrs:Assets"], ["ifrs:Revenue", "dart:OperatingIncomeLoss", "ifrs:ProfitLoss"])
+    assert FO.concepts_in(split) == {"instance": True, "files": 2, "contexts": 2, "revenue": 1, "op_income": 1, "net_income": 1, "equity": 1, "assets": 1}
+    assert FO.concepts_in(_xbrl_zip(["ifrs:Assets"]))["revenue"] == 0 and FO.concepts_in(b"PK-broken") == {"instance": False}
+    assert FO.candidates(["Sales", "entity00000002_Sales", "Assets"], ["revenue"]) == {"revenue": {"Sales", "entity#_Sales"}}
+
+    rest = ["dart:OperatingIncomeLoss", "ifrs:ProfitLoss", "ifrs:Equity", "ifrs:Assets"]
+    files = {1: _xbrl_zip(["kgaap:Sales", "ext:entity00000001_WidgetSalesOnlyHere"] + rest), 2: _xbrl_zip(["kgaap:Sales", "ext:entity00000002_udf_Sales"] + rest),
+             3: _xbrl_zip(["kgaap:Sales", "ext:entity00000003_udf_Sales"] + rest), 4: split}
+    listing = [_filing(i, "사업보고서 (2011.12)") for i in range(1, 5)] + [_filing(1, "반기보고서 (2012.06)", "20120814")]
+    fetch, _ = _dart(listing, lambda p: files[int(p["rcept_no"][-4:])])
+    logs = []
+    out = FO.probe(fetch, "KEY", 2012, 20, {f"{i:08d}" for i in range(1, 5)}, log=logs.append, sleep=NOSLEEP)
+    assert out["인스턴스 문서 수(3은 3개 이상)"] == {1: 4, 2: 1}
+    shares = out["계정별 있는 비율(관문 표본 중 받은 것)"]
+    assert shares["revenue"] == pytest.approx(0.2) and shares["assets"] == 1.0
+    names = out["못 찾은 계정의 후보 이름(회사 수)"]
+    assert names["revenue"] == {"Sales": 3} and names["assets"] == {}       # 회사 1의 보고서 2건은 한 번만 센다. 한두 회사만 쓰는 이름은 적지 않는다
+    text = json.dumps(out, ensure_ascii=False) + "".join(logs)
+    assert "WidgetSalesOnlyHere" not in text and _no_ids(text)
+
+
+class _PxStore:
+    """R2 대신: 달별 시세(날짜·종목코드·시가총액·거래대금)와 목록 파일. 인터넷·R2 접속 없음."""
+    def __init__(self, months, corp=None):
+        import pandas as pd
+        self.frames = {f"kr/px/{ym}.parquet": pd.DataFrame(rows, columns=["date", "code", "mcap", "value"]) for ym, rows in months.items()}
+        if corp is not None:
+            self.frames["kr/corp/0.parquet"] = pd.DataFrame(corp)
+        self.json = {"kr/px/manifest.json": {ym: {} for ym in months}}
+
+    def get_frame(self, name):
+        return self.frames.get(name)
+
+    def get_json(self, name, default=None):
+        return self.json.get(name, default)
+
+
+def test_listed_by_month_marks_candidate_size_and_reports_codes_with_no_company_id():
+    """상장 여부는 '접수한 달에 시세 줄이 있었나'로, 크기는 그달 마지막 시가총액과 하루 평균 거래대금(실험의 후보 문턱)으로 가린다.
+    고유번호를 모르는 종목의 회사는 표본에 들어오지 못하므로 그 비율을 함께 낸다(특히 사라진 종목 쪽)."""
+    import pandas as pd
+
+    from quant.kr import fund_old as FO
+    codes = {"TEST10": "00000001", "TEST20": "00000002", "TEST30": "00000003"}
+    store = _PxStore({"2012-03": [("2012-03-02", "TEST10", 9e10, 4e8), ("2012-03-30", "TEST10", 2e11, 8e8), ("2012-03-30", "TEST20", 5e10, 9e9),
+                                  ("2012-03-30", "TEST40", 3e11, 9e9), ("2012-03-30", "TEST15", 3e11, 9e9)],
+                      "2012-04": [("2012-04-30", "TEST10", 2e11, 9e8), ("2012-04-30", "TEST30", 3e11, 1e8)],
+                      "2026-11": [("2026-11-27", "TEST10", 2e11, 9e8), ("2026-11-27", "TEST30", 3e11, 9e8)]},
+                     corp={"code": ["TEST10", "TEST20"], "corp_code": ["00000001", "00000002"], "induty_code": ["26410", None]})
+    alive = FO.alive_codes(store)
+    assert alive == {"TEST10", "TEST30"} and FO.alive_corps(store, codes) == {"00000001", "00000003"}
+    listed, cover = FO.listed_by_month(store, 2012, codes, alive)
+    assert listed == {"2012-03": {"00000001": True, "00000002": False}, "2012-04": {"00000001": True, "00000003": False}}   # 마지막 시가총액·평균 거래대금으로 가린다
+    assert cover == {"시세가 있던 종목(끝자리 0)": 4, "그중 고유번호를 아는 비율": 0.75, "지금도 있는 종목": 2, "지금도 있는 종목 중 아는 비율": 1.0,
+                     "사라진 종목": 2, "사라진 종목 중 아는 비율": 0.5}          # 우선주(끝자리 5)는 세지 않는다. 사라진 TEST40은 고유번호를 모른다
+    assert FO.listed_by_month(store, 2011, codes, alive)[0] is None       # 시세 파일이 없으면 상장 여부를 가리지 못한다
+    assert FO.big_codes(pd.DataFrame({"code": ["TEST10"]})) == {}         # 시가총액·거래대금 열이 없으면 크기를 모른다
+    r = {"corp": "00000002", "rcept_dt": "20120330", "rcept": "x"}
+    assert FO.stratum(r, listed, {"00000001"}) == ("상장 중", "작음", "사라짐")
+    assert FO.stratum({**r, "corp": "00000001"}, listed, {"00000001"}) == ("상장 중", "후보 크기", "살아남음")
+    assert FO.stratum({**r, "rcept_dt": "20120402"}, listed, {"00000001"}) == ("상장 아님", "-", "사라짐")
+    assert FO.stratum({**r, "rcept_dt": "20120702"}, listed, None) == ("상장 여부 모름", "-", "생존 모름")
+    assert FO.stratum(r, {"2012-03": {"00000002": None}}, None)[1] == "크기 모름" and FO.label(("상장 아님", "-", "사라짐")) == "상장 아님·사라짐"
+    assert FO.sectors(store) == {"00000001": "26410"}                     # 업종 코드가 없는 회사는 '모름'으로 남는다
+
+
+def test_fund_backfill_probe_only_rules():
+    """2015 전 연도는 언제나 점검만. 2015년부터는 받을 것이 없게(reports 0·companies 0) 연도를 줄 때만 — 매주 도는 작업에서는 하지 않는다."""
+    from quant.kr.fund_backfill import probe_only
+    assert probe_only(2012, 8, 0, "kr-data") and probe_only(2012, 8, 0, "kr-fund-backfill")
+    assert probe_only(2017, 0, 0, "kr-data") and probe_only(2017, 0, 0, None)
+    assert not probe_only(2017, 8, 0, "kr-data") and not probe_only(2017, 0, 500, "kr-data")
+    assert not probe_only(2019, 0, 0, "kr-fund-backfill") and not probe_only(0, 0, 0, "kr-data")
 
 
 def test_filings_ask_all_corp_classes_so_delisted_companies_are_included():
