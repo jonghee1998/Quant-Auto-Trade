@@ -20,8 +20,11 @@ from xml.etree import ElementTree as ET
 
 from . import revisions as R
 
+# 계정마다 요소 이름을 **우선순위 순서로**: 앞의 이름이 있으면 그것만 쓴다(같은 값을 두 이름으로 적어도 모호해지지 않게).
+# 뒤쪽은 옛 회계기준(K-GAAP, 2011년 접수 사업보고서 등)의 이름 — 2011~2012 점검(실행 46437368685)에서 회사 320여 곳이 쓴 것을 보고 더했다.
 CONCEPTS = {"revenue": ("Revenue", "Revenues", "SalesRevenue"), "op_income": ("OperatingIncomeLoss", "OperatingProfitLoss"),
-            "net_income": ("ProfitLoss",), "equity": ("Equity",), "assets": ("Assets",)}
+            "net_income": ("ProfitLoss", "NetIncomeLossIncomeStatement"), "equity": ("Equity", "TotalStockholdersEquity"),
+            "assets": ("Assets", "TotalAssets")}
 FLOW = ("revenue", "op_income", "net_income")
 VARIANTS = ("CFS", "none", "OFS")                                   # 고르는 순서
 SPANS = {"3m": (80, 100), "9m": (265, 280), "12m": (350, 380)}       # 손익 기간의 날 수(panel.fund_asof와 같은 폭)
@@ -112,12 +115,19 @@ def facts(zip_bytes: bytes) -> tuple[int, list[tuple[str, dict, float]]]:
     return files, out
 
 
-def _how(name: str, ends: tuple) -> str | None:
+def _rank(name: str, ends: tuple) -> int | None:
+    """요소 이름의 순위: 표준 이름은 목록 순서대로 0, 1, 2…, 회사 확장 요소('…_이름')는 그 뒤. 맞지 않으면 None."""
     if name in ends:
-        return "exact"
-    if any(name.endswith("_" + e) for e in ends):
-        return "suffix"
+        return ends.index(name)
+    for i, e in enumerate(ends):
+        if name.endswith("_" + e):
+            return len(ends) + i
     return None
+
+
+def _how(name: str, ends: tuple) -> str | None:
+    r = _rank(name, ends)
+    return None if r is None else "exact" if r < len(ends) else "suffix"
 
 
 def candidates(zip_bytes: bytes, report_name: str) -> tuple[int, dict]:
@@ -125,24 +135,40 @@ def candidates(zip_bytes: bytes, report_name: str) -> tuple[int, dict]:
     value는 같은 자리에 서로 다른 값이 둘 이상이면 None(모호, n이 그 개수). how: exact(표준 이름) 또는 suffix(확장 요소 — 표준 이름이 없을 때만)."""
     end = period_end(report_name)
     files, fs = facts(zip_bytes)
-    found: dict[tuple, dict[str, set]] = {}
+    found: dict[tuple, dict[int, set]] = {}
     for name, c, v in fs:
         if c["other"] or end is None or c["end"] != end:
             continue
         for k, ends in CONCEPTS.items():
-            how = _how(name, ends)
-            if not how:
+            rank = _rank(name, ends)
+            if rank is None:
                 continue
             span = span_of(c["start"], c["end"])
             if span is None or (k in FLOW) == (span == "at"):
                 continue
-            found.setdefault((k, span, c["cons"]), {}).setdefault(how, set()).add(v)
+            found.setdefault((k, span, c["cons"]), {}).setdefault(rank, set()).add(v)
     out = {}
-    for key, hows in found.items():
-        how = "exact" if "exact" in hows else "suffix"
-        vals = hows[how]
-        out[key] = {"value": next(iter(vals)) if len(vals) == 1 else None, "how": how, "n": len(vals)}
+    for key, ranks in found.items():
+        best = min(ranks)                                                # 앞선 이름이 있으면 그것만
+        vals = ranks[best]
+        out[key] = {"value": next(iter(vals)) if len(vals) == 1 else None, "how": "exact" if best < len(CONCEPTS[key[0]]) else "suffix",
+                    "n": len(vals), "rank": best}
     return files, out
+
+
+def names_with(zip_bytes: bytes, report_name: str, span: str, value: float) -> set[str]:
+    """그 보고서에서 기간 종류가 span이고 값이 value와 같은(0.5% 안) 요소 이름들(긴 숫자는 #으로 가린다). 다른 차원이 붙은 값은 뺀다.
+    진단용 — API 값을 우리가 못 꺼냈거나 다르게 꺼냈을 때, API가 어느 이름을 썼는지 짐작한다."""
+    import re
+    end = period_end(report_name)
+    _, fs = facts(zip_bytes)
+    out = set()
+    for name, c, v in fs:
+        if c["other"] or end is None or c["end"] != end or span_of(c["start"], c["end"]) != span:
+            continue
+        if close(v, value):
+            out.add(re.sub(r"\d{4,}", "#", name))
+    return out
 
 
 def choose(cands: dict) -> tuple[str | None, dict]:

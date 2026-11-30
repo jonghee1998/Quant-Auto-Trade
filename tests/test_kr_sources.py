@@ -506,7 +506,8 @@ def _instance(contexts, facts):
         ctx.append(f'<xbrli:context id="{cid}"><xbrli:entity><xbrli:identifier scheme="http://x">TEST</xbrli:identifier>'
                    + (f"<xbrli:segment>{seg}</xbrli:segment>" if seg else "") + f"</xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>")
     body = ('<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" '
-            'xmlns:ifrs="http://x/ifrs" xmlns:dart="http://x/dart" xmlns:ext="http://x/ext" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+            'xmlns:ifrs="http://x/ifrs" xmlns:dart="http://x/dart" xmlns:ext="http://x/ext" xmlns:kgaap="http://x/kgaap" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
             + "".join(ctx) + '<xbrli:unit id="KRW"><xbrli:measure>iso4217:KRW</xbrli:measure></xbrli:unit>'
             + "".join(f'<{t} contextRef="{c}" unitRef="KRW" decimals="-6">{v}</{t}>' for t, c, v in facts) + "</xbrli:xbrl>")
     buf = io.BytesIO()
@@ -543,7 +544,7 @@ def test_xbrl_values_pick_period_and_consolidation_like_the_api():
     assert X.span_of(date(2012, 1, 1), date(2012, 6, 30)) is None       # 반기 누적(6개월)은 쓰지 않는다
     files, cands = X.candidates(_q3_instance(), "분기보고서 (2012.09)")
     assert files == 1
-    assert cands[("revenue", "3m", "CFS")] == {"value": 1e9, "how": "exact", "n": 1}         # 1년 전·부문별 값은 섞이지 않는다
+    assert cands[("revenue", "3m", "CFS")] == {"value": 1e9, "how": "exact", "n": 1, "rank": 0}   # 1년 전·부문별 값은 섞이지 않는다
     assert cands[("revenue", "9m", "CFS")]["value"] == 2.9e9 and cands[("op_income", "3m", "CFS")]["value"] == -5e7
     var, vals = X.choose(cands)
     assert var == "CFS" and vals[("equity", "at")] == 5e9 and vals[("revenue", "3m")] == 1e9
@@ -555,11 +556,26 @@ def test_xbrl_values_pick_period_and_consolidation_like_the_api():
     clash = _instance({"A": ("2012-07-01", "2012-09-30", []), "B": ("2012-07-01", "2012-09-30", [])},
                       [("ifrs:Revenue", "A", "100"), ("ifrs:Revenue", "B", "200"), ("ext:entity00000001_Revenue", "A", "300")])
     got = X.candidates(clash, "분기보고서 (2012.09)")[1][("revenue", "3m", "none")]
-    assert got == {"value": None, "how": "exact", "n": 2}                 # 같은 자리에 다른 값 → 고르지 않는다(확장 요소는 표준 이름이 없을 때만)
+    assert got == {"value": None, "how": "exact", "n": 2, "rank": 0}      # 같은 자리에 다른 값 → 고르지 않는다(확장 요소는 표준 이름이 없을 때만)
     ext = _instance({"A": ("2012-07-01", "2012-09-30", [])}, [("ext:entity00000001_Revenue", "A", "300")])
-    assert X.candidates(ext, "분기보고서 (2012.09)")[1][("revenue", "3m", "none")] == {"value": 300.0, "how": "suffix", "n": 1}
+    assert X.candidates(ext, "분기보고서 (2012.09)")[1][("revenue", "3m", "none")] == {"value": 300.0, "how": "suffix", "n": 1, "rank": 3}
     assert X.target_span("사업보고서 (2012.12)", "revenue") == "12m" and X.target_span("분기보고서 (2012.09)", "assets") == "at"
     assert X.close(1_000_000_000, 1_004_000_000) and not X.close(1_000_000_000, 1_010_000_000) and X.close(0.0, 0.4)
+
+
+def test_xbrl_old_names_are_used_only_when_the_ifrs_name_is_missing():
+    """옛 회계기준 이름(TotalAssets 등)은 IFRS 이름이 없을 때만 쓴다 — 둘 다 있으면 IFRS 이름이 이기고 모호해지지 않는다. API 값을 가진 이름도 찾아 준다."""
+    from quant.kr import xbrl as X
+    kgaap = _instance({"FY": ("2010-01-01", "2010-12-31", []), "E": (None, "2010-12-31", [])},
+                      [("kgaap:SalesRevenue", "FY", "500"), ("kgaap:NetIncomeLossIncomeStatement", "FY", "40"), ("kgaap:TotalAssets", "E", "900"),
+                       ("kgaap:TotalStockholdersEquity", "E", "300"), ("kgaap:OperatingIncomeLoss", "FY", "60")])
+    var, vals = X.choose(X.candidates(kgaap, "사업보고서 (2010.12)")[1])
+    assert vals == {("revenue", "12m"): 500.0, ("net_income", "12m"): 40.0, ("assets", "at"): 900.0, ("equity", "at"): 300.0, ("op_income", "12m"): 60.0}
+    both = _instance({"E": (None, "2012-12-31", [])}, [("ifrs:Assets", "E", "900"), ("ext:TotalAssets", "E", "905")])
+    got = X.candidates(both, "사업보고서 (2012.12)")[1][("assets", "at", "none")]
+    assert got == {"value": 900.0, "how": "exact", "n": 1, "rank": 0}     # 앞선 이름만 — 값이 달라도 모호해지지 않는다
+    assert X.names_with(kgaap, "사업보고서 (2010.12)", "12m", 501.0) == {"SalesRevenue"}       # 0.5% 안의 값을 가진 이름
+    assert X.names_with(_instance({"E": (None, "2010-12-31", [])}, [("ext:entity00000001_Foo", "E", "7")]), "사업보고서 (2010.12)", "at", 7.0) == {"entity#_Foo"}
 
 
 def test_old_fund_probe_checks_xbrl_values_against_the_api():
@@ -587,6 +603,7 @@ def test_old_fund_probe_checks_xbrl_values_against_the_api():
     assert m["다른 변형이면 같음"] == {"OFS": 1}                           # TEST20: API는 별도 값 — 축 없는 값을 연결로 본 규칙이 틀린 경우를 잡는다
     assert m["API가 다른 접수(정정본)"] == 1 and m["그중 같음"] == 1 and m["같음 비율(같은 접수)"] == 0.5
     assert v["API와 맞춰 보기"]["assets"]["같음(같은 접수)"] == 2 and v["API와 맞춰 보기"]["equity"]["API 있음"] == 0   # 자산은 두 변형 값이 같게 넣었다
+    assert m["API 값을 가진 이름(회사 수)"] == {} and v["옛 이름(뒤 순위)으로 꺼낸 것"]["assets"] == 0   # 다른 변형이 맞은 경우는 이름을 찾지 않는다(한 회사뿐이기도 하다)
     line = next(x for x in logs if "값 꺼내기 —" in x)
     assert "다섯 다 100.0%" in line and "revenue 50.0%(2건)" in line
     text = json.dumps(out, ensure_ascii=False) + "".join(logs)
