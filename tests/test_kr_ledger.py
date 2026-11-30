@@ -456,3 +456,22 @@ def test_useful_rule_needs_to_beat_both_sp_and_index_mix():
     assert EV.better(a, b) and not EV.better({"after_tax_cagr": 0.10, "mdd": -0.22}, b)      # 수익이 같으면 낙폭이 1%p 넘게 깊으면 안 된다
     assert EV.better({"after_tax_cagr": 0.095, "mdd": -0.15}, b)                              # 수익이 1%p 안에서 낮아도 낙폭이 3%p 얕으면 낫다
     assert not EV.better({"after_tax_cagr": 0.08, "mdd": -0.10}, b)
+
+
+def test_ledger_baselines_match_lab_money_books(dev):
+    """장부의 기준선 두 줄은 실험실의 금액 장부(`lab.drift_book`·`lab.cap_book`)와 같은 숫자를 낸다 — 서로 다른 두 구현의 맞대기."""
+    from quant.kr.experiments3 import month_arrays
+    px, fund, corp = dev
+    led = G.returns_from(G.replay_dev(px, fund, log=QUIET))
+    days = pd.DatetimeIndex(sorted(px["date"].unique()))
+    cut = days[(days.year == 2024) & (days.month == 8)][0]
+    p = P.Panel.build(px[px["date"] <= cut], traded_by="volume")
+    ds = L.build(p, fund, corp, None, None, start=G.DEV[0], end=G.DEV[1], gone_loss=G.GONE_RECOVER, log=QUIET, **UNIV)
+    mk = L.market(p, ds.dates, G.GONE_RECOVER)
+    months = [t for t in mk.me if t <= pd.Timestamp(G.DEV[1])]
+    arr = month_arrays(L.walk(ds, {"kind": "rule", "spec": G.FAM["R4"]}, log=QUIET), mk, corp, months)
+    idx = [G.ym(m["t"]) for m in arr]
+    bh = pd.Series(L.drift_book(arr, screen=False, rebalance="never", tax_by_year={})["net"], index=idx)
+    cap = pd.Series(L.cap_book(arr)["net"], index=idx)
+    assert (led["PL_BH"] - bh).abs().max() < 1e-6
+    assert (led["PL_CAP"] - cap).abs().max() < 1e-6

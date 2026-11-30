@@ -170,7 +170,8 @@ def month_arrays(sc: dict, mk: L.Market, corp: pd.DataFrame, months: list) -> li
             continue
         rank = sc[t]["score"].rank(pct=True).reindex(codes).to_numpy(dtype=float)
         out.append({"t": t, "rank": rank, "px": mk.px.loc[t].to_numpy(dtype=float), "R": mk.R.loc[t].to_numpy(dtype=float), "can_buy": mk.can_buy.loc[t].to_numpy(),
-                    "can_sell": mk.can_sell.loc[t].to_numpy(), "dead": mk.dead.loc[t].to_numpy(), "val20": np.nan_to_num(mk.val20.loc[t].to_numpy(dtype=float)), "sector": sid})
+                    "can_sell": mk.can_sell.loc[t].to_numpy(), "dead": mk.dead.loc[t].to_numpy(), "val20": np.nan_to_num(mk.val20.loc[t].to_numpy(dtype=float)), "sector": sid,
+                    "mcap": np.nan_to_num(mk.mcap.loc[t].to_numpy(dtype=float))})    # 신호일 시가총액(시총 비중 금액 장부 `lab.cap_book`용)
     for m in out:
         m["px"] = np.where(np.isfinite(m["px"]), m["px"], np.inf)
     return out

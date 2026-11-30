@@ -223,3 +223,110 @@ def test_alpha_on_returns_t_value_not_alpha_over_t():
     flat = E5.alpha_on(1.0 * x + pd.Series(rng.normal(0.0, 0.005, 120), index=x.index), x)
     assert abs(flat["alpha_t"]) < 3.0
     assert E5.alpha_on(y.iloc[:5], x.iloc[:5]) == {"alpha": None, "alpha_t": None, "beta": None}
+
+
+class FakeLedgerDb:
+    """실험 장부(experiments 표) 흉내: 넣은 줄을 기억한다. DB 접속 없음."""
+
+    def __init__(self, rows=()):
+        self.rows, self.commits = [dict(r) for r in rows], 0
+        self._out = []
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, args=()):
+        q = " ".join(sql.split())
+        if q.startswith("insert into experiments"):
+            self.rows.append({"strategy": args[0], "params": args[2], "period": args[3], "final": args[7]})
+            self._out = []
+        elif "like" in q:
+            pre = args[0].replace("!_", "_").rstrip("%")
+            self._out = sorted({(r["strategy"],) for r in self.rows if r["strategy"].startswith(pre)})
+        else:                                                           # DbRegistry.all()
+            self._out = [(r["strategy"], "", "{}", r.get("period", "oos"), "", "", "{}", r.get("final", False), 1, None) for r in self.rows]
+
+    def fetchall(self):
+        return self._out
+
+    def commit(self):
+        self.commits += 1
+
+
+def test_oneshot_lock_is_written_before_any_number():
+    """판정 #170: 한 번만 재는 실행은 숫자를 계산하기 전에 잠근다. 잠겨 있으면 사람이 이유를 적어야 다시 돈다."""
+    from quant.kr import oneshot
+    db = FakeLedgerDb()
+    assert oneshot.taken(db, "K9") == []
+    oneshot.acquire(db, "K9", plan=999, period="oos", sha="abc1234")
+    assert [r["strategy"] for r in db.rows] == ["K9_LOCK"] and db.commits >= 1      # 결과가 하나도 없어도 잠금은 남는다
+    with pytest.raises(SystemExit, match="이미 잠겨 있다"):
+        oneshot.acquire(db, "K9", plan=999, period="oos", sha="abc1234")           # 기록에 실패한 실행 뒤에도 다시 돌 수 없다
+    oneshot.acquire(db, "K9", plan=999, period="oos", sha="abc1234", reason="결과 기록 단계의 제약 오류")
+    assert len(db.rows) == 2 and "제약 오류" in db.rows[1]["params"]                 # 다시 돌린 이유가 장부에 남는다
+    assert oneshot.taken(FakeLedgerDb([{"strategy": "K90_X"}]), "K9") == []          # 이름이 비슷한 다른 실행은 세지 않는다
+    with pytest.raises(SystemExit, match="잠글 수 없다"):
+        oneshot.acquire(None, "K9", plan=999, period="oos", sha="abc1234")          # 장부가 없으면 한 번뿐인 측정을 돌리지 않는다
+
+
+def test_lock_rows_are_not_counted_as_trials():
+    """잠금 줄은 가설이 아니다 — 시도 수(DSR의 N)에 넣지 않는다. 조건 문장은 한 곳(oneshot.NOT_LOCK)에만 두고, DB 테스트가 같은 문장으로 실제 동작을 확인한다."""
+    import pathlib
+
+    from quant.kr import experiments2 as E2
+    from quant.kr import oneshot
+
+    seen = []
+
+    class Conn:
+        def cursor(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql, args=()):
+            seen.append(" ".join(sql.split()))
+
+        def fetchone(self):
+            return (7,)
+
+    assert E2._db_trials(Conn()) == 7
+    assert seen == ["select count(*) from experiments where not final and " + oneshot.NOT_LOCK]
+    assert oneshot.NOT_LOCK in pathlib.Path("tests/db/40_oneshot_lock.test.sql").read_text(encoding="utf-8")
+    db = FakeLedgerDb()
+    oneshot.acquire(db, "K9", plan=999, period="oos", sha="abc1234")
+    assert db.rows[0]["strategy"].endswith(oneshot.LOCK) and db.rows[0]["final"] is False   # oos 구간에서는 final을 켤 수 없다(DB 제약) — 이름으로 가려낸다
+
+
+def test_seed_t_is_not_part_of_the_shape_rule():
+    """판정 #170: 씨앗 200개의 t는 같은 달 수익을 여러 번 센 값이라 뜻이 없다 — 모양 판정은 차이 중앙값과 플러스 씨앗 비율만 본다."""
+    m = {"excess": 0.0030, "t": 2.5, "stress": {"슬리피지": 0.0025}}
+    bh = {"alpha": 0.0020, "alpha_t": 2.2, "excess_no_crisis": 0.001}
+    assert E5.judge_e2(m, bh, {"excess_med": 0.0025, "plus_share": 0.85}, True, True)["shape"]          # t가 없어도 된다
+    assert not E5.judge_e2(m, bh, {"excess_med": 0.0015, "plus_share": 0.99, "t": 15.1}, True, True)["shape"]   # t가 아무리 커도 중앙값이 모자라면 안 된다
+
+
+def test_cap_weight_book_treats_untradable_like_the_strategy():
+    """판정 #170: 기준선도 전략과 같은 장부로 — 못 파는 종목은 계속 들고 비용을 문다. 시총 비중으로 사는지도 본다."""
+    t0, t1 = pd.Timestamp("2021-01-29"), pd.Timestamp("2021-02-26")
+    base = {"px": np.ones(4), "dead": np.zeros(4, bool), "val20": np.ones(4), "sector": np.zeros(4, int), "mcap": np.array([4e11, 3e11, 2e11, 1e11])}
+    m0 = dict(base, t=t0, rank=np.array([0.9, 0.6, 0.4, 0.1]), R=np.array([0.10, 0.0, 0.0, -0.20]), can_buy=np.ones(4, bool), can_sell=np.ones(4, bool))
+    m1 = dict(base, t=t1, rank=np.array([0.9, 0.6, 0.4, np.nan]), R=np.zeros(4), can_buy=np.ones(4, bool), can_sell=np.array([True, True, True, False]))
+    one = L.cap_book([m0])
+    cost = L.FEE + L.SLIP
+    gross = 0.4 * 0.10 + 0.1 * -0.20
+    assert one["net"][0] == pytest.approx((1 + gross) / (1 + cost) - 1, abs=1e-9)        # 시총 비중 0.4·0.3·0.2·0.1로 샀고 사는 비용을 물었다
+    two = L.cap_book([m0, m1])
+    assert two["held"] == pytest.approx(4.0)                                             # 후보에서 빠졌지만 못 파는 종목을 계속 든다
+    sellable = L.cap_book([m0, dict(m1, can_sell=np.ones(4, bool))])
+    assert sellable["net"][1] < 0 and two["net"][1] == pytest.approx(0.0, abs=1e-12)     # 팔 수 있으면 파는 비용이 나가고, 못 팔면 매매가 없다

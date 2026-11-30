@@ -247,7 +247,7 @@ def judge_e2(m: dict, bh: dict | None, p4: dict | None, mix_ok: bool, cap_ok: bo
     alpha = (bh or {}).get("alpha")
     rest = bool(alpha is not None and alpha >= TH_E2_ALPHA and ((bh or {}).get("alpha_t") or 0) >= T_MAIN
                 and ((bh or {}).get("excess_no_crisis") or -1) > 0)
-    shape = bool(p4 and (p4.get("excess_med") or -1) >= TH_P4 and (p4.get("t") or 0) >= T_MAIN and (p4.get("plus_share") or 0) >= 0.8)
+    shape = bool(p4 and (p4.get("excess_med") or -1) >= TH_P4 and (p4.get("plus_share") or 0) >= 0.8)   # 씨앗 사이의 t는 쓰지 않는다(판정 #170 — 같은 달 수익을 여러 번 센 값이라 뜻이 없다)
     return {"inside": inside, "rest": rest, "shape": shape, "seal": bool(inside and rest and shape and mix_ok and cap_ok)}
 
 
@@ -338,6 +338,9 @@ def run_round(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, conn, *,
     if done and not os.environ.get("K5_RERUN"):
         raise SystemExit(f"5차는 한 번만 돌린다 — 실험 장부에 이미 {len(done)}개의 K5 결과가 있다. "
                          "측정 코드 오류로 다시 돌려야 하면 K5_RERUN=1을 주고, 이유를 결과 문서에 적고 시도 수에 9를 더한다")
+    if conn is not None:                                                 # 숫자를 계산하기 **전에** 잠근다(판정 #170 — 기록 실패로 여러 번 도는 일을 막는다)
+        from . import oneshot
+        oneshot.acquire(conn, "K5", plan=PLAN_ISSUE, period=period, sha=sha, reason=os.environ.get("K5_RERUN") or None)
     t0 = time.time()
     start, end, cut_ym = OOS
     px["date"] = pd.to_datetime(px["date"])
@@ -424,6 +427,7 @@ def run_round(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, conn, *,
     e2bh, allbh = book(screen=True), book(screen=False)
     m_bh = add("K5_E2BH", e2bh, allbh, months_a)
     m_bh.update(alpha_on(m_bh["_net"], m_bh["_base"]))
+    rows[-1].update({k: m_bh[k] for k in ("alpha", "alpha_t", "beta")})   # 알파·민감도를 결과 파일에도 싣는다(판정 #170 — 줄을 먼저 만들어 빠져 있었다)
     log(f"K5_E2BH 알파: {m_bh['alpha'] if m_bh['alpha'] is not None else float('nan'):+.4f} (t {m_bh['alpha_t'] if m_bh['alpha_t'] is not None else float('nan'):.1f})")
     add("K5_E2CAP", e2bh, cap, months_a)
     add("K5_E2MIX", e2bh, cash_mix(cap, rf), months_a)
@@ -440,8 +444,7 @@ def run_round(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, conn, *,
             diffs.append(float(d.mean()))
             plus += int(d.mean() > 0)
         arr_d = np.array(diffs)
-        p4 = {"excess_med": float(np.median(arr_d)), "excess_q10": float(np.quantile(arr_d, 0.1)), "plus_share": plus / seeds,
-              "t": float(np.mean(arr_d) / (np.std(arr_d, ddof=1) / np.sqrt(seeds))) if np.std(arr_d, ddof=1) > 0 else None, "seeds": seeds}
+        p4 = {"excess_med": float(np.median(arr_d)), "excess_q10": float(np.quantile(arr_d, 0.1)), "plus_share": plus / seeds, "seeds": seeds}
         rows.append({"id": "K5_P4", "name": NAMES["K5_P4"], **p4})
         log(f"K5_P4: 같은 씨앗 차이 중앙값 {p4['excess_med'] * 100:+.2f}%p · 플러스 씨앗 {p4['plus_share']:.0%} ({time.time() - a:.0f}초)")
 
