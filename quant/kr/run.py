@@ -124,7 +124,7 @@ def fresh_conn(old=None):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["summary", "run"], default="run")
+    ap.add_argument("--mode", choices=["summary", "run", "ledger-gate"], default="run")
     ap.add_argument("--period", default="dev")
     ap.add_argument("--ids", default="")
     ap.add_argument("--out", default="lab-out")
@@ -156,6 +156,13 @@ def main() -> int:
         (out / "kr-summary.md").write_text(text)
         (out / "kr-summary.json").write_text(json.dumps(s, ensure_ascii=False, indent=1))
         print(text)
+        return 0
+    if a.mode == "ledger-gate":                                          # 주문 없는 장부(설계 #172)의 시작 관문: 개발 구간에서만 장부 엔진을 기존 백테스트와 맞대 본다
+        from . import ledger as G
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        g = G.gate(px, fund, corp, log=lambda s: print(s, flush=True))
+        start = G.open_ledger(R2(), g, commit=sha, log=lambda s: print(s, flush=True))
+        (out / "ledger-gate.json").write_text(json.dumps({"gate": g, "start": start}, ensure_ascii=False, indent=1, default=str))
         return 0
     ids = {s.strip() for s in a.ids.split(",") if s.strip()}
     if any(i.startswith("K5") for i in ids):                             # 5차(설계 #159): 2010~2019 밖 표본 1회 측정

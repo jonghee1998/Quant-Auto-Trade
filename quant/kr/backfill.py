@@ -107,6 +107,16 @@ def run(fetch: Fetch, store, key: str, today: date, limit: int, log=print, sleep
     return {**s, "done": done, "left": max(len(todo) - done, 0)}
 
 
+def ledger_hook(store, log=print) -> None:
+    """주문 없는 장부(설계 #172)를 이 작업에 얹는다 — `.github/`를 고치지 않고 평일마다 한 번 확인된다.
+    적을 차례가 아니면 아무것도 읽지 않고 돌아온다. 장부가 실패해도 시세 백필 결과는 그대로다(로그에는 오류 종류만 남긴다)."""
+    try:
+        from . import ledger
+        ledger.record_due(store, log=log, commit=os.environ.get("GITHUB_SHA", "")[:7])
+    except Exception as e:  # noqa: BLE001
+        log(f"장부: 실패({type(e).__name__}) — 다음 실행에서 다시 시도")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--months", type=int, default=12, help="이번에 받을 달 수")
@@ -115,7 +125,9 @@ def main() -> int:
     if not key or not configured():
         print("DATA_GO_KR_KEY 또는 R2 키 없음 → 건너뜀")
         return 0
-    run(requests_fetch(), R2(), key, date.today(), a.months)
+    store = R2()
+    run(requests_fetch(), store, key, date.today(), a.months)
+    ledger_hook(store)
     return 0
 
 
