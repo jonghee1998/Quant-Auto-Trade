@@ -194,3 +194,21 @@ def test_dart_list_pages_and_handles_empty():
 def test_dart_windows_stop_at_today():
     assert R.windows(2026, date(2026, 5, 20))[-1] == ("20260401", "20260520")          # 오지 않은 날짜는 묻지 않는다
     assert R.windows(2027, date(2026, 5, 20)) == []
+
+
+def test_krx_non_json_200_retries_then_stops():
+    """2018-09 수집이 멈춘 이유: 200인데 본문이 JSON이 아니었다(점검 안내문 등). 재시도 후 HttpError로 멈춰야 재실행이 이어받는다."""
+    calls = []
+
+    def flaky(url, params=None, headers=None, timeout=None):
+        calls.append(1)
+        if len(calls) < 3:
+            return Response(200, "<html>잠시 후 다시</html>", b"")
+        return Response(200, json.dumps({"OutBlock_1": [dict(krx_row("005930"), ISU_CD="005930")]}).encode(), {})
+    rows = day_rows(flaky, "KOSPI", date(2015, 6, 15), "K")
+    assert len(rows) == 1 and len(calls) == 3                         # 두 번 헛돌고 세 번째에 성공
+
+    def broken(url, params=None, headers=None, timeout=None):
+        return Response(200, "점검 중", b"")
+    with pytest.raises(HttpError, match="JSON이 아니다"):
+        day_rows(broken, "KOSPI", date(2015, 6, 15), "K")
