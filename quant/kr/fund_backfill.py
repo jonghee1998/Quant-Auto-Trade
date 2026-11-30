@@ -100,14 +100,17 @@ def mark_refreshed(store, res: dict, today: date, year: int, refresh: bool) -> l
     return years
 
 
-def probe_only(year: int, reports: int, companies: int, workflow: str | None) -> bool:
-    """받지 않고 자료 관문 점검(`fund_old.probe`)만 하는 실행인가.
-    - 2015 전 연도: 재무 API가 없으므로 언제나 점검만 한다(XBRL 원본 경로가 열려 있는지 표본으로 잰다).
-    - 2015년부터: 받을 것이 없게(`--reports 0 --companies 0`) 연도를 주면 그 해 접수분으로 같은 점검을 한다(API가 주는 시기와 견주는 용도).
-      매주 도는 kr-fund-backfill에서는 하지 않는다 — 거기서 reports=0은 '회사 개황만 받는다'는 뜻이다."""
+def mode_of(year: int, reports: int, companies: int, workflow: str | None) -> str:
+    """이 실행이 할 일: 'probe'(받지 않고 자료 관문 점검만), 'xbrl'(2015 전 재무를 XBRL 원본으로 만들기), 'api'(OpenDART API로 받기 — 원래 일).
+    - 2015 전 연도: 재무 API가 없다. reports가 0이면 점검(`fund_old.probe`, 층마다 150건), 1 이상이면 XBRL로 만들기
+      (`fund_xbrl.build_year`, 이번 실행의 호출 상한 = reports × 100 — 하루 2만 건 한도를 나눠 쓴다).
+    - 2015년부터: 받을 것이 없게(reports 0·companies 0) 연도를 주면 점검(API 값과 맞춰 보기 포함). 매주 도는 kr-fund-backfill에서는 하지 않는다 —
+      거기서 reports 0은 '회사 개황만 받는다'는 뜻이다."""
     if not year:
-        return False
-    return year < FIRST_YEAR or (not reports and not companies and workflow != "kr-fund-backfill")
+        return "api"
+    if year < FIRST_YEAR:
+        return "xbrl" if reports else "probe"
+    return "probe" if (not reports and not companies and workflow != "kr-fund-backfill") else "api"
 
 
 def main() -> int:
@@ -125,7 +128,13 @@ def main() -> int:
     fetch, store = requests_fetch(), R2()
     codes = D.corp_codes(fetch, key)
     print(f"종목코드가 있는 회사 {len(codes)}곳")
-    if probe_only(a.year, a.reports, a.companies, os.environ.get("GITHUB_WORKFLOW")):
+    mode = mode_of(a.year, a.reports, a.companies, os.environ.get("GITHUB_WORKFLOW"))
+    if mode == "xbrl":
+        from . import fund_old, fund_xbrl
+        listed, _ = fund_old.listed_by_month(store, a.year, codes)
+        fund_xbrl.build_year(fetch, store, key, a.year, codes, max_calls=a.reports * 100, listed=listed)
+        return 0
+    if mode == "probe":
         from . import fund_old
         alive = fund_old.alive_codes(store)
         listed, cover = fund_old.listed_by_month(store, a.year, codes, alive)
@@ -134,7 +143,7 @@ def main() -> int:
             from . import xbrl
             api = xbrl.api_index([store.get_frame(f"kr/fund/{y}{t}.parquet")
                                   for y, t in ((a.year - 1, "FY"), (a.year, "Q1"), (a.year, "Q2"), (a.year, "Q3"), (a.year, "FY"))])
-        fund_old.probe(fetch, key, a.year, max(20, min(a.reports * 10, 300)) if a.reports else 150, fund_old.alive_corps(store, codes),
+        fund_old.probe(fetch, key, a.year, 150, fund_old.alive_corps(store, codes),
                        corps=set(codes.values()), listed=listed, sectors=fund_old.sectors(store), cover=cover, api=api,
                        stock_of={corp: code for code, corp in codes.items()})
         return 0

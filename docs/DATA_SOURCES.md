@@ -21,6 +21,13 @@
 
 한국 재무 백필은 **2015 사업연도부터**(`fund_backfill.FIRST_YEAR`). OpenDART 다중회사 주요계정이 그 전은 주지 않는다. 2015~2018은 `kr-data` task=fund, years=2015-2018로 받는다(`kr-fund-backfill` 워크플로의 연도 목록은 2019~라서).
 
+**2015 전 재무(XBRL 원본 경로, 판정 #170 ②)** — `kr-data` task=fund에 2015 전 연도를 주면 API 대신 이 경로로 간다:
+- `reports=0`: 자료 관문 점검만(`fund_old.probe` — 층마다 150건, 수익 계산 없음). 2015년부터의 연도에 `reports=0`을 주면 같은 점검에 API 값과 맞춰 보기가 붙는다(파서 검증).
+- `reports=N`(1 이상): XBRL 원본에서 재무를 만든다(`fund_xbrl.build_year`, 이번 실행의 OpenDART 호출 상한 N×100 — 하루 2만 건 한도를 나눠 쓴다. 다시 돌리면 이어서 한다).
+  결과는 R2 `kr/fund_xbrl/filed-<접수 연도>.parquet`(API 줄과 같은 열 + `source='xbrl'`·`variant`·`revised`), 진행은 `progress-<접수 연도>.json`.
+  **실험실은 이 파일을 저절로 읽지 않는다** — 관문과 파서 검증을 통과한 뒤, 쓰는 실험의 설계에서 밝히고 `fund_xbrl.load`로 불러온다.
+  정정 보고서도 제 접수일로 따로 들어간다(그날 알 수 있던 값만 그날에).
+
 재무 갱신 표시: 새 공시를 다시 받는 주간 실행(`kr-fund-backfill`)이 남김없이 끝나면 `kr/fund/refreshed-<연도>.json`에 날짜를 남긴다. 주문 없는 장부(`docs/LEDGER_EVAL.md`)는 신호일 뒤에 이 표시가 생겨야 그 달을 적는다. **`kr-fund-backfill.yml`의 연도 목록은 2026까지만 적혀 있다 — 2027년 전에 사람이 연도를 더해야 한다.**
 
 `OPENDART_KEY`는 재무 수집(`quant/kr/fund_backfill.py`)과 정정공시 대조(`quant/kr/revisions.py`)가 같이 쓴다.
