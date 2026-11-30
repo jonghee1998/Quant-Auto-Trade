@@ -56,8 +56,19 @@ def redact(text: str, secrets) -> str:
 
 def get_json(fetch: Fetch, url: str, params=None, headers=None, *, source: str,
              retries: int = 2, sleep: Callable[[float], None] = time.sleep) -> Any:
-    """429·5xx는 잠깐 쉬고 재시도, 그 외 실패는 HttpError."""
-    return _get(fetch, url, params, headers, source=source, retries=retries, sleep=sleep).json()
+    """429·5xx는 잠깐 쉬고 재시도, 그 외 실패는 HttpError.
+    200인데 JSON이 아닌 응답(점검 안내문·HTML 등)도 같은 규칙으로 재시도하고, 끝까지 그러면 HttpError."""
+    for attempt in range(retries + 1):
+        r = _get(fetch, url, params, headers, source=source, retries=retries, sleep=sleep)
+        try:
+            return r.json()
+        except json.JSONDecodeError:
+            if attempt < retries:
+                sleep(3.0 * (attempt + 1))
+                continue
+            snippet = " ".join(str(r.text or "").split())[:160]
+            raise HttpError(f"{source}: 200인데 JSON이 아니다 · {snippet}") from None
+    raise HttpError(f"{source}: 재시도 초과")  # pragma: no cover
 
 
 def get_text(fetch: Fetch, url: str, params=None, headers=None, *, source: str,
