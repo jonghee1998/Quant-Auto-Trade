@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pandas as pd
@@ -27,6 +28,7 @@ from . import xbrl as X
 
 ROOT = "kr/fund_xbrl"
 FLUSH = 200                                     # 이만큼 받을 때마다 저장한다(중간에 끊겨도 이어서)
+WORKERS = 3                                     # 동시에 묻는 수: 보고서 하나에 3~4초 걸려(2차 점검) 한 줄로는 하루치 한도도 다 못 쓴다. 무리 주지 않을 만큼만
 FP = {"11013": "Q1", "11012": "Q2", "11014": "Q3", "11011": "FY"}
 MONTHS = {"3m": 3, "9m": 9, "12m": 12}
 
@@ -71,7 +73,7 @@ def targets(rows: list[dict], listed: dict | None) -> list[dict]:
 
 
 def build_year(fetch: Fetch, store, key: str, year: int, codes: dict[str, str], *, max_calls: int, log=print, sleep=time.sleep,
-               listed: dict | None = None) -> dict:
+               listed: dict | None = None, workers: int = WORKERS) -> dict:
     """year년에 접수된 보고서의 XBRL을 받아 값을 꺼내 R2에 쌓는다. 받은 보고서는 건너뛰고, max_calls를 쓰면 저장하고 멈춘다.
     codes: 종목코드 → 고유번호. listed: `fund_old.listed_by_month`의 첫 값(None이면 상장 여부를 가리지 않는다)."""
     stock_of = {corp: code for code, corp in codes.items()}
@@ -92,36 +94,46 @@ def build_year(fetch: Fetch, store, key: str, year: int, codes: dict[str, str], 
         store.put_json(f"{ROOT}/progress-{year}.json", {"done": sorted(done), "status": dict(status), "variant": dict(var_n),
                                                          "targets": len(todo_all), "rows": len(df), "updated": date.today().isoformat()})
 
-    for r in todo_all:
-        if r["rcept"] in done:
-            continue
-        if calls >= max_calls:
-            stop = "호출 한도(이번 실행)"
-            break
+    def ask(r):
         reprt = FO.reprt_code(r["name"], fy.get(r["corp"], "12"))
         try:
             b, st, tries, _alt = FO.xbrl_any(fetch, key, r["rcept"], reprt, sleep=sleep)
         except HttpError:
             b, st, tries = None, "연결 실패", 0
-        calls += 1 + tries
-        if st in FO.FATAL:
-            stop = st
-            break
-        status[st] += 1
         sleep(0.15)
-        if b is None and st not in FO.MISSING:                           # 연결 실패 같은 오류: 다음 실행에서 다시 묻는다(끝낸 것으로 치지 않는다)
-            continue
-        done.add(r["rcept"])
-        n_new += 1
-        if b is not None:
-            _, cands = X.candidates(b, r["name"])
-            var, vals = X.choose(cands)
-            var_n[var or "없음"] += 1
-            code = stock_of.get(r["corp"])
-            if code:
-                out.extend(rows_of(r, code, reprt, var, vals))
-        if n_new % FLUSH == 0:
-            flush()
+        return r, reprt, b, st, tries
+
+    pending = [r for r in todo_all if r["rcept"] not in done]
+    i = 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        while i < len(pending) and not stop:
+            room = max_calls - calls
+            if room <= 0:
+                stop = "호출 한도(이번 실행)"
+                break
+            batch = pending[i:i + min(max(1, workers) * 2, room)]          # 한 묶음이 남은 호출 수를 넘지 않게
+            i += len(batch)
+            for r, reprt, b, st, tries in ex.map(ask, batch):             # 받은 순서가 아니라 접수번호 순서로 적는다
+                calls += 1 + tries
+                if st in FO.FATAL:                                       # 키·한도·점검: 이 보고서와 뒤의 것은 다음 실행에서 다시
+                    stop = st
+                    continue
+                if stop in FO.FATAL:
+                    continue
+                status[st] += 1
+                if b is None and st not in FO.MISSING:                   # 연결 실패 같은 오류: 다음 실행에서 다시 묻는다(끝낸 것으로 치지 않는다)
+                    continue
+                done.add(r["rcept"])
+                n_new += 1
+                if b is not None:
+                    _, cands = X.candidates(b, r["name"])
+                    var, vals = X.choose(cands)
+                    var_n[var or "없음"] += 1
+                    code = stock_of.get(r["corp"])
+                    if code:
+                        out.extend(rows_of(r, code, reprt, var, vals))
+                if n_new % FLUSH == 0:
+                    flush()
     flush()
     left = sum(1 for r in todo_all if r["rcept"] not in done)
     res = {"연도": year, "만들 보고서": len(todo_all), "이번에 끝낸 보고서": n_new, "남은 보고서": left, "줄": len(out), "호출": calls,
