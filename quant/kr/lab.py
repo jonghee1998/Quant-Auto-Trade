@@ -44,7 +44,8 @@ def build(p: P.Panel, fund: pd.DataFrame, corp: pd.DataFrame, macro: pd.DataFram
         f = pd.concat([P.price_features(p, t, codes), P.fund_features(p, fund, t, codes)], axis=1)
         if levels is not None and len(levels):
             f = pd.concat([f, P.macro_sensitivity(p, levels, t, codes)], axis=1)
-        ds.meta[t] = {"n": int(len(codes)), "ttm_share": float(f["f_op_p"].notna().mean()) if "f_op_p" in f else 0.0, "sector_share": float((sec != "NA").mean())}
+        ds.meta[t] = {"n": int(len(codes)), "ttm_share": float(f["f_op_p"].notna().mean()) if "f_op_p" in f else 0.0, "sector_share": float((sec != "NA").mean()),
+                      "sue_share": float(f["f_sue"].notna().mean()) if "f_sue" in f else 0.0}   # 실적 개선 점수가 되는 종목 비율(5차 구간 B 결정용)
         ds.nofund[t] = f.index[f["f_op_p"].isna()] if "f_op_p" in f else f.index
         f = P.add_sector(f, sec)
         X = P.rank01(f)

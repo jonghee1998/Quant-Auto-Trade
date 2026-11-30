@@ -158,7 +158,9 @@ def main() -> int:
         print(text)
         return 0
     ids = {s.strip() for s in a.ids.split(",") if s.strip()}
-    if any(i.startswith("K4") for i in ids):                             # 4차(설계 #138): 거래정지·기준선·되돌리지 않기·비용 검산, 개발 구간만
+    if any(i.startswith("K5") for i in ids):                             # 5차(설계 #159): 2010~2019 밖 표본 1회 측정
+        from .experiments5 import run_round
+    elif any(i.startswith("K4") for i in ids):                             # 4차(설계 #138): 거래정지·기준선·되돌리지 않기·비용 검산, 개발 구간만
         from .experiments4 import run_round
     elif any(i.startswith("K3") for i in ids):                             # 3차(설계 #134): K2_E2 검산·분해, 개발 구간만
         from .experiments3 import run_round
