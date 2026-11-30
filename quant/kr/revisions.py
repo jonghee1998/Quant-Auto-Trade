@@ -1,0 +1,179 @@
+"""재무 정정공시 대조: python -m quant.kr.revisions --from 2021 --to 2024
+
+왜: 지금 저장한 재무는 OpenDART '다중회사 주요계정'이 주는 **마지막 판 하나**다. 어떤 회사가 나중에 숫자를 고쳤어도(정정공시)
+우리 줄에는 고친 값이 들어 있을 수 있고, `filed_date`가 **원본 접수일**이면 그날 알 수 없던 값을 쓴 셈이 된다(미래 데이터).
+한국 1~4차의 실적·가치 결과가 '조건부'였던 이유가 이것이다(판정 #136·#140).
+
+무엇을 하나: 정기공시 목록(list.json)을 받아 기간마다 원본·정정 접수번호를 모으고,
+우리 `fundamentals.filed_date`가 '나중에 고쳐진 보고서의 원본 접수일'과 같은 줄이 몇 %인지 센다. 고치지는 않는다(진단).
+- 비율이 작으면(기준 5%) 기존 결과를 그대로 읽어도 된다.
+- 크면 실적·가치 계열은 정정 전 값을 따로 받기 전까지 쓰지 않는다.
+
+필요한 Secrets: OPENDART_KEY(이미 있음), DATABASE_URL. 결과물에는 건수·비율만 남긴다(회사 이름·종목코드 없음).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import time
+from datetime import date
+
+from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
+
+BASE = "https://opendart.fss.or.kr/api"
+CORP_CLS = ("Y", "K")                      # 유가증권 · 코스닥
+PERIODIC = "A"                             # 정기공시(사업·반기·분기보고서)
+REVISED = re.compile(r"^\[[^\]]*정정[^\]]*\]")     # [기재정정]·[첨부정정] …
+PERIOD = re.compile(r"\((\d{4})\.(\d{2})\)")       # 사업보고서 (2023.12)
+KINDS = {"사업보고서": "FY", "반기보고서": "Q2", "분기보고서": "Q"}
+THRESHOLD = 0.05                           # 이 비율을 넘으면 실적·가치 계열은 조건부로 둔다
+
+
+def list_page(fetch: Fetch, key: str, bgn: str, end: str, corp_cls: str, page: int, size: int = 100) -> dict:
+    """정기공시 목록 한 장. 상태 013(자료 없음)은 빈 장으로 돌려준다."""
+    data = get_json(fetch, f"{BASE}/list.json",
+                    {"crtfc_key": key, "bgn_de": bgn, "end_de": end, "corp_cls": corp_cls, "pblntf_ty": PERIODIC,
+                     "last_reprt_at": "N", "page_no": page, "page_count": size, "sort": "date", "sort_mth": "asc"},
+                    source="opendart/list")
+    st = str(data.get("status"))
+    if st == "013":
+        return {"list": [], "total_page": 0}
+    if st != "000":
+        raise HttpError(f"opendart/list: status {st} {str(data.get('message', ''))[:80]}")
+    return data
+
+
+def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sleep=time.sleep) -> list[dict]:
+    """해 단위로 정기공시 전부(원본 + 정정). 돌려주는 줄: corp_code·접수번호·접수일·보고서 이름·정정인가."""
+    out, calls = [], 0
+    for y in range(year_from, year_to + 1):
+        for cls in CORP_CLS:
+            page, total = 1, 1
+            while page <= total:
+                d = list_page(fetch, key, f"{y}0101", f"{y}1231", cls, page)
+                calls += 1
+                for it in d.get("list") or []:
+                    nm = str(it.get("report_nm") or "").strip()
+                    out.append({"corp": it.get("corp_code"), "rcept": str(it.get("rcept_no") or ""), "rcept_dt": str(it.get("rcept_dt") or ""),
+                                "name": nm, "revised": bool(REVISED.match(nm)), "cls": cls})
+                total = int(d.get("total_page") or 0)
+                page += 1
+                sleep(0.1)
+        log(f"{y}년 정기공시: 누적 {len(out)}줄 (호출 {calls})")
+    return out
+
+
+def period_of(name: str) -> str | None:
+    """보고서 이름 → 기간 열쇠('2023.12 사업보고서'). 이름에 기간이 없으면 None."""
+    m = PERIOD.search(name)
+    if not m:
+        return None
+    kind = next((v for k, v in KINDS.items() if k in name), None)
+    return f"{m.group(1)}.{m.group(2)} {kind}" if kind else None
+
+
+def revised_originals(rows: list[dict]) -> dict:
+    """(회사, 기간)마다 정정이 있으면 '그보다 앞선 접수일'을 모은다 → {(corp, period): {원본 접수일…}}.
+    정정 보고서 자체의 접수일은 넣지 않는다(그건 고친 값을 쓸 수 있는 날이다)."""
+    by: dict[tuple, list[dict]] = {}
+    for r in rows:
+        p = period_of(r["name"])
+        if p and r["corp"]:
+            by.setdefault((r["corp"], p), []).append(r)
+    out = {}
+    for k, rs in by.items():
+        rev = [r for r in rs if r["revised"]]
+        if not rev:
+            continue
+        last = max(r["rcept_dt"] for r in rev)
+        olds = {r["rcept_dt"] for r in rs if r["rcept_dt"] < last}
+        if olds:
+            out[k] = olds
+    return out
+
+
+def summarize(rows: list[dict], fund: list[dict]) -> dict:
+    """건수·비율만. fund: DB의 재무 줄 [{corp, period, filed_date}] — corp는 고유번호(8자리)."""
+    rev = revised_originals(rows)
+    n_rev = sum(1 for r in rows if r["revised"])
+    gaps = []
+    for r in rows:
+        p = period_of(r["name"])
+        if r["revised"] and p:
+            olds = rev.get((r["corp"], p)) or set()
+            if olds:
+                try:
+                    gaps.append((date.fromisoformat(_iso(r["rcept_dt"])) - date.fromisoformat(_iso(min(olds)))).days)
+                except ValueError:
+                    pass
+    risky = [f for f in fund if (f["corp"], f["period"]) in rev and _iso(f["filed_date"]) in {_iso(x) for x in rev[(f["corp"], f["period"])]}]
+    share = len(risky) / len(fund) if fund else None
+    return {"정기공시 줄": len(rows), "그중 정정": n_rev, "정정 비율": n_rev / len(rows) if rows else None,
+            "정정된 (회사·기간) 묶음": len(rev), "원본 → 정정 간격(일) 중앙값": _median(gaps), "최대": max(gaps) if gaps else None,
+            "재무 줄": len(fund), "원본 접수일로 들어온 줄(누수 가능)": len(risky), "누수 가능 비율": share,
+            "판정": None if share is None else ("기존 결과 그대로 읽어도 된다" if share <= THRESHOLD else f"실적·가치 계열은 조건부 — 누수 가능 {share:.1%} > {THRESHOLD:.0%}")}
+
+
+def _iso(s: str) -> str:
+    s = str(s or "").replace(".", "-").replace("/", "-").strip()
+    return f"{s[:4]}-{s[4:6]}-{s[6:8]}" if len(s) == 8 and s.isdigit() else s
+
+
+def _median(xs: list[int]):
+    if not xs:
+        return None
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def db_fundamentals(conn, year_from: int, year_to: int, codes: dict[str, str]) -> list[dict]:
+    """DB 재무 줄 → {corp(고유번호), period(보고서 기간 열쇠), filed_date}. 종목코드 → 고유번호는 codes로 옮긴다."""
+    want = {"Q1": "Q", "Q2": "Q2", "Q3": "Q", "FY": "FY"}
+    ends = {"Q1": "03", "Q2": "06", "Q3": "09", "FY": "12"}
+    out = []
+    with conn.cursor() as cur:
+        cur.execute("""select distinct code, fiscal_period, filed_date from fundamentals
+                       where market = 'KR' and fiscal_period ~ '^[0-9]{4}(Q[1-3]|FY)$'
+                         and substring(fiscal_period, 1, 4)::int between %s and %s""", (year_from, year_to))
+        for code, fp, filed in cur.fetchall():
+            corp = codes.get(str(code))
+            y, tag = fp[:4], fp[4:]
+            if corp and tag in want:
+                out.append({"corp": corp, "period": f"{y}.{ends[tag]} {want[tag]}", "filed_date": str(filed)})
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--from", dest="y0", type=int, default=2021)
+    ap.add_argument("--to", dest="y1", type=int, default=date.today().year)
+    ap.add_argument("--out", default="")
+    a = ap.parse_args()
+    key = os.environ.get("OPENDART_KEY")
+    if not key:
+        print("OPENDART_KEY 없음 → 건너뜀")
+        return 0
+    fetch = requests_fetch()
+    from quant.ingest.dart import corp_codes
+    codes = corp_codes(fetch, key)
+    rows = filings(fetch, key, a.y0, a.y1)
+    fund = []
+    if os.environ.get("DATABASE_URL"):
+        import psycopg
+        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+            fund = db_fundamentals(conn, a.y0, a.y1, codes)
+    else:
+        print("DATABASE_URL 없음 → 공시 쪽 건수만 센다")
+    s = summarize(rows, fund)
+    print(json.dumps(s, ensure_ascii=False, indent=1, default=str))
+    if a.out:
+        from pathlib import Path
+        Path(a.out).write_text(json.dumps(s, ensure_ascii=False, indent=1, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

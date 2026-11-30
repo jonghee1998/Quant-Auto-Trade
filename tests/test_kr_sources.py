@@ -1,0 +1,170 @@
+"""KRX 시세 수집·DART 정정공시 대조 테스트: 가짜 응답만(인터넷·DB 접속 없음)."""
+import json
+from datetime import date
+
+import pytest
+
+from quant.ingest.http import HttpError, Response
+from quant.ingest.krx import FIELDS, MARKETS, day_rows, num, probe, raw_day
+from quant.kr import krx_backfill as KB
+from quant.kr import revisions as R
+
+QUIET = lambda s: None  # noqa: E731
+NOSLEEP = lambda s: None  # noqa: E731
+
+
+def krx_row(code, close="10,500", flt="1.50", **kw):
+    r = {"BAS_DD": "20150615", "ISU_SRT_CD": code, "ISU_CD": f"KR7{code}009", "ISU_ABBRV": "가짜종목A", "ISU_NM": "가짜종목에이", "MKT_NM": "KOSPI",
+         "TDD_OPNPRC": "10,300", "TDD_HGPRC": "10,600", "TDD_LWPRC": "10,250", "TDD_CLSPRC": close, "CMPPREVDD_PRC": "155",
+         "FLUC_RT": flt, "ACC_TRDVOL": "1,234,567", "ACC_TRDVAL": "12,345,678,900", "MKTCAP": "300,000,000,000", "LIST_SHRS": "28,571,428"}
+    r.update(kw)
+    return r
+
+
+def fake_krx(rows_by_market, status=200):
+    """AUTH_KEY 헤더와 basDd를 확인하는 가짜 KRX."""
+    seen = []
+
+    def fetch(url, params=None, headers=None, timeout=None):
+        seen.append({"url": url, "params": dict(params or {}), "headers": dict(headers or {})})
+        market = next((m for m, p in MARKETS.items() if p in url), None)
+        rows = [dict(r, BAS_DD=p.get("basDd", r.get("BAS_DD"))) for r in rows_by_market.get(market, []) for p in [dict(params or {})]]
+        return Response(status, json.dumps({"OutBlock_1": rows}).encode(), {})
+    fetch.seen = seen
+    return fetch
+
+
+def test_krx_day_rows_parse_commas_dashes_and_keep_key_in_header():
+    f = fake_krx({"KOSPI": [krx_row("005930"), krx_row("000660", close="-", flt="-"), krx_row("BAD", close="100")]})
+    rows = day_rows(f, "KOSPI", date(2015, 6, 15), "SECRET")
+    assert len(rows) == 2                                            # 6자리 코드가 아닌 줄은 버린다
+    a, b = rows
+    assert a["close"] == 10500.0 and a["ret"] == pytest.approx(0.015) and a["volume"] == 1234567.0 and a["mcap"] == 3e11
+    assert a["date"] == "2015-06-15" and a["market"] == "KOSPI" and a["name"] == "가짜종목A"
+    assert b["close"] is None and b["ret"] is None                   # 값이 '-'면 None(0이 아니다)
+    call = f.seen[0]
+    assert call["headers"]["AUTH_KEY"] == "SECRET" and "SECRET" not in call["url"] and "SECRET" not in json.dumps(call["params"])   # 키는 헤더에만
+    assert call["params"]["basDd"] == "20150615"
+    assert num("1,234") == 1234.0 and num("-") is None and num("") is None and num(None) is None
+
+
+def test_krx_holiday_is_empty_and_wrong_date_stops():
+    f = fake_krx({})
+    assert day_rows(f, "KOSPI", date(2015, 1, 1), "K") == []         # 휴장일: 빈 응답
+    def wrong_day(url, params=None, headers=None, timeout=None):
+        return Response(200, json.dumps({"OutBlock_1": [krx_row("005930", BAS_DD="20150616")]}).encode(), {})
+    with pytest.raises(HttpError, match="다른 날"):
+        raw_day(wrong_day, "KOSPI", date(2015, 6, 15), "K")          # 요청한 날과 다른 날이 오면 쓰지 않는다
+    with pytest.raises(ValueError):
+        day_rows(f, "KONEX", date(2015, 6, 15), "K")
+
+
+def test_krx_probe_reports_unknown_and_missing_fields_without_codes():
+    f = fake_krx({"KOSPI": [krx_row("005930", NEW_FIELD="x")], "KOSDAQ": [{k: v for k, v in krx_row("035720").items() if k != "MKTCAP"}]})
+    out = probe(f, date(2015, 6, 15), "K", log=QUIET)
+    assert out["KOSPI"]["모르는 필드"] == ["NEW_FIELD"] and out["KOSPI"]["없는 필드"] == []
+    assert out["KOSDAQ"]["없는 필드"] == ["MKTCAP"] and out["KOSDAQ"]["줄 수"] == 1
+    assert out["KOSPI"]["값이 있는 줄"]["close"] == 1
+    assert "005930" not in json.dumps(out, ensure_ascii=False)       # 종목코드는 남기지 않는다
+
+
+class _Store:
+    def __init__(self, manifest=None):
+        self.frames, self.jsons = {}, {"kr/px/manifest.json": dict(manifest or {})}
+
+    def get_json(self, name, default=None):
+        return self.jsons.get(name, default)
+
+    def put_json(self, name, obj):
+        self.jsons[name] = obj
+
+    def put_frame(self, name, df):
+        self.frames[name] = df
+
+
+def test_krx_backfill_range_skips_existing_months_and_writes_same_columns():
+    assert KB.todo_months({})[0] == "2010-01" and KB.todo_months({})[-1] == "2019-12" and len(KB.todo_months({})) == 120
+    assert "2020-01" not in KB.todo_months({})                       # 2020부터는 포털 몫 — 건드리지 않는다
+    assert KB.todo_months({"2010-01": {}, "2015-07": {}})[:1] == ["2010-02"]
+    f = fake_krx({"KOSPI": [krx_row("005930")], "KOSDAQ": [krx_row("035720")]})
+    store = _Store({"2010-01": {"rows": 1, "source": "data.go.kr"}})
+    res = KB.run(f, store, "K", limit=2, log=QUIET, sleep=NOSLEEP)
+    assert res["done"] == 2 and res["left"] == 117 and res["months"] == 2      # 이미 있는 2010-01은 건너뜀
+    assert sorted(store.frames) == ["kr/px/2010-02.parquet", "kr/px/2010-03.parquet"]
+    df = store.frames["kr/px/2010-02.parquet"]
+    assert list(df.columns) == KB.COLS and df["market"].nunique() == 2 and len(df) == 2 * df["date"].nunique()
+    assert store.jsons["kr/px/manifest.json"]["2010-02"]["source"] == "krx"
+    assert store.jsons["kr/px/manifest.json"]["2010-01"]["source"] == "data.go.kr"   # 남의 달은 안 고친다
+    assert all((d := r["date"]) >= "2010-02-01" and d <= "2010-02-28" for _, r in df.iterrows())
+
+
+def test_krx_backfill_stops_on_error_and_resumes():
+    calls = {"n": 0}
+
+    def flaky(url, params=None, headers=None, timeout=None):
+        calls["n"] += 1
+        if calls["n"] > 4:
+            return Response(401, b"no", {})
+        return Response(200, json.dumps({"OutBlock_1": [krx_row("005930")]}).encode(), {})
+    store = _Store()
+    res = KB.run(flaky, store, "K", limit=5, log=QUIET, sleep=NOSLEEP)
+    assert res["done"] == 0 and res["left"] == 120 and not store.frames   # 첫 달에서 막히면 아무것도 저장하지 않는다
+
+
+# ------------------------------------------------------------------ DART 정정공시
+def test_report_period_and_revision_detection():
+    assert R.period_of("사업보고서 (2023.12)") == "2023.12 FY"
+    assert R.period_of("[기재정정]반기보고서 (2022.06)") == "2022.06 Q2"
+    assert R.period_of("분기보고서 (2021.09)") == "2021.09 Q"
+    assert R.period_of("감사보고서제출") is None and R.period_of("사업보고서") is None
+    assert R.REVISED.match("[첨부정정]분기보고서 (2021.09)") and not R.REVISED.match("사업보고서 (2023.12)")
+    assert R._iso("20240315") == "2024-03-15" and R._iso("2024.03.15") == "2024-03-15"
+
+
+def fil(corp, name, dt, revised=False):
+    return {"corp": corp, "rcept": dt + "000001", "rcept_dt": dt, "name": name, "revised": revised, "cls": "Y"}
+
+
+def test_revised_originals_and_leak_share():
+    rows = [fil("00001", "사업보고서 (2023.12)", "2024-03-18"),
+            fil("00001", "[기재정정]사업보고서 (2023.12)", "2024-05-20", True),      # 두 달 뒤 고침
+            fil("00002", "사업보고서 (2023.12)", "2024-03-19"),                      # 고친 적 없음
+            fil("00003", "[기재정정]반기보고서 (2023.06)", "2023-11-01", True)]       # 정정만 있고 원본이 목록에 없다
+    rev = R.revised_originals(rows)
+    assert list(rev) == [("00001", "2023.12 FY")] and rev[("00001", "2023.12 FY")] == {"2024-03-18"}
+    fund = [{"corp": "00001", "period": "2023.12 FY", "filed_date": "2024-03-18"},    # 원본 접수일 → 누수 가능
+            {"corp": "00001", "period": "2023.12 FY", "filed_date": "2024-05-20"},    # 정정 접수일 → 괜찮다
+            {"corp": "00002", "period": "2023.12 FY", "filed_date": "2024-03-19"},
+            {"corp": "00003", "period": "2023.06 Q2", "filed_date": "2023-11-01"}]
+    s = R.summarize(rows, fund)
+    assert s["정기공시 줄"] == 4 and s["그중 정정"] == 2 and s["정정된 (회사·기간) 묶음"] == 1
+    assert s["원본 접수일로 들어온 줄(누수 가능)"] == 1 and s["누수 가능 비율"] == pytest.approx(0.25)
+    assert s["원본 → 정정 간격(일) 중앙값"] == 63 and "조건부" in s["판정"]
+    ok = R.summarize(rows, fund[1:])
+    assert ok["누수 가능 비율"] == 0.0 and "그대로" in ok["판정"]
+    assert R.summarize(rows, [])["판정"] is None
+    assert "00001" not in json.dumps(s, ensure_ascii=False)                           # 회사 번호는 결과물에 없다
+
+
+def test_dart_list_pages_and_handles_empty():
+    pages = {1: {"status": "000", "total_page": 2, "list": [{"corp_code": "00001", "rcept_no": "20240318000001", "rcept_dt": "20240318",
+                                                            "report_nm": "사업보고서 (2023.12)"}]},
+             2: {"status": "000", "total_page": 2, "list": [{"corp_code": "00001", "rcept_no": "20240520000001", "rcept_dt": "20240520",
+                                                            "report_nm": "[기재정정]사업보고서 (2023.12)"}]}}
+    seen = []
+
+    def fetch(url, params=None, headers=None, timeout=None):
+        p = dict(params or {})
+        seen.append(p)
+        if p.get("corp_cls") == "K":
+            return Response(200, json.dumps({"status": "013", "message": "없음"}).encode(), {})
+        return Response(200, json.dumps(pages[int(p["page_no"])]).encode(), {})
+    rows = R.filings(fetch, "KEY", 2024, 2024, log=QUIET, sleep=NOSLEEP)
+    assert len(rows) == 2 and sum(r["revised"] for r in rows) == 1
+    assert all(p["pblntf_ty"] == "A" and p["last_reprt_at"] == "N" for p in seen)      # 정기공시 전부(정정 포함)
+    assert R.list_page(fetch, "KEY", "20240101", "20241231", "K", 1) == {"list": [], "total_page": 0}
+
+    def bad(url, params=None, headers=None, timeout=None):
+        return Response(200, json.dumps({"status": "020", "message": "키 한도"}).encode(), {})
+    with pytest.raises(HttpError, match="020"):
+        R.list_page(bad, "KEY", "20240101", "20241231", "Y", 1)
