@@ -17,7 +17,7 @@ from quant.dl.store import R2, configured
 from quant.ingest import dart as D
 from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
-FIRST_YEAR = 2019
+FIRST_YEAR = 2015
 CORP_COLS = ["code", "corp_code", "induty_code", "corp_cls", "acc_mt"]
 
 

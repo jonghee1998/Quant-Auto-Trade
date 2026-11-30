@@ -80,7 +80,8 @@ def test_fund_backfill_files_and_company_table_resume():
 
     st = Store()
     out = FB.fund_files(fetch, st, "가짜키", ["00000001"], date(2020, 6, 1), limit=3, log=lambda s: None, sleep=lambda s: None)
-    assert out["done"] == 3 and out["left"] == 5                          # 2019·2020년 × 보고서 4개 = 8개 중 3개
+    n_all = (2020 - FB.FIRST_YEAR + 1) * 4                               # FIRST_YEAR~2020년 × 보고서 4개
+    assert out["done"] == 3 and out["left"] == n_all - 3
     codes = {"TEST01": "00000001", "TEST02": "00000002"}
     a = FB.corp_table(fetch, st, "가짜키", codes, limit=1, log=lambda s: None, sleep=lambda s: None)
     b = FB.corp_table(fetch, st, "가짜키", codes, limit=5, log=lambda s: None, sleep=lambda s: None)

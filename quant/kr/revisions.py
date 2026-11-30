@@ -20,6 +20,8 @@ import re
 import time
 from datetime import date, timedelta
 
+import pandas as pd
+
 from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
 BASE = "https://opendart.fss.or.kr/api"
@@ -162,11 +164,65 @@ def db_fundamentals(conn, year_from: int, year_to: int, codes: dict[str, str]) -
     return out
 
 
+def r2_fundamentals(store, year_from: int, year_to: int, codes: dict[str, str], log=print) -> list[dict]:
+    """실험실이 읽는 재무 파일(R2 kr/fund)에서 (corp, period, filed_date, code).
+    db_fundamentals와 같은 모양이고 종목코드를 같이 돌려준다(크기별 집계용). 4분기 합성 줄(add_q4)은 원본이 아니므로 읽지 않는다."""
+    from quant.ingest import dart as D
+    want = {"Q1": "Q", "Q2": "Q2", "Q3": "Q", "FY": "FY"}
+    ends = {"Q1": "03", "Q2": "06", "Q3": "09", "FY": "12"}
+    seen, out = set(), []
+    for y in range(year_from, year_to + 1):
+        for fp, _form in D.REPORTS.values():
+            df = store.get_frame(f"kr/fund/{y}{fp}.parquet")
+            if df is None or not len(df):
+                continue
+            for code, filed in zip(df["code"].astype(str), df["filed_date"].astype(str)):
+                corp = codes.get(code)
+                if not corp or fp not in want:
+                    continue
+                k = (corp, f"{y}.{ends[fp]} {want[fp]}", filed[:10])
+                if k in seen:
+                    continue
+                seen.add(k)
+                out.append({"corp": corp, "period": k[1], "filed_date": k[2], "code": code})
+        log(f"{y}년 재무 파일: 누적 {len(out)}줄")
+    return out
+
+
+def mcap_ranks(store, years: list[int], log=print) -> dict[int, dict[str, int]]:
+    """연도마다 종목의 시가총액 순위(1이 가장 큼). 그 해 월별 시세 파일의 중앙값으로 잰다(진단용이라 미래 데이터 걱정 없음)."""
+    out = {}
+    for y in years:
+        parts = [store.get_frame(f"kr/px/{y}-{m:02d}.parquet") for m in range(1, 13)]
+        parts = [d[["code", "mcap"]] for d in parts if d is not None and len(d)]
+        if not parts:
+            continue
+        df = pd.concat(parts, ignore_index=True)
+        med = df.groupby(df["code"].astype(str))["mcap"].median().sort_values(ascending=False)
+        out[y] = {c: i + 1 for i, c in enumerate(med.index)}
+        log(f"{y}년 시총 순위: 종목 {len(out[y])}")
+    return out
+
+
+def split_summary(rows: list[dict], fund: list[dict], ranks: dict[int, dict[str, int]] | None = None, cut: int = 500) -> dict:
+    """전체와 '시총 cut위 아래'를 따로. 작은 회사가 정정을 더 자주 하므로 둘 다 기준을 넘어야 한다(설계 #159 G4)."""
+    out = {"전체": summarize(rows, fund)}
+    if not ranks:
+        return out
+    def rank_of(f):
+        return ranks.get(int(str(f["period"])[:4]), {}).get(str(f.get("code") or ""))
+    small = [f for f in fund if (rank_of(f) or 0) > cut]
+    out[f"시총 {cut + 1}위 아래"] = summarize(rows, small)
+    out["크기 못 가린 줄"] = sum(1 for f in fund if rank_of(f) is None)
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--from", dest="y0", type=int, default=2021)
     ap.add_argument("--to", dest="y1", type=int, default=date.today().year)
     ap.add_argument("--out", default="")
+    ap.add_argument("--source", choices=["db", "r2"], default="db", help="db=화면용 표, r2=실험실이 읽는 재무 파일(전 종목)")
     a = ap.parse_args()
     key = os.environ.get("OPENDART_KEY")
     if not key:
@@ -176,14 +232,22 @@ def main() -> int:
     from quant.ingest.dart import corp_codes
     codes = corp_codes(fetch, key)
     rows = filings(fetch, key, a.y0, a.y1)
-    fund = []
-    if os.environ.get("DATABASE_URL"):
+    fund, ranks = [], None
+    if a.source == "r2":
+        from quant.dl.store import R2, configured
+        if not configured():
+            print("R2 키 없음 → 실험실 재무 파일을 읽을 수 없다")
+            return 0
+        store = R2()
+        fund = r2_fundamentals(store, a.y0, a.y1, codes)
+        ranks = mcap_ranks(store, sorted({int(str(f["period"])[:4]) for f in fund}))
+    elif os.environ.get("DATABASE_URL"):
         import psycopg
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
             fund = db_fundamentals(conn, a.y0, a.y1, codes)
     else:
         print("DATABASE_URL 없음 → 공시 쪽 건수만 센다")
-    s = summarize(rows, fund)
+    s = {"범위": a.source, **split_summary(rows, fund, ranks)} if a.source == "r2" else summarize(rows, fund)
     print(json.dumps(s, ensure_ascii=False, indent=1, default=str))
     if a.out:
         from pathlib import Path

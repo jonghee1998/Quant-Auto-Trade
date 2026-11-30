@@ -212,3 +212,43 @@ def test_krx_non_json_200_retries_then_stops():
         return Response(200, "점검 중", b"")
     with pytest.raises(HttpError, match="JSON이 아니다"):
         day_rows(broken, "KOSPI", date(2015, 6, 15), "K")
+
+
+class FakeStore:
+    """R2 대신: 이름 → 데이터프레임. 인터넷·R2 접속 없음."""
+    def __init__(self, frames):
+        self.frames = frames
+
+    def get_frame(self, name):
+        return self.frames.get(name)
+
+
+def test_r2_fundamentals_reads_lab_files_and_splits_by_size():
+    import pandas as pd
+    fund15 = pd.DataFrame({"code": ["TEST01", "TEST01", "TEST02"], "filed_date": ["2016-03-15", "2016-03-15", "2016-05-20"],
+                           "concept": ["revenue", "op_income", "revenue"]})
+    px = pd.DataFrame({"code": ["TEST01", "TEST02"], "mcap": [5e12, 3e10]})
+    store = FakeStore({"kr/fund/2015FY.parquet": fund15, "kr/px/2015-06.parquet": px})
+    codes = {"TEST01": "00000001", "TEST02": "00000002"}
+    rows = R.r2_fundamentals(store, 2015, 2015, codes, log=QUIET)
+    assert len(rows) == 2                                            # 같은 (회사·기간·접수일)은 한 줄로
+    assert {r["code"] for r in rows} == {"TEST01", "TEST02"}
+    assert rows[0]["period"] == "2015.12 FY"
+
+    ranks = R.mcap_ranks(store, [2015], log=QUIET)
+    assert ranks[2015]["TEST01"] == 1 and ranks[2015]["TEST02"] == 2
+
+    filings = [{"corp": "00000002", "rcept": "1", "rcept_dt": "20160520", "name": "사업보고서 (2015.12)", "revised": False},
+               {"corp": "00000002", "rcept": "2", "rcept_dt": "20160830", "name": "[기재정정]사업보고서 (2015.12)", "revised": True}]
+    out = R.split_summary(filings, rows, {2015: {"TEST01": 1, "TEST02": 900}})
+    assert out["전체"]["재무 줄"] == 2 and out["전체"]["원본 접수일로 들어온 줄(누수 가능)"] == 1
+    assert out["시총 501위 아래"]["재무 줄"] == 1                      # 작은 쪽만 따로
+    assert out["시총 501위 아래"]["누수 가능 비율"] == 1.0
+    assert out["크기 못 가린 줄"] == 0
+    assert "TEST01" not in json.dumps(out, ensure_ascii=False)       # 종목코드는 결과물에 없다
+
+
+def test_fund_backfill_starts_at_2015():
+    from quant.kr import fund_backfill as FB
+    names = FB.fund_names(date(2026, 11, 30))
+    assert "2015FY" in names and "2014FY" not in names               # 설계 #159: 2015 사업연도부터
