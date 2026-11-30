@@ -283,3 +283,48 @@ def test_filings_cache_skips_received_years():
     this_year = date.today().year
     R.filings(fetch, "KEY", this_year, this_year, log=QUIET, sleep=NOSLEEP, cache=st)
     assert f"kr/revisions/filings-{this_year}.json" not in st.json       # 올해는 저장 안 함
+
+
+def _xbrl_zip(tags):
+    import io
+    import zipfile
+    body = '<xbrl xmlns:ifrs="http://x/ifrs" xmlns:dart="http://x/dart"><context id="c1"/>' + "".join(f"<{t}>1</{t}>" for t in tags) + "</xbrl>"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("entity00000001_2012-12-31.xbrl", body)
+        z.writestr("entity00000001_2012-12-31.xsd", "<schema/>")
+    return buf.getvalue()
+
+
+def test_old_fund_probe_counts_xbrl_availability_without_codes():
+    """2015 전 재무 자료 관문: XBRL 원본 경로가 열려 있나, 주요 계정이 다 있나, 사라진 회사도 받아지나 — 건수·비율만."""
+    from quant.kr import fund_old as FO
+    full = _xbrl_zip(["ifrs:Revenue", "dart:OperatingIncomeLoss", "ifrs:ProfitLoss", "ifrs:Equity", "ifrs:Assets"])
+    assert FO.concepts_in(full) == {"instance": True, "contexts": 1, "revenue": 1, "op_income": 1, "net_income": 1, "equity": 1, "assets": 1}
+    assert FO.concepts_in(_xbrl_zip(["ifrs:Assets"]))["revenue"] == 0 and FO.concepts_in(b"PK-broken") == {"instance": False}
+    assert FO.reprt_code("사업보고서 (2012.12)") == "11011" and FO.reprt_code("분기보고서 (2012.09)") == "11014" and FO.reprt_code("기타") is None
+
+    listing = [{"corp_code": f"{i:08d}", "rcept_no": f"2012040100{i:04d}", "rcept_dt": "20120401", "report_nm": "사업보고서 (2011.12)"} for i in range(1, 9)]
+    listing.append({"corp_code": "00000001", "rcept_no": "20120601000099", "rcept_dt": "20120601", "report_nm": "[기재정정]사업보고서 (2011.12)"})
+    seen = []
+
+    def fetch(url, params=None, headers=None, timeout=None):
+        p = dict(params or {})
+        if url.endswith("list.json"):
+            first = p["bgn_de"] == "20120401" and p["corp_cls"] == "Y"
+            return Response(200, json.dumps({"status": "000" if first else "013", "total_page": 1, "list": listing if first else []}), b"")
+        seen.append(p)
+        gone = int(p["rcept_no"][-4:]) >= 5                              # 뒤쪽 회사(사라진 쪽)는 파일이 없다
+        return Response(200, "", b"<result><status>014</status><message>no file</message></result>" if gone else full)
+
+    logs = []
+    out = FO.probe(fetch, "KEY", 2012, 20, {f"{i:08d}" for i in range(1, 5)}, log=logs.append, sleep=NOSLEEP)
+    assert out["표본"] == 8 and out["그중 원본"] == 8 and out["정기보고서(접수 기준)"] == 9          # 정정 보고서는 표본에서 뺀다
+    assert out["XBRL 원본을 받은 비율"] == 0.5 and out["응답 상태"] == {"000": 4, "014": 4}
+    assert out["살아남은 회사"]["받은 비율"] == 1.0 and out["사라진 회사"]["받은 비율"] == 0.0 and out["생존 편향 차이"] == 1.0
+    assert not out["pass"]                                               # 받는 비율도, 생존 편향 차이도 관문 밖
+    assert all(p["reprt_code"] == "11011" for p in seen)
+    text = json.dumps(out, ensure_ascii=False) + "".join(logs)
+    assert "0000000" not in text and "20120401000" not in text           # 고유번호·접수번호는 결과물에 없다
+    assert [r["rcept"] for r in FO.sample([{"rcept": "b", "name": "사업보고서 (2011.12)", "revised": False},
+                                           {"rcept": "a", "name": "사업보고서 (2011.12)", "revised": True}], 5)] == ["b"]
