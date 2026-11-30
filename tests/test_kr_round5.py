@@ -189,3 +189,11 @@ def test_cash_mix_keeps_equity_share():
     mix = E5.cash_mix(cap, rf)
     assert mix.iloc[0] == pytest.approx(0.10 * E5.MIX_W + 0.002 * (1 - E5.MIX_W))
     assert E5.cash_mix(cap, None).iloc[1] == pytest.approx(-0.10 * E5.MIX_W)
+
+
+def test_g0_uses_uncut_prices():
+    """G0는 개발 구간(2021~2024)을 다시 계산하는 검산이다 → 밖 표본용으로 끊은 시세가 아니라 끊지 않은 시세를 받아야 한다."""
+    import inspect
+    src = inspect.getsource(E5.run_round)
+    assert "px_all = px" in src and "g0_replication(px_all" in src
+    assert src.index("px_all = px") < src.index("px = px[px[\"date\"] <= cut]")   # 끊기 전에 원본을 따로 둔다
