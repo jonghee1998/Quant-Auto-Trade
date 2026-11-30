@@ -160,11 +160,22 @@ def test_dart_list_pages_and_handles_empty():
             return Response(200, json.dumps({"status": "013", "message": "없음"}).encode(), {})
         return Response(200, json.dumps(pages[int(p["page_no"])]).encode(), {})
     rows = R.filings(fetch, "KEY", 2024, 2024, log=QUIET, sleep=NOSLEEP)
-    assert len(rows) == 2 and sum(r["revised"] for r in rows) == 1
+    assert len(rows) == 8 and sum(r["revised"] for r in rows) == 4                     # 분기 창 4개 × 두 장
     assert all(p["pblntf_ty"] == "A" and p["last_reprt_at"] == "N" for p in seen)      # 정기공시 전부(정정 포함)
+    spans = {(p["bgn_de"], p["end_de"]) for p in seen}
+    assert spans == set(R.windows(2024))
+    for bgn, end in spans:                                                             # corp_code 없이 부르면 3개월 한도
+        assert (date.fromisoformat(f"{end[:4]}-{end[4:6]}-{end[6:]}")
+                - date.fromisoformat(f"{bgn[:4]}-{bgn[4:6]}-{bgn[6:]}")).days <= 92
+
     assert R.list_page(fetch, "KEY", "20240101", "20241231", "K", 1) == {"list": [], "total_page": 0}
 
     def bad(url, params=None, headers=None, timeout=None):
         return Response(200, json.dumps({"status": "020", "message": "키 한도"}).encode(), {})
     with pytest.raises(HttpError, match="020"):
         R.list_page(bad, "KEY", "20240101", "20241231", "Y", 1)
+
+
+def test_dart_windows_stop_at_today():
+    assert R.windows(2026, date(2026, 5, 20))[-1] == ("20260401", "20260520")          # 오지 않은 날짜는 묻지 않는다
+    assert R.windows(2027, date(2026, 5, 20)) == []

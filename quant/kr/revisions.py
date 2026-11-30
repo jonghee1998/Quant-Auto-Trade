@@ -18,7 +18,7 @@ import json
 import os
 import re
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
@@ -45,22 +45,38 @@ def list_page(fetch: Fetch, key: str, bgn: str, end: str, corp_cls: str, page: i
     return data
 
 
+def windows(y: int, today: date | None = None) -> list[tuple[str, str]]:
+    """목록을 corp_code 없이 부르면 검색기간이 3개월까지만 된다(상태 100) → 해를 분기로 자른다.
+    아직 오지 않은 날짜는 묻지 않는다(오늘까지)."""
+    t = today or date.today()
+    out = []
+    for m0 in (1, 4, 7, 10):
+        b = date(y, m0, 1)
+        if b > t:
+            break
+        e = date(y + 1, 1, 1) if m0 == 10 else date(y, m0 + 3, 1)
+        out.append((b.strftime("%Y%m%d"), min(e - timedelta(days=1), t).strftime("%Y%m%d")))
+    return out
+
+
 def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sleep=time.sleep) -> list[dict]:
     """해 단위로 정기공시 전부(원본 + 정정). 돌려주는 줄: corp_code·접수번호·접수일·보고서 이름·정정인가."""
     out, calls = [], 0
     for y in range(year_from, year_to + 1):
-        for cls in CORP_CLS:
-            page, total = 1, 1
-            while page <= total:
-                d = list_page(fetch, key, f"{y}0101", f"{y}1231", cls, page)
-                calls += 1
-                for it in d.get("list") or []:
-                    nm = str(it.get("report_nm") or "").strip()
-                    out.append({"corp": it.get("corp_code"), "rcept": str(it.get("rcept_no") or ""), "rcept_dt": str(it.get("rcept_dt") or ""),
-                                "name": nm, "revised": bool(REVISED.match(nm)), "cls": cls})
-                total = int(d.get("total_page") or 0)
-                page += 1
-                sleep(0.1)
+        for bgn, end in windows(y):
+            for cls in CORP_CLS:
+                page, total = 1, 1
+                while page <= total:
+                    d = list_page(fetch, key, bgn, end, cls, page)
+                    calls += 1
+                    for it in d.get("list") or []:
+                        nm = str(it.get("report_nm") or "").strip()
+                        out.append({"corp": it.get("corp_code"), "rcept": str(it.get("rcept_no") or ""),
+                                    "rcept_dt": str(it.get("rcept_dt") or ""), "name": nm,
+                                    "revised": bool(REVISED.match(nm)), "cls": cls})
+                    total = int(d.get("total_page") or 0)
+                    page += 1
+                    sleep(0.1)
         log(f"{y}년 정기공시: 누적 {len(out)}줄 (호출 {calls})")
     return out
 
