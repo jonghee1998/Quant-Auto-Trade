@@ -359,9 +359,10 @@ def run_round(px: pd.DataFrame, fund: pd.DataFrame, corp: pd.DataFrame, conn, *,
     univ = {t: ds.X[t].index for t in ds.dates}
     secb = section_b(ds, months_a)
     months_b = secb["_months"]
+    med_univ = int(np.median([len(univ[t]) for t in months_a])) if months_a else 0
     gates["G2 후보 수"] = {"구간 A 달": len(months_a), "구간 B 달": len(months_b), "구간 B 시작": str(secb["start"].date()) if secb["start"] else None,
-                       "후보 중앙값": int(np.median([len(univ[t]) for t in months_a])) if months_a else 0,
-                       "pass": bool(len(months_a) >= 60 and (len(months_b) == 0 or len(months_b) >= 36))}
+                       "후보 중앙값": med_univ, "pass": bool(len(months_a) >= 60 and med_univ >= 100)}
+    # 구간 B가 36달 미만인 것은 관문 미달이 아니라 **재무 계열 판정 불가**다(설계 #159의 사전 등록 갈래). 가격만 쓰는 실험은 그대로 간다.
     gates["G3 재무 생존 편향"] = g3_survivor(ds, p, months_b or months_a)
     log(f"G2: {gates['G2 후보 수']} · G3: {gates['G3 재무 생존 편향']}")
     hard = [k for k in ("G0 재현", "G1 출처 이음새", "G2 후보 수") if not gates[k].get("pass")]
