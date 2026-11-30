@@ -17,6 +17,10 @@
 
 **KRX 백필 상태(2026-11-30)**: 2010-01 ~ 2019-12 **완료**(120개월 · 거래일 2,466 · 줄 5,007,190). 2020년 이후는 계속 공공데이터포털 몫이고 `krx_backfill.py`는 그 달을 건드리지 않는다. 다시 돌려도 받아 둔 달은 건너뛴다.
 
+정정공시 대조 범위: 2026-11-30 실행은 DB `fundamentals`(화면용) 기준이다. 실험실이 읽는 R2 `kr/fund` 전 종목 대조는 `kr-data` task=revisions-r2(전체·시총 501위 아래 따로) — 5차 관문 G4.
+
+한국 재무 백필은 **2015 사업연도부터**(`fund_backfill.FIRST_YEAR`). OpenDART 다중회사 주요계정이 그 전은 주지 않는다. 2015~2018은 `kr-data` task=fund, years=2015-2018로 받는다(`kr-fund-backfill` 워크플로의 연도 목록은 2019~라서).
+
 `OPENDART_KEY`는 재무 수집(`quant/kr/fund_backfill.py`)과 정정공시 대조(`quant/kr/revisions.py`)가 같이 쓴다.
 
 대상 목록: `quant/ingest/universe.py`. 품질 점검(중복·고가<저가·하루 ±50% 급변)은 `ingest_runs`에 `partial`로 남긴다.
