@@ -38,11 +38,13 @@ THRESHOLD = 0.05                           # 이 비율을 넘으면 실적·가
 
 
 def list_page(fetch: Fetch, key: str, bgn: str, end: str, corp_cls: str | None, page: int, size: int = 100, retries: int = 5,
-              sleep: Callable[[float], None] = time.sleep) -> dict:
-    """정기공시 목록 한 장. 상태 013(자료 없음)은 빈 장으로 돌려준다.
+              sleep: Callable[[float], None] = time.sleep, kind: str = PERIODIC, corp_code: str | None = None) -> dict:
+    """공시 목록 한 장(기본은 정기공시 A). 상태 013(자료 없음)은 빈 장으로 돌려준다.
+    kind: 공시 유형(A 정기공시 · I 거래소공시 …). corp_code를 주면 그 회사만(이때는 검색기간 3개월 제한이 없다).
     한 번에 1,000번 넘게 부르는 작업이라 연결 실패·시간 초과는 넉넉히 다시 시도한다(한 번 끊기면 처음부터 받아야 해서)."""
     data = get_json(fetch, f"{BASE}/list.json",
-                    {"crtfc_key": key, "bgn_de": bgn, "end_de": end, **({"corp_cls": corp_cls} if corp_cls else {}), "pblntf_ty": PERIODIC,
+                    {"crtfc_key": key, "bgn_de": bgn, "end_de": end, **({"corp_cls": corp_cls} if corp_cls else {}),
+                     **({"corp_code": corp_code} if corp_code else {}), "pblntf_ty": kind,
                      "last_reprt_at": "N", "page_no": page, "page_count": size, "sort": "date", "sort_mth": "asc"},
                     source="opendart/list", retries=retries, sleep=sleep)
     st = str(data.get("status"))
