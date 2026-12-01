@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date, timedelta
+
+from quant.market_calendar import MAX_YEAR, MIN_YEAR, is_us_session, us_sessions
 
 
 def check_prices(rows: list[dict], max_jump: float = 0.5) -> list[str]:
@@ -23,4 +26,41 @@ def check_prices(rows: list[dict], max_jump: float = 0.5) -> list[str]:
             pa, pb = a["close"] * a.get("adj_factor", 1), b["close"] * b.get("adj_factor", 1)
             if pa > 0 and abs(pb / pa - 1) > max_jump:
                 issues.append(f"급변 {code} {b['date']} {pb / pa - 1:+.0%}")
+    for (market, code), rs in by_code.items():
+        if market == "US":
+            issues.extend(_us_calendar_issues(code, rs))
+    return issues
+
+
+def _calendar_date(raw) -> date | None:
+    """달력 점검에 쓸 수 있는 날짜만 돌려준다: 표준 YYYY-MM-DD이고 달력 지원 연도 안."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        d = date.fromisoformat(raw)
+    except ValueError:
+        return None
+    if d.isoformat() != raw or not MIN_YEAR <= d.year <= MAX_YEAR:
+        return None
+    return d
+
+
+def _us_calendar_issues(code: str, rows: list[dict]) -> list[str]:
+    """미국 시세: NYSE 휴장일 행과 관측 구간 안의 빠진 거래일. 예외를 밖으로 내지 않는다."""
+    issues: list[str] = []
+    try:
+        raws = sorted({r["date"] for r in rows if isinstance(r["date"], str)})
+        parsed = [(raw, _calendar_date(raw)) for raw in raws]
+        for raw, d in parsed:
+            if d is not None and not is_us_session(d):
+                issues.append(f"휴장일 행 {code} {raw}")
+        missing: list[date] = []
+        for (_, a), (_, b) in zip(parsed, parsed[1:]):
+            if a is None or b is None:
+                continue
+            missing.extend(us_sessions(a + timedelta(days=1), b - timedelta(days=1)))
+        if missing:
+            issues.append(f"결측 {code} {len(missing)}일(첫 {missing[0].isoformat()})")
+    except ValueError:
+        pass
     return issues
