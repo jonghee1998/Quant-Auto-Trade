@@ -110,6 +110,40 @@ def test_quality_flags_duplicates_inverted_and_jumps():
     assert check_prices([dict(base, date="2024-01-02", close=10), dict(base, date="2024-01-03", close=10.5)]) == []
 
 
+def _us(*dates, market="US"):
+    return [{"market": market, "code": "TEST01", "date": d, "close": 10.0} for d in dates]
+
+
+def test_calendar_gaps_respect_holidays():
+    assert check_prices(_us("2024-07-03", "2024-07-05")) == []
+    assert check_prices(_us("2024-01-12", "2024-01-16")) == []
+    assert check_prices(_us("2024-01-02", "2024-01-05")) == ["결측 TEST01 2일(첫 2024-01-03)"]
+
+
+def test_calendar_flags_closed_day_rows():
+    assert "휴장일 행 TEST01 2024-07-04" in check_prices(_us("2024-07-03", "2024-07-04"))
+    assert "휴장일 행 TEST01 2024-01-06" in check_prices(_us("2024-01-05", "2024-01-06"))
+
+
+def test_calendar_out_of_range_and_unparseable_dates_do_not_raise():
+    check_prices(_us("1999-12-30", "1999-12-31", "2000-01-04"))
+    o = check_prices(_us("2024-01-02", "2024-01-32", "2024-02-05", "2024-02-08"))
+    assert "결측 TEST01 2일(첫 2024-02-06)" in o
+    assert not any("2024-01-03" in x for x in o)
+    assert check_prices(_us("2024-13-01")) == []
+
+
+def test_calendar_ignores_nonstandard_iso_strings():
+    o = check_prices(_us("2024-01-02", "2024-W01-3", "2024-01-05", "2024-W01-6"))
+    assert o == ["결측 TEST01 2일(첫 2024-01-03)"]
+
+
+def test_calendar_skips_kr_and_duplicates():
+    assert check_prices(_us("2024-01-02", "2024-01-05", "2024-01-06", market="KR")) == []
+    o = check_prices(_us("2024-01-02", "2024-01-02", "2024-01-03"))
+    assert o == ["중복 US:TEST01 2024-01-02"]
+
+
 def test_run_skips_missing_keys_and_continues_after_failure():
     from quant.ingest.run import run
     calls = []
