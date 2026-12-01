@@ -70,3 +70,28 @@ def test_dedupe_and_features():
     assert list(empty.columns) == ["news_count", "news_abn", "news_sent", "news_sent_decay"]
     no_score = NF.daily_features(rows)
     assert math.isnan(no_score.iloc[0]["news_sent"])
+
+
+def test_session_date_skips_us_holidays():
+    assert NF.session_date("2024-03-28T21:00:00+00:00") == date(2024, 4, 1)   # 목 17:00 ET → Good Friday 건너뜀
+    assert NF.session_date("2024-07-03T21:30:00+00:00") == date(2024, 7, 5)   # 7/3 장 후 → 7/4 휴장 건너뜀
+    assert NF.session_date("2024-07-04T15:00:00+00:00") == date(2024, 7, 5)   # 휴장일 낮
+
+
+def test_session_date_year_bounds_apply_to_candidate():
+    assert NF.session_date("1999-12-31T22:00:00+00:00") == date(2000, 1, 3)   # 금 17:00 ET, 후보 2000-01-01
+    try:
+        NF.session_date("1999-12-31T15:00:00+00:00")                          # 금 10:00 ET, 후보 1999-12-31
+        assert False
+    except ValueError:
+        pass
+
+
+def test_daily_features_uses_us_sessions():
+    days = ["2024-03-25", "2024-03-26", "2024-03-27", "2024-03-28", "2024-04-01", "2024-04-02"]
+    rows = [_n(f"s{i}", f"합성 장중 기사 {i}", f"{d}T14:00:00+00:00") for i, d in enumerate(days)]
+    feats = NF.daily_features(rows)
+    dates = feats.index.get_level_values("session_date")
+    assert pd.Timestamp("2024-03-29") not in dates
+    assert math.isnan(feats.loc[("TEST01", pd.Timestamp("2024-04-01"))]["news_abn"])  # 이전 관측 4개 < 5
+    assert feats.loc[("TEST01", pd.Timestamp("2024-04-02"))]["news_abn"] == 1.0       # 3/29 0건이 섞이면 1.2
