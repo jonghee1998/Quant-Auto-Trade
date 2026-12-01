@@ -90,7 +90,7 @@ def g0_match(ev: pd.DataFrame, fx: pd.DataFrame, fa: pd.DataFrame, p: P.Panel, u
     fx6 = fx[~((fx["period_end"] < V.FY_FLOOR) & (((fx["period_end"] - fx["period_start"]).dt.days > 300)
                                                    | fx["fiscal_period"].astype(str).str.endswith("Q4")))]
     src = {"xbrl": fx6, "api": fa}
-    e = ev[ev["sue_mc"].notna()].sort_values(["filed_date", "period_end"])
+    e = ev.sort_values(["filed_date", "period_end"])          # 최근 사건을 먼저 고르고(서프라이즈가 없는 사건도 포함) 그다음에 계산된 것만 비교한다
     codes = p.codes.astype(str)
     same = tot = 0
     for t in months:
@@ -98,6 +98,7 @@ def g0_match(ev: pd.DataFrame, fx: pd.DataFrame, fa: pd.DataFrame, p: P.Panel, u
         u = set(codes[uni.mask(i)])
         last = e[(e["filed_date"] < t) & e["code"].isin(u)]
         last = last.sort_values(["period_end", "filed_date"]).drop_duplicates("code", keep="last")
+        last = last[last["sue_mc"].notna()]                  # 최근 사건이 연결/별도 엇갈림·1년 전 값 없음이면 그 (종목, 월말)은 비교하지 않는다
         for s, g in last.groupby("source"):
             a = P.fund_asof(src[s], t)
             if not len(a):

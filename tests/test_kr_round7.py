@@ -277,3 +277,17 @@ def test_round7_locks_before_any_strategy_book(monkeypatch):
         assert "잠금 확인" in str(e) or "판정" in str(e)
     assert "lock" in order and "book" not in order[:order.index("lock")]
     assert order[:order.index("lock")] == ["rnd"] * 3
+
+
+def test_g0_skips_a_company_whose_latest_report_is_a_variant_clash():
+    """G0는 '그 달 최근 사건'을 먼저 고른다. 최근 보고서가 연결/별도 엇갈림이면 더 오래된 사건으로 내려가 6차의 최근 분기와 비교하지 않는다."""
+    from quant.kr import events as V
+    from quant.kr import experiments7 as E7
+    px, fx, corp, _ = _synth(n=4, end="2015-12-31")
+    fx = fx.copy()
+    fx.loc[(fx["fiscal_period"] == "2014Q1"), "variant"] = "OFS"
+    p, uni, _ = _ctx(px, corp)
+    ev = V.build_events(fx, fx.iloc[0:0], p, uni=uni)
+    months = [t for t in p.month_ends() if pd.Timestamp("2014-06-01") <= t <= pd.Timestamp("2014-09-30")]
+    g = E7.g0_match(ev, fx, fx.iloc[0:0], p, uni, months)
+    assert g["같은 비율"] == 1.0 and g["pass"]
