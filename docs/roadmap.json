@@ -11,7 +11,7 @@
       "id": "0.2",
       "title": "기술 스택·아키텍처",
       "status": "done",
-      "note": "Next.js·Vercel + Python·GitHub Actions + Neon·R2"
+      "note": "Next.js·Cloudflare Workers +Python·GitHub Actions + Neon·R2"
     },
     {
       "id": "0.3",
@@ -75,9 +75,9 @@
     },
     {
       "id": "0.13",
-      "title": "Vercel 배포",
+      "title": "Cloudflare Workers 배포",
       "status": "todo",
-      "note": "2단계 화면 전에 연결"
+      "note": "deploy-cf.yml(PR #18) · Secrets CLOUDFLARE_API_TOKEN·CLOUDFLARE_ACCOUNT_ID 대기 · 등록 뒤 deploy-cf 수동 실행"
     },
     {
       "id": "0.14",
@@ -140,7 +140,7 @@
       "id": "2",
       "title": "화면",
       "status": "doing",
-      "note": "시장(오늘·트렌드)·투자(실험실·백테스트·투자) 프로토타입 완료, DB 있으면 실데이터 · 다음: Vercel 배포·상세 화면 실데이터"
+      "note": "시장(오늘·트렌드)·투자(실험실·백테스트·투자) 프로토타입 완료, DB 있으면 실데이터 · 다음: Workers 배포·상세 화면 실데이터"
     },
     {
       "id": "3",
