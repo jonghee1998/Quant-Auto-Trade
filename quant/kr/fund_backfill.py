@@ -100,17 +100,20 @@ def mark_refreshed(store, res: dict, today: date, year: int, refresh: bool) -> l
     return years
 
 
+XBRL_LAST = 2015                                 # 6차(설계 #188): 2011~2015 접수분을 XBRL로 받는다(2015는 API와 겹쳐 이음새 확인용)
+
+
 def mode_of(year: int, reports: int, companies: int, workflow: str | None) -> str:
-    """이 실행이 할 일: 'probe'(받지 않고 자료 관문 점검만), 'xbrl'(2015 전 재무를 XBRL 원본으로 만들기), 'api'(OpenDART API로 받기 — 원래 일).
-    - 2015 전 연도: 재무 API가 없다. reports가 0이면 점검(`fund_old.probe`, 층마다 150건), 1 이상이면 XBRL로 만들기
-      (`fund_xbrl.build_year`, 이번 실행의 호출 상한 = reports × 100 — 하루 2만 건 한도를 나눠 쓴다).
-    - 2015년부터: 받을 것이 없게(reports 0·companies 0) 연도를 주면 점검(API 값과 맞춰 보기 포함). 매주 도는 kr-fund-backfill에서는 하지 않는다 —
-      거기서 reports 0은 '회사 개황만 받는다'는 뜻이다."""
-    if not year:
+    """이 실행이 할 일: 'probe'(받지 않고 자료 관문 점검만), 'xbrl'(XBRL 원본으로 재무 만들기), 'api'(OpenDART API로 받기 — 원래 일).
+    - 2011~2015(kr-data에서): reports ≥ 1이면 XBRL로 만들기(`fund_xbrl.build_year`, 이번 실행의 호출 상한 = reports × 100 — 하루 2만 건 한도를 나눠 쓴다).
+      2015년 API 파일은 이미 받아 두었으므로 kr-data에서 2015에 reports를 주면 API가 아니라 XBRL이다.
+    - reports 0이고 companies 0이면 점검(`fund_old.probe`, 2015년부터는 API 값과 맞춰 보기 포함).
+    - 매주 도는 kr-fund-backfill에서는 언제나 원래 일(API) — 거기서 reports 0은 '회사 개황만 받는다'는 뜻이다."""
+    if not year or workflow == "kr-fund-backfill":
         return "api"
-    if year < FIRST_YEAR:
+    if year < FIRST_YEAR or (year <= XBRL_LAST and reports):
         return "xbrl" if reports else "probe"
-    return "probe" if (not reports and not companies and workflow != "kr-fund-backfill") else "api"
+    return "probe" if (not reports and not companies) else "api"
 
 
 def main() -> int:
@@ -132,9 +135,8 @@ def main() -> int:
     if mode == "xbrl":
         from . import fund_old, fund_xbrl
         listed, _ = fund_old.listed_by_month(store, a.year, codes)
-        nxt, _ = fund_old.listed_by_month(store, a.year + 1, codes)
         fund_xbrl.build_year(fetch, store, key, a.year, codes, max_calls=a.reports * 100, listed=listed,
-                             big=fund_xbrl.big_corps(listed, nxt))      # 실험 후보 크기였던 회사만(접수 연도·다음 해)
+                             big=fund_xbrl.universe(store, codes, fund_old.sectors(store)))   # 2011~2019 후보 크기였던 비금융 회사(설계 #188)
         return 0
     if mode == "probe":
         from . import fund_old

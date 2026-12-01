@@ -1,12 +1,12 @@
-"""2015 전 한국 재무를 XBRL 원본에서 만든다(판정 #170 ②). 자료 관문과 파서 검증(`docs/LAB_RESULTS.md` '2015 전 한국 재무 자료 관문')을
-통과한 뒤에만 실험에 쓴다.
+"""2011~2015 한국 재무를 XBRL 원본에서 만든다 — 6차 설계 #188(판정 #170 ②의 조건부 통과: 금융업 제외 실험으로만).
 
-- 대상: 그해 접수된 정기보고서(원본과 정정) 가운데 **접수한 달에 상장 중이던** 회사의 것. 실험은 상장 중인 회사의 재무만 쓴다.
-- 정정 보고서도 제 접수일로 따로 넣는다. API(`kr/fund`)는 고친 값을 원본 접수일에 붙여 줄 때가 있지만(0.43%), 여기서는 그날 알 수 있던 값만 그날에 있다.
-- 값: `xbrl.candidates` → `xbrl.choose`(변형 하나). 손익 3개월(사업보고서 12개월)·9개월 누적, 재무상태 그 시점 — `dart.to_rows`와 같은 열이라
-  `panel.add_q4`(4분기 = 1년 − 3분기 누적)와 `panel.fund_asof`를 그대로 쓴다.
-- 파일: R2 `kr/fund_xbrl/filed-<접수 연도>.parquet`(줄 + source='xbrl'·variant·revised), 진행 `kr/fund_xbrl/progress-<접수 연도>.json`.
-  **실험실이 저절로 읽지 않는다**(`kr/fund/`와 다른 곳) — 쓰는 실험은 설계에서 밝히고 `load`로 불러온다.
+- 대상: 그해 접수된 **원본** 정기보고서(정정은 받지 않는다 — 나중에 고친 값이 앞 날짜로 들어오는 일이 구조적으로 없다)
+  가운데 **접수한 달에 상장 중**이고, 2011~2019 어느 달이든 한 번이라도 **후보 크기**(시총 1000억·거래대금 5억)였던 회사,
+  **금융·보험업(KSIC 64~66) 제외**(관문을 잰 정의 그대로). 회사 목록은 지금 살아 있는지와 무관하다.
+- 값: `xbrl.candidates` → `xbrl.choose`(변형 하나, 줄에 `variant`로 남긴다). 손익 3개월(사업보고서 12개월)·3분기 9개월 누적,
+  재무상태 그 시점 — `dart.to_rows`와 같은 열이라 `panel.add_q4`·`panel.fund_asof`를 그대로 쓴다. 순이익도 꺼내 두지만 6차는 쓰지 않는다.
+- 파일: R2 `kr/fund_xbrl/filed-<접수 연도>.parquet`(줄 + source='xbrl'·variant), 진행 `progress-<접수 연도>.json`, 회사 목록 `corps.json`.
+  **실험실이 저절로 읽지 않는다**(`kr/fund/`와 다른 곳) — 6차가 `load`로 명시해 불러온다.
 - OpenDART 호출 한도(하루 2만 건)를 넘지 않게 한 번에 max_calls까지만 묻고, 다시 돌리면 이어서 한다. 한도·키 오류가 오면 저장하고 멈춘다.
 로그에는 건수만 남긴다(회사 이름·종목코드·고유번호 없음).
 """
@@ -57,21 +57,38 @@ def rows_of(r: dict, code: str, reprt: str, var: str | None, vals: dict) -> list
     return out
 
 
+UNIVERSE_YEARS = range(2011, 2020)            # 6차 구간(신호 2012~2019)과 그 전 해의 재무가 필요한 2011
+
+
 def big_corps(*listed: dict | None) -> set | None:
-    """한 달이라도 후보 크기(시총 1000억·거래대금 5억)였던 회사. 접수 연도와 그다음 해를 함께 본다 —
-    다음 해에 후보가 되는 회사도 그 전 4분기 재무(최근 4분기 합)가 필요하다. 시세가 없으면 None(가리지 않음)."""
+    """한 달이라도 후보 크기(시총 1000억·거래대금 5억)였던 회사(`fund_old.listed_by_month`의 첫 값들). 시세가 없으면 None(가리지 않음)."""
     got = [m for m in listed if m]
     if not got:
         return None
     return {corp for m in got for month in m.values() for corp, big in month.items() if big}
 
 
+def universe(store, codes: dict[str, str], sectors: dict[str, str], years=UNIVERSE_YEARS, log=print) -> set:
+    """받을 회사: years 어느 달이든 후보 크기였던 회사 가운데 금융·보험업이 아닌 회사(업종을 모르면 넣는다 — 빼지 않은 건수를 적는다).
+    한 번 만들면 R2 `corps.json`에 두고 다시 쓴다(시세 파일 100여 개를 매번 읽지 않게)."""
+    got = store.get_json(f"{ROOT}/corps.json", None)
+    if got and got.get("years") == [years[0], years[-1]]:
+        return set(got["corps"])
+    big = big_corps(*[FO.listed_by_month(store, y, codes)[0] for y in years]) or set()
+    fin = {c for c in big if str(sectors.get(c, ""))[:2] in FO.FIN}
+    keep = big - fin
+    store.put_json(f"{ROOT}/corps.json", {"years": [years[0], years[-1]], "corps": sorted(keep), "후보 크기였던 회사": len(big),
+                                          "금융업 제외": len(fin), "업종 모름(넣음)": sum(1 for c in keep if c not in sectors)})
+    log(f"XBRL 재무 대상 회사: 후보 크기였던 {len(big)}곳 − 금융업 {len(fin)}곳 = {len(keep)}곳(업종 모름 {sum(1 for c in keep if c not in sectors)}곳 포함)")
+    return keep
+
+
 def targets(rows: list[dict], listed: dict | None, big: set | None = None) -> list[dict]:
-    """만들 보고서: 보고서 종류를 아는 정기보고서 중 접수한 달에 상장 중이던 회사의 것(원본과 정정 모두). 접수번호 순서.
-    big을 주면 그 회사들만(실험 후보 크기 — 받을 보고서가 3분의 1쯤으로 준다)."""
+    """만들 보고서: 보고서 종류를 아는 **원본** 정기보고서 중 접수한 달에 상장 중이던 회사의 것. 접수번호 순서.
+    big을 주면 그 회사들만(`universe` — 후보 크기였던 비금융 회사)."""
     out = []
     for r in rows:
-        if not r["rcept"] or not FO.reprt_code(r["name"]):
+        if not r["rcept"] or r.get("revised") or not FO.reprt_code(r["name"]):
             continue
         if big is not None and r["corp"] not in big:
             continue
