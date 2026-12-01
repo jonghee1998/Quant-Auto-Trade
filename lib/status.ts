@@ -1,11 +1,12 @@
 import 'server-only';
 import { memo } from './memo';
+import {
+  REQUIRED_SOURCES_SQL, STREAK_DAYS_SQL, buildSources, dayOk, judgePhase1, kstToday, statusCacheKey, streakWindow,
+  type Day, type Phase1, type RunRow, type SourceStatus,
+} from './streak';
 
-export type SourceStatus = {
-  source: string; lastAt: string; lastStatus: string; lastRows: number; jobsLast: number; failedLast: number;
-  days: { day: string; ok: boolean | null }[]; lastError: string | null;
-};
-export type DataStatus = { sources: SourceStatus[]; dbBytes: number | null; briefDate: string | null; aiAt: string | null };
+export type { SourceStatus } from './streak';
+export type DataStatus = { sources: SourceStatus[]; dbBytes: number | null; briefDate: string | null; aiAt: string | null; phase1: Phase1 | null };
 
 const NAMES: Record<string, string> = {
   tiingo: '미국 시세 (Tiingo)', fred: '미국 경제 지표 (FRED)', 'data.go.kr': '한국 시세·지수 (data.go.kr)',
@@ -14,11 +15,14 @@ const NAMES: Record<string, string> = {
 export const sourceName = (s: string) => NAMES[s] ?? s;
 
 /** 수집 기록(ingest_runs) 최근 7일: 소스별 날마다 성공했나, 마지막 실행의 건수·실패. 오류 문구는 수집 때 이미 비밀값을 가렸다. */
+// 오늘(KST)은 캐시를 보기 전에 한 번만 정한다: 키가 날짜별이라 자정을 넘기면 전날 기준 값이 남지 않는다.
 export function getStatus(): Promise<DataStatus | null> {
-  return memo('status', 60_000, readStatus, (v) => v !== null);
+  const today = kstToday(Date.now());
+  return memo(statusCacheKey(today), 60_000, () => readStatus(today), (v) => v !== null);
 }
 
-async function readStatus(): Promise<DataStatus | null> {
+/** today(KST 'YYYY-MM-DD')만 기준으로 읽는다(현재 시각을 다시 보지 않는다). */
+async function readStatus(today: string): Promise<DataStatus | null> {
   const url = process.env.DATABASE_URL;
   if (!url) return null;
   try {
@@ -35,8 +39,7 @@ async function readStatus(): Promise<DataStatus | null> {
              (count(*) filter (where status = 'failed'))::int as failed, sum(n)::bigint as n,
              to_char(max(started_at) at time zone 'Asia/Seoul', 'MM/DD HH24:MI') as at,
              (array_agg(dataset || ': ' || error order by started_at desc) filter (where status = 'failed'))[1] as err
-      from l group by source, day order by source, day desc`) as
-      { source: string; day: string; ok: boolean; jobs: number; failed: number; n: string | number; at: string; err: string | null }[];
+      from l group by source, day order by source, day desc`) as RunRow[];
     // 각 값은 따로 읽는다: 하나가 느리거나 실패해도 수집 기록은 보이게
     const one = async <T,>(q: Promise<unknown>, pick: (r: Record<string, unknown>) => T): Promise<T | null> => {
       try { const r = (await q) as Record<string, unknown>[]; return r[0] ? pick(r[0]) : null; } catch (e) { console.error('getStatus: 보조 값 실패', e instanceof Error ? e.name : 'unknown'); return null; }
@@ -46,20 +49,25 @@ async function readStatus(): Promise<DataStatus | null> {
       join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r', 'm')`, (r) => Number(r.b));
     const brief = await one(sql`select date::text as d, payload->'ai'->>'generatedAt' as ai from daily_brief order by date desc limit 1`,
       (r) => ({ d: (r.d as string) ?? null, ai: (r.ai as string) ?? null }));
-    const days: string[] = [];
-    for (let i = 6; i >= 0; i--) days.push(new Date(Date.now() + 9 * 3600e3 - i * 86400e3).toISOString().slice(0, 10));
-    const by = new Map<string, typeof runs>();
-    for (const r of runs) { const l = by.get(r.source); if (l) l.push(r); else by.set(r.source, [r]); }
-    const sources = [...by.entries()].map(([source, rs]) => {
-      const last = rs[0]; // 날짜 내림차순
-      return {
-        source, lastAt: last.at, lastStatus: last.failed === 0 ? 'ok' : last.failed === last.jobs ? 'failed' : 'partial',
-        lastRows: Number(last.n), jobsLast: last.jobs, failedLast: last.failed,
-        days: days.map((day) => { const x = rs.find((r) => r.day === day); return { day, ok: x ? x.ok : null }; }),
-        lastError: last.err?.slice(0, 160) ?? null,
-      };
-    });
-    return { sources, dbBytes, briefDate: brief?.d ?? null, aiAt: brief?.ai ?? null };
+    // 연속 일수(30일 창)·1단계 판정: 문장은 lib/streak.ts 상수를 그대로 실행한다. 묶기는 DB에서(원본 행을 가져오지 않는다).
+    const { since } = streakWindow(today);
+    let streakDays: Map<string, Day[]> | null = null;
+    try {
+      const rows = (await sql.query(STREAK_DAYS_SQL, [since, today])) as { source: string; day: string; statuses: string[] }[];
+      streakDays = new Map();
+      for (const r of rows) {
+        const d = { day: r.day, ok: dayOk(r.statuses) };
+        const l = streakDays.get(r.source); if (l) l.push(d); else streakDays.set(r.source, [d]);
+      }
+    } catch (e) { console.error('getStatus: 연속 조회 실패', e instanceof Error ? e.name : 'unknown'); streakDays = null; }
+    let required: string[] | null = null;
+    try {
+      const rows = (await sql.query(REQUIRED_SOURCES_SQL, [])) as { source: string }[];
+      required = rows.map((r) => r.source);
+    } catch (e) { console.error('getStatus: 필수 소스 조회 실패', e instanceof Error ? e.name : 'unknown'); required = null; }
+    const sources = buildSources(runs, streakDays, today);
+    const phase1 = streakDays && required ? judgePhase1(required, streakDays, today) : null;
+    return { sources, dbBytes, briefDate: brief?.d ?? null, aiAt: brief?.ai ?? null, phase1 };
   } catch (e) {
     console.error('getStatus: DB 읽기 실패', e instanceof Error ? e.name : 'unknown');
     return null;
