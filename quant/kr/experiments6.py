@@ -326,7 +326,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     target = {}
     sp = bench_sp500_krw(conn, p, mk.me) if conn is not None else None
     if sp is not None:
-        sp_only = E2.mix_sp(pd.Series(0.0, index=sp.index), sp, w=1.0)
+        sp_only = E2.mix_sp(pd.Series(0.0, index=months_b), sp.reindex(months_b), w=1.0)   # 같은 91달(판정 #216 — 전에는 S&P 전체 기간이었다)
         mix = E2.mix_sp(c1_net.reindex(months_b), sp.reindex(months_b), w=MIX_W)
         mixcap = E2.mix_sp(cap.reindex(months_b), sp.reindex(months_b), w=MIX_W)
         alone = E2.mix_sp(c1_net.reindex(months_b), sp.reindex(months_b), w=0.0)
@@ -382,3 +382,35 @@ def table(rows: list[dict], main: dict, cond: dict | None, _unused, con: str, ex
         md.append(f"- 추가 조건: {'전부 통과' if cond['pass'] else '미달 — ' + ', '.join(cond['fails'])}")
     md += ["", "## 3. 미리 적은 결론", "", f"- {con}", "", "봉인(신호 2025-07~)은 결과와 상관없이 열지 않는다. 이 구간은 한 번만 쓴다."]
     return "\n".join(md) + "\n"
+
+
+def report(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame, corp: pd.DataFrame, conn, log=print) -> dict:
+    """판정 #216 '도구 손질': 수익을 다시 재지 않고(잠금과 무관) 보고표의 빈칸만 채운다.
+    ① S&P 원화 세후를 6차 구간 B와 같은 달로 ② 보유율 80% 미만인 달 수 ③ 후보 가운데 업종을 모르는 종목·그중 사라진 종목 수."""
+    from .run import bench_sp500_krw
+    start, end, cut_ym = OOS
+    px = px.copy()
+    px["date"] = pd.to_datetime(px["date"])
+    cut = E1.cut_date(pd.DatetimeIndex(sorted(px["date"].unique())), cut_ym)
+    fund, _ = merge_fund(fund_api, fund_xbrl)
+    px, fund = px[px["date"] <= cut], fund[fund["filed_date"] <= cut]
+    p = P.Panel.build(px, traded_by="volume")
+    avail, clash_n = {}, {}
+    with patched(corp, fund, avail, clash_n):
+        ds = L.build(p, fund, corp, None, None, start=DATA_START, end=end, gone_loss=GONE, log=log, **E1.UNIV)
+    mk = L.market(p, ds.dates, GONE)
+    months = [t for t in mk.me if pd.Timestamp(start) <= t <= pd.Timestamp(end)]
+    secb = section_b(avail, months)
+    mb = secb.pop("_months")
+    low = [t for t in mb if float(avail[t].mean()) < NEED]
+    alive = p.traded.iloc[-20:].any()
+    sec = {t: P.sector_of(corp, ds.X[t].index, digits=2) for t in mb}
+    unk = sorted({c for t in mb for c in sec[t].index[sec[t] == "NA"]})
+    out = {"구간 B 달": len(mb), "보유율 80% 미만 달": len(low), "그 달들": [str(t.date()) for t in low],
+           "업종 모르는 후보 종목": len(unk), "그중 사라진 종목": int(sum(1 for c in unk if not bool(alive.get(c, False)))),
+           "연결/별도 엇갈려 비운 후보-달": int(sum(clash_n.get(t, 0) for t in mb))}
+    sp = bench_sp500_krw(conn, p, mk.me) if conn is not None else None
+    if sp is not None:
+        out["S&P 원화 세후(같은 91달)"] = E2.mix_sp(pd.Series(0.0, index=mb), sp.reindex(mb), w=1.0)
+    log(f"6차 보고 손질: {out}")
+    return out

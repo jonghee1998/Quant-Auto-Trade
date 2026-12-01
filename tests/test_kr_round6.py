@@ -123,3 +123,13 @@ def test_second_run_is_refused_when_locked(monkeypatch):
     with pytest.raises(SystemExit, match="한 번만"):
         E6.run_round(pd.DataFrame({"date": []}), pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), object(), period="oos", sha="abc", log=lambda s: None)
     assert np.isfinite(E6.SD_DEV)
+
+
+def test_report_mode_is_wired_and_does_not_touch_the_lock():
+    """판정 #216 도구 손질: 보고 전용 모드는 잠금·실험 장부를 건드리지 않는다(코드에 oneshot 호출이 없다)."""
+    import inspect
+
+    from quant.kr import run
+    assert "k6-report" in inspect.getsource(run.main)
+    src = inspect.getsource(E6.report)
+    assert "oneshot" not in src and "basket" not in src and "DbRegistry" not in src
