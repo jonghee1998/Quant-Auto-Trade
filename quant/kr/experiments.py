@@ -13,7 +13,7 @@ import pandas as pd
 from . import lab as L
 from . import panel as P
 
-PLAN_ISSUE: int | None = 188
+PLAN_ISSUE: int | None = 221
 PREV_TRIALS, ROUND_TRIALS = 205, 27              # 실험 15 + 빼기 실험 12
 N_TRIALS = PREV_TRIALS + ROUND_TRIALS            # 232
 UNIV = {"min_mcap": 1e11, "min_value": 5e8}      # 시가총액 1000억 · 20일 평균 거래대금 5억
