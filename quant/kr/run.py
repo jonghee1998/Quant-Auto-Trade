@@ -165,7 +165,14 @@ def main() -> int:
         (out / "ledger-gate.json").write_text(json.dumps({"gate": g, "start": start}, ensure_ascii=False, indent=1, default=str))
         return 0
     ids = {s.strip() for s in a.ids.split(",") if s.strip()}
-    if any(i.startswith("K5") for i in ids):                             # 5차(설계 #159): 2010~2019 밖 표본 1회 측정
+    if any(i.startswith("K6") for i in ids):                             # 6차(설계 #188): 2012~2019 금융업 제외 1회 측정 — XBRL 재무를 함께 읽는다
+        from . import fund_xbrl
+        from .experiments6 import run_round as rr6
+        xbrl = fund_xbrl.load(R2(), list(range(2011, 2017)))
+
+        def run_round(px, fund, corp, conn, *, period, ids, sha, log):  # noqa: ARG001
+            return rr6(px, fund, xbrl, corp, conn, period=period, sha=sha, log=log)
+    elif any(i.startswith("K5") for i in ids):                           # 5차(설계 #159): 2010~2019 밖 표본 1회 측정
         from .experiments5 import run_round
     elif any(i.startswith("K4") for i in ids):                             # 4차(설계 #138): 거래정지·기준선·되돌리지 않기·비용 검산, 개발 구간만
         from .experiments4 import run_round

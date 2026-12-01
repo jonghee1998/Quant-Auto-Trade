@@ -486,13 +486,130 @@ def test_listed_by_month_marks_candidate_size_and_reports_codes_with_no_company_
     assert FO.sectors(store) == {"00000001": "26410"}                     # 업종 코드가 없는 회사는 '모름'으로 남는다
 
 
-def test_fund_backfill_probe_only_rules():
-    """2015 전 연도는 언제나 점검만. 2015년부터는 받을 것이 없게(reports 0·companies 0) 연도를 줄 때만 — 매주 도는 작업에서는 하지 않는다."""
-    from quant.kr.fund_backfill import probe_only
-    assert probe_only(2012, 8, 0, "kr-data") and probe_only(2012, 8, 0, "kr-fund-backfill")
-    assert probe_only(2017, 0, 0, "kr-data") and probe_only(2017, 0, 0, None)
-    assert not probe_only(2017, 8, 0, "kr-data") and not probe_only(2017, 0, 500, "kr-data")
-    assert not probe_only(2019, 0, 0, "kr-fund-backfill") and not probe_only(0, 0, 0, "kr-data")
+def test_fund_xbrl_universe_keeps_non_financial_companies_that_were_ever_candidates():
+    """받을 회사: 2011~2019 어느 달이든 후보 크기였던 회사 가운데 금융·보험업(KSIC 64~66)이 아닌 회사. 지금 살아 있는지와 무관. 한 번 만들면 다시 쓴다."""
+    from quant.kr import fund_xbrl as FX
+    codes = {"TEST10": "00000001", "TEST20": "00000002", "TEST30": "00000003", "TEST40": "00000004"}
+    store = _PxStore({"2011-03": [("2011-03-31", "TEST10", 2e11, 9e8), ("2011-03-31", "TEST20", 2e11, 9e8), ("2011-03-31", "TEST40", 5e10, 9e8)],
+                      "2018-06": [("2018-06-29", "TEST30", 3e11, 9e8)]})
+    store.json["kr/px/manifest.json"] = {}
+    saved = {}
+    store.put_json = lambda name, obj: saved.__setitem__(name, obj)
+    logs = []
+    got = FX.universe(store, codes, {"00000001": "26410", "00000002": "64110"}, years=range(2011, 2020), log=logs.append)
+    assert got == {"00000001", "00000003"}                                # 은행(64)은 빼고, 업종을 모르는 회사(3)는 넣는다. 4는 문턱 아래
+    rec = saved["kr/fund_xbrl/corps.json"]
+    assert rec["후보 크기였던 회사"] == 3 and rec["금융업 제외"] == 1 and rec["업종 모름(넣음)"] == 1 and _no_ids(logs[0])
+    store.json["kr/fund_xbrl/corps.json"] = rec
+    store.frames.clear()
+    assert FX.universe(store, codes, {}, years=range(2011, 2020)) == got    # 다시 쓸 때는 시세를 읽지 않는다
+
+
+def test_fund_backfill_mode_rules():
+    """2015 전: reports 0이면 점검, 1 이상이면 XBRL로 만들기. 2015년부터: 받을 것이 없게 연도를 줄 때만 점검 — 매주 도는 작업에서는 하지 않는다."""
+    from quant.kr.fund_backfill import mode_of
+    assert mode_of(2012, 0, 0, "kr-data") == "probe" and mode_of(2012, 8, 0, "kr-data") == "xbrl" and mode_of(2012, 8, 0, "kr-fund-backfill") == "api"
+    assert mode_of(2015, 8, 0, "kr-data") == "xbrl" and mode_of(2015, 0, 0, "kr-data") == "probe" and mode_of(2016, 8, 0, "kr-data") == "xbrl" and mode_of(2017, 8, 0, "kr-data") == "api"
+    assert mode_of(2017, 0, 0, "kr-data") == "probe" and mode_of(2017, 0, 0, None) == "probe"
+    assert mode_of(2017, 8, 0, "kr-data") == "api" and mode_of(2017, 0, 500, "kr-data") == "api"
+    assert mode_of(2019, 0, 0, "kr-fund-backfill") == "api" and mode_of(0, 0, 0, "kr-data") == "api"
+
+
+class _MemStore:
+    """R2 대신: 이름 → JSON·데이터프레임(메모리). 인터넷·R2 접속 없음."""
+    def __init__(self):
+        self.json, self.frames = {}, {}
+
+    def get_json(self, name, default=None):
+        return self.json.get(name, default)
+
+    def put_json(self, name, obj):
+        self.json[name] = json.loads(json.dumps(obj, ensure_ascii=False))
+
+    def get_frame(self, name):
+        return self.frames.get(name)
+
+    def put_frame(self, name, df):
+        self.frames[name] = df.copy()
+
+
+def test_fund_xbrl_rows_match_the_api_row_shape():
+    """보고서 하나의 고른 값 → `dart.to_rows`와 같은 열. 3분기는 3개월과 9개월 누적, 사업보고서는 12개월, 재무상태는 그 시점."""
+    from quant.kr import fund_xbrl as FX
+    r = {"corp": "00000001", "rcept": "20121114000001", "rcept_dt": "20121114", "name": "분기보고서 (2012.09)", "revised": False}
+    vals = {("revenue", "3m"): 1e9, ("revenue", "9m"): 2.9e9, ("equity", "at"): 5e9, ("op_income", "12m"): 7.0}
+    rows = FX.rows_of(r, "TEST10", "11014", "CFS", vals)
+    got = {(x["concept"], x["fiscal_period"], x["period_start"], x["period_end"]): x["value"] for x in rows}
+    assert got == {("revenue", "2012Q3", "2012-07-01", "2012-09-30"): 1e9, ("revenue", "2012Q3누적", "2012-01-01", "2012-09-30"): 2.9e9,
+                   ("equity", "2012Q3", None, "2012-09-30"): 5e9}                 # 분기보고서의 12개월 값은 쓰지 않는다
+    assert {x["filed_date"] for x in rows} == {"2012-11-14"} and {x["source"] for x in rows} == {"xbrl"} and rows[0]["form"] == "3분기보고서"
+    fy = FX.rows_of({**r, "name": "[기재정정]사업보고서 (2012.12)", "revised": True}, "TEST10", "11011", "none",
+                    {("revenue", "12m"): 4e9, ("revenue", "3m"): 1.1e9, ("assets", "at"): 9e9})
+    assert [(x["concept"], x["period_start"], x["value"], x["revised"]) for x in fy] == [("assets", None, 9e9, True), ("revenue", "2012-01-01", 4e9, True)]
+    assert FX.rows_of(r, "TEST10", "11014", None, {}) == []
+
+
+def test_fund_xbrl_build_resumes_stops_at_the_call_budget_and_loads_like_api_rows():
+    """접수된 원본 보고서를 차례로 받아 쌓는다(정정은 받지 않음 — 설계 #188): 상장 중이던 회사만, 호출 상한에서 멈추고 다시 돌리면 이어서, 한도 오류면 저장하고 멈춘다."""
+    from quant.kr import fund_xbrl as FX
+    listing = [_filing(i, "분기보고서 (2012.09)", "20121114") for i in (1, 2, 3, 4)] + [_filing(1, "사업보고서 (2012.12)", "20130329")]
+    listing += [{**_filing(1, "[기재정정]분기보고서 (2012.09)", "20121220"), "rcept_no": "20121220000091"}]
+    q3, fy = _q3_instance(), _instance({"FY": ("2012-01-01", "2012-12-31", []), "E": (None, "2012-12-31", [])},
+                                       [("ifrs:Revenue", "FY", "4000000000"), ("ifrs:Assets", "E", "9500000000")])
+    state = {"limit": False}
+
+    def xbrl(p):
+        if state["limit"]:
+            return b"<result><status>020</status><message>limit</message></result>"
+        if p["rcept_no"].startswith("2013"):
+            return fy
+        return NO_FILE if p["rcept_no"].endswith("0003") else q3
+    fetch, seen = _dart(listing, xbrl)
+    store = _MemStore()
+    codes = {"TEST10": "00000001", "TEST20": "00000002", "TEST30": "00000003", "TEST40": "00000004"}
+    listed = {"2012-11": {"00000001": True, "00000002": True, "00000003": False}, "2012-12": {"00000001": True}}   # 4는 이미 상장폐지
+    logs = []
+    res = FX.build_year(fetch, store, "KEY", 2012, codes, max_calls=2, log=logs.append, sleep=NOSLEEP, listed=listed)
+    assert res["만들 보고서"] == 3 and res["이번에 끝낸 보고서"] == 2 and res["남은 보고서(사실 포함)"] == 1 and res["멈춤"] == "호출 한도(이번 실행)"
+    assert store.json["kr/revisions/filings-all-2012.json"]                  # 공시 목록은 해마다 받아 둔다
+    res = FX.build_year(fetch, store, "KEY", 2012, codes, max_calls=100, log=logs.append, sleep=NOSLEEP, listed=listed)
+    assert res["남은 보고서(사실 포함)"] == 0 and res["응답 상태(누적)"] == {"000": 2, "014": 1} and res["고른 변형(누적)"] == {"CFS": 2}
+    import pandas as pd
+    facts = pd.concat([store.frames[k] for k in sorted(store.frames) if k.startswith("kr/fund_xbrl/facts/2012/")])
+    assert len(facts) == 12 * 2 and set(facts["element"]) >= {"Revenue", "Equity"} and set(facts["cons"]) == {"CFS", "OFS"}   # 부문별 값만 빠진다
+    old_prog = dict(store.json["kr/fund_xbrl/progress-2012.json"])
+    store.json["kr/fund_xbrl/progress-2012.json"] = dict(old_prog, facts_done=[])     # 사실 없이 받았던 예전 진행 → 사실만 채우러 한 번 더
+    rows_before = len(store.frames["kr/fund_xbrl/filed-2012.parquet"])
+    again = FX.build_year(fetch, store, "KEY", 2012, codes, max_calls=100, log=QUIET, sleep=NOSLEEP, listed=listed)
+    assert again["이번에 끝낸 보고서"] == 3 and len(store.frames["kr/fund_xbrl/filed-2012.parquet"]) == rows_before   # 값 줄은 두 번 넣지 않는다
+    assert again["응답 상태(누적)"] == {"000": 2, "014": 1} and again["사실 조각 파일"] == 2
+    asked = [p["rcept_no"] for p in seen]
+    assert len(asked) == 2 * (len(set(asked)) + 3)                            # 처음 + 사실 채우러 한 번 더(파일 없는 것만 다른 코드로 세 번씩 더)
+    df = store.frames["kr/fund_xbrl/filed-2012.parquet"]
+    assert set(df["code"]) == {"TEST10", "TEST20"} and df["revised"].sum() == 0 and len(df) == 6 * 2   # 정정 보고서는 받지 않는다(보고서마다 6줄)
+    assert "20121220000091" not in asked
+    res = FX.build_year(fetch, store, "KEY", 2012, codes, max_calls=100, log=logs.append, sleep=NOSLEEP, listed=listed)
+    assert res["이번에 끝낸 보고서"] == 0 and res["호출"] == 0                # 다 끝낸 해는 묻지 않는다
+
+    assert FX.big_corps(listed, None) == {"00000001", "00000002"} and FX.big_corps(None, None) is None
+    small = FX.targets(store.json["kr/revisions/filings-all-2012.json"], listed, big={"00000001"})
+    assert {x["corp"] for x in small} == {"00000001"} and len(small) == 1          # 후보 크기였던 회사만, 원본만
+    fund = FX.load(store, [2012, 2013])
+    assert len(fund) == 12 and str(fund["filed_date"].dtype).startswith("datetime64")
+    state["limit"] = False
+    res13 = FX.build_year(fetch, store, "KEY", 2013, codes, max_calls=100, log=logs.append, sleep=NOSLEEP, listed={"2013-03": {"00000001": True}})
+    assert res13["만들 보고서"] == 1 and res13["줄"] == 2
+    fund = FX.load(store, [2012, 2013])
+    q4 = fund[(fund["code"] == "TEST10") & (fund["fiscal_period"] == "2012Q4")]
+    assert list(q4["value"]) == [4e9 - 2.9e9]                                 # 4분기 = 1년 − 3분기 누적(같은 계산을 쓴다)
+    assert str(q4["filed_date"].iloc[0].date()) == "2013-03-29"
+
+    state["limit"] = True
+    store2 = _MemStore()
+    res = FX.build_year(fetch, store2, "KEY", 2012, codes, max_calls=100, log=QUIET, sleep=NOSLEEP, listed=listed)
+    assert res["멈춤"] == "020" and res["이번에 끝낸 보고서"] == 0 and store2.json["kr/fund_xbrl/progress-2012.json"]["done"] == []
+    text = "".join(logs)
+    assert _no_ids(text) and "TEST10" not in text
 
 
 def _instance(contexts, facts):
