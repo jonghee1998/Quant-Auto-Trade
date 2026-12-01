@@ -21,9 +21,9 @@
 
 한국 재무 백필은 **2015 사업연도부터**(`fund_backfill.FIRST_YEAR`). OpenDART 다중회사 주요계정이 그 전은 주지 않는다. 2015~2018은 `kr-data` task=fund, years=2015-2018로 받는다(`kr-fund-backfill` 워크플로의 연도 목록은 2019~라서).
 
-**2011~2015 재무(XBRL 원본 경로, 6차 설계 #188)** — `kr-data` task=fund에 2011~2015 연도를 주면 API 대신 이 경로로 간다:
+**2011~2015 재무(XBRL 원본 경로, 6차 설계 #188)** — `kr-data` task=fund에 2011~2016 연도를 주면 API 대신 이 경로로 간다:
 - `reports=0`: 자료 관문 점검만(`fund_old.probe` — 층마다 150건, 수익 계산 없음). 2016년부터의 연도에 `reports=0`을 주면 같은 점검에 API 값과 맞춰 보기가 붙는다(파서 검증).
-- `reports=N`(1 이상): XBRL 원본에서 재무를 만든다(`fund_xbrl.build_year`, 연도마다 이번 실행의 OpenDART 호출 상한 N×100 — 하루 2만 건 한도를 나눠 쓴다. 다시 돌리면 이어서 한다). 2015는 API 파일이 이미 있어 kr-data에서는 XBRL로 간다(이음새 확인용). 권장: `years=2011-2015`, `reports=35`를 끝날 때까지 하루 한 번.
+- `reports=N`(1 이상): XBRL 원본에서 재무를 만든다(`fund_xbrl.build_year`, 연도마다 이번 실행의 OpenDART 호출 상한 N×100 — 하루 2만 건 한도를 나눠 쓴다. 다시 돌리면 이어서 한다). 2015·2016은 API 파일이 이미 있어 kr-data에서는 XBRL로 간다(이음새 G1 확인용). 권장: `years=2011-2016`, `reports=35`를 끝날 때까지 하루 한 번.
   대상은 **원본** 보고서만(정정 제외), 접수한 달에 상장 중이고 2011~2019 어느 달이든 후보 크기였던 **비금융** 회사(`corps.json`).
   결과는 R2 `kr/fund_xbrl/filed-<접수 연도>.parquet`(API 줄과 같은 열 + `source='xbrl'`·`variant`), 진행은 `progress-<접수 연도>.json`.
   **실험실은 이 파일을 저절로 읽지 않는다** — 6차가 `fund_xbrl.load`로 명시해 불러온다.

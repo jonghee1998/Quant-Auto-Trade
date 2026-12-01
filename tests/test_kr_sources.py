@@ -509,7 +509,7 @@ def test_fund_backfill_mode_rules():
     """2015 전: reports 0이면 점검, 1 이상이면 XBRL로 만들기. 2015년부터: 받을 것이 없게 연도를 줄 때만 점검 — 매주 도는 작업에서는 하지 않는다."""
     from quant.kr.fund_backfill import mode_of
     assert mode_of(2012, 0, 0, "kr-data") == "probe" and mode_of(2012, 8, 0, "kr-data") == "xbrl" and mode_of(2012, 8, 0, "kr-fund-backfill") == "api"
-    assert mode_of(2015, 8, 0, "kr-data") == "xbrl" and mode_of(2015, 0, 0, "kr-data") == "probe" and mode_of(2016, 8, 0, "kr-data") == "api"
+    assert mode_of(2015, 8, 0, "kr-data") == "xbrl" and mode_of(2015, 0, 0, "kr-data") == "probe" and mode_of(2016, 8, 0, "kr-data") == "xbrl" and mode_of(2017, 8, 0, "kr-data") == "api"
     assert mode_of(2017, 0, 0, "kr-data") == "probe" and mode_of(2017, 0, 0, None) == "probe"
     assert mode_of(2017, 8, 0, "kr-data") == "api" and mode_of(2017, 0, 500, "kr-data") == "api"
     assert mode_of(2019, 0, 0, "kr-fund-backfill") == "api" and mode_of(0, 0, 0, "kr-data") == "api"
