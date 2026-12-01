@@ -15,7 +15,7 @@ _2026-11-25 · 기획안(사용자 문서)의 요약. 결정이 바뀌면 이 �
 - 기존 Quant_Manager_App(GCP)은 새 앱이 다 끝난 뒤 끈다.
 
 ## 구조
-수집(Python, GitHub Actions 정기 실행) → 저장(R2: 원본·전체 이력 Parquet / Postgres: 화면·전략이 매일 읽는 표) → 분석(Python: 지표·브리핑·백테스트·신호) → 화면(Next.js, Vercel: 오늘·시장·종목·전략·계좌) → 매매(KIS 주문, 서버에서만, 모의투자 먼저).
+수집(Python, GitHub Actions 정기 실행) → 저장(R2: 원본·전체 이력 Parquet / Postgres: 화면·전략이 매일 읽는 표) → 분석(Python: 지표·브리핑·백테스트·신호) → 화면(Next.js, Cloudflare Workers: 오늘·시장·종목·전략·계좌) → 매매(KIS 주문, 서버에서만, 모의투자 먼저).
 
 ## 데이터 소스 (1순위 → 예비)
 | 데이터 | 1순위 | 예비 |
