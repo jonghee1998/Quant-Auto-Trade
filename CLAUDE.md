@@ -16,7 +16,7 @@
 - **운영 접근 금지**: 운영 DB URL·키, KIS(한국투자증권) 실계좌·모의계좌 키, 외부 API 키를 찾거나 쓰지 않습니다. 외부 API를 부르는 코드는 HTTP 호출을 주입받게 만들고 테스트에서는 가짜 응답을 씁니다. 테스트가 인터넷에 접속하면 안 됩니다.
 - **주문 코드**: KIS 주문을 보내는 코드와 자동매매 스위치·한도 로직은 지시에 명시된 경우에만 만들거나 바꿉니다. 기본값은 항상 '주문하지 않음'입니다.
 - **미래 데이터 금지**: 백테스트·신호는 그날까지 알 수 있었던 값만 씁니다(재무는 공시일, 매크로는 발표일 기준). 신호는 다음 거래일에 체결합니다.
-- 비밀값은 GitHub Actions secrets·Vercel 환경변수로만 읽고, 이름만 문서에 적습니다. `NEXT_PUBLIC_`에 키를 넣지 않습니다.
+- 비밀값은 GitHub Actions secrets·Cloudflare Worker 비밀값으로만 읽고, 이름만 문서에 적습니다. `NEXT_PUBLIC_`에 키를 넣지 않습니다.
 - 운영 방식은 [docs/ORCH_MANUAL.md](docs/ORCH_MANUAL.md), 전체 계획은 [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)를 따릅니다.
 
 ## 스킬
