@@ -25,6 +25,20 @@ export function globRe(g) {
 }
 const matchAny = (f, globs) => globs.some((g) => globRe(g).test(f));
 
+export const WAIVER_RE = /^Docs-Impact:\s*none\s*-\s*\S/im;
+/**
+ * 면제 범위: `Docs-Impact: none - 이유`는 그 줄을 단 커밋이 바꾼 파일에만 적용한다.
+ * 같은 파일을 면제 없는 커밋도 바꿨으면 면제되지 않는다.
+ * @param {{msg: string, files: string[]}[]} commits
+ * @returns {Set<string>} 면제된 파일
+ */
+export function waivedFiles(commits) {
+  const waived = new Set(), plain = new Set();
+  for (const c of commits) for (const f of c.files) (WAIVER_RE.test(c.msg) ? waived : plain).add(f);
+  for (const f of plain) waived.delete(f);
+  return waived;
+}
+
 /** 영향 규칙 판정 → [{rule, hit:[파일], why}] (위반만). */
 export function impactViolations(changed, rules) {
   const out = [];
@@ -108,22 +122,24 @@ function main() {
   const baseRef = process.argv[2] || "origin/main";
   const target = process.env.GITHUB_BASE_REF || (process.env.GITHUB_REF === "refs/heads/main" ? "main" : "");
   const strict = target === "main" || target === "";
-  let changed = [], log = "";
+  let changed = [], commits = [];
   try {
     let base;
     try { base = git(["merge-base", baseRef, "HEAD"]); } catch { base = git(["rev-parse", "HEAD~1"]); }
     if (base === git(["rev-parse", "HEAD"])) base = git(["rev-parse", "HEAD~1"]);
     changed = git(["diff", "--name-only", `${base}...HEAD`]).split("\n").filter(Boolean);
-    log = git(["log", "--format=%B", `${base}..HEAD`]);
+    for (const h of git(["rev-list", `${base}..HEAD`]).split("\n").filter(Boolean)) {
+      commits.push({ msg: git(["log", "-1", "--format=%B", h]), files: git(["show", "--name-only", "--format=", "-m", "--first-parent", h]).split("\n").filter(Boolean) });
+    }
   } catch (e) {
     // CI에서 비교 기준이 없으면 검사를 못 한 것이므로 통과시키지 않는다(checkout fetch-depth: 0 필요).
     const msg = `비교 기준(${baseRef})을 못 찾음 — ci.yml checkout에 fetch-depth: 0 필요 (${String(e.message).split("\n")[0]})`;
     if (process.env.GITHUB_ACTIONS && strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg}, 영향 규칙 건너뜀`);
   }
-  const waived = /^Docs-Impact:\s*none\s*-\s*\S/im.test(log);
-  const v = impactViolations(changed, cfg.rules);
-  if (v.length && waived) console.log(`ℹ️ Docs-Impact: none 선언 — 영향 규칙 ${v.length}건 건너뜀 (검수가 이유를 확인)`);
-  else for (const x of v) {
+  const waived = waivedFiles(commits);
+  if (waived.size) console.log(`ℹ️ Docs-Impact: none 선언 커밋의 파일 ${waived.size}개는 영향 규칙에서 뺌 (검수가 이유를 확인)`);
+  const v = impactViolations(changed.filter((f) => !waived.has(f)), cfg.rules);
+  for (const x of v) {
     const msg = `${x.rule}: ${x.hit.slice(0, 5).join(", ")} 변경 → ${x.must.join(" / ")} 중 하나도 함께 갱신해야 함 (${x.why})`;
     if (strict) { failed = true; console.log(`❌ ${msg}`); } else console.log(`⚠️ ${msg} — 스텝 PR이라 경고만, 최종 반영 전까지 갱신`);
   }

@@ -25,7 +25,7 @@
 - 구조·스택·인증·환경변수·AI 팀 연결·디자인·배포·운영 정책을 바꾸는 스텝은 지시에 적힌 영향 문서(`docs/architecture.json`·`docs/roadmap.json`·이 파일·`docs/ORCH_MANUAL.md`·`docs/DATA_SOURCES.md`·디자인 문서·`docs/PM_HANDOFF.md`·테스트)도 함께 고칩니다. 규칙은 `docs/impact-map.json`과 [허브 매뉴얼 11장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업).
 - 새 환경변수를 읽는 코드를 넣으면 `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표에 이름·위치·쓰는 곳을 더합니다(값은 쓰지 않음). CI의 `scripts/orch/doc-sync.mjs`가 확인합니다.
 - AI를 부르는 워크플로를 새로 만들면 AI 단계 앞에 `scripts/orch/gate.mjs`(상황판 스위치 관문)를 둡니다 — 워크플로는 보호 경로라 PM이 PR로 올립니다.
-- 정말 문서 영향이 없으면 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 SUMMARY에도 적습니다.
+- 정말 문서 영향이 없으면 그 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 SUMMARY에도 적습니다(면제는 그 커밋이 바꾼 파일에만 적용).
 
 ## 디자인 스킬 Impeccable (허브와 같은 내용)
 

@@ -54,3 +54,17 @@ test("envViolations: 설정표에 없는 소비 이름은 누락, 표에만 있�
   assert.deepEqual(r.unused, ["OLD"]);
   assert.deepEqual(envViolations(root, { envDoc: "docs/none.md", codeDirs: [] }).missing.length, 1);
 });
+
+test("면제는 선언한 커밋의 파일에만: 다른 커밋의 구조 변경은 그대로 검사", async () => {
+  const { waivedFiles } = await import("./doc-sync.mjs");
+  const commits = [
+    { msg: "README 오타\n\nDocs-Impact: none - 오타만", files: ["README.md", "scripts/orch/a.mjs"] },
+    { msg: "엔진 동작 변경", files: ["scripts/orch/core.mjs"] },
+    { msg: "둘 다 바꿈", files: ["scripts/orch/a.mjs"] },
+  ];
+  const w = waivedFiles(commits);
+  assert.deepEqual([...w], ["README.md"], "a.mjs는 면제 없는 커밋도 바꿨으므로 면제 아님");
+  const changed = ["README.md", "scripts/orch/core.mjs", "scripts/orch/a.mjs"].filter((f) => !w.has(f));
+  assert.equal(impactViolations(changed, RULES).length, 1);
+  assert.equal(waivedFiles([{ msg: "Docs-Impact: none", files: ["x"] }]).size, 0, "이유 없는 선언은 무효");
+});
