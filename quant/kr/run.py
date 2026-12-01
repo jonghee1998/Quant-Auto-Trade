@@ -175,7 +175,21 @@ def main() -> int:
         (out / "k6-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1, default=str))
         return 0
     ids = {s.strip() for s in a.ids.split(",") if s.strip()}
-    if any(i.startswith("K6") for i in ids):                             # 6차(설계 #188): 2012~2019 금융업 제외 1회 측정 — XBRL 재무를 함께 읽는다
+    if any(i.startswith("K7") for i in ids):                             # 7차(설계 #221): 공시 직후 흐름 — XBRL 원본·공시 목록·잠정실적 날짜를 함께 읽는다
+        from . import events, fund_xbrl
+        from . import revisions as RV
+        from .experiments7 import run_round as rr7
+        store = R2()
+        xbrl = fund_xbrl.load(store, list(range(2011, 2017)))
+        filings = [r for y in range(2011, 2026) for r in (store.get_json(f"{RV.CACHE}-{y}.json", None) or [])]
+        prelim = events.load_prelim(store)
+        last = sorted(px["date"].unique())[-20:]
+        alive = set(px.loc[px["date"].isin(last), "code"].astype(str))
+        print(f"7차 자료: XBRL 줄 {len(xbrl):,} · 공시 목록 {len(filings):,}줄 · 잠정실적 목록 받은 회사 {len(prelim[0])}", flush=True)
+
+        def run_round(px, fund, corp, conn, *, period, ids, sha, log):
+            return rr7(px, fund, xbrl, corp, filings, prelim, alive, conn, store, period=period, ids=ids, sha=sha, log=log)
+    elif any(i.startswith("K6") for i in ids):                             # 6차(설계 #188): 2012~2019 금융업 제외 1회 측정 — XBRL 재무를 함께 읽는다
         from . import fund_xbrl
         from .experiments6 import run_round as rr6
         xbrl = fund_xbrl.load(R2(), list(range(2011, 2017)))

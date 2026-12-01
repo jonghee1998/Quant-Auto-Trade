@@ -643,3 +643,193 @@ def dsr_monthly(x: pd.Series, n_trials: int, trial_var: float) -> float:
     sk, ku = float(x.skew()), float(x.kurt()) + 3
     den = np.sqrt(max(1 - sk * sr + (ku - 1) / 4 * sr ** 2, 1e-9))
     return float(N.cdf((sr - sr0) * np.sqrt(n - 1) / den))
+
+
+# ------------------------------------------------------------------ 사건형 금액 장부(7차 설계 #221)
+@dataclass
+class BookCtx:
+    """일 단위 장부에 쓰는 배열을 한 번 만들어 둔다(날짜 × 종목)."""
+    dates: pd.DatetimeIndex
+    R: np.ndarray            # 일수익(거래 없던 날 0)
+    A: np.ndarray            # 등락률을 이어 붙인 지수(`panel.adj`)
+    can_buy: np.ndarray      # 그날 종가에 살 수 있나(거래됨 · 상한가 마감 아님)
+    can_sell: np.ndarray     # 그날 종가에 팔 수 있나(거래됨 · 하한가 마감 아님)
+    gone_day: np.ndarray     # 종목이 사라졌다고 보는 날(마지막 줄 + wait). 사라지지 않았으면 아주 큰 수
+    mcap: np.ndarray
+    val20: np.ndarray        # 20일 평균 거래대금
+    idle_ret: np.ndarray     # 쉬는 돈의 일수익: 전날 후보의 시가총액 가중(두 장부가 똑같이 쓴다)
+    uni: object              # events.Universe
+    _masks: dict = field(default_factory=dict)
+
+    def mask(self, i: int) -> np.ndarray:
+        if i not in self._masks:
+            self._masks[i] = self.uni.mask(i)
+        return self._masks[i]
+
+
+def trade_flags(p: P.Panel) -> tuple[np.ndarray, np.ndarray]:
+    """날마다 (살 수 있나, 팔 수 있나) — `Panel.limit_flags`와 같은 규칙을 모든 날에 한꺼번에."""
+    tr = p.traded.to_numpy(dtype=bool)
+    r, c = p.ret.to_numpy(), p.close.to_numpy()
+    lim = np.where(p.dates < P.LIMIT_CHANGE, P.LIMIT_OLD, P.LIMIT_NEW)[:, None]
+    with np.errstate(invalid="ignore"):
+        up, dn = r >= lim, r <= -lim
+        if p.high is not None:
+            up &= p.high.to_numpy() == c
+        if p.low is not None:
+            dn &= p.low.to_numpy() == c
+    return tr & ~np.nan_to_num(up, nan=False).astype(bool), tr & ~np.nan_to_num(dn, nan=False).astype(bool)
+
+
+def book_ctx(p: P.Panel, uni, wait: int = 20) -> BookCtx:
+    cb, cs = trade_flags(p)
+    lst = (p.listed if p.listed is not None else p.traded).to_numpy(dtype=bool)
+    n = len(p.dates)
+    last = np.where(lst.any(axis=0), n - 1 - np.argmax(lst[::-1], axis=0), -1)
+    gone = np.where((last >= 0) & (last + wait < n), last + wait, 10 ** 9)
+    R = np.nan_to_num(p.ret.to_numpy(), nan=0.0)
+    mc = p.mcap.to_numpy()
+    idle = np.zeros(n)
+    for d in range(1, n):
+        m = uni.mask(d - 1)
+        w = np.where(m, np.nan_to_num(mc[d - 1]), 0.0)
+        idle[d] = float(w @ R[d] / w.sum()) if w.sum() > 0 else 0.0
+    val20 = p.value.rolling(20, min_periods=1).mean().to_numpy()
+    return BookCtx(p.dates, R, p.adj.to_numpy(), cb, cs, gone, mc, val20, idle, uni)
+
+
+class _Book:
+    def __init__(self):
+        self.cash, self.slots = 1.0, []          # slot = [종목 번호 배열, 금액 배열, 파는 날]
+
+    def nav(self) -> float:
+        return self.cash + sum(float(s[1].sum()) for s in self.slots)
+
+    def step(self, ctx: BookCtx, d: int, cost: float, tax: float, gone_loss: float):
+        self.cash *= 1 + ctx.idle_ret[d]
+        keep = []
+        for s in self.slots:
+            idx, val, due = s
+            val *= 1 + ctx.R[d, idx]
+            g = ctx.gone_day[idx] == d
+            if g.any():
+                self.cash += float(val[g].sum()) * (1 - gone_loss)
+                val[g] = 0.0
+            if d >= due:
+                m = ctx.can_sell[d, idx] & (val > 0)
+                self.cash += float(val[m].sum()) * (1 - cost - tax)
+                val[m] = 0.0
+            if (val > 0).any():
+                keep.append(s)
+        self.slots = keep
+
+    def buy(self, idx: np.ndarray, w: np.ndarray, frac: float, due: int, cost: float) -> float:
+        """평가액의 frac만큼(현금이 모자라면 있는 만큼) w 비중으로 산다 → 실제로 넣은 금액."""
+        nav = self.nav()
+        amt = min(frac * nav, max(self.cash, 0.0) / (1 + cost))
+        if amt <= 0 or not len(idx):
+            return 0.0
+        self.slots.append([idx, amt * w / w.sum(), due])
+        self.cash -= amt * (1 + cost)
+        return amt
+
+
+def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i: int, slots: int = 40, entry_lag: int = 1, base: str = "eq",
+              slip: float | None = None, tax_by_year: dict | None = None, gone_loss: float = 0.5, seed: int | None = None,
+              pool: pd.DataFrame | None = None) -> dict:
+    """사건 바구니(슬롯 40개, 사건 하나에 그날 평가액의 1/40) vs **같은 시점 기준선**(같은 날 같은 비율로 그날 후보 전체를 같은 비중 eq 또는 시총 cap).
+    ev: 살 사건(열 ci·sig_i·sue_mc). 체결 = 신호일 + entry_lag거래일 종가, 판다 = 그로부터 hold거래일 뒤 종가(못 팔면 팔 수 있는 첫날).
+    상한가·거래 없음이면 그 사건은 버린다(미루지 않는다). 같은 종목을 이미 들고 있으면 사지 않는다. 슬롯이 모자라면 sue_mc 큰 순(같으면 종목 순).
+    seed가 있으면 대조(K7_RND): 날마다 pool(그날 사건 전부) 가운데 ev의 그날 건수만큼 무작위로 고른다.
+    쉬는 돈은 두 장부 모두 `ctx.idle_ret`(전날 후보 시총 가중)을 똑같이 번다 — 차이는 '무엇을 샀나'에서만 나온다.
+    → 날별 평가액(사건·기준선), 매수·못 산 건수, 체결 진단(1억 주문 ÷ 20일 평균 거래대금)."""
+    cost = FEE + (SLIP if slip is None else slip)
+    E, B = _Book(), _Book()
+    ev = ev.assign(entry=ev["sig_i"] + entry_lag)
+    ev = ev[(ev["entry"] >= start_i) & (ev["entry"] <= end_i)]
+    todays: dict[int, list] = {}
+    if seed is None:
+        for d, g in ev.sort_values(["entry", "sue_mc", "ci"], ascending=[True, False, True]).groupby("entry", sort=False):
+            todays[int(d)] = list(zip(g["ci"].astype(int), g["sig_i"].astype(int)))
+    else:
+        rng = np.random.default_rng(seed)
+        pl = pool.assign(entry=pool["sig_i"] + entry_lag)
+        need = ev.groupby("entry").size()
+        for d, g in pl[pl["entry"].isin(need.index)].groupby("entry"):
+            pick = rng.permutation(len(g))[:int(need[d])]
+            todays[int(d)] = list(zip(g["ci"].to_numpy(int)[pick], g["sig_i"].to_numpy(int)[pick]))
+    navE, navB = np.ones(end_i - start_i + 1), np.ones(end_i - start_i + 1)
+    n = {"사건": int(len(ev)), "샀음": 0, "슬롯 부족": 0, "상한가·거래 없음": 0, "이미 보유": 0}
+    liq = []
+    for k, d in enumerate(range(start_i, end_i + 1)):
+        tax = (tax_by_year or {}).get(ctx.dates[d].year, SELL_TAX)
+        E.step(ctx, d, cost, tax, gone_loss)
+        B.step(ctx, d, cost, tax, gone_loss)
+        held = {int(s[0][0]) for s in E.slots}
+        for ci, _sig in todays.get(d, []):
+            if ci in held:
+                n["이미 보유"] += 1
+                continue
+            if not ctx.can_buy[d, ci]:
+                n["상한가·거래 없음"] += 1
+                continue
+            if len(E.slots) >= slots:
+                n["슬롯 부족"] += 1
+                continue
+            navE_d = E.nav()
+            amt = E.buy(np.array([ci]), np.ones(1), 1.0 / slots, d + hold, cost)
+            if amt <= 0:
+                n["슬롯 부족"] += 1
+                continue
+            held.add(ci)
+            n["샀음"] += 1
+            u = np.flatnonzero(ctx.mask(d - 1) & ctx.can_buy[d])
+            w = np.ones(len(u)) if base == "eq" else np.nan_to_num(ctx.mcap[d - 1, u])
+            B.buy(u, w if w.sum() > 0 else np.ones(len(u)), amt / navE_d, d + hold, cost)
+            v = ctx.val20[d - 1, ci]
+            liq.append(1e8 / v if v and v > 0 else np.nan)
+        navE[k], navB[k] = E.nav(), B.nav()
+    idx = ctx.dates[start_i:end_i + 1]
+    lq = np.array([x for x in liq if np.isfinite(x)])
+    return {"nav": pd.Series(navE, index=idx), "nav_base": pd.Series(navB, index=idx), "n": n,
+            "liq": {"중앙값": float(np.median(lq)) if len(lq) else None, "95%": float(np.quantile(lq, 0.95)) if len(lq) else None,
+                    "최악": float(lq.max()) if len(lq) else None}}
+
+
+def monthly(nav: pd.Series) -> pd.Series:
+    """날별 평가액(첫날 전 1.0) → 달 수익(달 끝 기준)."""
+    me = nav.groupby([nav.index.year, nav.index.month]).last()
+    me.index = pd.DatetimeIndex([pd.Timestamp(y, m, 1) + pd.offsets.MonthEnd(0) for y, m in me.index])
+    return me / me.shift(1).fillna(1.0) - 1
+
+
+def event_car(ev: pd.DataFrame, ctx: BookCtx, *, h: int, lag: int = 1, gone_loss: float = 0.5) -> pd.DataFrame:
+    """사건 연구(비용 전): 신호일 + lag거래일 종가 → +h거래일 종가의 수익 − 같은 창의 그날 후보(전날 기준) 같은 비중 평균.
+    살 수 없던 사건(상한가·거래 없음)은 뺀다. → 열 car·entry(체결일)."""
+    n = len(ctx.dates)
+    out, cache = [], {}
+    for ci, sig in zip(ev["ci"].astype(int), ev["sig_i"].astype(int)):
+        e = sig + lag
+        if e >= n or e < 1 or not ctx.can_buy[e, ci]:
+            continue
+        x = min(e + h, n - 1)
+        if (e, x) not in cache:
+            u = np.flatnonzero(ctx.mask(e - 1))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                ru = ctx.A[x, u] / ctx.A[e, u] - 1
+            g = (ctx.gone_day[u] > e) & (ctx.gone_day[u] <= x)
+            ru = np.where(g, (1 + ru) * (1 - gone_loss) - 1, ru)
+            cache[(e, x)] = float(np.nanmean(ru)) if np.isfinite(ru).any() else np.nan
+        r = ctx.A[x, ci] / ctx.A[e, ci] - 1
+        if e < ctx.gone_day[ci] <= x:
+            r = (1 + r) * (1 - gone_loss) - 1
+        out.append((ctx.dates[e], r - cache[(e, x)]))
+    return pd.DataFrame(out, columns=["entry", "car"])
+
+
+def car_summary(c: pd.DataFrame) -> dict:
+    """사건당 평균과, 체결 달별 평균의 t(사건이 마감일에 몰리므로 사건을 독립 표본으로 세지 않는다)."""
+    if not len(c):
+        return {"events": 0, "mean": None, "t": None}
+    m = c.groupby(c["entry"].dt.to_period("M"))["car"].mean()
+    return {"events": int(len(c)), "mean": float(c["car"].mean()), "months": int(len(m)), "t": tstat_safe(m) if len(m) > 2 else None}

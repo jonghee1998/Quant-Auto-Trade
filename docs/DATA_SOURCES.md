@@ -29,6 +29,9 @@
   **원본의 숫자 사실 전부**(부문별처럼 다른 차원이 붙은 것만 빼고)도 `kr/fund_xbrl/facts/<접수 연도>/<조각>.parquet`에 남긴다 — 현금흐름·부채 같은 다른 계정이 필요해도 DART에서 다시 받지 않는다(받는 데 하루 넘게 걸린다).
   **실험실은 이 파일을 저절로 읽지 않는다** — 6차가 `fund_xbrl.load`로 명시해 불러온다.
 
+**잠정실적 공시 날짜(7차 설계 #221, K7_NOPRE 전용)** — `kr-data` task=fund, `years=2017-2017`, `reports=0`: OpenDART 거래소공시(I) 가운데 제목에 '잠정'과 '실적'이 함께 든 공시의 **날짜만** 회사별로 2011~2025 전부(`events.fetch_prelim`, 이어서 받음, 한도 020이면 멈춤).
+  대상은 XBRL 대상 회사 ∪ 2020~2025 후보 크기였던 비금융 회사(`kr/disclosures/corps.json`). 결과 `kr/disclosures/prelim-<접수 연도>.json`({고유번호: [접수일]}), 진행 `prelim-progress.json`.
+
 재무 갱신 표시: 새 공시를 다시 받는 주간 실행(`kr-fund-backfill`)이 남김없이 끝나면 `kr/fund/refreshed-<연도>.json`에 날짜를 남긴다. 주문 없는 장부(`docs/LEDGER_EVAL.md`)는 신호일 뒤에 이 표시가 생겨야 그 달을 적는다. **`kr-fund-backfill.yml`의 연도 목록은 2030까지 적혀 있다 — 2031년 전에 사람이 연도를 더해야 한다.**
 
 `OPENDART_KEY`는 재무 수집(`quant/kr/fund_backfill.py`)과 정정공시 대조(`quant/kr/revisions.py`)가 같이 쓴다.

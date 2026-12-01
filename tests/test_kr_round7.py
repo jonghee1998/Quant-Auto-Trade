@@ -72,3 +72,208 @@ def test_fetch_prelim_stops_on_quota_without_marking_done():
     fetch, _ = _dart_list({}, status="020")
     res = V.fetch_prelim(fetch, st, "가짜키", ["00000001"], log=lambda s: None, sleep=lambda s: None)
     assert res["멈춤"] == "020" and res["받은 회사"] == 0
+
+
+# ------------------------------------------------------------------ 합성 시세·재무(가짜 종목)
+QUIET = lambda s: None  # noqa: E731
+KINDS = {3: ("분기보고서", "Q1", 5, 15), 6: ("반기보고서", "Q2", 8, 14), 9: ("분기보고서", "Q3", 11, 14), 12: ("사업보고서", "FY", 3, 30)}
+
+
+def _synth(n=30, seed=7, end="2017-04-28", vol=0.005):
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range("2010-01-04", end)
+    rows = []
+    for j in range(n):
+        r = vol * rng.standard_normal(len(dates))
+        close = 10000 * np.exp(np.cumsum(r))
+        for i, d in enumerate(dates):
+            rows.append((d, f"T{j:04d}0", f"가짜종목{j}", "KOSPI", close[i], close[i] * 1.01, close[i] * 0.99, np.exp(r[i]) - 1, 5e9, 3e11, 1000.0))
+    px = pd.DataFrame(rows, columns=["date", "code", "name", "market", "close", "high", "low", "ret", "value", "mcap", "volume"])
+    fx, fil = [], []
+    for j in range(n):
+        code, corp = f"T{j:04d}0", f"{j + 1:08d}"
+        for y in range(2010, 2017):
+            q = 1e10 * (1 + 0.5 * rng.standard_normal(4))
+            for k, m in enumerate((3, 6, 9, 12)):
+                name, fp, fm, fd = KINDS[m]
+                filed = pd.Timestamp(y + (m == 12), fm, fd)
+                end_ = pd.Timestamp(y, m, 1) + pd.offsets.MonthEnd(0)
+                fil.append({"corp": corp, "rcept": f"{filed:%Y%m%d}{j:06d}", "rcept_dt": f"{filed:%Y%m%d}", "name": f"{name} ({y}.{m:02d})", "revised": False})
+                base = {"code": code, "filed_date": filed, "period_end": end_, "variant": "CFS"}
+                if m < 12:
+                    fx.append({**base, "concept": "op_income", "period_start": end_ - pd.DateOffset(months=3) + pd.DateOffset(days=1), "value": q[k], "fiscal_period": f"{y}{fp}"})
+                    fx.append({**base, "concept": "revenue", "period_start": end_ - pd.DateOffset(months=3) + pd.DateOffset(days=1), "value": 5 * q[k], "fiscal_period": f"{y}{fp}"})
+                if m == 9:
+                    fx.append({**base, "concept": "op_income", "period_start": pd.Timestamp(y, 1, 1), "value": q[:3].sum(), "fiscal_period": f"{y}Q3누적"})
+                if m == 12:
+                    fx.append({**base, "concept": "op_income", "period_start": pd.Timestamp(y, 1, 1), "value": q.sum(), "fiscal_period": f"{y}FY"})
+    from quant.kr import panel as P
+    fx = P.add_q4(pd.DataFrame(fx))
+    corp = pd.DataFrame({"code": [f"T{j:04d}0" for j in range(n)], "corp_code": [f"{j + 1:08d}" for j in range(n)], "induty_code": ["2611"] * n})
+    return px, fx, corp, fil
+
+
+def _ctx(px, corp):
+    from quant.kr import events as V
+    from quant.kr import experiments6 as E6
+    from quant.kr import lab as L
+    from quant.kr import panel as P
+    p = P.Panel.build(px, traded_by="volume")
+    uni = V.Universe(p, min_mcap=1e11, min_value=5e8, drop=E6.is_fin(corp, p.codes).to_numpy())
+    return p, uni, L.book_ctx(p, uni)
+
+
+def test_fast_universe_and_trade_flags_match_the_panel_rules():
+    from quant.kr import events as V
+    from quant.kr import lab as L
+    from quant.kr import panel as P
+    px, _, _, _ = _synth(n=8, end="2011-06-30")
+    px.loc[(px["code"] == "T00030") & (px["date"] == pd.Timestamp("2011-03-02")), ["ret", "close", "high"]] = [0.30, 13000.0, 13000.0]
+    px.loc[(px["code"] == "T00040") & (px["date"] >= pd.Timestamp("2011-02-01")), "volume"] = 0.0
+    p = P.Panel.build(px, traded_by="volume")
+    uni = V.Universe(p, min_mcap=1e11, min_value=5e8)
+    cb, cs = L.trade_flags(p)
+    for t in (p.dates[260], p.dates[300], p.dates[-1]):
+        i = p.dates.get_loc(t)
+        assert set(p.codes[uni.mask(i)]) == set(P.universe(p, t, min_mcap=1e11, min_value=5e8))
+        b, s = p.limit_flags(i)
+        assert (cb[i] == b.to_numpy()).all() and (cs[i] == s.to_numpy()).all()
+
+
+def test_events_use_prior_filed_same_quarter_and_q4_subtraction():
+    from quant.kr import events as V
+    px, fx, corp, _ = _synth(n=3, end="2014-12-31")
+    p, uni, _ = _ctx(px, corp)
+    ev = V.build_events(fx, fx.iloc[0:0], p, uni=uni, corp_of={"T00000": "00000001"})
+    e = ev[(ev["code"] == "T00000") & (ev["fiscal_period"] == "2013Q4")].iloc[0]
+    f = fx[fx["code"] == "T00000"]
+    fy = lambda y: f[(f["fiscal_period"] == f"{y}FY")]["value"].iloc[0] - f[f["fiscal_period"] == f"{y}Q3누적"]["value"].iloc[0]  # noqa: E731
+    assert np.isclose(e["op_q"], fy(2013)) and np.isclose(e["op_q_prev"], fy(2012))
+    assert np.isclose(e["sue_mc"], (fy(2013) - fy(2012)) / 3e11)
+    assert e["filed_date"] == pd.Timestamp("2014-03-30") and p.dates[e["sig_i"]] == pd.Timestamp("2014-03-31")   # 일요일 접수 → 월요일 신호
+    assert p.dates[e["prev_i"]] == pd.Timestamp("2014-03-28")
+    q4_2010 = ev[(ev["code"] == "T00000") & (ev["fiscal_period"] == "2010Q4")]
+    assert q4_2010.empty                                                    # 2011-12-31 전에 끝나는 1년 값에서 만든 4분기는 없다
+    q4_2011 = ev[(ev["code"] == "T00000") & (ev["fiscal_period"] == "2011Q4")].iloc[0]
+    assert np.isnan(q4_2011["sue_mc"])                                       # 1년 전(2010 4분기)이 없으니 계산하지 않는다
+
+
+def test_variant_clash_and_same_day_duplicates():
+    from quant.kr import events as V
+    px, fx, corp, _ = _synth(n=2, end="2013-12-31")
+    p, uni, _ = _ctx(px, corp)
+    fx = fx.copy()
+    fx.loc[(fx["code"] == "T00000") & (fx["fiscal_period"] == "2012Q1"), "variant"] = "OFS"
+    dup = fx[(fx["code"] == "T00010") & (fx["fiscal_period"] == "2012Q2") & (fx["concept"] == "op_income")].assign(period_end=pd.Timestamp("2012-03-31"),
+                                                                                                                 period_start=pd.Timestamp("2012-01-01"))
+    ev = V.build_events(pd.concat([fx, dup]), fx.iloc[0:0], p, uni=uni)
+    c = ev[(ev["code"] == "T00000") & (ev["fiscal_period"] == "2012Q1")].iloc[0]
+    assert c["clash"] and np.isnan(c["sue_mc"])
+    assert not ev.duplicated(["code", "filed_date"]).any()
+
+
+def test_event_selection_ignores_prices_after_the_signal():
+    from quant.kr import events as V
+    px, fx, corp, _ = _synth(n=3, end="2013-12-31")
+    p, uni, _ = _ctx(px, corp)
+    a = V.build_events(fx, fx.iloc[0:0], p, uni=uni)
+    px2 = px.copy()
+    later = px2["date"] >= pd.Timestamp("2012-05-16")
+    px2.loc[later, "mcap"] *= 7.0
+    px2.loc[later, "ret"] = 0.05
+    p2, uni2, _ = _ctx(px2, corp)
+    b = V.build_events(fx, fx.iloc[0:0], p2, uni=uni2)
+    k = ["code", "filed_date", "sue_mc", "sig_i"]
+    early = lambda e: e[e["filed_date"] <= pd.Timestamp("2012-05-15")][k].reset_index(drop=True)  # noqa: E731
+    pd.testing.assert_frame_equal(early(a), early(b))
+
+
+def test_buy_happens_after_the_filing_day_close():
+    from quant.kr import events as V
+    px, fx, corp, _ = _synth(n=2, end="2013-12-31")
+    p, uni, ctx = _ctx(px, corp)
+    ev = V.build_events(fx, fx.iloc[0:0], p, uni=uni)
+    entry = p.dates[(ev["sig_i"] + 1).clip(upper=len(p.dates) - 1)]
+    assert (entry > ev["filed_date"].to_numpy()).all()                       # 접수일 종가에는 절대 사지 않는다(휴일·장 마감 뒤 접수여도)
+
+
+def _ev(ctx, rows):
+    return pd.DataFrame(rows, columns=["ci", "sig_i", "sue_mc"])
+
+
+def test_slot_book_skips_upper_limit_and_delays_sale_on_lower_limit():
+    from quant.kr import lab as L
+    px, _, corp, _ = _synth(n=6, end="2011-12-30")
+    p, uni, ctx = _ctx(px, corp)
+    i = 300
+    ctx.can_buy[i + 1, 0] = False                                            # 체결일 상한가 → 사지 않는다
+    b = L.slot_book(_ev(ctx, [(0, i, 0.05), (1, i, 0.02)]), ctx, hold=5, start_i=i, end_i=i + 30, slots=40)
+    assert b["n"]["상한가·거래 없음"] == 1 and b["n"]["샀음"] == 1
+    ctx.can_buy[i + 1, 0] = True
+    ctx.can_sell[i + 6:i + 9, 1] = False                                     # 파는 날부터 사흘 하한가 → 넷째 날 판다
+    b2 = L.slot_book(_ev(ctx, [(1, i, 0.02)]), ctx, hold=5, start_i=i, end_i=i + 30, slots=40)
+    I = lambda a, b: float(np.prod(1 + ctx.idle_ret[a:b + 1]))  # noqa: E731
+    cost = L.FEE + L.SLIP
+    amt = I(i, i + 1) / 40
+    held = float(np.prod(1 + ctx.R[i + 2:i + 10, 1]))                       # 산 다음 날부터 i+9일 종가까지 든다(i+6~i+8은 못 판다)
+    want = ((I(i, i + 1) - amt * (1 + cost)) * I(i + 2, i + 9) + amt * held * (1 - cost - L.SELL_TAX)) * I(i + 10, i + 30)
+    assert np.isclose(b2["nav"].iloc[-1], want, rtol=1e-12)
+
+
+def test_slot_book_fills_by_surprise_when_slots_run_out():
+    from quant.kr import lab as L
+    px, _, corp, _ = _synth(n=6, end="2011-12-30")
+    p, uni, ctx = _ctx(px, corp)
+    i = 300
+    b = L.slot_book(_ev(ctx, [(0, i, 0.02), (1, i, 0.09), (2, i, 0.05)]), ctx, hold=5, start_i=i, end_i=i + 20, slots=2)
+    assert b["n"]["샀음"] == 2 and b["n"]["슬롯 부족"] == 1
+    b1 = L.slot_book(_ev(ctx, [(0, i, 0.02), (1, i, 0.09), (2, i, 0.05)]), ctx, hold=5, start_i=i, end_i=i + 20, slots=1)
+    only = L.slot_book(_ev(ctx, [(1, i, 0.09)]), ctx, hold=5, start_i=i, end_i=i + 20, slots=1)
+    assert np.allclose(b1["nav"], only["nav"])                               # 한 칸이면 서프라이즈가 가장 큰 종목
+
+
+def test_random_events_have_no_expected_edge_over_the_matched_baseline():
+    from quant.kr import lab as L
+    px, _, corp, _ = _synth(n=30, end="2012-12-31", vol=0.02)
+    p, uni, ctx = _ctx(px, corp)
+    rng = np.random.default_rng(1)
+    pool = _ev(ctx, [(int(c), int(s), float(rng.standard_normal())) for s in range(270, 480, 3) for c in rng.choice(30, 5, replace=False)])
+    good = pool.iloc[::2]
+    ex = []
+    for s in range(30):
+        b = L.slot_book(good, ctx, hold=20, start_i=270, end_i=len(p.dates) - 1, seed=s, pool=pool)
+        d = L.monthly(b["nav"]) - L.monthly(b["nav_base"])
+        ex.append(float(d.mean()))
+    ex = np.array(ex)
+    assert abs(ex.mean()) < 3 * ex.std(ddof=1) / np.sqrt(len(ex)) + 1e-4
+
+
+def test_round7_locks_before_any_strategy_book(monkeypatch):
+    """관문이 통과하면 잠금은 무작위 대조(seed 있음) 다음, 사건 바구니(seed 없음)보다 먼저다. 잠금이 실패하면 수익을 계산하지 않는다."""
+    from quant.kr import experiments7 as E7
+    from quant.kr import lab as L
+    from quant.kr import oneshot
+    px, fx, corp, fil = _synth(n=30, seed=3)
+    order = []
+    real = L.slot_book
+
+    def spy(*a, **kw):
+        order.append("rnd" if kw.get("seed") is not None else "book")
+        return real(*a, **kw)
+
+    def lock(*a, **kw):
+        order.append("lock")
+        raise SystemExit("잠금 확인")
+
+    monkeypatch.setattr(L, "slot_book", spy)
+    monkeypatch.setattr(oneshot, "acquire", lock)
+    monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
+    monkeypatch.setattr(E7, "N_RND", 3)
+    done = {f"{j + 1:08d}" for j in range(30)}
+    alive = set(px["code"])
+    try:
+        E7.run_round(px, fx.iloc[0:0], fx, corp, fil, (done, {}), alive, None, None, period="dev", ids={"K7"}, sha="test", log=QUIET)
+    except SystemExit as e:
+        assert "잠금 확인" in str(e) or "판정" in str(e)
+    assert "lock" in order and "book" not in order[:order.index("lock")]
+    assert order[:order.index("lock")] == ["rnd"] * 3
