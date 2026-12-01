@@ -28,7 +28,10 @@ from . import panel as P
 
 PLAN_ISSUE: int | None = 221
 PREV_TRIALS, ROUND_TRIALS = 342, 8               # 가설 줄 8개(D20·D5·D60·LAG5·NEG·NOPRE·REV·REACT). 보고 전용·스트레스·대조는 세지 않는다
-N_TRIALS = PREV_TRIALS + ROUND_TRIALS            # 350
+RERUNS = 1                                       # 측정 코드 오류로 다시 돈 횟수 — 한 번마다 시도 8을 더한다(설계 #221 '한 번만 재기')
+N_TRIALS = PREV_TRIALS + ROUND_TRIALS * (1 + RERUNS)   # 358
+RERUN_REASON = ("개발 실행 46754609467이 잠금·수익 계산 뒤 보고 전용 K7_MIX 단계에서 죽었다(S&P 달 열쇠를 '마지막 거래일 + MonthEnd(1)'로 만들어 "
+                "달이 겹침 → reindex 오류). 장부 기록·스트레스·판정표가 남지 않았다. 열쇠를 달력 달 끝으로 고치고 보고 전용 계산이 기록을 막지 못하게 했다. 입력·조절값은 그대로.")
 TH_GOOD, TH_BAD = 0.010, -0.010                  # 서프라이즈 문턱(시총의 1%) — 고정
 SLOTS, HOLD, GONE = 40, 20, 0.5
 TAX_BY_YEAR = E5.TAX_BY_YEAR
@@ -277,7 +280,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     if period not in PERIODS:
         raise SystemExit("7차 period는 dev·valid·confirm")
     key = LOCKS[period]
-    reason = os.environ.get("K7_RERUN") or None
+    reason = os.environ.get("K7_RERUN") or (RERUN_REASON if "K7_RERUN" in ids else None)   # 다시 돌기는 사람이 ids에 K7_RERUN을 적을 때만
     if oneshot.taken(conn, key) and not reason:
         raise SystemExit(f"{key}: 이미 잠겨 있다 — 한 번만 잰다. 측정 코드 오류면 사람이 이유를 적어 K7_RERUN으로 넘긴다")
     prior = None
@@ -440,18 +443,22 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     extra["검증에 올림"] = promoted
 
     target = {}
-    from .run import bench_sp500_krw
-    sp = bench_sp500_krw(conn, p, list(me_all)) if conn is not None else None
     main_k = "K7_D20" if "K7_D20" in ms else next(iter(ms), None)
-    if sp is not None and main_k:
-        spc = pd.Series(sp.to_numpy(), index=[t + pd.offsets.MonthEnd(1) for t in sp.index]).reindex(months)   # 신호 달 t의 보유 = t 다음 달
-        net = ms[main_k]["_net"]
-        sp_only = E2.mix_sp(pd.Series(0.0, index=months), spc, w=1.0)
-        mix = E2.mix_sp(net, spc, w=MIX_W)
-        target = {"S&P 원화 세후(같은 달)": sp_only, "K7_MIX": mix,
-                  "목표": bool(mix["after_tax_cagr"] is not None and sp_only["after_tax_cagr"] is not None and mix["after_tax_cagr"] >= sp_only["after_tax_cagr"]
-                             and (mix["mdd"] or 0) - (sp_only["mdd"] or 0) >= MDD_GAP)}
-        rows.append({"id": "K7_MIX", "name": NAMES["K7_MIX"], **mix, "report_only": True})
+    try:                                                                # 보고 전용: 여기서 오류가 나도 장부 기록을 막지 않는다
+        from .run import bench_sp500_krw
+        sp = bench_sp500_krw(conn, p, list(me_all)) if conn is not None else None
+        if sp is not None and main_k:
+            spc = sp_calendar(sp).reindex(months)
+            net = ms[main_k]["_net"]
+            sp_only = E2.mix_sp(pd.Series(0.0, index=months), spc, w=1.0)
+            mix = E2.mix_sp(net, spc, w=MIX_W)
+            target = {"S&P 원화 세후(같은 달)": sp_only, "K7_MIX": mix,
+                      "목표": bool(mix["after_tax_cagr"] is not None and sp_only["after_tax_cagr"] is not None and mix["after_tax_cagr"] >= sp_only["after_tax_cagr"]
+                                 and (mix["mdd"] or 0) - (sp_only["mdd"] or 0) >= MDD_GAP)}
+            rows.append({"id": "K7_MIX", "name": NAMES["K7_MIX"], **mix, "report_only": True})
+    except Exception as e:  # noqa: BLE001
+        target = {"오류(보고 전용)": f"{type(e).__name__}: {str(e)[:120]}"}
+        log(f"K7_MIX 계산 실패(보고 전용, 기록은 계속): {type(e).__name__}")
     extra["목표"] = target
 
     if period == "dev":
@@ -488,6 +495,13 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
                                _plain({a: v for a, v in r.items() if not a.startswith("_")} | {"conclusion": con}), False))
         conn.commit()
     return {"md": table(period, rows, extra, con), "json": {"meta": meta, "rows": rows, "extra": extra, "conclusion": con}}
+
+
+def sp_calendar(sp: pd.Series) -> pd.Series:
+    """`run.bench_sp500_krw`의 달 수익(열쇠 = 신호 달의 마지막 **거래일**, 값 = 그다음 달 보유) → 열쇠를 보유한 달의 **달력 달 끝**으로.
+    마지막 거래일 + MonthEnd(1)은 거래일이 달 끝이 아닐 때 같은 달 끝이 되어 달이 겹친다(개발 실행 46754609467의 오류)."""
+    idx = pd.DatetimeIndex([pd.Timestamp(t) + pd.offsets.MonthBegin(1) + pd.offsets.MonthEnd(0) for t in sp.index])
+    return pd.Series(sp.to_numpy(), index=idx)
 
 
 def revised_share(ev: pd.DataFrame, filings: list[dict]) -> float | None:

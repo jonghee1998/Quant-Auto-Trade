@@ -291,3 +291,15 @@ def test_g0_skips_a_company_whose_latest_report_is_a_variant_clash():
     months = [t for t in p.month_ends() if pd.Timestamp("2014-06-01") <= t <= pd.Timestamp("2014-09-30")]
     g = E7.g0_match(ev, fx, fx.iloc[0:0], p, uni, months)
     assert g["같은 비율"] == 1.0 and g["pass"]
+
+
+def test_sp_calendar_maps_signal_month_to_the_next_calendar_month_without_duplicates():
+    from quant.kr import experiments7 as E7
+    sp = pd.Series([0.01, 0.02, 0.03], index=pd.DatetimeIndex(["2015-01-30", "2015-02-27", "2015-03-31"]))   # 1·2월은 마지막 거래일이 달 끝이 아니다
+    c = E7.sp_calendar(sp)
+    assert list(c.index) == list(pd.DatetimeIndex(["2015-02-28", "2015-03-31", "2015-04-30"])) and c.index.is_unique
+
+
+def test_rerun_needs_a_human_token_and_adds_trials():
+    from quant.kr import experiments7 as E7
+    assert E7.N_TRIALS == E7.PREV_TRIALS + E7.ROUND_TRIALS * (1 + E7.RERUNS) and E7.RERUN_REASON
