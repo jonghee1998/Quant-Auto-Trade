@@ -100,7 +100,7 @@ def mark_refreshed(store, res: dict, today: date, year: int, refresh: bool) -> l
     return years
 
 
-XBRL_LAST = 2015                                 # 6차(설계 #188): 2011~2015 접수분을 XBRL로 받는다(2015는 API와 겹쳐 이음새 확인용)
+XBRL_LAST = 2016                                 # 6차(설계 #188): 2011~2015 접수분 + 2016(API와 겹쳐 이음새 G1 확인용 — 2015 사업보고서·2016 분기)
 
 
 def mode_of(year: int, reports: int, companies: int, workflow: str | None) -> str:
