@@ -570,12 +570,21 @@ def test_fund_xbrl_build_resumes_stops_at_the_call_budget_and_loads_like_api_row
     listed = {"2012-11": {"00000001": True, "00000002": True, "00000003": False}, "2012-12": {"00000001": True}}   # 4는 이미 상장폐지
     logs = []
     res = FX.build_year(fetch, store, "KEY", 2012, codes, max_calls=2, log=logs.append, sleep=NOSLEEP, listed=listed)
-    assert res["만들 보고서"] == 3 and res["이번에 끝낸 보고서"] == 2 and res["남은 보고서"] == 1 and res["멈춤"] == "호출 한도(이번 실행)"
+    assert res["만들 보고서"] == 3 and res["이번에 끝낸 보고서"] == 2 and res["남은 보고서(사실 포함)"] == 1 and res["멈춤"] == "호출 한도(이번 실행)"
     assert store.json["kr/revisions/filings-all-2012.json"]                  # 공시 목록은 해마다 받아 둔다
     res = FX.build_year(fetch, store, "KEY", 2012, codes, max_calls=100, log=logs.append, sleep=NOSLEEP, listed=listed)
-    assert res["남은 보고서"] == 0 and res["응답 상태(누적)"] == {"000": 2, "014": 1} and res["고른 변형(누적)"] == {"CFS": 2}
+    assert res["남은 보고서(사실 포함)"] == 0 and res["응답 상태(누적)"] == {"000": 2, "014": 1} and res["고른 변형(누적)"] == {"CFS": 2}
+    import pandas as pd
+    facts = pd.concat([store.frames[k] for k in sorted(store.frames) if k.startswith("kr/fund_xbrl/facts/2012/")])
+    assert len(facts) == 12 * 2 and set(facts["element"]) >= {"Revenue", "Equity"} and set(facts["cons"]) == {"CFS", "OFS"}   # 부문별 값만 빠진다
+    old_prog = dict(store.json["kr/fund_xbrl/progress-2012.json"])
+    store.json["kr/fund_xbrl/progress-2012.json"] = dict(old_prog, facts_done=[])     # 사실 없이 받았던 예전 진행 → 사실만 채우러 한 번 더
+    rows_before = len(store.frames["kr/fund_xbrl/filed-2012.parquet"])
+    again = FX.build_year(fetch, store, "KEY", 2012, codes, max_calls=100, log=QUIET, sleep=NOSLEEP, listed=listed)
+    assert again["이번에 끝낸 보고서"] == 3 and len(store.frames["kr/fund_xbrl/filed-2012.parquet"]) == rows_before   # 값 줄은 두 번 넣지 않는다
+    assert again["응답 상태(누적)"] == {"000": 2, "014": 1} and again["사실 조각 파일"] == 2
     asked = [p["rcept_no"] for p in seen]
-    assert len(asked) == len(set(asked)) + 3                                  # 받은 보고서는 다시 묻지 않는다(파일 없는 것만 다른 코드로 세 번 더)
+    assert len(asked) == 2 * (len(set(asked)) + 3)                            # 처음 + 사실 채우러 한 번 더(파일 없는 것만 다른 코드로 세 번씩 더)
     df = store.frames["kr/fund_xbrl/filed-2012.parquet"]
     assert set(df["code"]) == {"TEST10", "TEST20"} and df["revised"].sum() == 0 and len(df) == 6 * 2   # 정정 보고서는 받지 않는다(보고서마다 6줄)
     assert "20121220000091" not in asked
