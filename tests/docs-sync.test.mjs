@@ -340,3 +340,19 @@ test("실패 (xvi): 절 안에 '예시 값'이나 Vercel이 들어가면 잡힌�
   assert.ok(p.includes("ORCH_MANUAL.md: '예시 값' 문구 있음"), p.join('\n'));
   assert.ok(p.includes('ORCH_MANUAL.md: Vercel 문구 있음'), p.join('\n'));
 });
+
+test('수집 연속 판정 문서·화면이 lib/streak.ts 상수와 맞다', async () => {
+  const { STREAK_GOAL, STREAK_WINDOW } = await import('../lib/streak.ts');
+  const doc = read('docs/DATA_SOURCES.md');
+  const start = doc.indexOf('## 수집 연속 판정');
+  assert.ok(start >= 0, '절이 있어야 한다');
+  const rest = doc.slice(start + 3);
+  const next = rest.indexOf('\n## ');
+  const sec = next < 0 ? rest : rest.slice(0, next);
+  const m = sec.match(/기준: (\d+)일 \(STREAK_GOAL, lib\/streak\.ts\)/);
+  assert.ok(m, '기준 줄이 있어야 한다');
+  assert.equal(Number(m[1]), STREAK_GOAL);
+  for (const w of [String(STREAK_WINDOW), 'running', '완료 기록']) assert.ok(sec.includes(w), w);
+  const page = read('app/data/page.tsx');
+  for (const w of ['streakLabel(', '1단계 2주 연속', '미달(완료 기록 없음)', '최근 7일 수집 기록이 없어요.']) assert.ok(page.includes(w), w);
+});

@@ -1,5 +1,6 @@
 import { Back, Connecting } from '../../components/ui';
 import { getStatus, sourceName } from '../../lib/status';
+import { streakLabel } from '../../lib/streak';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +23,13 @@ export default async function DataPage() {
         </section>
         <section className="card">
           <h2>소스별 최근 7일</h2>
-          <div className="sub" style={{ marginTop: 2, lineHeight: 1.5 }}>● 그날 마지막 결과가 모두 성공 · ● 하나라도 실패 · ○ 실행 없음 (왼쪽이 6일 전)</div>
+          <div className="sub" style={{ marginTop: 2, lineHeight: 1.5 }}>● 그날 마지막 결과가 모두 성공 · ● 하나라도 실패 · ○ 실행 없음 (왼쪽이 6일 전) · 연속 일수는 KST 날짜 기준 실패·빈 날 없이 이어진 날(오늘 아직 안 돌았으면 어제부터, 최근 30일까지 셈)
+            {s.phase1 === null ? ' · 1단계 2주 연속: 확인 못 함'
+              : s.phase1.required === 0 ? ' · 1단계 2주 연속: 미달(완료 기록 없음)'
+              : s.phase1.done ? ' · 1단계 2주 연속: 달성'
+              : ` · 1단계 2주 연속: 미달(소스 ${s.phase1.behind.length}/${s.phase1.required}개 부족: ${s.phase1.behind.map(sourceName).join(', ')})`}
+            {' (완료 기록이 있는 소스 전부 기준)'}
+          </div>
           {s.sources.map((x) => (
             <div key={x.source} className="row" style={{ display: 'block' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -32,7 +39,7 @@ export default async function DataPage() {
                 </span>
               </div>
               <div className="sub" style={{ marginTop: 3 }}>
-                마지막 {x.lastAt} · {x.lastStatus === 'ok' ? '성공' : x.lastStatus === 'failed' ? '실패' : `${x.failedLast}개 실패`} · {x.lastRows.toLocaleString()}건 · 데이터 {x.jobsLast}개
+                마지막 {x.lastAt} · {x.lastStatus === 'ok' ? '성공' : x.lastStatus === 'failed' ? '실패' : `${x.failedLast}개 실패`} · {x.lastRows.toLocaleString()}건 · 데이터 {x.jobsLast}개 · {streakLabel(x.streak, x.streakCapped)}
               </div>
               {x.lastError && <div className="sub" style={{ marginTop: 3, color: 'var(--up)', wordBreak: 'break-all' }}>확인할 것: {x.lastError}</div>}
             </div>
