@@ -22,14 +22,14 @@
     {
       "id": "0.4",
       "title": "브랜치·권한·반영 정책",
-      "status": "todo",
-      "note": "main 규칙(삭제·강제 push 금지, 필수 검사 test)"
+      "status": "done",
+      "note": "main 규칙 확인(삭제·강제 push 금지, 필수 test) · pii·screens·db 추가 권장"
     },
     {
       "id": "0.5",
       "title": "엔진·워크플로 설치",
       "status": "done",
-      "note": "엔진 설치 PR"
+      "note": "엔진 2.9.0(허브와 동일) · 스위치 관문·정합성 CI 포함"
     },
     {
       "id": "0.6",
@@ -40,20 +40,20 @@
     {
       "id": "0.7",
       "title": "Claude 구독 토큰",
-      "status": "todo",
-      "note": "CLAUDE_CODE_OAUTH_TOKEN 등록"
+      "status": "done",
+      "note": "#186 run에서 Claude 구현 동작 확인(2026-12-01)"
     },
     {
       "id": "0.8",
       "title": "GitHub 작업 토큰",
-      "status": "todo",
-      "note": "BOT_PAT 에 이 저장소 추가"
+      "status": "done",
+      "note": "#186 run에서 PR·라벨 작업 확인(2026-12-01)"
     },
     {
       "id": "0.9",
       "title": "Codex 리뷰 연결",
-      "status": "todo",
-      "note": "CODEX_AUTH_KEY + codex-login 1회"
+      "status": "done",
+      "note": "#186 계획 감사·스텝 검수를 Codex가 함(2026-12-01)"
     },
     {
       "id": "0.10",
@@ -118,8 +118,8 @@
     {
       "id": "0.20",
       "title": "개발 가능 상태",
-      "status": "todo",
-      "note": "시험 작업 1건 완주"
+      "status": "done",
+      "note": "시험 작업 #186 완주(감사→구현→Codex 검수→CI→#193 반영)"
     }
   ],
   "expansion": [],

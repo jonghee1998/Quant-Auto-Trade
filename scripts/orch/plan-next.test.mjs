@@ -85,7 +85,8 @@ test("workflows: codex exec uses only flags the current CLI accepts (--full-auto
 
 test("workflows: plan-review / idea-review take the shared orch-usage slot only from the job (skipped events must not cancel a real review)", async () => {
   const fs = await import("node:fs");
-  for (const f of ["plan-review.yml"]) {
+  // idea-review.yml is hub-only (docs/NEW_PROJECT.md) — the same test file runs in every project repo.
+  for (const f of ["plan-review.yml", "idea-review.yml"].filter((f) => f === "plan-review.yml" || fs.existsSync(new URL(`../../.github/workflows/${f}`, import.meta.url)))) {
     const y = fs.readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(y, /^concurrency:/m, `${f}: no workflow-level concurrency`);
     assert.match(y, /^    concurrency:\n      group: orch-usage/m, `${f}: job-level orch-usage`);

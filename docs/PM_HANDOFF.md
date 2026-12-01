@@ -12,6 +12,11 @@ _마지막 갱신: 2026-12-01 (한국 종목 순위 1~4차, 9차 끝)_
   - 스킬: `.claude/skills/`(quant-research, backtest-expert, residual-edge-analyzer). 리서치: `docs/research/`.
 - 엔진 Fable 지원(`model: "fable"`, `ORCH_FABLE`)은 AO #374·PD #136·Quant #3.
 
+## 장애·원인
+- 2026-12-01: #186 최종 PR #193이 main과 `docs/DATA_SOURCES.md`에서 충돌해 중단 → 원인: run 도중 #194가 같은 문서 줄을 바꿈. 조치: PM이 병합 해결·`orch:go` → #193 반영(엔진 첫 완료 run). 재발 방지: 허브 매뉴얼 11장 + CI `doc-sync`.
+- 2026-12-01: `brief`·`lab-fable`·`lab-idea`가 상황판 전체 일시정지·Opus OFF·시간대를 무시(ORCH_FABLE만 봄) → 원인: 엔진 밖 워크플로에 스위치 판정 없음. 조치: `scripts/orch/gate.mjs` 관문(엔진 2.9.0).
+- 2026-11 (엔진 멈춤 기간): Claude 토큰·codex-login·`ORCH_PAUSED`가 안 풀려 PM이 직접 PR로 진행 → 2026-12-01 #186이 구현·Codex 검수·CI·반영까지 돌아 해소 확인.
+
 ## 결정한 것 (사용자)
 - 기준선은 미국 상장 S&P 500 ETF 보유(세후·원화). 개별주·ETF 둘 다 검증. 2026-11-27: 국내 시장도 실험 대상(양도세 없음), 세금·계좌 구조 묶음은 닫고 '자동으로 돌아가는 수익 로직'만 설계한다.
 - 저장소 공개, 내부 데이터는 DB에 두고 토큰으로 접근. DB는 Neon 무료, 파일은 R2.
@@ -36,7 +41,7 @@ _마지막 갱신: 2026-12-01 (한국 종목 순위 1~4차, 9차 끝)_
     - PM이 할 수 있는 도구 손질(새 실험 전에): t는 보통 t와 Newey-West 중 작은 값, DSR 분산을 라운드마다 같은 방법으로, 금액 장부(`drift_book`)의 현금을 양쪽 같게, 거래량 0인데 등락률이 있는 4,267줄의 원인, 배당 자료.
 -1. 실험실 8차(설계 #109 → 판정 #114) 끝 — 14개 모두 탈락, 검증 안 엶, 누적 시도 205. 다음은 판정 #114의 후속(P 묶음을 SHY 대비 초과수익 샤프·하루 늦춘 체결로 한 번만 다시 재기, 느린 변동성 규칙 확인)을 Fable 설계로 받은 뒤 진행. 변동성 예측 갈래는 닫음.
 0. 실험실: 7차(설계 #93 → 판정 #96) 끝 — 9개 모두 탈락, 검증 안 엶. 누적 시도 92. 다음은 판정 #96 순서: #74(미국 종목 순위 모델) 백필이 끝나면 0단계 관문 확인 → 국내 갈아타기는 새 자료 출처가 있을 때만(#92) → 목표 재정의는 사용자 결정. 갈아타기류는 '세금 0' 조건에서 정적 보유를 먼저 이겨야 한다.
-1. 사람: Claude 토큰·codex-login·`ORCH_PAUSED` 삭제, 데이터 키(DATABASE_URL·TIINGO_TOKEN·FRED_API_KEY·DATA_GO_KR_KEY·NAVER_*·FINNHUB_TOKEN·SEC_USER_AGENT), Cloudflare Workers 배포(0.13): Secrets CLOUDFLARE_API_TOKEN·CLOUDFLARE_ACCOUNT_ID 등록(DATABASE_URL은 Worker 비밀값으로 들어감) 뒤 Actions에서 `deploy-cf`를 수동 실행(Run workflow) — 자동 배포는 화면 관련 경로가 main에 푸시될 때만 돌아 시크릿 등록이나 문서 병합만으로는 시작되지 않는다.
+1. 사람: (엔진은 2026-12-01 #186으로 가동 확인됨) 데이터 키(DATABASE_URL·TIINGO_TOKEN·FRED_API_KEY·DATA_GO_KR_KEY·NAVER_*·FINNHUB_TOKEN·SEC_USER_AGENT), Cloudflare Workers 배포(0.13): Secrets CLOUDFLARE_API_TOKEN·CLOUDFLARE_ACCOUNT_ID 등록(DATABASE_URL은 Worker 비밀값으로 들어감) 뒤 Actions에서 `deploy-cf`를 수동 실행(Run workflow) — 자동 배포는 화면 관련 경로가 main에 푸시될 때만 돌아 시크릿 등록이나 문서 병합만으로는 시작되지 않는다.
 2. PM: 키가 들어오면 `ingest` 수동 실행(days=400) → `lab-run trend_filter dev`로 첫 실측 → 결과를 투자 탭에 연결.
 3. 엔진 가동 후 계획: 휴장일 달력, 한국 지수·업종, 화면의 종목 상세(통계·재무) 실데이터, 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
 4. PM PR(보호 경로): `.github/workflows/deploy-cf.yml` 48줄 로그의 옛 빈 데이터 문구를 "데이터 연결 중으로 표시"로 고치기.
