@@ -172,3 +172,86 @@ test('실패 (vii): C2 옛 이름으로 되돌리거나 C2 설명을 지우면 �
   const p2 = problemsWith(SOURCE, UI, noNote);
   assert.ok(p2.includes('docs/DATA_SOURCES.md: C2 설명 없음'), p2.join('\n'));
 });
+
+// ── 재무 백필 연도 목록(.github/workflows/kr-fund-backfill.yml, 읽기만)과 문서 대조 ──
+// 상태 값을 고정하지 않고, 워크플로에서 계산한 최대 연도 N과 기한 N+1을 문서와 맞춘다.
+const REQUIRED_YEARS = [2027, 2028, 2029, 2030];
+
+/** 워크플로 원문에서 `year: [ … ]` 목록을 숫자 배열로 꺼낸다. 못 찾으면 던진다. */
+function backfillYears(workflowText) {
+  const m = /^\s*year\s*:\s*\[([^\]]*)\]/m.exec(workflowText);
+  if (!m) throw new Error('kr-fund-backfill.yml: year: [ … ] 목록 없음');
+  const years = m[1].split(',').map((s) => s.trim()).filter(Boolean).map(Number);
+  if (!years.length || years.some((y) => !Number.isInteger(y))) throw new Error(`kr-fund-backfill.yml: 연도 목록 해석 실패 ${m[1]}`);
+  return years;
+}
+
+/** ⓐ 가장 작은 연도~가장 큰 연도가 빠짐없이 이어지고 2027~2030이 들어 있는지. 빠진 연도(정렬)를 돌려준다. */
+function missingYears(years) {
+  const have = new Set(years);
+  const lo = Math.min(...years);
+  const hi = Math.max(...years);
+  const missing = new Set();
+  for (let y = lo; y <= hi; y++) if (!have.has(y)) missing.add(y);
+  for (const y of REQUIRED_YEARS) if (!have.has(y)) missing.add(y);
+  return [...missing].sort((a, b) => a - b);
+}
+
+/** ⓑ DATA_SOURCES.md에 최대 연도 N과 기한 N+1을 함께 담은 문장이 있는지. 문제 문구 배열(빈 배열이면 맞음). */
+function dataSourcesYearProblems(dataSourcesText, years) {
+  const n = Math.max(...years);
+  const out = [];
+  const sentence = `연도 목록은 ${n}까지 적혀 있다 — ${n + 1}년 전에`;
+  if (!dataSourcesText.includes(sentence)) out.push(`docs/DATA_SOURCES.md: 문장 없음 '${sentence}'`);
+  if (dataSourcesText.includes('2026까지만')) out.push("docs/DATA_SOURCES.md: '2026까지만' 남음");
+  return out;
+}
+
+const FUND_WF = read('.github/workflows/kr-fund-backfill.yml');
+
+test('kr-fund-backfill.yml: 연도 목록이 이어지고 2027~2030을 담는다', () => {
+  const missing = missingYears(backfillYears(FUND_WF));
+  assert.deepEqual(missing, [], `빠진 연도: ${missing.join(', ')}`);
+});
+
+test('DATA_SOURCES.md: 워크플로 최대 연도 N과 N+1년 기한 문장', () => {
+  assert.deepEqual(dataSourcesYearProblems(read('docs/DATA_SOURCES.md'), backfillYears(FUND_WF)), []);
+});
+
+test('PM_HANDOFF.md: 연도 더하기 반영 완료 문구, 옛 할 일 문구 없음', () => {
+  const t = read('docs/PM_HANDOFF.md');
+  assert.ok(t.includes('2027~2030 더하기는 반영됨'), '반영 완료 문구 없음');
+  assert.ok(!t.includes('2027~2030 더하기(안 하면'), '옛 할 일 문구 남음');
+});
+
+test('LEDGER_EVAL.md: 덧붙임에 2026-12-01 연도 반영 줄', () => {
+  const t = read('docs/LEDGER_EVAL.md');
+  const at = t.indexOf('## 덧붙임');
+  assert.ok(at >= 0, '## 덧붙임 절 없음');
+  const lines = t.slice(at).split('\n');
+  assert.ok(lines.some((l) => l.includes('2026-12-01') && l.includes('2027~2030 더하기는 반영됨')), '덧붙임 날짜 줄 없음');
+});
+
+test('실패 (viii): 워크플로 목록에서 2028을 빼면 빠진 연도 2028이 잡힌다', () => {
+  const cut = FUND_WF.replace(/(year\s*:\s*\[[^\]]*?)\s*2028\s*,/, '$1');
+  assert.notEqual(cut, FUND_WF);
+  assert.deepEqual(missingYears(backfillYears(cut)), [2028]);
+});
+
+test('실패 (ix): 목록에 2031을 더하고 문서 기한이 옛 값이면 잡힌다', () => {
+  const more = FUND_WF.replace(/(year\s*:\s*\[[^\]]*?)\s*\]/, '$1, 2031]');
+  assert.notEqual(more, FUND_WF);
+  const years = backfillYears(more);
+  assert.equal(Math.max(...years), 2031);
+  assert.deepEqual(missingYears(years), []);
+  const old = '연도 목록은 2030까지 적혀 있다 — 2031년 전에';
+  const docNow = read('docs/DATA_SOURCES.md');
+  assert.ok(docNow.includes(old));
+  const doc = docNow.replace(old, '연도 목록은 2031까지 적혀 있다 — 2031년 전에');
+  const p = dataSourcesYearProblems(doc, years);
+  assert.ok(p.some((x) => x.includes('2032년 전에')), p.join('\n'));
+});
+
+test('실패 (x): year 목록이 없으면 backfillYears가 던진다', () => {
+  assert.throws(() => backfillYears(FUND_WF.replace(/year\s*:\s*\[/, 'yr: [')), /year: \[ … \] 목록 없음/);
+});
