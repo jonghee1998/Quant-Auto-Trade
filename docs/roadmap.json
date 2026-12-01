@@ -41,19 +41,19 @@
       "id": "0.7",
       "title": "Claude 구독 토큰",
       "status": "todo",
-      "note": "CLAUDE_CODE_OAUTH_TOKEN 등록"
+      "note": "CLAUDE_CODE_OAUTH_TOKEN 등록 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
     },
     {
       "id": "0.8",
       "title": "GitHub 작업 토큰",
       "status": "todo",
-      "note": "BOT_PAT 에 이 저장소 추가"
+      "note": "BOT_PAT 에 이 저장소 추가 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
     },
     {
       "id": "0.9",
       "title": "Codex 리뷰 연결",
       "status": "todo",
-      "note": "CODEX_AUTH_KEY + codex-login 1회"
+      "note": "CODEX_AUTH_KEY + codex-login 1회 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
     },
     {
       "id": "0.10",
@@ -107,7 +107,7 @@
       "id": "0.18",
       "title": "보안 검증",
       "status": "doing",
-      "note": "개인정보 CI·외부 PR 승인·로그 규칙"
+      "note": "개인정보 CI·외부 PR 승인·로그 규칙 · 비밀값 경계 테스트(tests/secret-boundary.test.mjs)"
     },
     {
       "id": "0.19",
@@ -118,8 +118,8 @@
     {
       "id": "0.20",
       "title": "개발 가능 상태",
-      "status": "todo",
-      "note": "시험 작업 1건 완주"
+      "status": "done",
+      "note": "시험 작업 완주: 실행 #186 → 최종 PR #193 (근거: 커밋 ebe45a6 · PR #193 본문 orch-final:186 표시 · 이슈 #186 완료 기록)"
     }
   ],
   "expansion": [],
@@ -128,7 +128,7 @@
       "id": "0",
       "title": "준비",
       "status": "doing",
-      "note": "엔진·CI·규칙·스킬 · 남은 것: Claude 토큰·codex-login·데이터 키"
+      "note": "엔진·CI·규칙·스킬 · 시험 작업 완주(#186→#193) · 남은 것: 인증 확인(0.7~0.9), main 규칙·Workers 배포·데이터 키·Neon(사람), 배포·로그인 로그 정리(PM PR)"
     },
     {
       "id": "1",
