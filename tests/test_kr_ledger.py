@@ -475,3 +475,18 @@ def test_ledger_baselines_match_lab_money_books(dev):
     cap = pd.Series(L.cap_book(arr)["net"], index=idx)
     assert (led["PL_BH"] - bh).abs().max() < 1e-6
     assert (led["PL_CAP"] - cap).abs().max() < 1e-6
+
+
+def test_report_only_earnings_line_is_reported_not_judged():
+    """판정 #216: 실적 칸만의 줄은 결과에 적되 판정 규칙(S1~S6)에는 들어가지 않는다. 시도 수 339."""
+    import numpy as np
+    import pandas as pd
+
+    from quant.kr import ledger_eval as LE
+    rng = np.random.default_rng(0)
+    n = 36
+    ret = pd.DataFrame({k: rng.normal(0.01, 0.03, n) for k in ("PL_C1", "PL_BH", "PL_CAP", "PL_R6", "PL_R4")})
+    s = LE.skill(ret, None)
+    assert set(s["rules"]) == {"S1", "S2", "S3", "S4", "S5", "S6"} and s["report_only"]["months"] == n
+    assert abs(s["report_only"]["PL_R6 − PL_BH 월 평균"] - float((ret["PL_R6"] - ret["PL_BH"]).mean())) < 1e-12
+    assert LE.TRIALS == 339
