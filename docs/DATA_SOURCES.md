@@ -28,7 +28,7 @@
 대상 목록: `quant/ingest/universe.py`. 품질 점검(중복·고가<저가·하루 ±50% 급변)은 `ingest_runs`에 `partial`로 남긴다.
 
 ## 화면 배포 (Cloudflare Workers, 무료)
-`deploy-cf.yml`이 main의 화면 변경마다 배포한다. Secrets: `CLOUDFLARE_API_TOKEN`(템플릿 "Edit Cloudflare Workers"), `CLOUDFLARE_ACCOUNT_ID`. 주소는 `https://quant-auto-trade.<계정 하위도메인>.workers.dev`. `DATABASE_URL`이 있으면 Worker 비밀값으로 넣어 실데이터를 보여 준다(없으면 예시 값).
+`deploy-cf.yml`이 main의 화면 변경마다 배포한다. Secrets: `CLOUDFLARE_API_TOKEN`(템플릿 "Edit Cloudflare Workers"), `CLOUDFLARE_ACCOUNT_ID`. 주소는 `https://quant-auto-trade.<계정 하위도메인>.workers.dev`. `DATABASE_URL`이 있으면 Worker 비밀값으로 넣어 실데이터를 보여 준다(가짜 값 없이 "데이터 연결 중"과 이유를 보여 준다: DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두: quotes가 배열이 아니거나 summary가 문자열이 아님) · DB 읽기 오류 → DB 연결 실패).
 
 ## 딥러닝 트랙 (Fable 설계 #74)
 

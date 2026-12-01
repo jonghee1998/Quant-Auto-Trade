@@ -6,7 +6,7 @@ _마지막 갱신: 2026-11-30 (한국 종목 순위 1~4차, 9차 끝)_
 - 엔진이 아직 멈춰 있어(Claude 토큰·codex-login·ORCH_PAUSED) PM이 직접 PR로 만들었다:
   - 수집: `quant/ingest/`(Tiingo·FRED·공공데이터포털·네이버·Finnhub·SEC EDGAR), 매일 `ingest.yml`(키 없는 소스 건너뜀) → `quant.snapshot`이 화면 요약을 `daily_brief`에 저장. 비밀값 이름: `docs/DATA_SOURCES.md`.
   - DB: `db/migrations/0001_init.sql`, `0002_fundamentals.sql` + CI Postgres 테스트.
-  - 화면: 시안(https://claude.ai/artifact/EX1zt5fa8FBmd3D58fzob5) 그대로 Next.js 프로토타입. `lib/source.ts`가 DB 있으면 실데이터, 없으면 예시 값. 시장(오늘·트렌드)·투자(실험실·백테스트·투자) 2탭.
+  - 화면: 시안(https://claude.ai/artifact/EX1zt5fa8FBmd3D58fzob5) 그대로 Next.js 프로토타입. `lib/source.ts`가 DB 있으면 실데이터, 아니면 빈 데이터 + 이유(DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두) · DB 읽기 오류 → DB 연결 실패, 화면은 "데이터 연결 중"). 시장(오늘·트렌드)·투자(실험실·백테스트·투자) 2탭.
   - 실험실: `quant/lab/`(백테스트·포착률·회복·DSR·DB 기록), `quant/strategies/`(trend_filter, sector_momentum), `lab-run.yml`, 아이디어 흐름 `lab-idea.yml`(사용법 `docs/LAB_RUN.md`, 원칙 `docs/LAB.md`).
   - 계산: `quant/market.py`(추세 신호등·업종 폭·상대강도·평소 대비), `quant/news_features.py`(16:00 ET 경계·중복·건수 급증).
   - 스킬: `.claude/skills/`(quant-research, backtest-expert, residual-edge-analyzer). 리서치: `docs/research/`.
@@ -36,7 +36,7 @@ _마지막 갱신: 2026-11-30 (한국 종목 순위 1~4차, 9차 끝)_
     - PM이 할 수 있는 도구 손질(새 실험 전에): t는 보통 t와 Newey-West 중 작은 값, DSR 분산을 라운드마다 같은 방법으로, 금액 장부(`drift_book`)의 현금을 양쪽 같게, 거래량 0인데 등락률이 있는 4,267줄의 원인, 배당 자료.
 -1. 실험실 8차(설계 #109 → 판정 #114) 끝 — 14개 모두 탈락, 검증 안 엶, 누적 시도 205. 다음은 판정 #114의 후속(P 묶음을 SHY 대비 초과수익 샤프·하루 늦춘 체결로 한 번만 다시 재기, 느린 변동성 규칙 확인)을 Fable 설계로 받은 뒤 진행. 변동성 예측 갈래는 닫음.
 0. 실험실: 7차(설계 #93 → 판정 #96) 끝 — 9개 모두 탈락, 검증 안 엶. 누적 시도 92. 다음은 판정 #96 순서: #74(미국 종목 순위 모델) 백필이 끝나면 0단계 관문 확인 → 국내 갈아타기는 새 자료 출처가 있을 때만(#92) → 목표 재정의는 사용자 결정. 갈아타기류는 '세금 0' 조건에서 정적 보유를 먼저 이겨야 한다.
-1. 사람: Claude 토큰·codex-login·`ORCH_PAUSED` 삭제, 데이터 키(DATABASE_URL·TIINGO_TOKEN·FRED_API_KEY·DATA_GO_KR_KEY·NAVER_*·FINNHUB_TOKEN·SEC_USER_AGENT), Vercel 연결(0.13, 서버 환경변수 DATABASE_URL).
+1. 사람: Claude 토큰·codex-login·`ORCH_PAUSED` 삭제, 데이터 키(DATABASE_URL·TIINGO_TOKEN·FRED_API_KEY·DATA_GO_KR_KEY·NAVER_*·FINNHUB_TOKEN·SEC_USER_AGENT), Cloudflare Workers 배포(0.13): Secrets CLOUDFLARE_API_TOKEN·CLOUDFLARE_ACCOUNT_ID 등록(DATABASE_URL은 Worker 비밀값으로 들어감) 뒤 Actions에서 `deploy-cf`를 수동 실행(Run workflow) — 자동 배포는 화면 관련 경로가 main에 푸시될 때만 돌아 시크릿 등록이나 문서 병합만으로는 시작되지 않는다.
 2. PM: 키가 들어오면 `ingest` 수동 실행(days=400) → `lab-run trend_filter dev`로 첫 실측 → 결과를 투자 탭에 연결.
 3. 엔진 가동 후 계획: 휴장일 달력, 한국 지수·업종, 화면의 종목 상세(통계·재무) 실데이터, 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
 
