@@ -1,9 +1,9 @@
 # PM 인수인계
 
-_마지막 갱신: 2026-12-01 (한국 종목 순위 1~4차, 9차 끝)_
+_마지막 갱신: 2026-12-01 (엔진 시험 작업 완주 #186→#193, 비밀값 경계 테스트)_
 
 ## 현재 상태
-- 엔진이 아직 멈춰 있어(Claude 토큰·codex-login·ORCH_PAUSED) PM이 직접 PR로 만들었다:
+- 엔진 가동 전에는 PM이 직접 PR로 만들었다. 엔진은 실행 #186을 최종 PR #193까지 완주했다(근거: 커밋 ebe45a6 · PR #193 본문 orch-final:186 표시 · 이슈 #186 완료 기록):
   - 수집: `quant/ingest/`(Tiingo·FRED·공공데이터포털·네이버·Finnhub·SEC EDGAR), 매일 `ingest.yml`(키 없는 소스 건너뜀) → `quant.snapshot`이 화면 요약을 `daily_brief`에 저장. 비밀값 이름: `docs/DATA_SOURCES.md`.
   - DB: `db/migrations/0001_init.sql`, `0002_fundamentals.sql` + CI Postgres 테스트.
   - 화면: 시안(https://claude.ai/artifact/EX1zt5fa8FBmd3D58fzob5) 그대로 Next.js 프로토타입. `lib/source.ts`가 DB 있으면 실데이터, 아니면 빈 데이터 + 이유(DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두) · DB 읽기 오류 → DB 연결 실패, 화면은 "데이터 연결 중"). 시장(오늘·트렌드)·투자(실험실·백테스트·투자) 2탭.
@@ -39,7 +39,7 @@ _마지막 갱신: 2026-12-01 (한국 종목 순위 1~4차, 9차 끝)_
 1. 사람: Claude 토큰·codex-login·`ORCH_PAUSED` 삭제, 데이터 키(DATABASE_URL·TIINGO_TOKEN·FRED_API_KEY·DATA_GO_KR_KEY·NAVER_*·FINNHUB_TOKEN·SEC_USER_AGENT), Cloudflare Workers 배포(0.13): Secrets CLOUDFLARE_API_TOKEN·CLOUDFLARE_ACCOUNT_ID 등록(DATABASE_URL은 Worker 비밀값으로 들어감) 뒤 Actions에서 `deploy-cf`를 수동 실행(Run workflow) — 자동 배포는 화면 관련 경로가 main에 푸시될 때만 돌아 시크릿 등록이나 문서 병합만으로는 시작되지 않는다.
 2. PM: 키가 들어오면 `ingest` 수동 실행(days=400) → `lab-run trend_filter dev`로 첫 실측 → 결과를 투자 탭에 연결.
 3. 엔진 가동 후 계획: 휴장일 달력, 한국 지수·업종, 화면의 종목 상세(통계·재무) 실데이터, 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
-4. PM PR(보호 경로): `.github/workflows/deploy-cf.yml` 48줄 로그의 옛 빈 데이터 문구를 "데이터 연결 중으로 표시"로 고치기.
+4. PM PR(보호 경로): `.github/workflows/deploy-cf.yml` 48줄 로그의 옛 빈 데이터 문구를 "데이터 연결 중으로 표시"로 고치기. 같은 PR에서 deploy-cf.yml 58줄의 실패 응답 본문 출력 제거(경로·HTTP 상태만 남김), codex-login.yml의 로그인 승인 코드 공개 출력 문제 정리. 로드맵 0.7·0.8·0.9는 항목마다 따로 근거를 확인해 근거가 있는 것만 완료: 0.7은 엔진 실행 기록에 Claude 구현이 토큰 인증으로 돈 흔적, 0.8은 BOT_PAT으로 만든 브랜치·PR(#193 등) 기록, 0.9는 리뷰 경로가 Claude 대체 검수가 아닌 Codex 리뷰였다는 기록과 codex-login 실행 기록. 근거가 없는 항목은 그대로 둔다.
 
 ## 계획 작성 체크리스트
 - 실제 코드 확인, 기존 테스트 충돌, 기계로 확인할 수 있는 done_when, 실패·경계 경우(휴장일·결측·분할·호출 제한).
