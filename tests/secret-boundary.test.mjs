@@ -185,6 +185,8 @@ function resolveSpecifier(from, spec, known) {
   } else {
     return undefined; // 패키지 경로는 무시
   }
+  // 확장자를 붙여 쓴 import('./source.ts', allowImportingTsExtensions)는 그대로 먼저 찾는다.
+  if (/\.tsx?$/.test(base) && known.has(base)) return base;
   for (const suf of RESOLVE_SUFFIXES) {
     if (known.has(base + suf)) return base + suf;
   }
@@ -479,4 +481,20 @@ test('(23) 닫는 중괄호 빠진 wrangler.jsonc → wrangler-unreadable만', (
 test('(24) 필수 파일 누락 → missing-file만', () => {
   const files = [f('lib/fake.ts', 'export const n = 1;')];
   assert.deepEqual(findViolations(files, { required: ['wrangler.jsonc'] }), ['wrangler.jsonc: missing-file']);
+});
+
+test('(추가) .ts 확장자를 붙인 상대 경로 import → client-reaches-server만', () => {
+  const files = [
+    f('app/Fake.tsx', "'use client';", "import { readMarket } from '../lib/source.ts';", 'export const r = readMarket;'),
+    f('lib/source.ts', "import 'server-only';", 'export const readMarket = () => process.env.FAKE_TOKEN;'),
+  ];
+  assert.deepEqual(findViolations(files), ['app/Fake.tsx: client-reaches-server']);
+});
+
+test("(추가) '@/' 별칭 + .tsx 확장자 import → client-reaches-server만", () => {
+  const files = [
+    f('app/Fake.tsx', "'use client';", "import { Panel } from '@/components/Panel.tsx';", 'export const p = Panel;'),
+    f('components/Panel.tsx', "import 'server-only';", 'export const Panel = 1;'),
+  ];
+  assert.deepEqual(findViolations(files), ['app/Fake.tsx: client-reaches-server']);
 });
