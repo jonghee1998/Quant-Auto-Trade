@@ -5,7 +5,8 @@
   **금융·보험업(KSIC 64~66) 제외**(관문을 잰 정의 그대로). 회사 목록은 지금 살아 있는지와 무관하다.
 - 값: `xbrl.candidates` → `xbrl.choose`(변형 하나, 줄에 `variant`로 남긴다). 손익 3개월(사업보고서 12개월)·3분기 9개월 누적,
   재무상태 그 시점 — `dart.to_rows`와 같은 열이라 `panel.add_q4`·`panel.fund_asof`를 그대로 쓴다. 순이익도 꺼내 두지만 6차는 쓰지 않는다.
-- 파일: R2 `kr/fund_xbrl/filed-<접수 연도>.parquet`(줄 + source='xbrl'·variant), 진행 `progress-<접수 연도>.json`, 회사 목록 `corps.json`.
+- 파일: R2 `kr/fund_xbrl/filed-<접수 연도>.parquet`(줄 + source='xbrl'·variant), 진행 `progress-<접수 연도>.json`, 회사 목록 `corps.json`,
+  **원본의 모든 숫자 사실** `facts/<접수 연도>/<조각>.parquet`(다른 차원 붙은 것만 빼고) — 다른 계정이 필요해도 다시 받지 않는다.
   **실험실이 저절로 읽지 않는다**(`kr/fund/`와 다른 곳) — 6차가 `load`로 명시해 불러온다.
 - OpenDART 호출 한도(하루 2만 건)를 넘지 않게 한 번에 max_calls까지만 묻고, 다시 돌리면 이어서 한다. 한도·키 오류가 오면 저장하고 멈춘다.
 로그에는 건수만 남긴다(회사 이름·종목코드·고유번호 없음).
@@ -101,6 +102,17 @@ def targets(rows: list[dict], listed: dict | None, big: set | None = None) -> li
     return sorted(out, key=lambda r: r["rcept"])
 
 
+def fact_rows(b: bytes, r: dict, code: str | None) -> list[dict]:
+    """XBRL 원본의 **모든 숫자 사실**(부문별 같은 다른 차원이 붙은 것만 빼고) — 원본 파일을 다시 받지 않아도 나중에 다른 계정(현금흐름·부채 등)을
+    꺼낼 수 있게 R2에 남긴다. 열: 종목·접수일·접수번호·요소 이름·연결/별도·기간 시작·끝·값."""
+    d8 = str(r.get("rcept_dt") or "")
+    filed = f"{d8[:4]}-{d8[4:6]}-{d8[6:8]}"
+    _, fs = X.facts(b)
+    return [{"code": code, "corp": r["corp"], "filed_date": filed, "rcept": r["rcept"], "report": r["name"], "element": name, "cons": c["cons"],
+             "period_start": c["start"].isoformat() if c["start"] else None, "period_end": c["end"].isoformat() if c["end"] else None, "value": v}
+            for name, c, v in fs if not c["other"] and c["end"] is not None]
+
+
 def build_year(fetch: Fetch, store, key: str, year: int, codes: dict[str, str], *, max_calls: int, log=print, sleep=time.sleep,
                listed: dict | None = None, workers: int = WORKERS, big: set | None = None) -> dict:
     """year년에 접수된 보고서의 XBRL을 받아 값을 꺼내 R2에 쌓는다. 받은 보고서는 건너뛰고, max_calls를 쓰면 저장하고 멈춘다.
@@ -111,17 +123,25 @@ def build_year(fetch: Fetch, store, key: str, year: int, codes: dict[str, str], 
     todo_all = targets(rows, listed, big)
     prog = store.get_json(f"{ROOT}/progress-{year}.json", None) or {}
     done = set(prog.get("done", []))
+    fdone = set(prog.get("facts_done", []))                              # 원본 사실까지 남긴 보고서(처음 받은 것은 사실이 없어 한 번 더 받는다)
+    parts = int(prog.get("facts_parts", 0))
+    facts: list[dict] = []
     old = store.get_frame(f"{ROOT}/filed-{year}.parquet")
     out = [] if old is None or not len(old) else old.to_dict("records")
     status, var_n = Counter(prog.get("status", {})), Counter(prog.get("variant", {}))
     calls, n_new, stop = 0, 0, None
 
     def flush():
+        nonlocal parts
         df = pd.DataFrame(out)
         if len(df):
             store.put_frame(f"{ROOT}/filed-{year}.parquet", df)
-        store.put_json(f"{ROOT}/progress-{year}.json", {"done": sorted(done), "status": dict(status), "variant": dict(var_n),
-                                                         "targets": len(todo_all), "rows": len(df), "updated": date.today().isoformat()})
+        if facts:                                                        # 사실은 덧붙이기만(조각 파일) — 큰 파일을 매번 다시 쓰지 않는다
+            store.put_frame(f"{ROOT}/facts/{year}/{parts:04d}.parquet", pd.DataFrame(facts))
+            parts += 1
+            facts.clear()
+        store.put_json(f"{ROOT}/progress-{year}.json", {"done": sorted(done), "facts_done": sorted(fdone), "facts_parts": parts, "status": dict(status),
+                                                         "variant": dict(var_n), "targets": len(todo_all), "rows": len(df), "updated": date.today().isoformat()})
 
     def ask(r):
         reprt = FO.reprt_code(r["name"], fy.get(r["corp"], "12"))
@@ -132,7 +152,7 @@ def build_year(fetch: Fetch, store, key: str, year: int, codes: dict[str, str], 
         sleep(0.15)
         return r, reprt, b, st, tries
 
-    pending = [r for r in todo_all if r["rcept"] not in done]
+    pending = [r for r in todo_all if r["rcept"] not in done or r["rcept"] not in fdone]
     i = 0
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
         while i < len(pending) and not stop:
@@ -152,20 +172,27 @@ def build_year(fetch: Fetch, store, key: str, year: int, codes: dict[str, str], 
                 status[st] += 1
                 if b is None and st not in FO.MISSING:                   # 연결 실패 같은 오류: 다음 실행에서 다시 묻는다(끝낸 것으로 치지 않는다)
                     continue
+                first = r["rcept"] not in done
                 done.add(r["rcept"])
+                fdone.add(r["rcept"])
                 n_new += 1
+                code = stock_of.get(r["corp"])
                 if b is not None:
-                    _, cands = X.candidates(b, r["name"])
-                    var, vals = X.choose(cands)
-                    var_n[var or "없음"] += 1
-                    code = stock_of.get(r["corp"])
-                    if code:
-                        out.extend(rows_of(r, code, reprt, var, vals))
+                    facts.extend(fact_rows(b, r, code))
+                    if first:                                            # 값 줄은 처음 받을 때만(사실만 채우러 다시 받은 것은 줄을 또 넣지 않는다)
+                        _, cands = X.candidates(b, r["name"])
+                        var, vals = X.choose(cands)
+                        var_n[var or "없음"] += 1
+                        if code:
+                            out.extend(rows_of(r, code, reprt, var, vals))
+                if not first:
+                    status[st] -= 1                                      # 다시 받은 것은 응답 상태를 두 번 세지 않는다
                 if n_new % FLUSH == 0:
                     flush()
     flush()
-    left = sum(1 for r in todo_all if r["rcept"] not in done)
-    res = {"연도": year, "만들 보고서": len(todo_all), "이번에 끝낸 보고서": n_new, "남은 보고서": left, "줄": len(out), "호출": calls,
+    left = sum(1 for r in todo_all if r["rcept"] not in done or r["rcept"] not in fdone)
+    res = {"연도": year, "만들 보고서": len(todo_all), "이번에 끝낸 보고서": n_new, "남은 보고서(사실 포함)": left, "줄": len(out), "호출": calls,
+           "사실 조각 파일": parts,
            "응답 상태(누적)": dict(status), "고른 변형(누적)": dict(var_n), "멈춤": stop}
     log(f"{year}년 XBRL 재무 만들기: {res}")
     return res
