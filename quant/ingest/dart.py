@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import io
 import xml.etree.ElementTree as ET
 import zipfile
@@ -19,6 +21,17 @@ from .http import Fetch, HttpError, get_bytes, get_json
 BASE = "https://opendart.fss.or.kr/api"
 REPORTS = {"11013": ("Q1", "1분기보고서"), "11012": ("Q2", "반기보고서"), "11014": ("Q3", "3분기보고서"), "11011": ("FY", "사업보고서")}
 ACCOUNTS = {"매출액": "revenue", "영업이익": "op_income", "당기순이익": "net_income", "자본총계": "equity", "자산총계": "assets"}
+NET_NAMES = {"당기순이익", "분기순이익", "반기순이익"}   # API는 '당기순이익(손실)'처럼 줄 때가 있다 — 2015~2026 R2 재무에 순이익이 한 줄도 없었다(2026-12-01 발견)
+
+
+def concept_of(account_nm) -> str | None:
+    """API 계정 이름 → 계정. 띄어쓰기와 끝의 '(손실)'을 무시하고 맞춘다('법인세차감전 순이익'은 순이익이 아니다)."""
+    name = str(account_nm or "").strip()
+    if name in ACCOUNTS:
+        return ACCOUNTS[name]
+    key = re.sub(r"\s+", "", name)
+    key = re.sub(r"\((손실|이익)\)$", "", key)
+    return "net_income" if key in NET_NAMES else ACCOUNTS.get(key)
 FLOW = {"revenue", "op_income", "net_income"}  # 기간 값(손익). 나머지는 시점 값(재무상태)
 
 
@@ -85,7 +98,7 @@ def to_rows(items: list[dict], reprt: str, year: int) -> list[dict]:
     rows = []
     for it in items:
         code = (it.get("stock_code") or "").strip()
-        concept = ACCOUNTS.get(str(it.get("account_nm", "")).strip())
+        concept = concept_of(it.get("account_nm"))
         if not code or not concept:
             continue
         if it.get("fs_div") != ("CFS" if code in has_cfs else "OFS"):
