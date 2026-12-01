@@ -124,7 +124,7 @@ def fresh_conn(old=None):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["summary", "run", "ledger-gate"], default="run")
+    ap.add_argument("--mode", choices=["summary", "run", "ledger-gate", "k6-report"], default="run")
     ap.add_argument("--period", default="dev")
     ap.add_argument("--ids", default="")
     ap.add_argument("--out", default="lab-out")
@@ -163,6 +163,16 @@ def main() -> int:
         g = G.gate(px, fund, corp, log=lambda s: print(s, flush=True))
         start = G.open_ledger(R2(), g, commit=sha, log=lambda s: print(s, flush=True))
         (out / "ledger-gate.json").write_text(json.dumps({"gate": g, "start": start}, ensure_ascii=False, indent=1, default=str))
+        return 0
+    if a.mode == "k6-report":                                            # 판정 #216 도구 손질: 6차 보고표 빈칸만(수익 재측정 없음, 잠금과 무관)
+        from . import fund_xbrl
+        from .experiments6 import report
+        conn = None
+        if os.environ.get("DATABASE_URL"):
+            import psycopg
+            conn = psycopg.connect(os.environ["DATABASE_URL"])
+        rep = report(px, fund, fund_xbrl.load(R2(), list(range(2011, 2017))), corp, conn, log=lambda s: print(s, flush=True))
+        (out / "k6-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1, default=str))
         return 0
     ids = {s.strip() for s in a.ids.split(",") if s.strip()}
     if any(i.startswith("K6") for i in ids):                             # 6차(설계 #188): 2012~2019 금융업 제외 1회 측정 — XBRL 재무를 함께 읽는다
