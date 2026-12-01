@@ -561,6 +561,9 @@ def test_fund_xbrl_build_resumes_stops_at_the_call_budget_and_loads_like_api_row
     res = FX.build_year(fetch, store, "KEY", 2012, codes, max_calls=100, log=logs.append, sleep=NOSLEEP, listed=listed)
     assert res["이번에 끝낸 보고서"] == 0 and res["호출"] == 0                # 다 끝낸 해는 묻지 않는다
 
+    assert FX.big_corps(listed, None) == {"00000001", "00000002"} and FX.big_corps(None, None) is None
+    small = FX.targets(store.json["kr/revisions/filings-all-2012.json"], listed, big={"00000001"})
+    assert {x["corp"] for x in small} == {"00000001"} and len(small) == 2          # 후보 크기였던 회사만(원본·정정)
     fund = FX.load(store, [2012, 2013])
     assert len(fund) == 18 and str(fund["filed_date"].dtype).startswith("datetime64")
     state["limit"] = False

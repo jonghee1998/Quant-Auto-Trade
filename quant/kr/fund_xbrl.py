@@ -57,11 +57,23 @@ def rows_of(r: dict, code: str, reprt: str, var: str | None, vals: dict) -> list
     return out
 
 
-def targets(rows: list[dict], listed: dict | None) -> list[dict]:
-    """만들 보고서: 보고서 종류를 아는 정기보고서 중 접수한 달에 상장 중이던 회사의 것(원본과 정정 모두). 접수번호 순서."""
+def big_corps(*listed: dict | None) -> set | None:
+    """한 달이라도 후보 크기(시총 1000억·거래대금 5억)였던 회사. 접수 연도와 그다음 해를 함께 본다 —
+    다음 해에 후보가 되는 회사도 그 전 4분기 재무(최근 4분기 합)가 필요하다. 시세가 없으면 None(가리지 않음)."""
+    got = [m for m in listed if m]
+    if not got:
+        return None
+    return {corp for m in got for month in m.values() for corp, big in month.items() if big}
+
+
+def targets(rows: list[dict], listed: dict | None, big: set | None = None) -> list[dict]:
+    """만들 보고서: 보고서 종류를 아는 정기보고서 중 접수한 달에 상장 중이던 회사의 것(원본과 정정 모두). 접수번호 순서.
+    big을 주면 그 회사들만(실험 후보 크기 — 받을 보고서가 3분의 1쯤으로 준다)."""
     out = []
     for r in rows:
         if not r["rcept"] or not FO.reprt_code(r["name"]):
+            continue
+        if big is not None and r["corp"] not in big:
             continue
         if listed is not None:
             d = str(r.get("rcept_dt") or "")
@@ -73,13 +85,13 @@ def targets(rows: list[dict], listed: dict | None) -> list[dict]:
 
 
 def build_year(fetch: Fetch, store, key: str, year: int, codes: dict[str, str], *, max_calls: int, log=print, sleep=time.sleep,
-               listed: dict | None = None, workers: int = WORKERS) -> dict:
+               listed: dict | None = None, workers: int = WORKERS, big: set | None = None) -> dict:
     """year년에 접수된 보고서의 XBRL을 받아 값을 꺼내 R2에 쌓는다. 받은 보고서는 건너뛰고, max_calls를 쓰면 저장하고 멈춘다.
     codes: 종목코드 → 고유번호. listed: `fund_old.listed_by_month`의 첫 값(None이면 상장 여부를 가리지 않는다)."""
     stock_of = {corp: code for code, corp in codes.items()}
     rows = R.filings(fetch, key, year, year, log=lambda s: None, sleep=sleep, cache=store, keep=set(codes.values()))
     fy = FO.fy_ends(rows)
-    todo_all = targets(rows, listed)
+    todo_all = targets(rows, listed, big)
     prog = store.get_json(f"{ROOT}/progress-{year}.json", None) or {}
     done = set(prog.get("done", []))
     old = store.get_frame(f"{ROOT}/filed-{year}.parquet")

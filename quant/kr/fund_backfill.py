@@ -132,7 +132,9 @@ def main() -> int:
     if mode == "xbrl":
         from . import fund_old, fund_xbrl
         listed, _ = fund_old.listed_by_month(store, a.year, codes)
-        fund_xbrl.build_year(fetch, store, key, a.year, codes, max_calls=a.reports * 100, listed=listed)
+        nxt, _ = fund_old.listed_by_month(store, a.year + 1, codes)
+        fund_xbrl.build_year(fetch, store, key, a.year, codes, max_calls=a.reports * 100, listed=listed,
+                             big=fund_xbrl.big_corps(listed, nxt))      # 실험 후보 크기였던 회사만(접수 연도·다음 해)
         return 0
     if mode == "probe":
         from . import fund_old
