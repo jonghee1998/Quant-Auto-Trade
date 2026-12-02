@@ -700,7 +700,7 @@ def book_ctx(p: P.Panel, uni, wait: int = 20) -> BookCtx:
 
 class _Book:
     def __init__(self):
-        self.cash, self.slots = 1.0, []          # slot = [종목 번호 배열, 금액 배열, 파는 날]
+        self.cash, self.slots = 1.0, []          # slot = [종목 번호 배열, 금액 배열, 파는 날, 사건 종목]
 
     def nav(self) -> float:
         return self.cash + sum(float(s[1].sum()) for s in self.slots)
@@ -709,7 +709,7 @@ class _Book:
         self.cash *= 1 + ctx.idle_ret[d]
         keep = []
         for s in self.slots:
-            idx, val, due = s
+            idx, val, due = s[0], s[1], s[2]
             val *= 1 + ctx.R[d, idx]
             g = ctx.gone_day[idx] == d
             if g.any():
@@ -723,25 +723,27 @@ class _Book:
                 keep.append(s)
         self.slots = keep
 
-    def buy(self, idx: np.ndarray, w: np.ndarray, frac: float, due: int, cost: float) -> float:
+    def buy(self, idx: np.ndarray, w: np.ndarray, frac: float, due: int, cost: float, tag: int = -1) -> float:
         """평가액의 frac만큼(현금이 모자라면 있는 만큼) w 비중으로 산다 → 실제로 넣은 금액."""
         nav = self.nav()
         amt = min(frac * nav, max(self.cash, 0.0) / (1 + cost))
         if amt <= 0 or not len(idx):
             return 0.0
-        self.slots.append([idx, amt * w / w.sum(), due])
+        self.slots.append([idx, amt * w / w.sum(), due, tag])
         self.cash -= amt * (1 + cost)
         return amt
 
 
 def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i: int, slots: int = 40, entry_lag: int = 1, base: str = "eq",
               slip: float | None = None, tax_by_year: dict | None = None, gone_loss: float = 0.5, seed: int | None = None,
-              pool: pd.DataFrame | None = None) -> dict:
+              pool: pd.DataFrame | None = None, peer_fn=None, pick_fn=None) -> dict:
     """사건 바구니(슬롯 40개, 사건 하나에 그날 평가액의 1/40) vs **같은 시점 기준선**(같은 날 같은 비율로 그날 후보 전체를 같은 비중 eq 또는 시총 cap).
     ev: 살 사건(열 ci·sig_i·sue_mc). 체결 = 신호일 + entry_lag거래일 종가, 판다 = 그로부터 hold거래일 뒤 종가(못 팔면 팔 수 있는 첫날).
     상한가·거래 없음이면 그 사건은 버린다(미루지 않는다). 같은 종목을 이미 들고 있으면 사지 않는다. 슬롯이 모자라면 sue_mc 큰 순(같으면 종목 순).
     seed가 있으면 대조(K7_RND): 날마다 pool(그날 사건 전부) 가운데 ev의 그날 건수만큼 무작위로 고른다.
     쉬는 돈은 두 장부 모두 `ctx.idle_ret`(전날 후보 시총 가중)을 똑같이 번다 — 차이는 '무엇을 샀나'에서만 나온다.
+    8차: base="cell"이면 기준선은 peer_fn(ci, d)(칸 맞수)을 같은 비중으로 산다. pick_fn(ci, d)를 주면 사건 장부가 사건 종목 대신
+    그 종목들을 같은 비중으로 산다(복제 바구니·무작위 칸 대조). 둘 다 없으면 7차와 똑같다.
     → 날별 평가액(사건·기준선), 매수·못 산 건수, 체결 진단(1억 주문 ÷ 20일 평균 거래대금)."""
     cost = FEE + (SLIP if slip is None else slip)
     E, B = _Book(), _Book()
@@ -765,7 +767,7 @@ def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i:
         tax = (tax_by_year or {}).get(ctx.dates[d].year, SELL_TAX)
         E.step(ctx, d, cost, tax, gone_loss)
         B.step(ctx, d, cost, tax, gone_loss)
-        held = {int(s[0][0]) for s in E.slots}
+        held = {int(s[3]) for s in E.slots}
         for ci, _sig in todays.get(d, []):
             if ci in held:
                 n["이미 보유"] += 1
@@ -777,14 +779,24 @@ def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i:
                 n["슬롯 부족"] += 1
                 continue
             navE_d = E.nav()
-            amt = E.buy(np.array([ci]), np.ones(1), 1.0 / slots, d + hold, cost)
+            mine = np.array([ci]) if pick_fn is None else np.asarray(pick_fn(ci, d), dtype=int)
+            if pick_fn is not None:
+                mine = mine[ctx.can_buy[d, mine]] if len(mine) else mine
+                if not len(mine):
+                    n["상한가·거래 없음"] += 1
+                    continue
+            amt = E.buy(mine, np.ones(len(mine)), 1.0 / slots, d + hold, cost, tag=ci)
             if amt <= 0:
                 n["슬롯 부족"] += 1
                 continue
             held.add(ci)
             n["샀음"] += 1
-            u = np.flatnonzero(ctx.mask(d - 1) & ctx.can_buy[d])
-            w = np.ones(len(u)) if base == "eq" else np.nan_to_num(ctx.mcap[d - 1, u])
+            if base == "cell":
+                u = np.asarray(peer_fn(ci, d), dtype=int)
+                u = u[ctx.can_buy[d, u]] if len(u) else u
+            else:
+                u = np.flatnonzero(ctx.mask(d - 1) & ctx.can_buy[d])
+            w = np.ones(len(u)) if base in ("eq", "cell") else np.nan_to_num(ctx.mcap[d - 1, u])
             B.buy(u, w if w.sum() > 0 else np.ones(len(u)), amt / navE_d, d + hold, cost)
             v = ctx.val20[d - 1, ci]
             liq.append(1e8 / v if v and v > 0 else np.nan)
@@ -803,9 +815,18 @@ def monthly(nav: pd.Series) -> pd.Series:
     return me / me.shift(1).fillna(1.0) - 1
 
 
-def event_car(ev: pd.DataFrame, ctx: BookCtx, *, h: int, lag: int = 1, gone_loss: float = 0.5) -> pd.DataFrame:
+def _win(ctx: BookCtx, u: np.ndarray, e: int, x: int, gone_loss: float) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = ctx.A[x, u] / ctx.A[e, u] - 1
+    g = (ctx.gone_day[u] > e) & (ctx.gone_day[u] <= x)
+    return np.where(g, (1 + r) * (1 - gone_loss) - 1, r)
+
+
+def event_car(ev: pd.DataFrame, ctx: BookCtx, *, h: int, lag: int = 1, gone_loss: float = 0.5, bench=None, pick=None) -> pd.DataFrame:
     """사건 연구(비용 전): 신호일 + lag거래일 종가 → +h거래일 종가의 수익 − 같은 창의 그날 후보(전날 기준) 같은 비중 평균.
-    살 수 없던 사건(상한가·거래 없음)은 뺀다. → 열 car·entry(체결일)."""
+    살 수 없던 사건(상한가·거래 없음)은 뺀다. → 열 car·entry(체결일)·ci.
+    8차: bench(ci, e)를 주면 기준이 그 종목들(칸 맞수)의 같은 창 같은 비중 평균이다. pick(ci, e)를 주면 사건 종목 대신 그 종목들의 평균(무작위 대조).
+    h가 음수면 체결일 전 창(e+h → e)을 잰다(해석용, 매매 불가)."""
     n = len(ctx.dates)
     out, cache = [], {}
     for ci, sig in zip(ev["ci"].astype(int), ev["sig_i"].astype(int)):
@@ -813,6 +834,27 @@ def event_car(ev: pd.DataFrame, ctx: BookCtx, *, h: int, lag: int = 1, gone_loss
         if e >= n or e < 1 or not ctx.can_buy[e, ci]:
             continue
         x = min(e + h, n - 1)
+        if h < 0:
+            e, x = e + h, e
+            if e < 0:
+                continue
+        if bench is not None or pick is not None:
+            b = bench(ci, sig + lag) if bench is not None else None
+            if b is not None and not len(b):
+                continue
+            rb = float(np.nanmean(_win(ctx, b, e, x, gone_loss))) if b is not None else None
+            if rb is None:
+                u = np.flatnonzero(ctx.mask(e - 1))
+                rb = float(np.nanmean(_win(ctx, u, e, x, gone_loss)))
+            if pick is not None:
+                pk = pick(ci, sig + lag)
+                if not len(pk):
+                    continue
+                r = float(np.nanmean(_win(ctx, np.asarray(pk), e, x, gone_loss)))
+            else:
+                r = float(_win(ctx, np.array([ci]), e, x, gone_loss)[0])
+            out.append((ctx.dates[sig + lag], r - rb, ci))
+            continue
         if (e, x) not in cache:
             u = np.flatnonzero(ctx.mask(e - 1))
             with np.errstate(invalid="ignore", divide="ignore"):
@@ -823,8 +865,8 @@ def event_car(ev: pd.DataFrame, ctx: BookCtx, *, h: int, lag: int = 1, gone_loss
         r = ctx.A[x, ci] / ctx.A[e, ci] - 1
         if e < ctx.gone_day[ci] <= x:
             r = (1 + r) * (1 - gone_loss) - 1
-        out.append((ctx.dates[e], r - cache[(e, x)]))
-    return pd.DataFrame(out, columns=["entry", "car"])
+        out.append((ctx.dates[e], r - cache[(e, x)], ci))
+    return pd.DataFrame(out, columns=["entry", "car", "ci"])
 
 
 def car_summary(c: pd.DataFrame) -> dict:
