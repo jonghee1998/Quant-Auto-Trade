@@ -175,12 +175,14 @@ def main() -> int:
         (out / "k6-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1, default=str))
         return 0
     ids = {s.strip() for s in a.ids.split(",") if s.strip()}
-    if any(i.startswith("K7") or i.startswith("K8") for i in ids):  # 7·8차(설계 #221·#229)(설계 #221): 공시 직후 흐름 — XBRL 원본·공시 목록·잠정실적 날짜를 함께 읽는다
+    if any(i[:2] in ("K7", "K8", "K9") for i in ids):  # 7·8·9차(설계 #221·#229·#235): XBRL 원본·공시 목록·잠정실적 날짜를 함께 읽는다
         from . import events, fund_xbrl
         from . import revisions as RV
         from .experiments7 import run_round as rr7
         if any(i.startswith("K8") for i in ids):
             from .experiments8 import run_round as rr7
+        if any(i.startswith("K9") for i in ids):
+            from .experiments9 import run_round as rr7
         store = R2()
         xbrl = fund_xbrl.load(store, list(range(2011, 2017)))
         filings = [r for y in range(2011, 2026) for r in (store.get_json(f"{RV.CACHE}-{y}.json", None) or [])]

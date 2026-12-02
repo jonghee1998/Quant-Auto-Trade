@@ -736,7 +736,7 @@ class _Book:
 
 def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i: int, slots: int = 40, entry_lag: int = 1, base: str = "eq",
               slip: float | None = None, tax_by_year: dict | None = None, gone_loss: float = 0.5, seed: int | None = None,
-              pool: pd.DataFrame | None = None, peer_fn=None, pick_fn=None) -> dict:
+              pool: pd.DataFrame | None = None, peer_fn=None, pick_fn=None, order_col: str = "sue_mc") -> dict:
     """사건 바구니(슬롯 40개, 사건 하나에 그날 평가액의 1/40) vs **같은 시점 기준선**(같은 날 같은 비율로 그날 후보 전체를 같은 비중 eq 또는 시총 cap).
     ev: 살 사건(열 ci·sig_i·sue_mc). 체결 = 신호일 + entry_lag거래일 종가, 판다 = 그로부터 hold거래일 뒤 종가(못 팔면 팔 수 있는 첫날).
     상한가·거래 없음이면 그 사건은 버린다(미루지 않는다). 같은 종목을 이미 들고 있으면 사지 않는다. 슬롯이 모자라면 sue_mc 큰 순(같으면 종목 순).
@@ -751,7 +751,7 @@ def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i:
     ev = ev[(ev["entry"] >= start_i) & (ev["entry"] <= end_i)]
     todays: dict[int, list] = {}
     if seed is None:
-        for d, g in ev.sort_values(["entry", "sue_mc", "ci"], ascending=[True, False, True]).groupby("entry", sort=False):
+        for d, g in ev.sort_values(["entry", order_col, "ci"], ascending=[True, False, True]).groupby("entry", sort=False):
             todays[int(d)] = list(zip(g["ci"].astype(int), g["sig_i"].astype(int)))
     else:
         rng = np.random.default_rng(seed)
@@ -925,3 +925,69 @@ def book_end(dates: pd.DatetimeIndex, window_end, hold: int, lag: int = 1) -> in
     """장부를 끝낼 날: 구간 마지막 거래일 + 체결 지연 + 보유 기간. 개발 숫자가 그 뒤(검증 구간) 시장 수익을 보지 않게 자른다."""
     i = int(np.searchsorted(dates.values, np.datetime64(pd.Timestamp(window_end)), side="right")) - 1
     return int(min(i + lag + hold, len(dates) - 1))
+
+
+# ------------------------------------------------------------------ 9차(설계 #235) 도구
+def g_star(u: float, hold: int, gap: float = 0.093, cost: float = 0.0063) -> float:
+    """사건 하나가 비용 전에 벌어야 하는 크기: 왕복 비용 + (S&P 원화 세후를 메울 연 차이) ÷ (1년 회전 수 × 슬롯이 찬 비율)."""
+    turns = 252 / hold
+    return float(cost + gap / (turns * max(u, 1e-9)))
+
+
+def occupancy(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, slots: int, start_i: int, end_i: int, entry_lag: int = 1,
+              order_col: str = "sue_mc") -> dict:
+    """수익 없이 슬롯 장부를 굴려 슬롯이 찬 비율 u와 못 산 사건 수를 낸다. 수익 배열(ctx.R·ctx.A)을 읽지 않는다 — 매매 가능 여부만."""
+    e = ev.assign(entry=ev["sig_i"] + entry_lag)
+    e = e[(e["entry"] >= start_i) & (e["entry"] <= end_i)].sort_values(["entry", order_col, "ci"], ascending=[True, False, True])
+    by = {int(d): g["ci"].astype(int).tolist() for d, g in e.groupby("entry", sort=False)}
+    held: dict[int, int] = {}
+    occ, miss, bought = [], 0, 0
+    for d in range(start_i, end_i + 1):
+        for ci in [c for c, due in held.items() if d >= due and ctx.can_sell[d, c]]:
+            del held[ci]
+        for ci in by.get(d, []):
+            if ci in held:
+                continue
+            if not ctx.can_buy[d, ci] or len(held) >= slots:
+                miss += 1
+                continue
+            held[ci] = d + hold
+            bought += 1
+        occ.append(len(held) / slots)
+    return {"u": float(np.mean(occ)) if occ else 0.0, "bought": bought, "missed": miss, "events": int(len(e))}
+
+
+def exclusion_hold(ctx: BookCtx, bad: pd.DataFrame, *, base: str, days: int, start_i: int, end_i: int, entry_lag: int = 1,
+                   slip: float | None = None, tax_by_year: dict | None = None) -> dict:
+    """그냥 들고 있기(전날 후보 cap 또는 eq, 날마다 되돌림 — `hold_bench`와 같다)에서 사건 종목만 체결일 종가에 팔고 days거래일 뒤 종가에 다시 산다.
+    파는 날은 수수료·슬리피지·거래세, 사는 날은 수수료·슬리피지를 그 종목 비중만큼 낸다. 뺀 돈은 남은 종목에 비중대로. 뺄 것이 없으면 hold_bench와 같다."""
+    cost = FEE + (SLIP if slip is None else slip)
+    n = ctx.R.shape[1]
+    todays: dict[int, list] = {}
+    for ci, sig in zip(bad["ci"].astype(int), bad["sig_i"].astype(int)):
+        todays.setdefault(sig + entry_lag, []).append(ci)
+    out = np.zeros(n, dtype=bool)
+    back = np.full(n, -1)
+    nav, navs, frac = 1.0, [], []
+    for d in range(start_i, end_i + 1):
+        m = ctx.mask(d - 1) if d > 0 else np.zeros(n, dtype=bool)
+        w = np.where(m, np.nan_to_num(ctx.mcap[d - 1]) if base == "cap" else 1.0, 0.0)
+        tot = w.sum()
+        keep = m & ~out
+        wk = w[keep].sum()
+        if wk > 0:
+            nav *= 1 + float(w[keep] @ ctx.R[d, keep] / wk)
+        tax = (tax_by_year or {}).get(ctx.dates[d].year, SELL_TAX)
+        ret_in = out & (back == d)
+        if ret_in.any():
+            nav -= nav * (w[ret_in].sum() / tot if tot > 0 else 0.0) * cost
+            out[ret_in] = False
+        for ci in todays.get(d, []):
+            if m[ci] and not out[ci] and ctx.can_sell[d, ci] and tot > 0:
+                nav -= nav * (w[ci] / tot) * (cost + tax)
+                out[ci] = True
+                back[ci] = d + days
+        navs.append(nav)
+        frac.append(float(w[out & m].sum() / tot) if tot > 0 else 0.0)
+    idx = ctx.dates[start_i:end_i + 1]
+    return {"nav": pd.Series(navs, index=idx), "뺀 비중 평균": float(np.mean(frac)) if frac else 0.0, "뺀 비중 최대": float(np.max(frac)) if frac else 0.0}

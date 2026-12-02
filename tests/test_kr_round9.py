@@ -1,0 +1,94 @@
+"""한국 9차(설계 #235) — 잠정실적 사건표·반응·빼기 장부·슬롯 찬 비율. 합성 자료만(가짜 종목), 인터넷 없음."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from test_kr_round7 import _ctx, _synth
+
+QUIET = lambda s: None  # noqa: E731
+
+
+def _base(n=20, end="2013-12-31"):
+    px, fx, corp, fil = _synth(n=n, end=end, vol=0.01)
+    p, uni, ctx = _ctx(px, corp)
+    cm = dict(zip(corp["code"], corp["corp_code"]))
+    return px, fx, corp, p, uni, ctx, cm
+
+
+def test_prelim_events_dedup_40_days_and_drop_periodic_overlap():
+    from quant.kr import events as V
+    px, fx, corp, p, uni, ctx, cm = _base()
+    d = lambda s: np.datetime64(pd.Timestamp(s))  # noqa: E731
+    dates = {"00000001": np.array([d("2012-02-01"), d("2012-02-20"), d("2012-06-01")], dtype="datetime64[ns]"),
+             "00000002": np.array([d("2012-05-10")], dtype="datetime64[ns]")}
+    per = pd.DataFrame({"code": ["T00010"], "sig_i": [int(np.searchsorted(p.dates.values, d("2012-05-11")))]})
+    ev, cnt = V.prelim_events((set(dates), dates), cm, p, uni, per)
+    got = {(c, str(p.dates[f].date())) for c, f in zip(ev["code"], ev["f"])}
+    assert got == {("T00000", "2012-02-01"), ("T00000", "2012-06-01")}              # 2-20은 40거래일 안 중복
+    assert cnt["중복"] == 1 and cnt["정기보고서 겹침"] == 1                             # T00010은 [f−20, f+1]에 정기보고서
+    assert (ev["sig_i"] == ev["f"] + 1).all()                                       # entry_lag 1 → f+2 체결
+
+
+def test_reaction_ignores_prices_after_f_plus_1():
+    from quant.kr import events as V
+    from quant.kr import lab as L
+    px, fx, corp, p, uni, ctx, cm = _base()
+    ev = pd.DataFrame({"ci": [3, 5], "f": [400, 450]})
+    peers = lambda ci, d: np.array([1, 2, 4])  # noqa: E731
+    r1 = V.reaction(ev, ctx.A, ctx.gone_day, peers)
+    px2 = px.copy()
+    later = px2["date"] > p.dates[401]
+    px2.loc[later, "ret"] = 0.07
+    p2, uni2, ctx2 = _ctx(px2, corp)
+    r2 = V.reaction(ev.iloc[:1], ctx2.A, ctx2.gone_day, peers)
+    assert np.isclose(r1[0], r2[0])
+    want = (ctx.A[401, 3] / ctx.A[399, 3] - 1) - np.mean(ctx.A[401, [1, 2, 4]] / ctx.A[399, [1, 2, 4]] - 1)
+    assert np.isclose(r1[0], want)
+    b = L.slot_book(pd.DataFrame({"ci": [3], "sig_i": [401], "react": [0.05]}), ctx, hold=5, start_i=400, end_i=420, order_col="react")
+    assert b["n"]["샀음"] == 1 and (b["nav"].iloc[:2] == b["nav_base"].iloc[:2]).all()   # f+2(402) 전에는 같다
+
+
+def test_exclusion_hold_equals_hold_bench_without_events_and_pays_costs():
+    from quant.kr import lab as L
+    px, fx, corp, p, uni, ctx, cm = _base()
+    hb = L.hold_bench(ctx, 300, 500)
+    for base in ("cap", "eq"):
+        x = L.exclusion_hold(ctx, pd.DataFrame({"ci": [], "sig_i": []}), base=base, days=20, start_i=300, end_i=500)
+        assert np.allclose(x["nav"].to_numpy(), hb[base].to_numpy(), atol=1e-9)
+    px0, _, corp0, _ = _synth(n=10, end="2012-12-31", vol=0.0)
+    p0, uni0, ctx0 = _ctx(px0, corp0)
+    x = L.exclusion_hold(ctx0, pd.DataFrame({"ci": [2], "sig_i": [300]}), base="eq", days=20, start_i=300, end_i=340)
+    w = 1 / 10
+    cost = L.FEE + L.SLIP
+    want = (1 - w * (cost + L.SELL_TAX)) * (1 - w * cost)                           # 가격이 안 움직이면 판 날·산 날 비용만 남는다
+    assert np.isclose(x["nav"].iloc[-1], want) and x["뺀 비중 최대"] > 0
+
+
+def test_occupancy_does_not_read_returns_and_g_star_number():
+    from quant.kr import lab as L
+    px, fx, corp, p, uni, ctx, cm = _base()
+    ev = pd.DataFrame({"ci": [1, 2, 3, 4], "sig_i": [300, 300, 310, 320], "react": [0.05, 0.04, 0.06, 0.03]})
+    a = L.occupancy(ev, ctx, hold=20, slots=2, start_i=290, end_i=360, order_col="react")
+    ctx.R[:] = np.nan
+    ctx.A[:] = np.nan
+    b = L.occupancy(ev, ctx, hold=20, slots=2, start_i=290, end_i=360, order_col="react")
+    assert a == b and a["missed"] == 1 and 0 < a["u"] < 1
+    assert np.isclose(L.g_star(1.0, 20), 0.0063 + 0.093 / 12.6) and abs(L.g_star(1.0, 20) - 0.0137) < 1e-4
+
+
+def test_round9_stops_before_lock_when_power_is_short(monkeypatch):
+    from quant.kr import experiments9 as E9
+    from quant.kr import oneshot
+    px, fx, corp, fil = _synth(n=60, seed=3, end="2017-04-28", vol=0.02)
+    rng = np.random.default_rng(1)
+    dates = {f"{j + 1:08d}": np.array(sorted(pd.to_datetime([f"{y}-{m:02d}-01" for y in range(2011, 2017) for m in (1, 4, 7, 10)])
+                                             + pd.to_timedelta(int(rng.integers(0, 3)) * 30 + 1, "D")), dtype="datetime64[ns]")
+             for j in range(60) if j % 3 == 0}
+    called = []
+    monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: called.append("lock"))
+    monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
+    for k, v in {"N_RND": 3, "G3_N": 2, "G0_TOL": 1.0, "G4_MED": 0, "G4_FALL": 1.0, "G5_UP": 1, "G5_SEASONS": 0}.items():
+        monkeypatch.setattr(E9, k, v)
+    r = E9.run_round(px, fx.iloc[0:0], fx, corp, fil, (set(dates), dates), set(px["code"]), None, None, period="dev", ids={"K9"}, sha="t", log=QUIET)
+    assert called == [] and "잴 힘 없음" in r["json"]["conclusion"]
