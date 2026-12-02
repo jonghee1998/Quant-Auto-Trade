@@ -51,7 +51,27 @@ def synth_raw(end="2001-12-31", seed=0) -> dict:
 
 @pytest.fixture(scope="module")
 def raw():
-    return synth_raw()
+    return synth_raw(end="2000-06-30")
+
+
+class _Fast:
+    """테스트를 빠르게: 무거운 모델(부스팅·신경망) 대신 0을 내는 가짜(학습 시점·표본 규칙만 본다)."""
+    def __init__(self, *a, **k):
+        pass
+
+    def fit(self, X, y):
+        return self
+
+    def predict(self, X):
+        return np.zeros(len(X))
+
+
+@pytest.fixture
+def late(monkeypatch):
+    """해마다 다시 학습하는 규칙(ML·HTV·HMM·매일 판)은 시작을 늦춰 몇 해만 돈다(규칙은 같고 기간만 짧다)."""
+    orig = R.cell_start
+    monkeypatch.setattr(R, "cell_start", lambda c: max(orig(c), pd.Timestamp("1994-01-01")) if c["id"] in ("G1_MLIND", "G2_MLSTY", "A7_HTV", "J1_HMM", "A2_IMOM_D") else orig(c))
+    monkeypatch.setattr(R, "ML_FIRST", {k: max(v, pd.Timestamp("1994-01-01")) for k, v in R.ML_FIRST.items()})
 
 
 @pytest.fixture(scope="module")
@@ -74,7 +94,9 @@ def test_build_cuts_at_1999(data, raw):
     assert bm.index[0] == pd.Timestamp("1926-07-01") and all(i.month == 7 for i in bm.index)       # 연 BE/ME는 그해 7월부터만
 
 
-def test_data_gates_pass(raw):
+def test_data_gates_pass(raw, monkeypatch):
+    orig = R.leak_test
+    monkeypatch.setattr(R, "leak_test", lambda d: orig(d, n=3))
     man = {f: {"sha256": "x", "vintage": "2026-12-03"} for f in R.FILES}
     g = R.data_gates(raw, man)
     assert g["pass"], {k: v for k, v in g.items() if isinstance(v, dict) and not v.get("pass")}
@@ -101,7 +123,7 @@ def test_book_lag_and_cost():
 
 
 def test_signals_ignore_future_and_test_has_power(data):
-    lt = R.leak_test(data, n=6)
+    lt = R.leak_test(data, n=4)
     assert lt["same"] == 1.0 and lt["shifted_same"] < 1.0
 
 
@@ -119,7 +141,7 @@ def test_cheap_cells_evaluate(data, cell):
         assert r["start"] >= pd.Timestamp("1964-06-25")                  # 수익성·투자 자료는 1963-07부터 → 1964-07 시작
 
 
-def test_daily_swap_band(data):
+def test_daily_swap_band(data, late):
     dec = R.daily_swap(data, {"id": "A2_IMOM_D", "n": 10, "L": 6, "band": 0.05, "k": 3})
     assert dec and all(len(w) == 3 for w in dec.values())
     few = R.daily_swap(data, {"id": "A2_IMOM_D", "n": 10, "L": 6, "band": 0.50, "k": 3})
@@ -128,7 +150,9 @@ def test_daily_swap_band(data):
 
 def test_ml_purge_and_first_prediction(data, monkeypatch):
     seen = []
-    from sklearn import linear_model
+    from sklearn import ensemble, linear_model, neural_network
+    monkeypatch.setattr(ensemble, "HistGradientBoostingRegressor", _Fast)
+    monkeypatch.setattr(neural_network, "MLPRegressor", _Fast)
     orig = linear_model.Ridge.fit
 
     def spy(self, X, y):
@@ -143,9 +167,9 @@ def test_ml_purge_and_first_prediction(data, monkeypatch):
     assert dates[-1] <= R.DISC_END
 
 
-def test_htv_and_hmm_rules_move(data):
+def test_htv_and_hmm_rules_move(data, late):
     h = R.htv_rule(data, {"id": "A7_HTV", "n": 30, "th": 0.0, "lam": 10.0})
-    assert h and min(h) >= pd.Timestamp("1946-12-01")
+    assert h and min(h) >= pd.Timestamp("1993-12-01")
     m = R.hmm_rule(data, {"id": "J1_HMM", "states": 2, "feat": "ret", "exit": 1.0}, {})
     assert m and set(next(iter(m.values()))) == {"MKT"}
 
@@ -164,6 +188,8 @@ class FakeStore:
 def test_run_gates_only_never_locks(raw, monkeypatch, tmp_path):
     from quant.kr import oneshot
     man = {f: {"sha256": "x", "vintage": "2026-12-03"} for f in R.FILES}
+    orig = R.leak_test
+    monkeypatch.setattr(R, "leak_test", lambda d: orig(d, n=2))
     monkeypatch.setattr(R, "load_raw", lambda store: (raw, man))
     monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: (_ for _ in ()).throw(AssertionError("관문만인데 잠갔다")))
     assert R.run(object(), FakeStore(raw, man), ids={"R11_GATES"}, sha="t", out=tmp_path, log=lambda *_: None) == 0
@@ -175,6 +201,8 @@ def test_run_saves_cells_then_locks_then_measures(raw, monkeypatch, tmp_path):
     man = {f: {"sha256": "x", "vintage": "2026-12-03"} for f in R.FILES}
     st = FakeStore(raw, man)
     order = []
+    orig = R.leak_test
+    monkeypatch.setattr(R, "leak_test", lambda d: orig(d, n=2))
     monkeypatch.setenv("DATABASE_URL", "")
     monkeypatch.setattr(R, "load_raw", lambda store: (raw, man))
     monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])

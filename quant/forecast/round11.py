@@ -722,7 +722,7 @@ def leak_test(d: Data, n: int = 30, seed: int = 274) -> dict:
         d2 = perturb_after(d, t, rng)
         new = (monthly_rule(d2, c1).get(t), monthly_rule(d2, c2).get(t))
         same += base == new
-        d3 = perturb_after(d, t - pd.Timedelta(days=40), rng)               # 신호 날 전 자료를 흔들면 달라져야(검사에 힘이 있나)
+        d3 = perturb_after(d, t - pd.Timedelta(days=400), rng)              # 신호가 보는 기간(최근 13개월)을 흔들면 달라져야(검사에 힘이 있나)
         shifted += (monthly_rule(d3, c1).get(t), monthly_rule(d3, c2).get(t)) == base
     return {"표본": int(len(pick)), "same": same / len(pick), "shifted_same": shifted / len(pick)}
 
