@@ -141,9 +141,9 @@ def run(fetch: Fetch, store, what: str, *, api_key: str = "", log=print, sleep=t
         try:
             blob = get_bytes(fetch, url, source="shiller/xls", sleep=sleep)
             sh = read_xls(blob)
-            if probe:                                                      # 공개 자료의 머리글 모양만(첫 12줄 앞 14칸)
-                for i in range(min(12, len(sh))):
-                    log(f"  시트 {i}: " + " | ".join(str(x)[:14] for x in sh.iloc[i].tolist()[:14]))
+            if probe:                                                      # 공개 자료의 머리글 모양만(머리글 4줄 전부 칸 + 첫 자료 줄)
+                for i in range(3, min(10, len(sh))):
+                    log(f"  시트 {i}: " + " | ".join(f"{j}:{str(x)[:18]}" for j, x in enumerate(sh.iloc[i].tolist()) if str(x) != "nan"))
             df = parse_shiller(sh)
         except (HttpError, ValueError) as e:
             log(f"shiller: 실패({type(e).__name__}: {str(e)[:120]}) · 찾은 곳 {src}")
