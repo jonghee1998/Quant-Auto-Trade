@@ -48,7 +48,7 @@ N_RND = 200
 # ③ 둘 다 미달이면: 원래 칸·제외, 크기 칸 대체를 허용하되 '칸'과 '크기 칸만' 결과를 나란히 낸다(G4 대체 비율 문턱 없이 숫자만 보고)
 PEER_RULES = {"①제외3일": {"scheme": "cell", "excl_days": 3}, "②칸3x3": {"scheme": "cell3", "excl_days": 20},
               "③원래(크기 칸 대체 허용)": {"scheme": "cell", "excl_days": 20}}
-PEER_RULE: str | None = None                       # 탐침 실행(ids에 K9_G4PROBE) 뒤 위 순서대로 정해 적는다
+PEER_RULE: str | None = "①제외3일"                  # 탐침 46829946845: ① 중앙값 21·대체 9.0% → 미리 정한 순서대로 ①
 NOTE = E7.NOTE + " · 잠정실적은 공시 날짜만(시각·숫자 없음) · 체결 f+2 종가"
 
 
