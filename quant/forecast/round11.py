@@ -689,7 +689,7 @@ def data_gates(raw: dict[str, pd.DataFrame], man: dict) -> dict:
         sub = f.loc[f.index >= "1927-07-01"]
         gaps[name] = int(sub.isna().all(axis=1).sum())
     g["D2 빈 날(1927-07~1999-12, 표 전체가 빈 날)"] = {"pass": all(v == 0 for v in gaps.values()), **gaps, "거래일": int(len(base))}
-    worst = {}
+    worst, diag = {}, {}
     from quant.ingest.french import wide
     for n in (10, 17, 30, 49):
         mw = wide(raw[f"{n}_Industry_Portfolios"], VW_M, freq="M")
@@ -699,7 +699,14 @@ def data_gates(raw: dict[str, pd.DataFrame], man: dict) -> dict:
         dm.index = dm.index + pd.offsets.MonthEnd(0)
         j = (mw - dm.reindex(mw.index)).abs().stack().dropna()
         worst[f"산업{n}"] = float((j <= 0.001).mean()) if len(j) else 0.0
-    g["D3 달 수익 = 일 수익 곱(±0.1%p 안 비율)"] = {"pass": all(v >= 0.99 for v in worst.values()), **worst}
+        if len(j):                                                        # 보고만: 어긋남이 어디에 몰렸나(판정 문턱은 그대로)
+            dec = (j.index.get_level_values(0).year // 10) * 10
+            by_dec = (j <= 0.001).groupby(dec).mean()
+            by_ind = (j <= 0.001).groupby(level=1).mean().sort_values()
+            diag[f"산업{n}"] = {"±0.5%p 안": float((j <= 0.005).mean()), "중앙값": float(j.median()), "99분위": float(j.quantile(0.99)), "최대": float(j.max()),
+                               "연대별 ±0.1%p 안": {int(k): round(float(v), 4) for k, v in by_dec.items()},
+                               "가장 안 맞는 산업 3": {str(k): round(float(v), 4) for k, v in by_ind.head(3).items()}, "비교한 칸": int(len(j))}
+    g["D3 달 수익 = 일 수익 곱(±0.1%p 안 비율)"] = {"pass": all(v >= 0.99 for v in worst.values()), **worst, "참고(어긋남 분포)": diag}
     g["D4 판(SHA-256)"] = {"pass": all(man.get(f, {}).get("sha256") for f in FILES), "받은 날": sorted({man.get(f, {}).get("vintage") for f in FILES} - {None})}
     lt = leak_test(d)
     g["D5 시점 규칙(미래 흔들기·하루 당기기)"] = {"pass": lt["same"] == 1.0 and lt["shifted_same"] < 1.0, **lt}
