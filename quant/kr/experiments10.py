@@ -171,13 +171,13 @@ def pick_controls(up: pd.DataFrame, A, gone, peers, busy: dict, n_days: int) -> 
             r, pr = cand_features(A, gone, peers, int(c), g)
             if np.isnan(r) or r < REV_BUCKETS[0] or (bucket(r), terc(pr)) != want:
                 continue
-            got.append((int(c), g + 1, f))
+            got.append((int(c), g + 1, f, c0))
             if len(got) >= REV_MAX:
                 break
         if not got:
             stat["대조 0개"] += 1
         rows += got
-    return pd.DataFrame(rows, columns=["ci", "sig_i", "f_of"]), stat
+    return pd.DataFrame(rows, columns=["ci", "sig_i", "f_of", "ci_of"]), stat
 
 
 def paired_rev(up: pd.DataFrame, ctrl: pd.DataFrame, ctx, peers) -> dict:
@@ -187,8 +187,10 @@ def paired_rev(up: pd.DataFrame, ctrl: pd.DataFrame, ctx, peers) -> dict:
         c = L.event_car(pd.DataFrame({"ci": [ci], "sig_i": [sig]}), ctx, h=20, lag=1, bench=peers)
         return (c["car"].iloc[0], c["entry"].iloc[0]) if len(c) else (np.nan, None)
     rows = []
-    for f, g in ctrl.groupby("f_of"):
-        e = up[up["f"] == f]
+    keys = ["f_of", "ci_of"] if "ci_of" in ctrl else ["f_of"]
+    for k, g in ctrl.groupby(keys):
+        f, c0 = (k if isinstance(k, tuple) and len(k) == 2 else (k[0] if isinstance(k, tuple) else k, None))
+        e = up[(up["f"] == f) & ((up["ci"] == c0) if c0 is not None else True)]
         if not len(e):
             continue
         ce, ent = one(int(e["ci"].iloc[0]), int(e["sig_i"].iloc[0]))
