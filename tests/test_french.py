@@ -143,3 +143,9 @@ def test_list_names_reads_library_links():
     assert F.list_names(fetch) == ["F-F_Research_Data_Factors", "Japan_Value_Growth"]
     assert F.list_names(fetch, "japan") == ["Japan_Value_Growth"]
     assert seen[0] == F.LIBRARY
+
+
+def test_list_links_reports_txt_only():
+    html = ('<a href="ftp/A_CSV.zip">c</a><a href="ftp/A_TXT.zip">t</a><a href="ftp/Japan_Country_TXT.zip">t</a>')
+    csv, txt = F.list_links(lambda u, p=None, h=None: Response(200, html, html.encode()))
+    assert csv == ["A"] and txt == ["Japan_Country"]

@@ -1,7 +1,8 @@
 name: lab-data
 # 대규모 탐색(사람 지시 2026-12-03)용 무료 공개 자료 받기. 원자료는 R2에만, 로그에는 건수·기간만.
 # task=french-list(자료실 파일 이름 목록, files=정규식 거르기) · french-probe(파일 하나 형식 확인, 저장 안 함) → task=french(켄 프렌치 자료실 전부, 없는 파일은 건너뜀)
-# 필요한 Secrets: R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET
+# task=shiller(-probe)(실러 ie_data.xls 1871~) · fred-long(FRED 월 시장 금리 AAA·BAA 1919~, TB3MS, GS10 — 12차 발견용)
+# 필요한 Secrets: R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET, fred-long은 FRED_API_KEY
 run-name: "lab-data ${{ inputs.task }}"
 on:
   workflow_dispatch:
@@ -10,7 +11,7 @@ on:
         description: '할 일'
         type: choice
         default: french-probe
-        options: [french-list, french-probe, french]
+        options: [french-list, french-probe, french, shiller-probe, shiller, fred-long]
       files: { description: 'french: 파일 고르기(쉼표, 빈칸=전부) · french-probe: 파일 하나', default: '' }
 permissions:
   contents: read
@@ -28,13 +29,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -q requests pandas pyarrow boto3
+      - run: python -m pip install -q requests pandas pyarrow boto3 xlrd
       - name: Run
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          FRED_API_KEY: ${{ inputs.task == 'fred-long' && secrets.FRED_API_KEY || '' }}
           TASK: ${{ inputs.task }}
           FILES: ${{ inputs.files }}
         run: |
@@ -50,5 +52,8 @@ jobs:
             french)
               [[ -z "$FILES" || "$FILES" =~ ^[A-Za-z0-9_.,-]+$ ]] || { echo "files 는 쉼표로 나눈 파일 이름"; exit 1; }
               python -u -m quant.ingest.french --files "$FILES" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            shiller-probe) python -u -m quant.ingest.longrun --what shiller --probe | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            shiller) python -u -m quant.ingest.longrun --what shiller | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            fred-long) python -u -m quant.ingest.longrun --what fred | tee -a "$GITHUB_STEP_SUMMARY" ;;
             *) echo "모르는 task: $TASK"; exit 1 ;;
           esac
