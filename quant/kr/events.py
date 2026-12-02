@@ -292,12 +292,20 @@ def prelim_events(prelim: tuple[set, dict], corp_of: dict, p: P.Panel, uni: Univ
         for c, g in periodic.groupby("code"):
             per[str(c)] = np.sort(g["sig_i"].to_numpy(int))
     dv = p.dates.values
-    rows, cnt = [], {"공시": 0, "중복": 0, "정기보고서 겹침": 0, "후보 아님": 0, "시세 없음": 0}
+    rows, cnt = [], {"공시": 0, "중복": 0, "정기보고서 겹침": 0, "후보 아님": 0, "시세 없음": 0, "시세 없음(이유·해)": {}}
+
+    def miss(why: str, d, k: int = 1):
+        cnt["시세 없음"] += k
+        y = int(pd.Timestamp(d).year)
+        cnt["시세 없음(이유·해)"].setdefault(why, {}).setdefault(y, 0)
+        cnt["시세 없음(이유·해)"][why][y] += k
     cache: dict[int, np.ndarray] = {}
     for corp, ds in dates.items():
         code = code_of.get(corp)
         if code is None or code not in ci:
-            cnt["시세 없음"] += len(ds)
+            for d in ds:
+                miss("종목코드 없음(고유번호에 맞는 코드가 시세에 없음)", d)
+            cnt["공시"] += len(ds)
             continue
         j = ci[code]
         last = -10 ** 9
@@ -305,7 +313,7 @@ def prelim_events(prelim: tuple[set, dict], corp_of: dict, p: P.Panel, uni: Univ
             cnt["공시"] += 1
             f = int(np.searchsorted(dv, np.datetime64(d), side="left"))
             if f < 1 or f + 2 >= len(dv):
-                cnt["시세 없음"] += 1
+                miss("시세 기간 밖(시작 전·끊은 뒤)", d)
                 continue
             if f - last < dedup:
                 cnt["중복"] += 1
