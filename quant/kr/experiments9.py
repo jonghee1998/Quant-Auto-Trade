@@ -327,7 +327,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
             "D9 무작위 대조 |t| < 2": bool(t_rnd is None or abs(t_rnd) < 2),
         }
         rules_all[name] = rules
-        res[name] = {"사건 연구(시즌)": st, "g*": gs[h], "절대": ab, "내린 달": float(dn_m.mean()) if len(dn_m) else None,
+        res[name] = {"장부 끝 겹침": L.overlap_note(p.dates, hi, L.book_end(p.dates, hi, h, lag=LAG)), "사건 연구(시즌)": st, "g*": gs[h], "절대": ab, "내린 달": float(dn_m.mean()) if len(dn_m) else None,
                      "오른 달": float(up_m.mean()) if len(up_m) else None, "위기 빼면": float(dc.mean()) if len(dc) else None,
                      "스트레스(장부 − eq)": stress, "못 산 비율": missed, "S&P 혼자": sp_only, "장부 세후": book_after, "K9_MIX": mix,
                      "체결 진단": b["liq"], "dsr": L.dsr_monthly(diff, N_TRIALS, 0.0) if len(diff) > 2 else None, "rules": rules}

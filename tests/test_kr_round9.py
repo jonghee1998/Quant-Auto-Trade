@@ -192,3 +192,29 @@ def test_g6_compares_with_g_star_before_lock(monkeypatch):
     g6 = [x for x in logs if x.startswith("G6:")]
     assert E9.N_TRIALS == 363 and E9.HOLDS == (20,) and g6 and "g*" in g6[0]
     assert any(x.startswith("20일:") for x in logs[:logs.index(g6[0])])          # g*가 G6보다 먼저 적힌다
+
+
+def test_impact_cost_only_when_order_is_large_vs_volume():
+    from quant.kr import lab as L
+    px, fx, corp, p, uni, ctx, cm = _base()
+    ev = pd.DataFrame({"ci": [3], "sig_i": [400], "sue_mc": [0.05]})
+    a = L.slot_book(ev, ctx, hold=5, start_i=400, end_i=420)
+    small = L.slot_book(ev, ctx, hold=5, start_i=400, end_i=420, impact=(1e8, 0.05, 0.005))     # 1억/40 ≪ 거래대금 5%
+    big = L.slot_book(ev, ctx, hold=5, start_i=400, end_i=420, impact=(1e13, 0.05, 0.005))
+    assert np.allclose(a["nav"], small["nav"]) and big["n"].get("충격 비용") == 1 and big["nav"].iloc[-1] < a["nav"].iloc[-1]
+
+
+def test_monthly_hold_bench_pays_rebalancing_costs():
+    from quant.kr import lab as L
+    px0, _, corp0, _ = _synth(n=10, end="2012-12-31", vol=0.0)
+    p0, uni0, ctx0 = _ctx(px0, corp0)
+    m = L.hold_bench_monthly(ctx0, 300, 340)
+    cost = L.FEE + L.SLIP
+    assert np.isclose(m.iloc[0], 1 - cost) and np.isclose(m.iloc[-1], 1 - cost)   # 가격이 안 움직이면 처음 사는 비용만(비중이 그대로라 되돌림 0)
+
+
+def test_overlap_note_counts_days_after_window():
+    from quant.kr import lab as L
+    d = pd.bdate_range("2016-12-01", "2017-02-28")
+    o = L.overlap_note(d, "2016-12-31", L.book_end(d, "2016-12-31", 20, lag=2))
+    assert o["겹친 거래일"] == 22 and o["구간 마지막 거래일"] == "2016-12-30"

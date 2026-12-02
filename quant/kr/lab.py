@@ -717,7 +717,8 @@ class _Book:
                 val[g] = 0.0
             if d >= due:
                 m = ctx.can_sell[d, idx] & (val > 0)
-                self.cash += float(val[m].sum()) * (1 - cost - tax)
+                extra = s[4] if len(s) > 4 else 0.0           # 거래대금 대비 큰 주문의 충격 비용(판정 #246 2-④)
+                self.cash += float(val[m].sum()) * (1 - cost - extra - tax)
                 val[m] = 0.0
             if (val > 0).any():
                 keep.append(s)
@@ -736,7 +737,8 @@ class _Book:
 
 def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i: int, slots: int = 40, entry_lag: int = 1, base: str = "eq",
               slip: float | None = None, tax_by_year: dict | None = None, gone_loss: float = 0.5, seed: int | None = None,
-              pool: pd.DataFrame | None = None, peer_fn=None, pick_fn=None, order_col: str = "sue_mc") -> dict:
+              pool: pd.DataFrame | None = None, peer_fn=None, pick_fn=None, order_col: str = "sue_mc",
+              impact: tuple[float, float, float] | None = None) -> dict:
     """사건 바구니(슬롯 40개, 사건 하나에 그날 평가액의 1/40) vs **같은 시점 기준선**(같은 날 같은 비율로 그날 후보 전체를 같은 비중 eq 또는 시총 cap).
     ev: 살 사건(열 ci·sig_i·sue_mc). 체결 = 신호일 + entry_lag거래일 종가, 판다 = 그로부터 hold거래일 뒤 종가(못 팔면 팔 수 있는 첫날).
     상한가·거래 없음이면 그 사건은 버린다(미루지 않는다). 같은 종목을 이미 들고 있으면 사지 않는다. 슬롯이 모자라면 sue_mc 큰 순(같으면 종목 순).
@@ -744,6 +746,8 @@ def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i:
     쉬는 돈은 두 장부 모두 `ctx.idle_ret`(전날 후보 시총 가중)을 똑같이 번다 — 차이는 '무엇을 샀나'에서만 나온다.
     8차: base="cell"이면 기준선은 peer_fn(ci, d)(칸 맞수)을 같은 비중으로 산다. pick_fn(ci, d)를 주면 사건 장부가 사건 종목 대신
     그 종목들을 같은 비중으로 산다(복제 바구니·무작위 칸 대조). 둘 다 없으면 7차와 똑같다.
+    impact=(자본 원, 문턱, 추가 편도 비용): 사건 종목 주문(자본 × 넣은 비율)이 전날 20일 평균 거래대금의 문턱(예 5%)을 넘으면
+    사고팔 때 추가 비용을 문다(사건 장부만, 스트레스용). 없으면 그대로.
     → 날별 평가액(사건·기준선), 매수·못 산 건수, 체결 진단(1억 주문 ÷ 20일 평균 거래대금)."""
     cost = FEE + (SLIP if slip is None else slip)
     E, B = _Book(), _Book()
@@ -785,10 +789,20 @@ def slot_book(ev: pd.DataFrame, ctx: BookCtx, *, hold: int, start_i: int, end_i:
                 if not len(mine):
                     n["상한가·거래 없음"] += 1
                     continue
-            amt = E.buy(mine, np.ones(len(mine)), 1.0 / slots, d + hold, cost, tag=ci)
+            extra = 0.0
+            if impact is not None and pick_fn is None:
+                cap_won, thr, add = impact
+                v = ctx.val20[d - 1, ci]
+                want = cap_won * min(navE_d / slots, max(E.cash, 0.0))
+                if not v or v <= 0 or want / v > thr:
+                    extra = add
+                    n["충격 비용"] = n.get("충격 비용", 0) + 1
+            amt = E.buy(mine, np.ones(len(mine)), 1.0 / slots, d + hold, cost + extra, tag=ci)
             if amt <= 0:
                 n["슬롯 부족"] += 1
                 continue
+            if extra:
+                E.slots[-1].append(extra)
             held.add(ci)
             n["샀음"] += 1
             if base == "cell":
@@ -1000,3 +1014,39 @@ def exclusion_hold(ctx: BookCtx, bad: pd.DataFrame, *, base: str, days: int, sta
         frac.append(float(w[out & m].sum() / tot) if tot > 0 else 0.0)
     idx = ctx.dates[start_i:end_i + 1]
     return {"nav": pd.Series(navs, index=idx), "뺀 비중 평균": float(np.mean(frac)) if frac else 0.0, "뺀 비중 최대": float(np.max(frac)) if frac else 0.0}
+
+
+def hold_bench_monthly(ctx: BookCtx, start_i: int, end_i: int, *, base: str = "eq", slip: float | None = None,
+                       tax_by_year: dict | None = None) -> pd.Series:
+    """그냥 들고 있기의 '실제로 할 수 있는' 판(판정 #246 2-①): 달마다 마지막 거래일 종가에 그날 후보로 eq(또는 cap) 비중을 다시 맞추고,
+    바꾼 만큼 수수료·슬리피지(산 쪽·판 쪽)와 판 쪽 거래세를 낸다. 사이에는 비중이 흘러간다. `hold_bench`(날마다 공짜로 되돌림)의 착시를 덜어낸다."""
+    cost = FEE + (SLIP if slip is None else slip)
+    n = ctx.R.shape[1]
+    w = np.zeros(n)
+    nav, out = 1.0, []
+    dates = ctx.dates
+    for d in range(start_i, end_i + 1):
+        if w.sum() > 0:
+            g = w * (1 + ctx.R[d])
+            gone = ctx.gone_day == d
+            g[gone] = 0.0
+            nav *= g.sum() / w.sum() if w.sum() > 0 else 1.0
+            w = g / g.sum() if g.sum() > 0 else g
+        month_end = d == end_i or dates[d + 1].month != dates[d].month
+        if month_end or w.sum() == 0:
+            m = ctx.mask(d)
+            tgt = np.where(m, np.nan_to_num(ctx.mcap[d]) if base == "cap" else 1.0, 0.0)
+            tgt = tgt / tgt.sum() if tgt.sum() > 0 else tgt
+            sold = np.clip(w - tgt, 0, None).sum()
+            bought = np.clip(tgt - w, 0, None).sum()
+            tax = (tax_by_year or {}).get(dates[d].year, SELL_TAX)
+            nav *= 1 - sold * (cost + tax) - bought * cost
+            w = tgt
+        out.append(nav)
+    return pd.Series(out, index=dates[start_i:end_i + 1])
+
+
+def overlap_note(dates: pd.DatetimeIndex, window_end, end_i: int) -> dict:
+    """장부가 구간 끝 뒤로 얼마나 이어졌나(판정 #246 2-③) — 결과 파일에 함께 적는다."""
+    last = int(np.searchsorted(dates.values, np.datetime64(pd.Timestamp(window_end)), side="right")) - 1
+    return {"구간 마지막 거래일": str(dates[last].date()), "장부 끝": str(dates[end_i].date()), "겹친 거래일": int(max(end_i - last, 0))}
