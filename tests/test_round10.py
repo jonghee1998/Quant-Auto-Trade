@@ -259,3 +259,21 @@ def test_rate_leak_would_be_caught(monkeypatch):
     orig = R.cash_level
     monkeypatch.setattr(R, "cash_level", lambda r, d, lag, fee: orig(r, d, 0 if lag == 2 else lag, fee))   # 신호용 금리를 늦추지 않는 판
     assert R.timing_test(ktr, spy, fx, rate, n=10)["비율"] < 1.0
+
+
+def test_drawdowns_dates():
+    lv = pd.Series([1.0, 1.2, 0.6, 0.9, 1.3, 1.1, 1.4], index=pd.bdate_range("2015-01-05", periods=7))
+    d = R.drawdowns(lv)
+    assert d[0]["고점"] == "2015-01-06" and d[0]["바닥"] == "2015-01-07" and d[0]["회복"] == "2015-01-09" and d[0]["깊이"] == pytest.approx(-0.5)
+    assert d[1]["깊이"] == pytest.approx(1.1 / 1.3 - 1)
+
+
+def test_k_check_runs_without_lock(monkeypatch, tmp_path):
+    idx, spy, fx, rate, ktr, _ = synth(end="2026-03-31", seed=3)
+    etf = synth_etf(idx, spy, fx, ktr)
+    from quant.kr import oneshot
+    monkeypatch.setattr(R, "load_inputs", lambda conn, store: R.Inputs(idx, etf, spy, fx, rate))
+    monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: (_ for _ in ()).throw(AssertionError("검산인데 잠갔다")))
+    assert R.run(FakeConn(), None, ids={"R10_KCHECK"}, sha="t", out=tmp_path, log=lambda *_: None) == 0
+    txt = (tmp_path / "r10-kcheck.md").read_text()
+    assert "K 낙폭" in txt and "봉인 2025-07~" in txt
