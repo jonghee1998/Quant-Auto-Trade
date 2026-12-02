@@ -108,12 +108,16 @@ def mode_of(year: int, reports: int, companies: int, workflow: str | None) -> st
     - 2011~2015(kr-data에서): reports ≥ 1이면 XBRL로 만들기(`fund_xbrl.build_year`, 이번 실행의 호출 상한 = reports × 100 — 하루 2만 건 한도를 나눠 쓴다).
       2015년 API 파일은 이미 받아 두었으므로 kr-data에서 2015에 reports를 주면 API가 아니라 XBRL이다.
     - reports 0이고 companies 0이면 점검(`fund_old.probe`, 2015년부터는 API 값과 맞춰 보기 포함).
+      단 2017년 이후(XBRL_LAST 뒤)에서는 'prelim' — 7차(설계 #221) 잠정실적 공시 목록 받기(`events.fetch_prelim`, 2011~2025 전부를 한 번에, 이어서 함).
+      kr-data에서 task=fund, years=2017-2017, reports=0으로 부른다(워크플로를 고치지 않고 쓰는 길).
     - 매주 도는 kr-fund-backfill에서는 언제나 원래 일(API) — 거기서 reports 0은 '회사 개황만 받는다'는 뜻이다."""
     if not year or workflow == "kr-fund-backfill":
         return "api"
     if year < FIRST_YEAR or (year <= XBRL_LAST and reports):
         return "xbrl" if reports else "probe"
-    return "probe" if (not reports and not companies) else "api"
+    if not reports and not companies:
+        return "prelim" if year > XBRL_LAST else "probe"
+    return "api"
 
 
 def main() -> int:
@@ -137,6 +141,10 @@ def main() -> int:
         listed, _ = fund_old.listed_by_month(store, a.year, codes)
         fund_xbrl.build_year(fetch, store, key, a.year, codes, max_calls=a.reports * 100, listed=listed,
                              big=fund_xbrl.universe(store, codes, fund_old.sectors(store)))   # 2011~2019 후보 크기였던 비금융 회사(설계 #188)
+        return 0
+    if mode == "prelim":
+        from . import events
+        events.fetch_prelim(fetch, store, key, events.prelim_targets(store, codes))
         return 0
     if mode == "probe":
         from . import fund_old

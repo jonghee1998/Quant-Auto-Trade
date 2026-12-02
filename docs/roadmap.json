@@ -40,20 +40,20 @@
     {
       "id": "0.7",
       "title": "Claude 구독 토큰",
-      "status": "done",
-      "note": "#186 run에서 Claude 구현 동작 확인(2026-12-01)"
+      "status": "todo",
+      "note": "CLAUDE_CODE_OAUTH_TOKEN 등록 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
     },
     {
       "id": "0.8",
       "title": "GitHub 작업 토큰",
-      "status": "done",
-      "note": "#186 run에서 PR·라벨 작업 확인(2026-12-01)"
+      "status": "todo",
+      "note": "BOT_PAT 에 이 저장소 추가 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
     },
     {
       "id": "0.9",
       "title": "Codex 리뷰 연결",
-      "status": "done",
-      "note": "#186 계획 감사·스텝 검수를 Codex가 함(2026-12-01)"
+      "status": "todo",
+      "note": "CODEX_AUTH_KEY + codex-login 1회 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
     },
     {
       "id": "0.10",
@@ -107,7 +107,7 @@
       "id": "0.18",
       "title": "보안 검증",
       "status": "doing",
-      "note": "개인정보 CI·외부 PR 승인·로그 규칙"
+      "note": "개인정보 CI·외부 PR 승인·로그 규칙 · 비밀값 경계 테스트(tests/secret-boundary.test.mjs)"
     },
     {
       "id": "0.19",
@@ -119,7 +119,7 @@
       "id": "0.20",
       "title": "개발 가능 상태",
       "status": "done",
-      "note": "시험 작업 #186 완주(감사→구현→Codex 검수→CI→#193 반영)"
+      "note": "시험 작업 완주: 실행 #186 → 최종 PR #193 (근거: 커밋 ebe45a6 · PR #193 본문 orch-final:186 표시 · 이슈 #186 완료 기록)"
     }
   ],
   "expansion": [],
@@ -128,13 +128,13 @@
       "id": "0",
       "title": "준비",
       "status": "doing",
-      "note": "엔진·CI·규칙·스킬 · 남은 것: Claude 토큰·codex-login·데이터 키"
+      "note": "엔진·CI·규칙·스킬 · 시험 작업 완주(#186→#193) · 남은 것: 인증 확인(0.7~0.9), main 규칙·Workers 배포·데이터 키·Neon(사람), 0.18 보안 검증(외부 PR 승인 확인·배포/로그인 로그 정리 PM PR)"
     },
     {
       "id": "1",
       "title": "데이터 수집",
       "status": "doing",
-      "note": "수집기·매일 워크플로 완료, 키 넣으면 시작 · 재무(SEC) 추가 · 조건: 2주 연속"
+      "note": "수집기·매일 워크플로 완료, 키 넣으면 시작 · 재무(SEC) 추가 · 조건: 2주 연속 · 연속 수집 판정: 데이터 상태 화면 1단계 2주 연속(14일)"
     },
     {
       "id": "2",
@@ -146,7 +146,7 @@
       "id": "3",
       "title": "뉴스·공시",
       "status": "doing",
-      "note": "뉴스 특성(16:00 ET 경계·중복·건수 급증) 완료 · 브리핑·감성 사전·휴장일 달력 남음"
+      "note": "뉴스 특성(16:00 ET 경계·중복·건수 급증) 완료 · 미국 휴장일 달력 완료(한국 미정) · 브리핑·감성 사전 남음"
     },
     {
       "id": "4",

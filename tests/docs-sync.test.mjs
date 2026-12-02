@@ -255,3 +255,104 @@ test('실패 (ix): 목록에 2031을 더하고 문서 기한이 옛 값이면 �
 test('실패 (x): year 목록이 없으면 backfillYears가 던진다', () => {
   assert.throws(() => backfillYears(FUND_WF.replace(/year\s*:\s*\[/, 'yr: [')), /year: \[ … \] 목록 없음/);
 });
+
+// ── docs/ORCH_MANUAL.md '공개 로그 규칙' 절 ──
+// 절('## 공개 로그 규칙' 줄부터 다음 '## ' 줄 또는 파일 끝까지)만 잘라 본다. 절 밖의 같은 문구는 인정하지 않는다.
+const LOG_RULE_HEADING = '## 공개 로그 규칙';
+const LOG_RULE_WORDS = ['승인 코드', '응답 본문', 'HTTP 상태'];
+
+/** 원문에서 '공개 로그 규칙' 절만 잘라 돌려준다. 제목이 없으면 null. */
+function logRuleSection(manualText) {
+  const lines = manualText.split('\n');
+  const start = lines.findIndex((l) => l.trim() === LOG_RULE_HEADING);
+  if (start < 0) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (lines[i].startsWith('## ')) {
+      end = i;
+      break;
+    }
+  }
+  return lines.slice(start, end).join('\n');
+}
+
+/** 공개 로그 규칙 절의 어긋난 점을 문구로 모은다. 빈 배열이면 맞음. screen은 extractScreenText 결과. */
+function logRuleProblems(manualText, { reasons, title }) {
+  const sec = logRuleSection(manualText);
+  if (sec === null) return [`ORCH_MANUAL.md: 절 제목 없음 ${LOG_RULE_HEADING}`];
+  const out = [];
+  for (const w of LOG_RULE_WORDS) if (!sec.includes(w)) out.push(`ORCH_MANUAL.md: 낱말 없음 ${w}`);
+  if (!sec.includes(title)) out.push(`ORCH_MANUAL.md: 제목 없음 ${title}`);
+  for (let i = 0; i < CONDITIONS.length; i++) {
+    const pair = `${CONDITIONS[i]} → ${reasons[i]}`;
+    if (!sec.includes(pair)) out.push(`ORCH_MANUAL.md: 대응 없음 ${pair}`);
+  }
+  if (sec.includes('예시 값')) out.push("ORCH_MANUAL.md: '예시 값' 문구 있음");
+  if (/vercel/i.test(sec)) out.push('ORCH_MANUAL.md: Vercel 문구 있음');
+  return out;
+}
+
+const MANUAL = read('docs/ORCH_MANUAL.md');
+const logProblemsWith = (manual = MANUAL, src = SOURCE, ui = UI) => logRuleProblems(manual, extractScreenText(src, ui));
+
+test('ORCH_MANUAL.md: 공개 로그 규칙 절에 낱말·화면 제목·조건 → 이유 대응이 있고 예시 값·Vercel이 없다', () => {
+  assert.deepEqual(logProblemsWith(), []);
+});
+
+test('실패 (xi): 공개 로그 규칙 절 제목이 없으면 잡힌다', () => {
+  const m = MANUAL.replace(LOG_RULE_HEADING, '## 다른 제목');
+  assert.notEqual(m, MANUAL);
+  assert.deepEqual(logProblemsWith(m), [`ORCH_MANUAL.md: 절 제목 없음 ${LOG_RULE_HEADING}`]);
+});
+
+test("실패 (xii): 절에서 '승인 코드'를 지우면 잡힌다", () => {
+  const m = MANUAL.replaceAll('승인 코드', '');
+  assert.notEqual(m, MANUAL);
+  const p = logProblemsWith(m);
+  assert.ok(p.includes('ORCH_MANUAL.md: 낱말 없음 승인 코드'), p.join('\n'));
+});
+
+test('실패 (xiii): 소스 C1 이유가 바뀌면 대응 없음으로 잡힌다', () => {
+  const p = logProblemsWith(MANUAL, SOURCE.replace(C1_LINE, "if (!url) return { ...SAMPLE, sampleReason: '바뀐이유X' };"));
+  assert.ok(p.includes('ORCH_MANUAL.md: 대응 없음 DATABASE_URL 없음 → 바뀐이유X'), p.join('\n'));
+});
+
+test('실패 (xiv): Connecting 제목이 바뀌면 제목 없음으로 잡힌다', () => {
+  const ui = UI.replace('<h2>데이터 연결 중</h2>', '<h2>바뀐제목X</h2>');
+  assert.notEqual(ui, UI);
+  const p = logProblemsWith(MANUAL, SOURCE, ui);
+  assert.ok(p.includes('ORCH_MANUAL.md: 제목 없음 바뀐제목X'), p.join('\n'));
+});
+
+test('실패 (xv): 같은 문구가 절 밖(다른 ## 절)에만 있으면 잡힌다', () => {
+  const sec = logRuleSection(MANUAL);
+  const body = sec.slice(LOG_RULE_HEADING.length);
+  const m = `${LOG_RULE_HEADING}\n\n(비어 있음)\n\n## 다른 절${body}`;
+  const p = logRuleProblems(m, extractScreenText(SOURCE, UI));
+  assert.ok(p.includes('ORCH_MANUAL.md: 낱말 없음 승인 코드'), p.join('\n'));
+  assert.ok(p.includes('ORCH_MANUAL.md: 제목 없음 데이터 연결 중'), p.join('\n'));
+  assert.ok(p.includes('ORCH_MANUAL.md: 대응 없음 DATABASE_URL 없음 → DB 미설정'), p.join('\n'));
+});
+
+test("실패 (xvi): 절 안에 '예시 값'이나 Vercel이 들어가면 잡힌다", () => {
+  const m = MANUAL.replace(LOG_RULE_HEADING, `${LOG_RULE_HEADING}\n\n(없으면 예시 값, Vercel)`);
+  const p = logProblemsWith(m);
+  assert.ok(p.includes("ORCH_MANUAL.md: '예시 값' 문구 있음"), p.join('\n'));
+  assert.ok(p.includes('ORCH_MANUAL.md: Vercel 문구 있음'), p.join('\n'));
+});
+
+test('수집 연속 판정 문서·화면이 lib/streak.ts 상수와 맞다', async () => {
+  const { STREAK_GOAL, STREAK_WINDOW } = await import('../lib/streak.ts');
+  const doc = read('docs/DATA_SOURCES.md');
+  const start = doc.indexOf('## 수집 연속 판정');
+  assert.ok(start >= 0, '절이 있어야 한다');
+  const rest = doc.slice(start + 3);
+  const next = rest.indexOf('\n## ');
+  const sec = next < 0 ? rest : rest.slice(0, next);
+  const m = sec.match(/기준: (\d+)일 \(STREAK_GOAL, lib\/streak\.ts\)/);
+  assert.ok(m, '기준 줄이 있어야 한다');
+  assert.equal(Number(m[1]), STREAK_GOAL);
+  for (const w of [String(STREAK_WINDOW), 'running', '완료 기록']) assert.ok(sec.includes(w), w);
+  const page = read('app/data/page.tsx');
+  for (const w of ['streakLabel(', '1단계 2주 연속', '미달(완료 기록 없음)', '최근 7일 수집 기록이 없어요.']) assert.ok(page.includes(w), w);
+});

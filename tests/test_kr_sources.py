@@ -510,7 +510,7 @@ def test_fund_backfill_mode_rules():
     from quant.kr.fund_backfill import mode_of
     assert mode_of(2012, 0, 0, "kr-data") == "probe" and mode_of(2012, 8, 0, "kr-data") == "xbrl" and mode_of(2012, 8, 0, "kr-fund-backfill") == "api"
     assert mode_of(2015, 8, 0, "kr-data") == "xbrl" and mode_of(2015, 0, 0, "kr-data") == "probe" and mode_of(2016, 8, 0, "kr-data") == "xbrl" and mode_of(2017, 8, 0, "kr-data") == "api"
-    assert mode_of(2017, 0, 0, "kr-data") == "probe" and mode_of(2017, 0, 0, None) == "probe"
+    assert mode_of(2017, 0, 0, "kr-data") == "prelim" and mode_of(2017, 0, 0, None) == "prelim" and mode_of(2016, 0, 0, "kr-data") == "probe"
     assert mode_of(2017, 8, 0, "kr-data") == "api" and mode_of(2017, 0, 500, "kr-data") == "api"
     assert mode_of(2019, 0, 0, "kr-fund-backfill") == "api" and mode_of(0, 0, 0, "kr-data") == "api"
 

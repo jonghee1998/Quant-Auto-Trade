@@ -8,6 +8,25 @@
 
 상황판(ai-orchestrator) AI 팀 탭의 **자동 모드** 스위치로 켜고 끕니다. 규칙은 [ai-orchestrator 매뉴얼 '자동 모드'](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#자동-모드-orch_auto-상황판-ai-팀-탭-스위치)를 따릅니다. 단, 이 저장소에서는 실전 매매(6단계)와 주문 코드 변경은 사람이 승인합니다.
 
+## 공개 로그 규칙
+
+Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록입니다. 다음은 쓰지 않습니다.
+
+- 비밀값·토큰(이름만 적고 값은 쓰지 않음)
+- 로그인 승인(디바이스) 승인 코드
+- 외부 응답 본문 — 배포 smoke 실패 때에도 경로와 HTTP 상태만 남깁니다
+- 실데이터(계좌·잔고·보유)
+
+실패 진단에 남겨도 되는 것은 경로, HTTP 상태, 성공/실패/시간 초과 같은 상태 값입니다.
+
+화면이 빈 데이터일 때 제목은 `components/ui.tsx` Connecting의 '데이터 연결 중'이고, 이유는 `lib/source.ts` readMarket과 같습니다(조건 → 이유):
+
+- DATABASE_URL 없음 → DB 미설정
+- daily_brief에 사용할 수 있는 요약 없음 → 요약 없음
+- DB 읽기 오류 → DB 연결 실패
+
+지금 이 규칙과 어긋나는 보호 경로 두 곳은 PM PR로 고칩니다: `deploy-cf.yml`(smoke 실패 응답 본문 출력, 옛 빈 데이터 문구), `codex-login.yml`(승인 코드 출력).
+
 ## 이 저장소 설정
 
 공통 설정(엔진 Secrets·스위치 Variables·상황판)은 [허브 매뉴얼 8장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다. 아래는 이 저장소에서 쓰는 이름 전체입니다(값은 쓰지 않음). CI `doc-sync`가 코드·워크플로가 읽는 이름이 이 표에 모두 있는지 확인합니다. 데이터 출처별 설명은 [DATA_SOURCES.md](DATA_SOURCES.md), 구조 변경 규칙은 `docs/impact-map.json`과 [허브 매뉴얼 11장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업).
@@ -24,7 +43,7 @@
 | `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET` | Secret · 이 저장소 | 뉴스 수집, 브리프 종목 뉴스 보강 | 건너뜀 |
 | `R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`·`R2_ENDPOINT`·`R2_BUCKET` | Secret · 이 저장소 (Cloudflare R2) | 실험실·한국 자료 파일 보관 | 해당 작업 실패 |
 | `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID` | Secret · 이 저장소 | `deploy-cf`(화면 → Cloudflare Workers) | 배포 실패 |
-| `K5_RERUN`·`K6_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 5·6차 실험 잠금 해제(`quant/kr/experiments5.py`·`experiments6.py`) | 잠금 유지(정상) |
+| `K5_RERUN`·`K6_RERUN`·`K7_RERUN`·`K8_RERUN`·`K9_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 5~9차 실험 잠금 해제(`quant/kr/experiments5.py`~`experiments9.py`) | 잠금 유지(정상) |
 
 연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
 

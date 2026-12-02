@@ -27,7 +27,7 @@ CLOSE_HALF = 0.0055                              # 닫음: 평균 + 1.28 × 표�
 MDD_GAP, CAP_GAP = -0.03, 0.0020
 MAX_LATE_MONTHS, LATE_DAYS, SURVIVOR_GAP = 4, 15, 0.10
 MIX_W, EXTRA_SLIP = 0.80, L.SLIP                 # 섞는 비율 · 슬리피지 2배 = 0.15%를 한 번 더
-TRIALS = 338                                     # 누적 336 + 판정 줄 2개(S·U)
+TRIALS = 339                                     # 누적 336 + 판정 줄 2개(S·U) + 보고 전용 실적 칸 1(판정 #216)
 DIV_TAX = 0.15                                   # S&P 배당세
 
 
@@ -123,7 +123,18 @@ def skill(ret: pd.DataFrame, extra: pd.DataFrame | None, t_need: float = S1_T) -
     return {"rules": s, "pass": all(s.values()), "mean": mean, "se": se, "t": t, "months": n, "no_crisis": no_crisis,
             "half1": float(d.iloc[:half].mean()), "half2": float(d.iloc[half:].mean()), "vs_cap": float((c1 - cap).mean()),
             "mdd": L.stats(c1)["mdd"], "base_mdd": L.stats(bh)["mdd"],
-            "close": bool(mean <= 0 or mean + 1.28 * se < CLOSE_HALF)}
+            "close": bool(mean <= 0 or mean + 1.28 * se < CLOSE_HALF),
+            "report_only": report_r6(ret)}
+
+
+def report_r6(ret: pd.DataFrame) -> dict:
+    """보고 전용(판정 #216): 실적 칸(PL_R6) − 되돌리지 않는 보유. 판정에 쓰지 않는다 — 두 장세에서 실적 쪽이 강했지만 과거에서 고르면
+    여러 번 시도한 셈이라, 장부가 쌓는 앞으로의 달로만 본다. 시도 수에 1을 더했다(TRIALS)."""
+    d = (ret["PL_R6"] - ret["PL_BH"]).dropna()
+    if len(d) < 3:
+        return {"months": int(len(d))}
+    return {"months": int(len(d)), "PL_R6 − PL_BH 월 평균": float(d.mean()), "t": float(L.tstat_safe(d)),
+            "dsr_cumulative": L.dsr_monthly(d, TRIALS, 0.0)}
 
 
 def psr(x: pd.Series) -> float:

@@ -1,7 +1,7 @@
 """뉴스를 숫자 특성으로. 규칙: 미국 동부 16:00 이후 기사는 다음 거래일 것. 유료 AI 없음.
 
 감성 점수는 주입식(score_fn). 기본은 없음(NaN) — Loughran–McDonald 사전 등은 라이선스 확인 후 따로 넣는다.
-휴장일 달력은 아직 반영하지 않는다(주말만 건너뜀).
+미국 정규장 휴장일 반영(quant/market_calendar.py), 조기 폐장은 미반영.
 """
 from __future__ import annotations
 
@@ -12,20 +12,23 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from quant.market_calendar import next_us_session, us_sessions
+
 ET = ZoneInfo("America/New_York")
 CLOSE = time(16, 0)
 
 
 def session_date(published_at: str | datetime) -> date:
-    """기사가 특성에 반영되는 거래일. 16:00 ET 이후·주말 기사는 다음 평일."""
+    """기사가 특성에 반영되는 거래일. 16:00 ET 이후·주말·휴장일 기사는 다음 거래일.
+
+    지원 연도(market_calendar) 검사는 배정 후보 날짜에 적용되며, 범위 밖이면 ValueError.
+    """
     t = datetime.fromisoformat(published_at) if isinstance(published_at, str) else published_at
     if t.tzinfo is None:
         raise ValueError("published_at에 시간대가 없다")
     et = t.astimezone(ET)
     d = et.date() + (timedelta(days=1) if et.time() >= CLOSE else timedelta(0))
-    while d.weekday() >= 5:
-        d += timedelta(days=1)
-    return d
+    return next_us_session(d)
 
 
 _NORM = re.compile(r"[\W_]+", re.UNICODE)
@@ -71,7 +74,7 @@ def daily_features(rows: Iterable[dict], score_fn: Callable[[str], float] | None
     out = []
     for t, sub in g.groupby(level=0):
         sub = sub.droplevel(0)
-        days = pd.bdate_range(sub.index.min(), sub.index.max())
+        days = pd.DatetimeIndex(us_sessions(sub.index.min().date(), sub.index.max().date()))
         sub = sub.reindex(days)
         sub["news_count"] = sub["news_count"].fillna(0)
         prev = sub["news_count"].shift(1).rolling(lookback, min_periods=5).mean()

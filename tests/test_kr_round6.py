@@ -123,3 +123,24 @@ def test_second_run_is_refused_when_locked(monkeypatch):
     with pytest.raises(SystemExit, match="한 번만"):
         E6.run_round(pd.DataFrame({"date": []}), pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), object(), period="oos", sha="abc", log=lambda s: None)
     assert np.isfinite(E6.SD_DEV)
+
+
+def test_report_mode_is_wired_and_does_not_touch_the_lock():
+    """판정 #216 도구 손질: 보고 전용 모드는 잠금·실험 장부를 건드리지 않는다(코드에 oneshot 호출이 없다)."""
+    import inspect
+
+    from quant.kr import run
+    assert "k6-report" in inspect.getsource(run.main)
+    src = inspect.getsource(E6.report)
+    assert "oneshot" not in src and "basket" not in src and "DbRegistry" not in src
+
+
+def test_net_income_account_names_are_matched_and_ledger_ignores_them():
+    """API 계정 이름 '당기순이익(손실)' 같은 꼴도 순이익으로 맞춘다. 주문 없는 장부는 v1(순이익 없이 검증)을 지켜 순이익 줄을 버린다."""
+    import inspect
+
+    from quant.ingest.dart import concept_of
+    from quant.kr import ledger
+    assert [concept_of(x) for x in ("당기순이익", "당기순이익(손실)", "분기순이익(손실)", "반기 순이익", "법인세차감전 순이익", "영업이익(손실)")] == \
+        ["net_income", "net_income", "net_income", "net_income", None, "op_income"]
+    assert 'fund["concept"] != "net_income"' in inspect.getsource(ledger.record_due)

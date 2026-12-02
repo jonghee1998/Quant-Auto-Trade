@@ -452,7 +452,9 @@ def record_due(store, today: date | None = None, log=print, limit: int = 2, comm
         if not ok:
             log(f"장부: {month} — {why}(기다림)")
             break
-        res = record_month(store, px, P.load_fund(store, fund_names(today)), month, start_month=start["start_month"], commit=commit)
+        fund = P.load_fund(store, fund_names(today))
+        fund = fund[fund["concept"] != "net_income"] if len(fund) and "concept" in fund else fund   # v1은 순이익 없는 자료로 검증됐다(G0) — 자료가 고쳐져도 장부는 그대로(사람 결정 (가), 판정 #216)
+        res = record_month(store, px, fund, month, start_month=start["start_month"], commit=commit)
         out.append(res)
         log(f"장부: {month} — " + (f"적음 {res['counts']}" if res["wrote"] else res["why"]))
         if not res["wrote"]:
