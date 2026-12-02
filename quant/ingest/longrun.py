@@ -23,7 +23,7 @@ from .http import Fetch, HttpError, get_bytes, get_json, get_text, redact
 
 SHILLER_HOME = "https://shillerdata.com/"
 SHILLER_YALE = "http://www.econ.yale.edu/~shiller/data/ie_data.xls"
-_XLS = re.compile(r"""(https?://[^"'\s<>]+?ie_data\.xls[^"'\s<>]*)""", re.IGNORECASE)
+_XLS = re.compile(r"""((?:https?:)?//[^"'\s<>]+?ie_data\.xls[^"'\s<>]*)""", re.IGNORECASE)   # shillerdata.com은 '//img1.wsimg.com/…' 꼴
 FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
 FRED_LONG = {"AAA": "1919-01-01", "BAA": "1919-01-01", "TB3MS": "1934-01-01", "GS10": "1953-04-01"}
 FRED_LAG_DAYS = 45
@@ -40,7 +40,8 @@ def shiller_url(fetch: Fetch, sleep=time.sleep, log=None) -> tuple[str, str]:
         html = get_text(fetch, SHILLER_HOME, source="shiller/home", sleep=sleep).replace("&amp;", "&")
         m = _XLS.search(html)
         if m:
-            return m.group(1), "shillerdata.com"
+            u = m.group(1)
+            return ("https:" + u if u.startswith("//") else u), "shillerdata.com"
         if log:
             links = re.findall(r"""href=["']([^"']+)["']""", html)
             log(f"shillerdata.com: 글자 {len(html):,} · 링크 {len(links)} · xls 든 링크 {[x[:120] for x in links if 'xls' in x.lower()][:5]}")
@@ -68,15 +69,19 @@ def _month(x) -> pd.Timestamp | None:
 def parse_shiller(sheet: pd.DataFrame) -> pd.DataFrame:
     """'Data' 시트(머리글 없이 읽은 표) → 긴 표(date = 그 달 1일, series, value). 머리글 줄은 'Date'·'CAPE'가 든 줄."""
     hdr = None
-    for i in range(min(len(sheet), 40)):
+    for i in range(min(len(sheet), 40)):                                   # 맨 앞 칸이 'Date'이고 'P'가 있는 줄(오른쪽 다른 작은 표의 머리글에 속지 않게)
         cells = [str(c).strip().lower() for c in sheet.iloc[i].tolist()]
-        if "date" in cells and ("cape" in cells or "p" in cells):
+        if cells and cells[0] == "date" and "p" in cells:
             hdr = i
             break
     if hdr is None:
         raise ValueError("실러 표에서 머리글 줄(Date·P·CAPE)을 못 찾음")
     names = [str(c).strip().lower() for c in sheet.iloc[hdr].tolist()]
-    keep = {j: SHILLER_COLS[n] for j, n in enumerate(names) if n in SHILLER_COLS}
+    keep, seen = {}, set()
+    for j, n in enumerate(names):                                          # 같은 이름이 또 나오면 처음 것만(오른쪽 다른 표)
+        if n in SHILLER_COLS and SHILLER_COLS[n] not in seen:
+            keep[j] = SHILLER_COLS[n]
+            seen.add(SHILLER_COLS[n])
     if "date" not in [SHILLER_COLS.get(n) for n in names]:
         raise ValueError("Date 열이 없음")
     dj = next(j for j, n in keep.items() if n == "date")

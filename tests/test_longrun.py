@@ -32,6 +32,16 @@ def test_parse_shiller_months_and_missing():
     assert set(df["series"]) == {"P", "D", "E", "CPI", "GS10"}
 
 
+def test_parse_shiller_ignores_side_table_header():
+    """실제 ie_data.xls: 위쪽 줄 오른편에 다른 작은 표('Date … CAPE')가 있다 — 맨 앞 칸이 Date인 줄만 머리글."""
+    sh = sheet()
+    side = pd.DataFrame([[None] * 4] * len(sh), columns=[8, 9, 10, 11])
+    side.iloc[1, :] = ["Date", "CAPE", None, None]
+    side.iloc[5, :] = [1881.04, 18.0, None, None]
+    df = L.parse_shiller(pd.concat([sh, side], axis=1))
+    assert set(df["series"]) == {"P", "D", "E", "CPI", "GS10"} and df["date"].min() == pd.Timestamp("1871-01-01")
+
+
 def test_parse_shiller_needs_header():
     with pytest.raises(ValueError):
         L.parse_shiller(pd.DataFrame([[1, 2], [3, 4]]))
@@ -54,6 +64,8 @@ def test_shiller_url_prefers_new_home_then_yale():
     link = "https://img1.wsimg.com/blobby/go/abc/downloads/ie_data.xls?ver=1"
     f = fake({L.SHILLER_HOME: Response(200, f'<a href="{link.replace("&", "&amp;")}">ie_data</a>')})
     assert L.shiller_url(f, sleep=lambda s: None) == (link, "shillerdata.com")
+    rel = fake({L.SHILLER_HOME: Response(200, '<a href="//img1.wsimg.com/blobby/go/abc/downloads/x1/ie_data.xls?ver=2">d</a>')})
+    assert L.shiller_url(rel, sleep=lambda s: None) == ("https://img1.wsimg.com/blobby/go/abc/downloads/x1/ie_data.xls?ver=2", "shillerdata.com")
     assert L.shiller_url(fake({}), sleep=lambda s: None) == (L.SHILLER_YALE, "yale")
 
 
