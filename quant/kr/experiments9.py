@@ -92,7 +92,7 @@ def g2_survive(ev: pd.DataFrame, p: P.Panel, uni: V.Universe, alive: set, lo, hi
 
 
 def g3_leak(px: pd.DataFrame, q: pd.DataFrame, p: P.Panel, ev: pd.DataFrame, react: np.ndarray, sample: list[int], fin_of, univ: dict,
-            excl: pd.DataFrame) -> dict:
+            excl: pd.DataFrame, rule: dict | None = None) -> dict:
     """G3: f+1 종가 뒤 시세(재무는 f+2 이후 접수)를 지운 자료로 반응·칸을 다시 계산해 같은지(실자료)."""
     same = tot = 0
     for k in sample:
@@ -108,7 +108,8 @@ def g3_leak(px: pd.DataFrame, q: pd.DataFrame, p: P.Panel, ev: pd.DataFrame, rea
         last = np.where(lst.any(axis=0), n - 1 - np.argmax(lst[::-1], axis=0), -1)
         gone = np.where((last >= 0) & (last + 20 < n), last + 20, 10 ** 9)
         cells = C.Cells(ut.mask, pt.mcap.to_numpy(), pt.adj.to_numpy(), tt)
-        pe = C.Peers(cells, ex[["ci", "sig_i"]], "cell")
+        rule = rule or {"scheme": "cell", "excl_days": C.EXCL_DAYS}
+        pe = C.Peers(cells, ex[["ci", "sig_i"]], rule["scheme"], excl_days=rule["excl_days"])   # 본 계산과 같은 맞수 규칙(46831737518에서 빠뜨림)
         one = pd.DataFrame({"ci": [cit[code]], "f": [f]})
         r = V.reaction(one, pt.adj.to_numpy(), gone, pe)[0]
         tot += 1
@@ -211,7 +212,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     gates["G2 생존 편향"] = g2_survive(ev, p, uni, alive, lo, hi)
     rng = np.random.default_rng(235)
     smp = sorted(rng.choice(len(ev), size=min(G3_N, len(ev)), replace=False).tolist()) if len(ev) else []
-    gates["G3 누수"] = g3_leak(px, q, p, ev, react, smp, fin_of, E1.UNIV, pe_all[["code", "f"]])
+    gates["G3 누수"] = g3_leak(px, q, p, ev, react, smp, fin_of, E1.UNIV, pe_all[["code", "f"]], rule)
     gates["G4 맞수"] = {"중앙값": float(np.median(peers.sizes)) if peers.sizes else 0.0,
                       "크기 칸으로 내려간 비율": peers.fallback / peers.calls if peers.calls else 1.0}
     gates["G4 맞수"]["규칙"] = PEER_RULE

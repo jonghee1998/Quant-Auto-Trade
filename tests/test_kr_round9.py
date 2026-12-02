@@ -132,3 +132,23 @@ def test_event_car_cap_baseline_is_cap_weighted():
     w = ctx.mcap[400, u]
     want = (ctx.A[421, 3] / ctx.A[401, 3] - 1) - float((ctx.A[421, u] / ctx.A[401, u] - 1) @ w / w.sum())
     assert np.isclose(c["car"].iloc[0], want)
+
+
+def test_g3_uses_the_same_peer_rule_as_the_main_calculation():
+    """G3 자르기 검사는 본 계산과 같은 맞수 규칙으로 다시 계산해야 한다(규칙이 다르면 누수가 없어도 다르게 나온다)."""
+    from quant.kr import chars as C
+    from quant.kr import events as V
+    from quant.kr import experiments6 as E6
+    from quant.kr import experiments9 as E9
+    px, fx, corp, p, uni, ctx, cm = _base(n=30, end="2014-12-31")
+    q = C.quarter_table(fx, fx.iloc[0:0])
+    cells = C.Cells(ctx.mask, ctx.mcap, ctx.A, C.ttm_matrix(q, p))
+    excl = pd.DataFrame({"code": [f"T{j:04d}0" for j in range(0, 30, 2)], "f": [500 - (j % 7) for j in range(0, 30, 2)]})
+    ci = {c: k for k, c in enumerate(p.codes.astype(str))}
+    ex = excl.assign(ci=excl["code"].map(ci), sig_i=excl["f"])
+    ev = pd.DataFrame({"ci": [3, 5], "code": ["T00030", "T00050"], "f": [500, 500]})
+    for rule in ({"scheme": "cell", "excl_days": 3}, {"scheme": "cell", "excl_days": 20}):
+        pe = C.Peers(cells, ex[["ci", "sig_i"]], rule["scheme"], excl_days=rule["excl_days"])
+        react = V.reaction(ev, ctx.A, ctx.gone_day, pe)
+        g = E9.g3_leak(px, q, p, ev, react, [0, 1], lambda codes: E6.is_fin(corp, codes).to_numpy(), {"min_mcap": 1e11, "min_value": 5e8}, excl, rule)
+        assert g["같은 비율"] == 1.0
