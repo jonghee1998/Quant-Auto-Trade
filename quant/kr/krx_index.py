@@ -38,9 +38,14 @@ def _norm(s) -> str:
     return str(s or "").replace(" ", "").upper()
 
 
+def tr200(name: str | None, index_name: str | None) -> bool:
+    """기초지수가 '코스피 200 TR'인 ETF(그 줄의 기초지수 값 = 코스피 200 총수익 지수). KOSPI 시리즈 서비스에는 TR 지수가 없다(probe 2026-12-02)."""
+    return _norm(index_name) == "코스피200TR" or ("200TR" in _norm(name) and "레버리지" not in _norm(name) and "인버스" not in _norm(name))
+
+
 def keep_etf(code: str | None, name: str | None, index_name: str | None) -> bool:
-    """실험에 쓰는 ETF만: 코스피200 대표(069500)와 S&P500 이름이 든 것(검산 G2·G3용)."""
-    return code == KODEX200 or "S&P500" in _norm(name) or "S&P500" in _norm(index_name)
+    """실험에 쓰는 ETF만: 코스피200 대표(069500), 코스피 200 TR 추종(총수익 지수 값), S&P500 이름이 든 것(검산 G2·G3용)."""
+    return code == KODEX200 or tr200(name, index_name) or "S&P500" in _norm(name) or "S&P500" in _norm(index_name)
 
 
 def raw(fetch: Fetch, what: str, d: date, key: str) -> list[dict]:
@@ -174,7 +179,9 @@ def probe(fetch: Fetch, d: date, key: str, log=print) -> dict:
         else:
             kept = etf_rows(rows, d)
             info.update({"남기는 줄": len(kept), "069500 있음": any(r["code"] == KODEX200 for r in kept),
-                         "S&P500 이름 ETF 수": sum(1 for r in kept if r["code"] != KODEX200), "NAV 있는 줄": sum(1 for r in kept if r["nav"] is not None)})
+                         "S&P500 이름 ETF 수": sum(1 for r in kept if "S&P500" in _norm(r["name"]) or "S&P500" in _norm(r["index_name"])),
+                         "코스피 200 TR 추종 ETF 수": sum(1 for r in kept if tr200(r["name"], r["index_name"])),
+                         "NAV 있는 줄": sum(1 for r in kept if r["nav"] is not None)})
         out[what] = info
         log(f"krx probe {what} {d}: {info}")
     return out
