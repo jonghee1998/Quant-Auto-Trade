@@ -140,3 +140,19 @@ def test_round8_locks_after_random_controls_and_before_strategy_numbers(monkeypa
         assert "잠금 확인" in str(e)
     i = order.index("lock")
     assert "car" not in order[:i] and "book" not in order[:i] and order[:i].count("rnd_car") == 2
+
+
+def test_season_stats_weights_events_within_a_season():
+    from quant.kr import lab as L
+    c = pd.DataFrame({"entry": pd.to_datetime(["2013-05-15", "2013-05-16", "2013-06-30", "2013-08-14", "2013-11-14", "2014-03-31"]),
+                      "car": [0.01, 0.03, -0.01, 0.02, 0.00, 0.04]})
+    s = L.season_stats(c, cost=0.0063)
+    assert s["seasons"] == 4 and np.isclose(s["mean"], np.mean([0.01, 0.02, 0.00, 0.04]))
+    assert np.isclose(s["event_weighted"], c["car"].mean()) and np.isclose(s["mean_minus_cost"], s["mean"] - 0.0063)
+
+
+def test_book_end_stops_after_last_hold_in_the_window():
+    from quant.kr import lab as L
+    d = pd.bdate_range("2016-12-01", "2017-04-30")
+    i = L.book_end(d, "2016-12-31", 20)
+    assert d[i] == d[d <= "2016-12-31"][-1] + pd.offsets.BDay(21) and L.book_end(d, "2017-04-30", 20) == len(d) - 1

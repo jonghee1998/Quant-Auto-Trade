@@ -190,7 +190,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     extra: dict = {"누적 시도": N_TRIALS, "사건(구간·후보)": int(len(ev)), "좋은 사건": int(len(good))}
 
     start_i = int(np.searchsorted(p.dates.values, np.datetime64(lo), side="left"))
-    end_i = n_days - 1
+    end_i = L.book_end(p.dates, hi, HOLD)                  # 판정 #233 2번: 구간 끝 + 마지막 보유 20일에서 자른다(검증 구간 시장 수익을 보지 않게)
     first = int(good["sig_i"].min()) + 1 if len(good) else start_i
     allm = L.monthly(pd.Series(1.0, index=p.dates[start_i:end_i + 1])).index
     months = allm[allm >= p.dates[min(first, end_i)] + pd.offsets.MonthEnd(0)]

@@ -902,3 +902,26 @@ def abs_report(book: dict, hold: pd.DataFrame, months: pd.DatetimeIndex | None =
            "장부 − 들고 있기 cap": excess_t(r, hc), "장부 − 들고 있기 eq": excess_t(r, he),
            "기준선 회전 비용(기준선 − 들고 있기 eq, 월)": excess_t(rb, he)["mean"]}
     return out
+
+
+# ------------------------------------------------------------------ 측정 도구(판정 #233 1·2번, 시도 아님)
+def season_stats(c: pd.DataFrame, cost: float | None = None) -> dict:
+    """사건 연구를 '보고 시즌'(체결일의 달력 분기) 묶음으로 잰다. 사건이 마감일에 몰려 몇 건짜리 달이 t와 최소 검출 효과를 흔드는 문제(8차) 대신
+    시즌마다 사건 수 가중 평균을 내고, 시즌 평균의 t와 2.8 × sd ÷ √시즌 수를 낸다. 사건을 모두 모은 평균(사건 수 가중)도 함께 낸다."""
+    if not len(c):
+        return {"events": 0, "seasons": 0, "mean": None, "t": None, "mde": None}
+    s = c.groupby(c["entry"].dt.to_period("Q"))["car"].agg(["mean", "size"])
+    m = s["mean"]
+    sd = float(m.std(ddof=1)) if len(m) > 1 else None
+    out = {"events": int(len(c)), "seasons": int(len(m)), "mean": float(m.mean()), "event_weighted": float(c["car"].mean()),
+           "t": tstat_safe(m) if len(m) > 2 else None, "sd": sd, "mde": 2.8 * sd / np.sqrt(len(m)) if sd is not None else None,
+           "events_per_season_median": float(s["size"].median())}
+    if cost is not None:
+        out["mean_minus_cost"] = out["mean"] - cost
+    return out
+
+
+def book_end(dates: pd.DatetimeIndex, window_end, hold: int, lag: int = 1) -> int:
+    """장부를 끝낼 날: 구간 마지막 거래일 + 체결 지연 + 보유 기간. 개발 숫자가 그 뒤(검증 구간) 시장 수익을 보지 않게 자른다."""
+    i = int(np.searchsorted(dates.values, np.datetime64(pd.Timestamp(window_end)), side="right")) - 1
+    return int(min(i + lag + hold, len(dates) - 1))
