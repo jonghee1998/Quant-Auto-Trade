@@ -34,6 +34,7 @@ PREV_TRIALS = 363
 ROUND_TRIALS = 12
 N_TRIALS = PREV_TRIALS + ROUND_TRIALS       # 375
 KEY = "R10"
+PERIOD = "oos"                              # 실험 장부의 구간 이름(허용: dev·valid·holdout·oos) — 전 구간을 한 번만 재는 측정이라 5차처럼 oos
 SEAL = pd.Timestamp("2025-07-01")           # 봉인: 잠그기 전에는 이 날부터의 자료를 읽지 않는다
 DATA_START = pd.Timestamp("2010-01-04")
 FIRST_WINDOW = "2011-02"
@@ -991,7 +992,7 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
         print(md)
         return 0 if (g["pass"] or "R10" not in ids) else 1
     conn = fresh_conn(conn)
-    oneshot.acquire(conn, KEY, plan=PLAN_ISSUE, period="all", sha=sha, data_version=data_date or "", reason=reason)   # 숫자를 계산하기 **전에** 잠근다
+    oneshot.acquire(conn, KEY, plan=PLAN_ISSUE, period=PERIOD, sha=sha, data_version=data_date or "", reason=reason)   # 숫자를 계산하기 **전에** 잠근다
     meta["n_trials"] = N_TRIALS
     k_use, kinfo = kodex_k(inp.idx, inp.etf)                               # 잠근 뒤: 봉인 구간까지 같은 방법으로 다시 만든다
     r = measure(inp, k_use, K_NAV, log=log)
@@ -1009,7 +1010,7 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
             m = {"win": e["win"], "chain": e["chain"], "chain_diff": e["chain_diff"], "cagr": e["cagr"], "mdd": e["mdd"], "worst_1y": e["worst_1y"],
                  "switches_per_year": e["switches_per_year"], "dsr": d.get("dsr"), "dsr_n12": d.get("dsr_n12"), "sharpe": d.get("ex_sharpe_ann"),
                  "verdict": v, "n_trials": N_TRIALS}
-            reg.add(Experiment(f"R10_{rid}", HYP[rid], {"plan": PLAN_ISSUE, "knobs": Knobs().__dict__}, "all", data_date or "", sha, plain(m), False))
+            reg.add(Experiment(f"R10_{rid}", HYP[rid], {"plan": PLAN_ISSUE, "knobs": Knobs().__dict__}, PERIOD, data_date or "", sha, plain(m), False))
         conn.commit()
     md = table(meta, g, r["ev"], r["dsr"], r["blk"], r["rob"], r["ver"], r["subs"], r["boot"], after, con)
     js = {"meta": meta, "gates": g, "rows": {rid: {k: v for k, v in e.items() if k not in ("w", "m", "nav")} for rid, e in r["ev"].items()},
