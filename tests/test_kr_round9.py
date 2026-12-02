@@ -88,7 +88,47 @@ def test_round9_stops_before_lock_when_power_is_short(monkeypatch):
     called = []
     monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: called.append("lock"))
     monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
-    for k, v in {"N_RND": 3, "G3_N": 2, "G0_TOL": 1.0, "G4_MED": 0, "G4_FALL": 1.0, "G5_UP": 1, "G5_SEASONS": 0}.items():
+    for k, v in {"N_RND": 3, "G3_N": 2, "G0_TOL": 1.0, "G4_MED": 0, "G4_FALL": 1.0, "G5_UP": 1, "G5_SEASONS": 0, "PEER_RULE": "①제외3일"}.items():
         monkeypatch.setattr(E9, k, v)
     r = E9.run_round(px, fx.iloc[0:0], fx, corp, fil, (set(dates), dates), set(px["code"]), None, None, period="dev", ids={"K9"}, sha="t", log=QUIET)
     assert called == [] and "잴 힘 없음" in r["json"]["conclusion"]
+
+
+def test_g4_probe_counts_peers_only_without_reaction_or_lock(monkeypatch):
+    from quant.kr import events as V
+    from quant.kr import experiments9 as E9
+    from quant.kr import oneshot
+    px, fx, corp, fil = _synth(n=60, seed=3, end="2017-04-28", vol=0.02)
+    dates = {f"{j + 1:08d}": np.array(pd.to_datetime(["2013-04-25", "2014-04-25"]), dtype="datetime64[ns]") for j in range(60)}
+    called = []
+    monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: called.append("lock"))
+    monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
+    monkeypatch.setattr(V, "reaction", lambda *a, **k: called.append("reaction"))
+    r = E9.run_round(px, fx.iloc[0:0], fx, corp, fil, (set(dates), dates), set(px["code"]), None, None, period="dev", ids={"K9", "K9_G4PROBE"},
+                     sha="t", log=QUIET)
+    probe = r["json"]["extra"]["G4 탐침"]
+    assert called == [] and set(probe) == set(E9.PEER_RULES) and all("크기 칸으로 내려간 비율" in v for v in probe.values())
+    assert probe["①제외3일"]["중앙값"] >= probe["③원래(크기 칸 대체 허용)"]["중앙값"]       # 제외 창을 좁히면 맞수가 늘거나 같다
+
+
+def test_run_refuses_without_a_chosen_peer_rule(monkeypatch):
+    from quant.kr import experiments9 as E9
+    from quant.kr import oneshot
+    px, fx, corp, fil = _synth(n=20, seed=3, end="2017-04-28", vol=0.02)
+    monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
+    monkeypatch.setattr(E9, "PEER_RULE", None)
+    try:
+        E9.run_round(px, fx.iloc[0:0], fx, corp, fil, (set(), {}), set(), None, None, period="dev", ids={"K9"}, sha="t", log=QUIET)
+        assert False
+    except SystemExit as e:
+        assert "PEER_RULE" in str(e)
+
+
+def test_event_car_cap_baseline_is_cap_weighted():
+    from quant.kr import lab as L
+    px, fx, corp, p, uni, ctx, cm = _base()
+    c = L.event_car(pd.DataFrame({"ci": [3], "sig_i": [400]}), ctx, h=20, bench="cap")
+    u = np.flatnonzero(ctx.mask(400))
+    w = ctx.mcap[400, u]
+    want = (ctx.A[421, 3] / ctx.A[401, 3] - 1) - float((ctx.A[421, u] / ctx.A[401, u] - 1) @ w / w.sum())
+    assert np.isclose(c["car"].iloc[0], want)

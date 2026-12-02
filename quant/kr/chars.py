@@ -18,7 +18,7 @@ from . import panel as P
 
 MIN_PEERS = 10
 EXCL_DAYS = 20
-SCHEMES = {"cell": (5, 5, 0), "size": (5, 0, 0), "ey": (0, 5, 0), "mom3": (3, 3, 3)}   # (크기 칸, 이익수익률 칸, 6-1개월 칸)
+SCHEMES = {"cell": (5, 5, 0), "size": (5, 0, 0), "ey": (0, 5, 0), "mom3": (3, 3, 3), "cell3": (3, 3, 0)}   # (크기 칸, 이익수익률 칸, 6-1개월 칸)
 
 
 def quarter_table(fund_x: pd.DataFrame, fund_a: pd.DataFrame, seam: pd.Timestamp = V.SEAM) -> pd.DataFrame:
@@ -97,8 +97,8 @@ class Cells:
 class Peers:
     """맞수 찾기(자신·최근 좋은 사건 종목 제외, 10개 미만이면 크기 칸으로)."""
 
-    def __init__(self, cells: Cells, good_sig: pd.DataFrame, scheme: str = "cell"):
-        self.cells, self.scheme = cells, scheme
+    def __init__(self, cells: Cells, good_sig: pd.DataFrame, scheme: str = "cell", excl_days: int = EXCL_DAYS, fallback: bool = True):
+        self.cells, self.scheme, self.excl_days, self.allow_fallback = cells, scheme, excl_days, fallback
         sig = good_sig[["ci", "sig_i"]].astype(int).to_numpy()
         self._sig = sig[np.argsort(sig[:, 1])] if len(sig) else np.zeros((0, 2), dtype=int)
         self.fallback = 0
@@ -107,7 +107,7 @@ class Peers:
         self._cache: dict = {}
 
     def recent(self, d: int) -> set:
-        lo, hi = np.searchsorted(self._sig[:, 1], d - EXCL_DAYS, "left"), np.searchsorted(self._sig[:, 1], d - 1, "right")
+        lo, hi = np.searchsorted(self._sig[:, 1], d - self.excl_days, "left"), np.searchsorted(self._sig[:, 1], d - 1, "right")
         return set(self._sig[lo:hi, 0].tolist())
 
     def __call__(self, ci: int, d: int) -> np.ndarray:
@@ -119,7 +119,7 @@ class Peers:
         cand = u[full[u] == full[ci]]
         cand = cand[~np.isin(cand, list(bad))]
         self.calls += 1
-        if len(cand) < MIN_PEERS:
+        if len(cand) < MIN_PEERS and self.allow_fallback:
             self.fallback += 1
             cand = u[size_only[u] == size_only[ci]]
             cand = cand[~np.isin(cand, list(bad))]

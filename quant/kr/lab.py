@@ -838,6 +838,15 @@ def event_car(ev: pd.DataFrame, ctx: BookCtx, *, h: int, lag: int = 1, gone_loss
             e, x = e + h, e
             if e < 0:
                 continue
+        if isinstance(bench, str) and bench == "cap":            # 들고 있기 cap 대비(같은 창, 전날 후보 시총 가중)
+            u = np.flatnonzero(ctx.mask(e - 1))
+            w = np.nan_to_num(ctx.mcap[e - 1, u])
+            ru = _win(ctx, u, e, x, gone_loss)
+            ok = np.isfinite(ru) & (w > 0)
+            rb = float(ru[ok] @ w[ok] / w[ok].sum()) if ok.any() else np.nan
+            r = float(_win(ctx, np.array([ci]), e, x, gone_loss)[0])
+            out.append((ctx.dates[sig + lag], r - rb, ci))
+            continue
         if bench is not None or pick is not None:
             b = bench(ci, sig + lag) if bench is not None else None
             if b is not None and not len(b):

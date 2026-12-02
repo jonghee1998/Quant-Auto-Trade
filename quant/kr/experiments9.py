@@ -42,6 +42,13 @@ G1_SHARE, G2_GAP, G3_N, G4_MED, G4_FALL, G5_UP, G5_SEASONS = 0.70, 0.10, 50, 15,
 T_D1, T_D3, T_VALID = 2.0, 2.0, 1.65
 MDD_GAP, MISS_MAX, MEMO_MDD = -0.03, 0.20, 0.005
 N_RND = 200
+# 맞수 규칙(판정 #238 1번): 수익 없이 맞수 수(G4)만 보고 고른다. 순서는 재기 전에 정했다(LAB_RESULTS) —
+# ① 맞수 제외를 반응 창 [f−1, f+1]에 잠정실적을 낸 종목으로 좁히기(체결일 d=f+2 기준 3거래일) → G4 통과면 이것
+# ② 칸 3×3(크기3×이익수익률3), 제외는 원래대로 20일 → ①이 미달이고 이것이 통과면 이것
+# ③ 둘 다 미달이면: 원래 칸·제외, 크기 칸 대체를 허용하되 '칸'과 '크기 칸만' 결과를 나란히 낸다(G4 대체 비율 문턱 없이 숫자만 보고)
+PEER_RULES = {"①제외3일": {"scheme": "cell", "excl_days": 3}, "②칸3x3": {"scheme": "cell3", "excl_days": 20},
+              "③원래(크기 칸 대체 허용)": {"scheme": "cell", "excl_days": 20}}
+PEER_RULE: str | None = None                       # 탐침 실행(ids에 K9_G4PROBE) 뒤 위 순서대로 정해 적는다
 NOTE = E7.NOTE + " · 잠정실적은 공시 날짜만(시각·숫자 없음) · 체결 f+2 종가"
 
 
@@ -164,7 +171,24 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     q = C.quarter_table(fx, fa)
     ttm = C.ttm_matrix(q, p)
     cells = C.Cells(ctx.mask, ctx.mcap, ctx.A, ttm)
-    peers = C.Peers(cells, pe_all[["ci", "sig_i"]].assign(sig_i=pe_all["f"]), "cell")   # 맞수에서 체결 전 20거래일 안 잠정실적 종목 제외
+    excl = pe_all[["ci", "sig_i"]].assign(sig_i=pe_all["f"])
+    if "K9_G4PROBE" in ids:                                  # 맞수 수만 센다 — 반응·수익을 계산하지 않고, 잠그지 않는다
+        out = {}
+        for nm, r in PEER_RULES.items():
+            pr = C.Peers(cells, excl, r["scheme"], excl_days=r["excl_days"])
+            for ci, f, fd in zip(pe_all["ci"].astype(int), pe_all["f"].astype(int), pe_all["filed"]):
+                if lo <= fd <= hi:
+                    pr(ci, f + 2)
+            out[nm] = {"중앙값": float(np.median(pr.sizes)) if pr.sizes else 0.0, "크기 칸으로 내려간 비율": pr.fallback / pr.calls if pr.calls else None,
+                       "사건": pr.calls, "G4": bool(pr.sizes and np.median(pr.sizes) >= G4_MED and pr.fallback / pr.calls <= G4_FALL)}
+        log(f"G4 탐침(수익 없음): {out}")
+        return {"md": table(period, {"G4 탐침": out, "잠정실적 걸러내기": cnt}, ["맞수 수만 센 탐침 — 잠그지 않음, 수익 계산 없음"]),
+                "json": {"meta": {"plan_issue": PLAN_ISSUE, "probe": "G4"}, "extra": {"G4 탐침": out, "잠정실적 걸러내기": cnt}}}
+    if PEER_RULE is None:
+        raise SystemExit("맞수 규칙(PEER_RULE)을 먼저 정한다 — ids에 K9_G4PROBE로 맞수 수만 세고, 미리 정한 순서대로 고른다(판정 #238)")
+    rule = PEER_RULES[PEER_RULE]
+    peers = C.Peers(cells, excl, rule["scheme"], excl_days=rule["excl_days"])
+    peers_size = C.Peers(cells, excl, "size", excl_days=rule["excl_days"]) if PEER_RULE.startswith("③") else None
     react = V.reaction(ev, ctx.A, ctx.gone_day, peers)
     ev["react"] = react
     up, dn = ev[ev["react"] >= TH_UP], ev[ev["react"] <= TH_DN]
@@ -190,7 +214,9 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     gates["G3 누수"] = g3_leak(px, q, p, ev, react, smp, fin_of, E1.UNIV, pe_all[["code", "f"]])
     gates["G4 맞수"] = {"중앙값": float(np.median(peers.sizes)) if peers.sizes else 0.0,
                       "크기 칸으로 내려간 비율": peers.fallback / peers.calls if peers.calls else 1.0}
-    gates["G4 맞수"]["pass"] = bool(gates["G4 맞수"]["중앙값"] >= G4_MED and gates["G4 맞수"]["크기 칸으로 내려간 비율"] <= G4_FALL)
+    gates["G4 맞수"]["규칙"] = PEER_RULE
+    gates["G4 맞수"]["pass"] = bool(gates["G4 맞수"]["중앙값"] >= G4_MED and
+                                  (PEER_RULE.startswith("③") or gates["G4 맞수"]["크기 칸으로 내려간 비율"] <= G4_FALL))   # ③은 대체 비율을 숫자로만 낸다
     seasons_up = up["filed"].dt.to_period("Q").nunique() if len(up) else 0
     n_seasons = len(pd.period_range(lo, hi, freq="Q"))
     gates["G5 표본"] = {"UP 사건": int(len(up)), "UP 있는 시즌": int(seasons_up), "시즌": n_seasons,
@@ -309,6 +335,11 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
                 return {"오류": type(e).__name__}
         dn_st = guard("K9_DN", lambda: L.season_stats(L.event_car(dn, ctx, h=20, lag=1, bench=peers)))
         extra["K9_DN"] = {**dn_st, "맞음": bool((dn_st.get("mean") or 0) <= -0.010 and (dn_st.get("t") or 0) <= -2)}
+        extra["K9_UP 들고 있기 cap 대비(보고)"] = guard("K9_UP_CAP", lambda: {h: L.season_stats(L.event_car(up, ctx, h=h, lag=1, bench="cap"), cost=COST_RT)
+                                                                          for h in HOLDS})
+        if peers_size is not None:
+            extra["K9_UP 크기 칸만(보고, ③)"] = guard("K9_UP_SIZE", lambda: {h: L.season_stats(L.event_car(up, ctx, h=h, lag=1, bench=peers_size), cost=COST_RT)
+                                                                       for h in HOLDS})
         extra["K9_ALL"] = guard("K9_ALL", lambda: L.season_stats(L.event_car(ev, ctx, h=20, lag=1, bench=peers), cost=COST_RT))
         lag6 = guard("K9_LAG6", lambda: L.season_stats(L.event_car(up, ctx, h=20, lag=5, bench=peers)))
         extra["K9_LAG6"] = {**lag6, "맞음": bool(lag6.get("mean") is not None and res["K9_UP"]["사건 연구(시즌)"]["mean"] is not None
