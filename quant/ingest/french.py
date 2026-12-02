@@ -22,6 +22,7 @@ from .http import Fetch, HttpError, get_bytes, get_text
 BASE = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp"
 LIBRARY = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html"
 _LINK = re.compile(r"ftp/([A-Za-z0-9_.\-]+?)_CSV\.zip", re.IGNORECASE)
+_TXT = re.compile(r"ftp/([A-Za-z0-9_.\-]+?)_TXT\.zip", re.IGNORECASE)
 US = ["F-F_Research_Data_Factors", "F-F_Research_Data_Factors_daily", "F-F_Research_Data_5_Factors_2x3", "F-F_Research_Data_5_Factors_2x3_daily",
       "F-F_Momentum_Factor", "F-F_Momentum_Factor_daily", "F-F_ST_Reversal_Factor", "F-F_ST_Reversal_Factor_daily",
       "F-F_LT_Reversal_Factor", "F-F_LT_Reversal_Factor_daily"]
@@ -109,9 +110,17 @@ def parse(text: str) -> pd.DataFrame:
 
 def list_names(fetch: Fetch, pattern: str = "", sleep=time.sleep) -> list[str]:
     """자료실 첫 화면에 걸린 CSV 파일 이름 전부(공개 목록). pattern(정규식)으로 거른다 — 12차 국제 국가 파일 이름 찾기용."""
+    return list_links(fetch, pattern, sleep)[0]
+
+
+def list_links(fetch: Fetch, pattern: str = "", sleep=time.sleep) -> tuple[list[str], list[str]]:
+    """(CSV가 있는 이름, TXT만 있는 이름). 국제 국가 파일처럼 TXT로만 올라온 것을 찾을 때."""
     html = get_text(fetch, LIBRARY, source="french/library", sleep=sleep)
-    names = sorted(dict.fromkeys(_LINK.findall(html)))
-    return [n for n in names if re.search(pattern, n, re.IGNORECASE)] if pattern else names
+    csv = sorted(dict.fromkeys(_LINK.findall(html)))
+    low = {n.lower() for n in csv}
+    txt = sorted(n for n in dict.fromkeys(_TXT.findall(html)) if n.lower() not in low)
+    keep = (lambda ns: [n for n in ns if re.search(pattern, n, re.IGNORECASE)]) if pattern else (lambda ns: ns)
+    return keep(csv), keep(txt)
 
 
 def fetch_raw(fetch: Fetch, name: str, sleep=time.sleep) -> bytes:
@@ -189,13 +198,15 @@ def main() -> int:
     from .http import requests_fetch
     if a.list is not None:
         try:
-            names = list_names(requests_fetch(), a.list)
+            names, txt = list_links(requests_fetch(), a.list)
         except HttpError as e:
             print(f"목록 실패: {e}")
             return 1
-        print(f"자료실 파일 {len(names)}개" + (f"(거름: {a.list})" if a.list else ""))
+        print(f"자료실 파일 {len(names)}개(CSV) · TXT만 {len(txt)}개" + (f"(거름: {a.list})" if a.list else ""))
         for n in names:
             print(n)
+        for n in txt:
+            print(f"TXT만: {n}")
         return 0
     if a.probe:
         try:
