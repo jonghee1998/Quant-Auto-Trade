@@ -58,3 +58,24 @@ def test_kb_verdict_rules():
     assert X.kb_verdict(low).startswith("한국 몫 0")
     good = {"a": {"mix": {"after_tax_cagr": 0.099, "mdd": -0.05}, "sp": {"after_tax_cagr": 0.10, "mdd": -0.10}}}
     assert X.kb_verdict(good).startswith("분산 용도")
+
+
+def test_k200p_uses_market_at_the_time():
+    from quant.kr import experiments10 as X
+    px, _, corp, _ = _synth(n=8, end="2011-12-31", vol=0.01)
+    p, uni, ctx = _ctx(px, corp)
+    kos = np.ones((len(p.dates), len(p.codes)), dtype=bool)
+    kos[:, 0] = False                                                       # 첫 종목은 그때 코스닥
+    _, comp = X.k200p(p, ctx.gone_day, n_top=8, kospi_at=kos)
+    assert all(p.codes[0] not in v for v in comp.values())
+
+
+def test_paired_rev_says_cannot_tell_without_power():
+    from quant.kr import experiments10 as X
+    px, _, corp, _ = _synth(n=12, end="2013-12-31", vol=0.03)
+    p, uni, ctx = _ctx(px, corp)
+    peers = lambda c, d: np.array([k for k in range(12) if k != c][:6])  # noqa: E731
+    up = pd.DataFrame({"ci": [1, 2, 3], "f": [300, 400, 500], "sig_i": [301, 401, 501]})
+    ctrl = pd.DataFrame({"ci": [5, 6, 7], "sig_i": [303, 402, 499], "f_of": [300, 400, 500]})
+    r = X.paired_rev(up, ctrl, ctx, peers)
+    assert r["짝"] == 3 and r["결론"].startswith("판정 불가")
