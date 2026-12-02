@@ -852,11 +852,16 @@ def leak_test(d: Data, n: int = 30, seed: int = 274) -> dict:
 
 
 def perturb_after(d: Data, t: pd.Timestamp, rng) -> Data:
-    """t 뒤 값을 아무렇게나(표마다 −3~3배) 바꾼 자료. 금리·BE/ME(쓸 수 있는 날 기준)도 흔든다(판정 #280 2번 — ML·HTV가 쓴다)."""
+    """t 뒤 값을 아무렇게나 바꾼 자료. 금리·BE/ME(쓸 수 있는 날 기준)도 흔든다(판정 #280 2번 — ML·HTV가 쓴다).
+    열마다 다른 수(−3~3배, 음수 포함)를 곱한다(판정 #287 4번): 표 전체에 한 수를 곱하면 순위로 고르는 규칙은 그 수가 양수일 때 순위가 안 바뀌어
+    누수가 있어도 못 잡는다."""
     def f(x):
         y = x.copy()
         m = y.index > t
-        y.loc[m] = y.loc[m] * rng.uniform(-3, 3)
+        if isinstance(y, pd.DataFrame):
+            y.loc[m] = y.loc[m].to_numpy() * rng.uniform(-3, 3, size=y.shape[1])
+        else:
+            y.loc[m] = y.loc[m] * rng.uniform(-3, 3)
         return y
     mkt = f(d.mkt)
     ind = {k: f(v) for k, v in d.ind.items()}
@@ -1043,6 +1048,9 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     """lab-kr에서 부른다. R11_GATES: 자료 관문만(잠금 없음). R11: 관문 → 칸 목록 저장 → 잠금 → 266칸 → 관문 판정 → 기록."""
     from quant.kr import oneshot
     from quant.kr.run import fresh_conn
+    if "R11_DIAG" in ids:                                                  # 판정 #287 1~4번(시도 0, 잠금 없음)
+        from . import round11_diag
+        return round11_diag.run(store, sha=sha, out=out, log=log)
     t0 = time.time()
     raw, man = load_raw(store)
     cs = cells()
