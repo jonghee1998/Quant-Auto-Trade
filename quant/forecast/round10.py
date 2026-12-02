@@ -703,7 +703,9 @@ def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, r
         corr = {s: float(pd.concat([rs, ru.shift(s)], axis=1).dropna().corr().iloc[0, 1]) for s in (-1, 0, 1)}
         best = max(corr, key=lambda s: corr[s] if corr[s] == corr[s] else -9)
         dd = ann_diff(sp, u)
-        g["G2"] = {"pass": bool(corr[best] >= 0.90 and abs(dd) <= 0.005), "상관(어긋남별)": corr, "맞춘 어긋남": best, "연 차이(ETF−U)": dd, **info}
+        per = lambda f: float(pd.concat([sp.resample(f).last().pct_change(), u.resample(f).last().pct_change()], axis=1).dropna().corr().iloc[0, 1])  # noqa: E731
+        g["G2"] = {"pass": bool(corr[best] >= 0.90 and abs(dd) <= 0.005), "상관(어긋남별)": corr, "맞춘 어긋남": best, "연 차이(ETF−U)": dd, **info,
+                   "참고: 주간 수익 상관": per("W-FRI"), "참고: 월간 수익 상관": per("ME")}     # 보고만(판정은 일 상관)
     else:
         g["G2"] = {"pass": False, **info}
     kx = etf[etf["code"] == "069500"] if etf is not None and len(etf) else None
