@@ -578,8 +578,8 @@ def k_series(idx: pd.DataFrame) -> tuple[pd.Series | None, pd.Series | None, str
         return g.groupby("date")["close"].last().astype(float).sort_index() if len(g) else None
 
     price = ser(nm == "코스피 200")
-    trn = sorted({n for n, z in zip(nm, norm) if z.startswith("코스피200") and "TR" in z and not any(x in z for x in ("레버리지", "인버스", "선물", "커버드"))})
-    tr_name = "코스피 200 TR" if "코스피 200 TR" in trn else (trn[0] if trn else None)
+    trn = sorted({n for n, z in zip(nm, norm) if z == "코스피200TR"})        # 원화 총수익 지수만(USD·NTR·25/50 등 다른 지수는 아니다 — 관문 1회차에서 잘못 집음)
+    tr_name = trn[0] if trn else None
     return (ser(nm == tr_name) if tr_name else None), price, tr_name
 
 
@@ -724,10 +724,12 @@ def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, r
     kx = etf[etf["code"] == "069500"] if etf is not None and len(etf) else None
     if kx is not None and len(kx) and kx["nav"].notna().sum() > 250:
         nav = kx.assign(date=pd.to_datetime(kx["date"])).groupby("date")["nav"].last().astype(float).sort_index()
-        ref = (k_tr if k_tr is not None else k_px * pd.Series((1 + K_DIV_PROXY / 252) ** np.arange(len(k_px)), index=k_px.index))
-        ntr, ndist = nav_tr(nav, ref, gap=-0.003 if k_tr is not None else -0.001)    # 가격지수 기준이면 작은 분배금(−0.1% 넘게)도 잡는다(잠그기 전에 정함)
+        proxy = k_px * pd.Series((1 + K_DIV_PROXY / 252) ** np.arange(len(k_px)), index=k_px.index)
+        ref = k_tr if kind == "TR" else proxy
+        ntr, ndist = nav_tr(nav, ref, gap=-0.003 if kind == "TR" else -0.001)    # 가격지수 기준이면 작은 분배금(−0.1% 넘게)도 잡는다(잠그기 전에 정함)
         dd = ann_diff(a.level["K"], ntr)
         g["G3"] = {"pass": bool(abs(dd) <= 0.005), "연 차이(K−KODEX200 총수익)": dd, "분배락으로 본 날": ndist, "기간": [str(ntr.index[0].date()), str(ntr.index[-1].date())]}
+        g["_kodex_tr"] = ntr
     else:
         g["G3"] = {"pass": False, "이유": "KODEX 200(069500) NAV 없음"}
     if kind != "TR" and etf is not None and len(etf) and "index_name" in etf:      # 보고만: 대체 K가 실제 총수익 지수(TR 추종 ETF의 기초지수 값, 2017-11~)와 얼마나 다른가
@@ -738,6 +740,20 @@ def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, r
             proxy = k_px * pd.Series((1 + K_DIV_PROXY / 252) ** np.arange(len(k_px)), index=k_px.index)
             g["G3"]["참고: 가격+1.2% − 실제 TR(연)"] = ann_diff(proxy, tri)
             g["G3"]["참고 기간"] = [str(tri.index[0].date()), str(tri.index[-1].date())]
+            if g.get("_kodex_tr") is not None:
+                g["G3"]["참고: KODEX 200 재구성 총수익 − 실제 TR(연, 보수만큼 음수가 정상)"] = ann_diff(g["_kodex_tr"], tri)
+    if etf is not None and len(etf):                                         # 보고만: 2021 이후 상장도 받는 총수익형 S&P ETF로 본 재현 차이(분배금이 안 섞임)
+        e2 = etf[etf["code"] != "069500"].assign(date=lambda x: pd.to_datetime(x["date"]))
+        n2 = e2["name"].astype(str).str.replace(" ", "").str.upper()
+        ok2 = n2.str.contains("S&P500", regex=False) & n2.str.endswith("TR") & ~n2.str.contains("(H)", regex=False) & ~n2.str.contains("레버리지") & ~n2.str.contains("인버스")
+        e2 = e2[ok2 & e2["close"].notna()]
+        if len(e2):
+            c2 = e2.groupby("code")["date"].count().idxmax()
+            s2 = e2[e2["code"] == c2].groupby("date")["close"].last().astype(float).sort_index()
+            u2 = a.level["U"].reindex(s2.index)
+            j2 = pd.concat([s2.pct_change(), u2.pct_change()], axis=1).dropna()
+            g["G2"]["참고: 총수익형 S&P ETF(상장일 무관) 연 차이"] = ann_diff(s2, a.level["U"].loc[s2.index[0]:])
+            g["G2"]["참고: 그 ETF 일 상관·기간"] = [float(j2.corr().iloc[0, 1]) if len(j2) > 20 else None, str(s2.index[0].date()), str(s2.index[-1].date())]
     fx_gap = max_gap_weekdays(fx, DATA_START - pd.Timedelta(days=400), until)
     rm = rate.copy()
     rm.index = pd.DatetimeIndex(rm.index).to_period("M")
@@ -748,6 +764,7 @@ def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, r
     t1, t0 = timing_test(k_for_t, spy, fx, rate), timing_test(k_for_t, spy, fx, rate, n=20, strict=False)
     g["G5"] = {"pass": bool(t1["비율"] == 1.0 and t0["비율"] < 1.0), "시점 규칙": t1, "일부러 당긴 판(실패해야 함)": t0}
     g["pass"] = all(g[x]["pass"] for x in ("G1", "G2", "G3", "G4", "G5"))
+    g.pop("_kodex_tr", None)
     g["_k"] = (k_use, kind)
     return g
 
