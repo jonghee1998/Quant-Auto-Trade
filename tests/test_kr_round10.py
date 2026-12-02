@@ -76,6 +76,6 @@ def test_paired_rev_says_cannot_tell_without_power():
     p, uni, ctx = _ctx(px, corp)
     peers = lambda c, d: np.array([k for k in range(12) if k != c][:6])  # noqa: E731
     up = pd.DataFrame({"ci": [1, 2, 3], "f": [300, 400, 500], "sig_i": [301, 401, 501]})
-    ctrl = pd.DataFrame({"ci": [5, 6, 7], "sig_i": [303, 402, 499], "f_of": [300, 400, 500]})
+    ctrl = pd.DataFrame({"ci": [5, 6, 7, 8], "sig_i": [303, 402, 499, 305], "f_of": [300, 400, 500, 300], "ci_of": [1, 2, 3, 9]})
     r = X.paired_rev(up, ctrl, ctx, peers)
-    assert r["짝"] == 3 and r["결론"].startswith("판정 불가")
+    assert r["짝"] == 3 and r["결론"].startswith("판정 불가")              # 같은 날 다른 사건(ci 9)의 대조는 짝에 섞이지 않는다
