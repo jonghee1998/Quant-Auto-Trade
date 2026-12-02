@@ -35,7 +35,9 @@ def synth_etf(idx, spy, fx, ktr):
     sp = (u * np.exp(-0.0025 / 252 * np.arange(len(u)))).loc["2020-08-10":]
     return pd.concat([pd.DataFrame({"date": kr, "code": "069500", "name": "가짜 200", "close": nav.to_numpy(), "nav": nav.to_numpy(), "net_assets": 1e3, "value": 1e6}),
                       pd.DataFrame({"date": sp.index, "code": "TEST01", "name": "가짜 미국S&P500TR", "close": sp.to_numpy(), "nav": sp.to_numpy(), "net_assets": 5e2}),
-                      pd.DataFrame({"date": sp.index, "code": "TEST02", "name": "가짜 미국S&P500(H)", "close": sp.to_numpy(), "nav": sp.to_numpy(), "net_assets": 9e2})],
+                      pd.DataFrame({"date": sp.index, "code": "TEST02", "name": "가짜 미국S&P500(H)", "close": sp.to_numpy(), "nav": sp.to_numpy(), "net_assets": 9e2}),
+                      pd.DataFrame({"date": kr[kr >= "2017-11-21"], "code": "TEST05", "name": "가짜 200TR", "close": 1.0, "nav": 1.0, "net_assets": 1e2,
+                                    "index_name": "코스피 200 TR", "index_close": ktr[ktr.index >= "2017-11-21"].to_numpy()})],
                      ignore_index=True)
 
 
@@ -49,7 +51,7 @@ def flat_assets(n=60, k=None, u=None):
 def test_plan_and_trials():
     assert R.PLAN_ISSUE == 259 and R.PREV_TRIALS == 363 and R.N_TRIALS == 375
     assert len(R.TRIAL_IDS) == R.ROUND_TRIALS == 12 and len(R.ALL_IDS) == 15 and R.KEY == "R10"
-    assert (R.COST, R.FEES["U"], R.FEES["K"], R.K_DIV_PROXY) == (0.001, 0.0025, 0.0015, 0.012)
+    assert (R.COST, R.FEES["U"], R.FEES["K"], R.K_DIV_PROXY) == (0.001, 0.0045, 0.0015, 0.012)    # U: 원천징수 0.2%p 더함(판정 #265 ③)
 
 
 def test_us_value_uses_only_earlier_us_close():
@@ -128,7 +130,9 @@ def test_gates_pass_and_ignore_sealed_data():
     idx, spy, fx, rate, ktr, _ = synth(end="2026-03-31", seed=3)
     etf = synth_etf(idx, spy, fx, ktr)
     g = R.gates(idx, etf, spy, fx, rate)
-    assert g["pass"] and g["G1"]["K 종류"] == "TR" and g["G3"]["분배락으로 본 날"] == 3 and g["G2"]["총수익형"]
+    assert g["pass"], {k: v for k, v in g.items() if k != "_k"}
+    assert g["G1"]["K 종류"] == R.K_NAV and g["G1"]["분배락으로 본 날"] == 3
+    assert abs(g["G3"]["연 차이(K−실제 TR)"] + 0.0015) < 0.0005 and g["G2"]["월 수익 상관"] > 0.99      # K는 KODEX 보수만큼 실제 TR보다 낮다
     idx2 = idx.copy()
     idx2.loc[idx2["date"] >= R.SEAL, "close"] = 1e12
     spy2 = spy.copy()
@@ -138,10 +142,10 @@ def test_gates_pass_and_ignore_sealed_data():
     assert dump(g) == dump(g2)                                                     # 봉인 뒤 값은 관문에 닿지 않는다
 
 
-def test_gates_fall_back_to_price_index():
+def test_gates_need_kodex_nav():
     idx, spy, fx, rate, ktr, _ = synth(end="2016-12-31")
     g = R.gates(idx[idx["name"] == "코스피 200"], None, spy, fx, rate)
-    assert g["G1"]["K 종류"] == "가격+1.2%" and not g["pass"] and "이유" in g["G3"]
+    assert not g["pass"] and not g["G1"]["pass"] and "이유" in g["G1"] and "이유" in g["G3"]
 
 
 def test_pick_sp_etf_prefers_total_return_and_skips_hedged():
@@ -165,8 +169,9 @@ def test_measure_end_to_end(monkeypatch):
     monkeypatch.setattr(W, "bootstrap", lambda a, b, **k: {"win_rate_90": [0.4, 0.6], "chain_diff_90": [-0.01, 0.01], "p_chain_diff_pos": 0.5})
     idx, spy, fx, rate, ktr, _ = synth(end="2014-12-31")
     inp = R.Inputs(idx, pd.DataFrame(columns=["date", "code", "name", "close", "nav", "net_assets"]), spy, fx, rate)
-    r = R.measure(inp, ktr, "TR", log=lambda *_: None)
-    assert set(r["ver"]) == set(R.TRIAL_IDS) and set(r["rob"]) == {"① 주 1회", "② 체결 d+2", "③ 비용 0.30%", "④ 신호 환율 하루 늦춤", "⑤ K = 가격 + 1.2%"}
+    r = R.measure(inp, ktr, R.K_NAV, log=lambda *_: None)
+    assert set(r["ver"]) == set(R.TRIAL_IDS) and set(r["rob"]) == {"① 주 1회", "② 체결 d+2", "③ 비용 0.30%", "④ 신호 환율 하루 늦춤",
+                                                                  "⑤ K = 가격 + 1.2%(처음 대체값)", "⑥ U 보수 0.25%(원천징수 빼기 전)"}
     assert len(r["ev"]["B_SPX"]["w"]) == 35 and r["ev"]["B_SPX"]["chain_diff"] == 0
     assert all(set(v) >= {"a", "b", "c", "d", "e", "f", "pass", "promote"} for v in r["ver"].values())
     con = R.conclude(r["ev"], r["ver"])
@@ -234,3 +239,20 @@ def test_tr_name_is_krw_total_return_only():
     assert tr is None and name is None and len(px) == 5                     # USD·NTR 지수는 원화 총수익이 아니다
     tr2, _, name2 = R.k_series(pd.concat([idx, pd.DataFrame({"date": days, "name": "코스피 200 TR", "close": 3.0})], ignore_index=True))
     assert name2 == "코스피 200 TR" and float(tr2.iloc[0]) == 3.0
+
+
+def test_first_release_keeps_first_value():
+    raw = pd.DataFrame({"ref_date": ["2015-01-01", "2015-01-01", "2015-02-01"], "release_date": ["2015-02-10", "2015-05-01", "2015-05-20"],
+                        "value": [1.0, 1.5, 2.0]})
+    rate, info = R.first_release(raw)
+    assert rate.iloc[0] == 1.0 and rate.iloc[1] == 2.0                      # 1월은 처음 값(나중 수정값 1.5가 아니다)
+    assert info["두 달 늦춤보다 늦게 나온 달"] == 1                           # 2월 값은 4월 1일부터 쓰는데 5월 20일에 나왔다
+
+
+def test_rate_leak_would_be_caught(monkeypatch):
+    idx, spy, fx, rate, ktr, _ = synth(end="2013-12-31")
+    rate = pd.Series(np.linspace(1.0, 4.0, len(rate)), index=rate.index)
+    assert R.timing_test(ktr, spy, fx, rate, n=10)["비율"] == 1.0
+    orig = R.cash_level
+    monkeypatch.setattr(R, "cash_level", lambda r, d, lag, fee: orig(r, d, 0 if lag == 2 else lag, fee))   # 신호용 금리를 늦추지 않는 판
+    assert R.timing_test(ktr, spy, fx, rate, n=10)["비율"] < 1.0

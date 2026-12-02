@@ -7,6 +7,11 @@
 - 실행: lab-kr `mode=run ids=R10_GATES`(관문만, 잠금 없음, 시도 0) → `ids=R10`(잠금 → 1회). R2(K·ETF)와 DB(SPY·환율·금리)를 같이 읽는다.
 - 주문 코드 없음. 공개 결과에는 수익률·비율·건수만(KRX 원자료는 R2에만).
 
+판정 #265(관문 2회차 미달 뒤, 수익은 아무도 안 봄)로 고친 것:
+① K = KODEX 200 NAV + 분배금 다시 넣기(보수는 NAV에 이미 빠짐) — KOSPI 시리즈에 원화 TR 지수가 없고, '가격 + 1.2%'는 실제 TR보다 연 1.24%p 낮았다.
+② G2 = 총수익형 국내 S&P ETF와 월 수익 상관 ≥ 0.95, 연 차이 ≤ 0.5%p(일 상관은 보고만 — 서울·뉴욕 종가 시계가 다르다).
+③ U 보수 0.25% → 0.45%(미국 배당 원천징수 약 0.2%p).  ④ 금리는 처음 발표값, G5에서 금리도 흔든다.
+
 시점 규칙(같은 날 정보 누수 막기):
 - 한국 날짜 x의 U = (x보다 이른 마지막 미국 거래일 t의 SPY 수정종가) × (t의 DEXKOUS). 한국 장이 끝난 x 오후에 미국장(미국 날짜 x)은 아직 안 끝났다.
 - 신호는 한국 d 종가 뒤(K는 d 종가, U는 위 값) → 체결은 d+1 한국 종가(U는 d+1의 위 값, 즉 미국 날짜 d 종가).
@@ -32,7 +37,8 @@ KEY = "R10"
 SEAL = pd.Timestamp("2025-07-01")           # 봉인: 잠그기 전에는 이 날부터의 자료를 읽지 않는다
 DATA_START = pd.Timestamp("2010-01-04")
 FIRST_WINDOW = "2011-02"
-FEES = {"K": 0.0015, "U": 0.0025, "C": 0.0005}
+FEES = {"K": 0.0015, "U": 0.0045, "C": 0.0005}   # U: 처음 0.25% + 미국 배당 원천징수 약 0.2%p(판정 #265 ③) · K 0.15%는 지수로 K를 만들 때만
+K_NAV = "KODEX200 총수익"                    # 판정 #265 ①: K = KODEX 200 NAV + 분배금 다시 넣기(보수는 NAV에 이미 빠짐 → 더 안 뺌)
 COST = 0.001                                # 편도(호가 + 수수료)
 K_DIV_PROXY = 0.012                         # 총수익 지수를 못 구하면 가격지수 + 연 1.2%
 RISKY = ("U", "K")
@@ -114,8 +120,11 @@ class Assets:
 
 
 def build_assets(k: pd.Series, spy: pd.Series, fx: pd.Series, rate: pd.Series, *, end: pd.Timestamp | None = None,
-                 k_div: float = 0.0, fx_lag_sig: int = 0, k_kind: str = "TR") -> Assets:
-    """k: 한국 날짜 → 코스피200 수준(총수익 또는 가격). 한국 거래일은 k가 있는 날."""
+                 k_div: float = 0.0, fx_lag_sig: int = 0, k_kind: str = "TR", k_fee: float | None = None, u_fee: float | None = None) -> Assets:
+    """k: 한국 날짜 → 코스피200 수준(총수익·가격·KODEX 200 총수익). 한국 거래일은 k가 있는 날.
+    k_fee: K에서 뺄 연 보수(기본: KODEX 200 총수익이면 0, 지수면 0.15%). u_fee: U 연 보수(기본 FEES['U'])."""
+    k_fee = (0.0 if k_kind == K_NAV else FEES["K"]) if k_fee is None else k_fee
+    u_fee = FEES["U"] if u_fee is None else u_fee
     kk = k.dropna().sort_index()
     kk = kk[kk.index >= DATA_START]
     if end is not None:
@@ -124,11 +133,11 @@ def build_assets(k: pd.Series, spy: pd.Series, fx: pd.Series, rate: pd.Series, *
     if k_div:
         kk = kk * pd.Series((1 + k_div / 252) ** np.arange(len(kk)), index=days)
     u_raw = us_on_kr(spy, fx, days).ffill()
-    lev = {"K": with_fee(kk, FEES["K"]), "U": with_fee(u_raw, FEES["U"]).where(u_raw.notna()), "C": cash_level(rate, days, 1, FEES["C"])}
+    lev = {"K": with_fee(kk, k_fee), "U": with_fee(u_raw, u_fee).where(u_raw.notna()), "C": cash_level(rate, days, 1, FEES["C"])}
     sig = {"K": lev["K"], "U": lev["U"]}
     if fx_lag_sig:
         us = us_on_kr(spy, fx, days, fx_lag=fx_lag_sig).ffill()
-        sig["U"] = with_fee(us, FEES["U"]).where(us.notna())
+        sig["U"] = with_fee(us, u_fee).where(us.notna())
     return Assets(days, lev, sig, cash_level(rate, days, 2, FEES["C"]), k_kind)
 
 
@@ -663,11 +672,16 @@ def signal_snapshot(a: Assets, i: int) -> tuple:
     return tuple(round(float(v), 12) if v == v else None for v in vals)
 
 
-def timing_test(k: pd.Series, spy: pd.Series, fx: pd.Series, rate: pd.Series, n: int = 50, seed: int = 259, strict: bool = True) -> dict:
-    """G5: 미국 날짜 d 이후의 SPY·환율과 한국 d+1 이후의 K를 아무 값으로 바꿔도 d의 신호가 같아야 한다(strict=False 판은 실패해야 한다)."""
-    base = build_assets(k, spy, fx, rate)
-    if not strict:
-        base.sig["U"] = with_fee(us_on_kr(spy, fx, base.days, strict=False).ffill().bfill(), FEES["U"])
+def timing_test(k: pd.Series, spy: pd.Series, fx: pd.Series, rate: pd.Series, n: int = 50, seed: int = 259, strict: bool = True,
+                k_kind: str = K_NAV) -> dict:
+    """G5: 미국 날짜 d 이후의 SPY·환율, 한국 d+1 이후의 K, d에 아직 못 쓰는 달(두 달 늦춤 → d의 달 − 1부터)의 금리를 아무 값으로 바꿔도
+    d의 신호가 같아야 한다(판정 #265 ④: 금리도 흔든다). strict=False 판(같은 날 미국 값)은 실패해야 한다."""
+    def build(k_, spy_, fx_, rate_):
+        a_ = build_assets(k_, spy_, fx_, rate_, k_kind=k_kind)
+        if not strict:
+            a_.sig["U"] = with_fee(us_on_kr(spy_, fx_, a_.days, strict=False).ffill(), FEES["U"])
+        return a_
+    base = build(k, spy, fx, rate)
     days = base.days
     rng = np.random.default_rng(seed)
     pool = np.arange(260, len(days) - 2)
@@ -677,18 +691,68 @@ def timing_test(k: pd.Series, spy: pd.Series, fx: pd.Series, rate: pd.Series, n:
         d = days[i]
         k2 = k.copy()
         k2[k2.index > d] = k2[k2.index > d] * rng.uniform(0.5, 1.5)
-        spy2, fx2 = spy.copy(), fx.copy()
+        spy2, fx2, rate2 = spy.copy(), fx.copy(), rate.copy()
         spy2[spy2.index >= d] = spy2[spy2.index >= d] * rng.uniform(0.5, 1.5)
         fx2[fx2.index >= d] = fx2[fx2.index >= d] * rng.uniform(0.8, 1.2)
-        a2 = build_assets(k2, spy2, fx2, rate)
-        if not strict:
-            a2.sig["U"] = with_fee(us_on_kr(spy2, fx2, a2.days, strict=False).ffill().bfill(), FEES["U"])
-        same += signal_snapshot(base, i) == signal_snapshot(a2, i)
+        unknown = pd.DatetimeIndex(rate2.index).to_period("M") >= d.to_period("M") - 1
+        rate2[unknown] = rate2[unknown] * rng.uniform(0.2, 3.0)
+        same += signal_snapshot(base, i) == signal_snapshot(build(k2, spy2, fx2, rate2), i)
     return {"표본": int(len(pick)), "같음": int(same), "비율": (same / len(pick)) if len(pick) else float("nan")}
 
 
-def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, rate: pd.Series, *, until: pd.Timestamp = SEAL - pd.Timedelta(days=1)) -> dict:
-    """G1~G5. 모든 입력을 until까지 자른 뒤에만 본다(봉인 안 읽음). 수익 판정이 아니라 자료가 맞는지만."""
+def proxy_k(k_px: pd.Series, div: float = K_DIV_PROXY) -> pd.Series:
+    return k_px * pd.Series((1 + div / 252) ** np.arange(len(k_px)), index=k_px.index)
+
+
+def kodex_k(idx: pd.DataFrame, etf: pd.DataFrame) -> tuple[pd.Series | None, dict]:
+    """판정 #265 ①: K = KODEX 200(069500) NAV + 분배금 다시 넣기. 분배락은 NAV 하루 수익이 기준(총수익 지수, 없으면 가격 + 1.2%)보다
+    폭(총수익 기준 −0.3%, 가격 기준 −0.1%) 넘게 낮은 날로 보고 그날만 기준 수익으로 바꾼다. 날짜는 지수가 있는 한국 거래일만(ETF 휴장일 줄 빠짐)."""
+    k_tr, k_px, _ = k_series(idx)
+    if etf is None or not len(etf) or k_px is None:
+        return None, {"이유": "KODEX 200 또는 코스피 200 자료 없음"}
+    kx = etf[etf["code"] == "069500"]
+    if kx["nav"].notna().sum() <= 250:
+        return None, {"이유": "KODEX 200(069500) NAV 없음"}
+    nav = kx.assign(date=pd.to_datetime(kx["date"])).groupby("date")["nav"].last().astype(float).sort_index()
+    ref = k_tr if k_tr is not None else proxy_k(k_px)
+    ntr, ndist = nav_tr(nav, ref, gap=-0.003 if k_tr is not None else -0.001)
+    return ntr, {"분배락으로 본 날": ndist, "기준": "코스피 200 TR" if k_tr is not None else "코스피 200 가격 + 1.2%"}
+
+
+def real_tr(etf: pd.DataFrame) -> pd.Series | None:
+    """코스피 200 TR 추종 ETF 줄의 기초지수 값(= 실제 총수익 지수, 2017-11~). 여러 ETF면 날마다 중앙값."""
+    if etf is None or not len(etf) or "index_name" not in etf:
+        return None
+    from quant.kr.krx_index import tr200
+    t = etf[[tr200(n, i) for n, i in zip(etf["name"], etf["index_name"])]]
+    if not len(t) or t["index_close"].notna().sum() <= 250:
+        return None
+    return t.assign(date=pd.to_datetime(t["date"])).groupby("date")["index_close"].median().astype(float).sort_index()
+
+
+def tr_sp_etf(etf: pd.DataFrame) -> tuple[pd.Series | None, dict]:
+    """판정 #265 ②의 총수익형 국내 S&P500 ETF(상장일 무관): 이름이 TR로 끝나고 환노출·레버리지·인버스 아님, 자료가 가장 긴 것."""
+    if etf is None or not len(etf):
+        return None, {"이유": "ETF 자료 없음"}
+    e = etf[etf["code"] != "069500"].assign(date=lambda x: pd.to_datetime(x["date"]))
+    n = e["name"].astype(str).str.replace(" ", "").str.upper()
+    ok = n.str.contains("S&P500", regex=False) & n.str.endswith("TR") & ~n.str.contains("(H)", regex=False) & ~n.str.contains("레버리지") & ~n.str.contains("인버스")
+    e = e[ok & e["close"].notna()]
+    if not len(e):
+        return None, {"이유": "총수익형 S&P500 ETF 없음"}
+    c = e.groupby("code")["date"].count().idxmax()
+    s = e[e["code"] == c].groupby("date")["close"].last().astype(float).sort_index()
+    return s, {"기간": [str(s.index[0].date()), str(s.index[-1].date())]}
+
+
+def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, rate: pd.Series, *, until: pd.Timestamp = SEAL - pd.Timedelta(days=1),
+          rate_info: dict | None = None) -> dict:
+    """G1~G5(판정 #265로 고친 잣대). 모든 입력을 until까지 자른 뒤에만 본다(봉인 안 읽음). 수익 판정이 아니라 자료가 맞는지만.
+    - G1: K(KODEX 200 총수익)가 한국 거래일의 99% 이상
+    - G2: 총수익형 국내 S&P ETF와 U의 월 수익 상관 ≥ 0.95, 연 차이 ≤ 0.5%p(일 상관은 보고만 — 서울·뉴욕 종가 시계가 다르다)
+    - G3: K와 실제 코스피 200 TR(TR 추종 ETF의 기초지수 값, 2017-11~)의 연 차이 ≤ 0.5%p
+    - G4: 환율 빈 평일 ≤ 5, 금리 빈 달 없음
+    - G5: 시점 규칙(금리 포함) 100% 같음, 일부러 당긴 판은 실패"""
     idx = idx[pd.to_datetime(idx["date"]) <= until] if idx is not None and len(idx) else idx
     etf = etf[pd.to_datetime(etf["date"]) <= until] if etf is not None and len(etf) else etf
     spy, fx = spy.loc[:until], fx.loc[:until]
@@ -696,76 +760,55 @@ def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, r
     k_tr, k_px, tr_name = k_series(idx)
     cal = kr_calendar(idx, etf)
     cal = cal[cal >= DATA_START]
-    g = {}
-    k_use, kind = (k_tr, "TR") if k_tr is not None and k_tr.reindex(cal).notna().mean() >= 0.99 else (k_px, "가격+1.2%")
-    cov = float(k_use.reindex(cal).notna().mean()) if k_use is not None and len(cal) else 0.0
     idx_days = set(pd.to_datetime(idx["date"])) if idx is not None and len(idx) else set()
-    g["G1"] = {"pass": cov >= 0.99, "덮은 비율": cov, "한국 거래일": int(len(cal)), "K 종류": kind, "총수익 지수 이름": tr_name,
-               "시작": str(cal[0].date()) if len(cal) else None, "ETF로만 거래일인 날": int(sum(1 for d in cal if d not in idx_days))}
+    g = {}
+    k_use, kinfo = kodex_k(idx, etf)
+    cov = float(k_use.reindex(cal).notna().mean()) if k_use is not None and len(cal) else 0.0
+    g["G1"] = {"pass": cov >= 0.99, "덮은 비율": cov, "한국 거래일": int(len(cal)), "K 종류": K_NAV, **kinfo,
+               "시작": str(cal[0].date()) if len(cal) else None, "ETF로만 거래일인 날": int(sum(1 for d in cal if d not in idx_days)),
+               "지수 서비스의 원화 TR 이름": tr_name}
     if k_use is None or not g["G1"]["pass"]:
         for x in ("G2", "G3", "G4", "G5"):
             g[x] = {"pass": False, "이유": "G1 미달 — K 없음"}
         g["pass"] = False
         return g
-    a = build_assets(k_use, spy, fx, rate, k_div=K_DIV_PROXY if kind != "TR" else 0.0, k_kind=kind)
-    sp, info = pick_sp_etf(etf)
+    a = build_assets(k_use, spy, fx, rate, k_kind=K_NAV)
+    # G2
+    s2, i2 = tr_sp_etf(etf)
+    if s2 is not None:
+        u = a.level["U"]
+        mon = lambda x: x.resample("ME").last().pct_change()  # noqa: E731
+        jm = pd.concat([mon(s2), mon(u.loc[s2.index[0]:s2.index[-1]])], axis=1).dropna()
+        jd = pd.concat([s2.pct_change(), u.reindex(s2.index).pct_change()], axis=1).dropna()
+        corr_m = float(jm.corr().iloc[0, 1]) if len(jm) > 12 else float("nan")
+        dd = ann_diff(s2, u.loc[s2.index[0]:])
+        g["G2"] = {"pass": bool(corr_m == corr_m and corr_m >= 0.95 and abs(dd) <= 0.005), "월 수익 상관": corr_m, "연 차이(ETF−U)": dd, **i2,
+                   "참고: 일 상관": float(jd.corr().iloc[0, 1]) if len(jd) > 20 else None, "월 수": int(len(jm))}
+    else:
+        g["G2"] = {"pass": False, **i2}
+    sp, info = pick_sp_etf(etf)                                               # 보고만: 설계 처음 고른 분배형(2021 전 상장)
     if sp is not None:
-        sp = sp.loc["2021-01-01":]
-        u = a.level["U"].loc["2021-01-01":]
-        ru, rs = u.pct_change(), sp.pct_change()
-        corr = {s: float(pd.concat([rs, ru.shift(s)], axis=1).dropna().corr().iloc[0, 1]) for s in (-1, 0, 1)}
-        best = max(corr, key=lambda s: corr[s] if corr[s] == corr[s] else -9)
-        dd = ann_diff(sp, u)
-        per = lambda f: float(pd.concat([sp.resample(f).last().pct_change(), u.resample(f).last().pct_change()], axis=1).dropna().corr().iloc[0, 1])  # noqa: E731
-        g["G2"] = {"pass": bool(corr[best] >= 0.90 and abs(dd) <= 0.005), "상관(어긋남별)": corr, "맞춘 어긋남": best, "연 차이(ETF−U)": dd, **info,
-                   "참고: 주간 수익 상관": per("W-FRI"), "참고: 월간 수익 상관": per("ME")}     # 보고만(판정은 일 상관)
+        g["G2"]["참고: 분배형 순자산 1위 연 차이"] = ann_diff(sp.loc["2021-01-01":], a.level["U"].loc["2021-01-01":])
+    # G3
+    tri = real_tr(etf)
+    if tri is not None:
+        dd3 = ann_diff(a.level["K"], tri)
+        g["G3"] = {"pass": bool(dd3 == dd3 and abs(dd3) <= 0.005), "연 차이(K−실제 TR)": dd3, "기간": [str(tri.index[0].date()), str(tri.index[-1].date())],
+                   "참고: 가격+1.2% − 실제 TR(연)": ann_diff(proxy_k(k_px), tri) if k_px is not None else None}
     else:
-        g["G2"] = {"pass": False, **info}
-    kx = etf[etf["code"] == "069500"] if etf is not None and len(etf) else None
-    if kx is not None and len(kx) and kx["nav"].notna().sum() > 250:
-        nav = kx.assign(date=pd.to_datetime(kx["date"])).groupby("date")["nav"].last().astype(float).sort_index()
-        proxy = k_px * pd.Series((1 + K_DIV_PROXY / 252) ** np.arange(len(k_px)), index=k_px.index)
-        ref = k_tr if kind == "TR" else proxy
-        ntr, ndist = nav_tr(nav, ref, gap=-0.003 if kind == "TR" else -0.001)    # 가격지수 기준이면 작은 분배금(−0.1% 넘게)도 잡는다(잠그기 전에 정함)
-        dd = ann_diff(a.level["K"], ntr)
-        g["G3"] = {"pass": bool(abs(dd) <= 0.005), "연 차이(K−KODEX200 총수익)": dd, "분배락으로 본 날": ndist, "기간": [str(ntr.index[0].date()), str(ntr.index[-1].date())]}
-        g["_kodex_tr"] = ntr
-    else:
-        g["G3"] = {"pass": False, "이유": "KODEX 200(069500) NAV 없음"}
-    if kind != "TR" and etf is not None and len(etf) and "index_name" in etf:      # 보고만: 대체 K가 실제 총수익 지수(TR 추종 ETF의 기초지수 값, 2017-11~)와 얼마나 다른가
-        from quant.kr.krx_index import tr200
-        t = etf[[tr200(n, i) for n, i in zip(etf["name"], etf["index_name"])]]
-        if len(t) and t["index_close"].notna().sum() > 250:
-            tri = t.assign(date=pd.to_datetime(t["date"])).groupby("date")["index_close"].median().astype(float).sort_index()
-            proxy = k_px * pd.Series((1 + K_DIV_PROXY / 252) ** np.arange(len(k_px)), index=k_px.index)
-            g["G3"]["참고: 가격+1.2% − 실제 TR(연)"] = ann_diff(proxy, tri)
-            g["G3"]["참고 기간"] = [str(tri.index[0].date()), str(tri.index[-1].date())]
-            if g.get("_kodex_tr") is not None:
-                g["G3"]["참고: KODEX 200 재구성 총수익 − 실제 TR(연, 보수만큼 음수가 정상)"] = ann_diff(g["_kodex_tr"], tri)
-    if etf is not None and len(etf):                                         # 보고만: 2021 이후 상장도 받는 총수익형 S&P ETF로 본 재현 차이(분배금이 안 섞임)
-        e2 = etf[etf["code"] != "069500"].assign(date=lambda x: pd.to_datetime(x["date"]))
-        n2 = e2["name"].astype(str).str.replace(" ", "").str.upper()
-        ok2 = n2.str.contains("S&P500", regex=False) & n2.str.endswith("TR") & ~n2.str.contains("(H)", regex=False) & ~n2.str.contains("레버리지") & ~n2.str.contains("인버스")
-        e2 = e2[ok2 & e2["close"].notna()]
-        if len(e2):
-            c2 = e2.groupby("code")["date"].count().idxmax()
-            s2 = e2[e2["code"] == c2].groupby("date")["close"].last().astype(float).sort_index()
-            u2 = a.level["U"].reindex(s2.index)
-            j2 = pd.concat([s2.pct_change(), u2.pct_change()], axis=1).dropna()
-            g["G2"]["참고: 총수익형 S&P ETF(상장일 무관) 연 차이"] = ann_diff(s2, a.level["U"].loc[s2.index[0]:])
-            g["G2"]["참고: 그 ETF 일 상관·기간"] = [float(j2.corr().iloc[0, 1]) if len(j2) > 20 else None, str(s2.index[0].date()), str(s2.index[-1].date())]
+        g["G3"] = {"pass": False, "이유": "코스피 200 TR 추종 ETF의 기초지수 값 없음"}
+    # G4
     fx_gap = max_gap_weekdays(fx, DATA_START - pd.Timedelta(days=400), until)
     rm = rate.copy()
     rm.index = pd.DatetimeIndex(rm.index).to_period("M")
     need = pd.period_range(DATA_START.to_period("M") - 14, until.to_period("M") - 1, freq="M")
     miss = [str(p) for p in need if p not in set(rm.dropna().index)]
-    g["G4"] = {"pass": bool(fx_gap <= 5 and len(miss) == 0), "환율 최장 빈 평일": fx_gap, "금리 빈 달": miss[:12]}
-    k_for_t = k_use * (pd.Series((1 + K_DIV_PROXY / 252) ** np.arange(len(k_use)), index=k_use.index) if kind != "TR" else 1.0)
-    t1, t0 = timing_test(k_for_t, spy, fx, rate), timing_test(k_for_t, spy, fx, rate, n=20, strict=False)
-    g["G5"] = {"pass": bool(t1["비율"] == 1.0 and t0["비율"] < 1.0), "시점 규칙": t1, "일부러 당긴 판(실패해야 함)": t0}
+    g["G4"] = {"pass": bool(fx_gap <= 5 and len(miss) == 0), "환율 최장 빈 평일": fx_gap, "금리 빈 달": miss[:12], **({"금리 발표(첫 값)": rate_info} if rate_info else {})}
+    # G5
+    t1, t0 = timing_test(k_use, spy, fx, rate), timing_test(k_use, spy, fx, rate, n=20, strict=False)
+    g["G5"] = {"pass": bool(t1["비율"] == 1.0 and t0["비율"] < 1.0), "시점 규칙(금리 포함)": t1, "일부러 당긴 판(실패해야 함)": t0}
     g["pass"] = all(g[x]["pass"] for x in ("G1", "G2", "G3", "G4", "G5"))
-    g.pop("_kodex_tr", None)
-    g["_k"] = (k_use, kind)
+    g["_k"] = (k_use, K_NAV)
     return g
 
 
@@ -864,24 +907,21 @@ class Inputs:
     meta: dict = field(default_factory=dict)
 
 
-def measure(inp: Inputs, k: pd.Series, kind: str, log=print) -> dict:
-    """잠근 뒤에만 부른다: 15줄 + 견고성 ①~⑤ + 평가. 봉인 구간까지 다 쓴다."""
-    k_div = K_DIV_PROXY if kind != "TR" else 0.0
+def measure(inp: Inputs, k: pd.Series, kind: str = K_NAV, log=print) -> dict:
+    """잠근 뒤에만 부른다: 15줄 + 견고성 ①~⑥ + 평가. 봉인 구간까지 다 쓴다(사람 결정 2026-12-02)."""
     base_kn = Knobs()
-    a = build_assets(k, inp.spy, inp.fx, inp.rate, k_div=k_div, k_kind=kind)
+    a = build_assets(k, inp.spy, inp.fx, inp.rate, k_kind=kind)
     res = run_rules(a, base_kn)
     ev = evaluate(res, a, base_kn)
     log(f"15줄 계산 끝(첫 신호일 {a.days[res['_first_i']].date()})")
     rob = {}
     variants = {"① 주 1회": (a, replace(base_kn, weekly=True, confirm=1)), "② 체결 d+2": (a, replace(base_kn, lag=2)),
                 "③ 비용 0.30%": (a, replace(base_kn, cost=0.003)),
-                "④ 신호 환율 하루 늦춤": (build_assets(k, inp.spy, inp.fx, inp.rate, k_div=k_div, fx_lag_sig=1, k_kind=kind), base_kn)}
-    k_tr, k_px, _ = k_series(inp.idx)
-    if kind == "TR" and k_px is not None:
-        variants["⑤ K = 가격 + 1.2%"] = (build_assets(k_px, inp.spy, inp.fx, inp.rate, k_div=K_DIV_PROXY, k_kind="가격+1.2%"), base_kn)
-    elif kind != "TR":
-        variants["대체 K 배당 0%"] = (build_assets(k, inp.spy, inp.fx, inp.rate, k_div=0.0, k_kind="가격+0%"), base_kn)
-        variants["대체 K 배당 2%"] = (build_assets(k, inp.spy, inp.fx, inp.rate, k_div=0.02, k_kind="가격+2%"), base_kn)
+                "④ 신호 환율 하루 늦춤": (build_assets(k, inp.spy, inp.fx, inp.rate, fx_lag_sig=1, k_kind=kind), base_kn)}
+    _, k_px, _ = k_series(inp.idx)
+    if k_px is not None:
+        variants["⑤ K = 가격 + 1.2%(처음 대체값)"] = (build_assets(k_px, inp.spy, inp.fx, inp.rate, k_div=K_DIV_PROXY, k_kind="가격+1.2%"), base_kn)
+    variants["⑥ U 보수 0.25%(원천징수 빼기 전)"] = (build_assets(k, inp.spy, inp.fx, inp.rate, k_kind=kind, u_fee=0.0025), base_kn)
     for name, (av, kn) in variants.items():
         rv = run_rules(av, kn, ["B_SPX"] + TRIAL_IDS)
         evv = evaluate(rv, av, kn)
@@ -897,6 +937,21 @@ def measure(inp: Inputs, k: pd.Series, kind: str, log=print) -> dict:
     return {"a": a, "ev": ev, "rob": rob, "dsr": dsr, "blk": blk, "ver": ver, "subs": subs, "boot": boot, "wf": wf, "first_i": res["_first_i"]}
 
 
+def first_release(raw: pd.DataFrame) -> tuple[pd.Series, dict]:
+    """판정 #265 ④: 월마다 **처음 발표된 값**(마지막 수정값이 아니라). 발표가 두 달 늦춤보다 늦은 달이 있으면 그 수를 적는다(보고)."""
+    if raw is None or raw.empty:
+        return pd.Series(dtype=float), {}
+    r = raw.dropna(subset=["value"]).copy()
+    r["ref_date"], r["release_date"] = pd.to_datetime(r["ref_date"]), pd.to_datetime(r["release_date"])
+    r = r.sort_values(["ref_date", "release_date"]).drop_duplicates("ref_date", keep="first")
+    lag = (r["release_date"] - r["ref_date"]).dt.days
+    first_use = r["ref_date"] + pd.DateOffset(months=2)                    # 두 달 늦춤: m월 값은 m+2월 첫날부터 신호에 쓴다
+    late = int((r["release_date"] > first_use).sum())
+    info = {"달 수": int(len(r)), "발표까지 일수 중앙값": float(lag.median()), "최대": float(lag.max()), "두 달 늦춤보다 늦게 나온 달": late,
+            "주의": "발표일이 받은 날로만 적혀 있으면(과거 일괄 수집) 늦게 나온 달이 많게 보인다" if late > len(r) * 0.5 else None}
+    return pd.Series(r["value"].astype(float).to_numpy(), index=r["ref_date"]), info
+
+
 def load_inputs(conn, store) -> Inputs:
     from quant.kr import krx_index as KI
     from quant.lab.cli import load_prices
@@ -904,13 +959,8 @@ def load_inputs(conn, store) -> Inputs:
     idx, etf = KI.load(store, "idx"), KI.load(store, "etf")
     prices, fx = load_prices(conn)
     spy = prices["SPY"].dropna() if "SPY" in prices else pd.Series(dtype=float)
-    raw = load_macro(conn, ["IR3TIB01KRM156N"]).get("IR3TIB01KRM156N")
-    if raw is None or raw.empty:
-        rate = pd.Series(dtype=float)
-    else:
-        raw = raw.sort_values(["ref_date", "release_date"]).drop_duplicates("ref_date", keep="last")
-        rate = pd.Series(raw["value"].astype(float).to_numpy(), index=pd.to_datetime(raw["ref_date"]))
-    return Inputs(idx, etf, spy, fx, rate)
+    rate, rinfo = first_release(load_macro(conn, ["IR3TIB01KRM156N"]).get("IR3TIB01KRM156N"))
+    return Inputs(idx, etf, spy, fx, rate, {"rate": rinfo})
 
 
 def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
@@ -923,7 +973,7 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     reason = os.environ.get("R10_RERUN") or None
     if oneshot.taken(conn, KEY) and not reason and "R10_GATES" not in ids:
         raise SystemExit(f"{KEY}: 이미 잠겨 있다 — 한 번만 잰다")
-    g = gates(inp.idx, inp.etf, inp.spy, inp.fx, inp.rate)
+    g = gates(inp.idx, inp.etf, inp.spy, inp.fx, inp.rate, rate_info=inp.meta.get("rate"))
     k_kind = g.pop("_k", (None, None))
     log(f"관문: {'통과' if g['pass'] else '미달'} " + " ".join(f"{x}={'○' if g[x]['pass'] else '×'}" for x in ("G1", "G2", "G3", "G4", "G5")))
     if not g["pass"] or ids == {"R10_GATES"} or "R10" not in ids:
@@ -935,14 +985,13 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     conn = fresh_conn(conn)
     oneshot.acquire(conn, KEY, plan=PLAN_ISSUE, period="all", sha=sha, data_version=data_date or "", reason=reason)   # 숫자를 계산하기 **전에** 잠근다
     meta["n_trials"] = N_TRIALS
-    k_full, _, _ = k_series(inp.idx)
-    k_use = k_full if k_kind[1] == "TR" else k_series(inp.idx)[1]
-    r = measure(inp, k_use, k_kind[1], log=log)
+    k_use, kinfo = kodex_k(inp.idx, inp.etf)                               # 잠근 뒤: 봉인 구간까지 같은 방법으로 다시 만든다
+    r = measure(inp, k_use, K_NAV, log=log)
     con = conclude(r["ev"], r["ver"])
     cal = kr_calendar(inp.idx, inp.etf)
     after = {"봉인 구간 K 덮은 비율": float(k_use.reindex(cal[cal >= SEAL]).notna().mean()) if len(k_use) and (cal >= SEAL).any() else None,
              "W1 규칙 바꾼 기록": r["wf"][:40], "DSR 시도 간 분산": r["dsr"]["trial_var"], "DSR 일수": r["dsr"]["T"],
-             "K 종류": k_kind[1], "봉인 구간 완결 1년 구간 수": int((r["ev"]["B_SPX"]["w"].index >= SEAL).sum())}
+             "K 종류": K_NAV, "K 만들기(전 구간)": kinfo, "봉인 구간 완결 1년 구간 수": int((r["ev"]["B_SPX"]["w"].index >= SEAL).sum())}
     conn = fresh_conn(conn)
     if conn is not None:
         from quant.lab.registry import DbRegistry, Experiment
