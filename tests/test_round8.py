@@ -32,7 +32,7 @@ def synth(n=1800, seed=3, codes=("SPY", "QQQ", "SHY")):
 
 
 def test_plan_and_trial_count():
-    assert PLAN_ISSUE == 116      # 9차(8차 후속)가 같은 워크플로를 쓴다
+    assert PLAN_ISSUE == 247      # 지금은 골든크로스 진단(설계 #247)이 같은 워크플로를 쓴다
     assert R.N_COMBOS == 68 and R.PREV_TRIALS8 + R.N_COMBOS + 3 + 17 + 3 + R.RERUN_TRIALS8 == R.N_TRIALS8 == 205
     assert len({c["name"] for s in R.ROUND8 for c in s.combos}) == sum(len(s.combos) for s in R.ROUND8)   # 조합 이름이 겹치지 않는다
 
