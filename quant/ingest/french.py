@@ -17,9 +17,11 @@ import zipfile
 
 import pandas as pd
 
-from .http import Fetch, HttpError, get_bytes
+from .http import Fetch, HttpError, get_bytes, get_text
 
 BASE = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp"
+LIBRARY = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html"
+_LINK = re.compile(r"ftp/([A-Za-z0-9_.\-]+?)_CSV\.zip", re.IGNORECASE)
 US = ["F-F_Research_Data_Factors", "F-F_Research_Data_Factors_daily", "F-F_Research_Data_5_Factors_2x3", "F-F_Research_Data_5_Factors_2x3_daily",
       "F-F_Momentum_Factor", "F-F_Momentum_Factor_daily", "F-F_ST_Reversal_Factor", "F-F_ST_Reversal_Factor_daily",
       "F-F_LT_Reversal_Factor", "F-F_LT_Reversal_Factor_daily"]
@@ -105,6 +107,13 @@ def parse(text: str) -> pd.DataFrame:
     return df
 
 
+def list_names(fetch: Fetch, pattern: str = "", sleep=time.sleep) -> list[str]:
+    """자료실 첫 화면에 걸린 CSV 파일 이름 전부(공개 목록). pattern(정규식)으로 거른다 — 12차 국제 국가 파일 이름 찾기용."""
+    html = get_text(fetch, LIBRARY, source="french/library", sleep=sleep)
+    names = sorted(dict.fromkeys(_LINK.findall(html)))
+    return [n for n in names if re.search(pattern, n, re.IGNORECASE)] if pattern else names
+
+
 def fetch_raw(fetch: Fetch, name: str, sleep=time.sleep) -> bytes:
     return get_bytes(fetch, url(name), source=f"french/{name}", sleep=sleep)
 
@@ -175,8 +184,19 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--files", default="", help="쉼표로 고르기(빈칸=전부)")
     ap.add_argument("--probe", default="", help="파일 하나만 받아 표 이름·기간만 출력(저장 안 함)")
+    ap.add_argument("--list", nargs="?", const="", default=None, help="자료실 파일 이름 목록(정규식으로 거르기, 저장 안 함)")
     a = ap.parse_args()
     from .http import requests_fetch
+    if a.list is not None:
+        try:
+            names = list_names(requests_fetch(), a.list)
+        except HttpError as e:
+            print(f"목록 실패: {e}")
+            return 1
+        print(f"자료실 파일 {len(names)}개" + (f"(거름: {a.list})" if a.list else ""))
+        for n in names:
+            print(n)
+        return 0
     if a.probe:
         try:
             df = fetch_file(requests_fetch(), a.probe)
