@@ -3,7 +3,8 @@
 대규모 탐색(사람 지시 2026-12-03)의 '발견' 자료: 미국 1926~ 시장·팩터·산업 포트폴리오 일·월 수익, 국제·지역 팩터(1990~).
 - 무료·키 없음. 파일마다 CSV 하나가 든 zip. 표가 여러 개(월·연, 가치가중·동일가중, 종목 수 등)라 표 이름(section)째로 남긴다.
 - 값은 %라서 ÷100. 빈 값(−99.99, −999)은 버린다.
-- 원자료는 R2 `us/french/<파일>.parquet`(긴 표: section, freq, date, series, value) + `us/french/manifest.json`에만. 로그에는 건수·기간만.
+- 원자료는 R2에만(설계 #274): 받은 zip 그대로 `ff/raw/<받은 날>/<파일>.zip`, 긴 표(section, freq, date, series, value) `ff/<파일>.parquet`,
+  `ff/manifest.json`(SHA-256·받은 날 = 판 고정 — 켄 프렌치는 해마다 과거 값을 조금씩 고친다). 로그에는 건수·기간만.
 - HTTP는 주입받는다(테스트는 가짜 응답). 없는 파일(404)은 건너뛰고 적는다.
 """
 from __future__ import annotations
@@ -24,10 +25,12 @@ US = ["F-F_Research_Data_Factors", "F-F_Research_Data_Factors_daily", "F-F_Resea
       "F-F_LT_Reversal_Factor", "F-F_LT_Reversal_Factor_daily"]
 INDUSTRY = [f"{n}_Industry_Portfolios{d}" for n in (10, 12, 17, 30, 49) for d in ("", "_daily")]
 SORTS = ["Portfolios_Formed_on_ME", "Portfolios_Formed_on_BE-ME", "Portfolios_Formed_on_OP", "Portfolios_Formed_on_INV",
+         "Portfolios_Formed_on_ME_Daily", "Portfolios_Formed_on_BE-ME_Daily", "Portfolios_Formed_on_OP_Daily", "Portfolios_Formed_on_INV_Daily",
          "10_Portfolios_Prior_12_2", "10_Portfolios_Prior_12_2_Daily", "25_Portfolios_5x5", "6_Portfolios_2x3", "6_Portfolios_2x3_daily"]
 INTL = [f"{r}_{k}" for r in ("Developed", "Developed_ex_US", "Europe", "Japan", "Asia_Pacific_ex_Japan", "North_America")
         for k in ("3_Factors", "3_Factors_Daily", "5_Factors", "5_Factors_Daily", "Mom_Factor", "Mom_Factor_Daily")] + \
-       ["Emerging_5_Factors", "Emerging_MOM_Factor"]
+       ["Emerging_5_Factors", "Emerging_MOM_Factor"] + \
+       [f"Developed_ex_US_6_Portfolios_{k}{d}" for k in ("ME_BE-ME", "ME_Prior_12_2", "ME_OP", "ME_INV") for d in ("", "_Daily")]
 FILES = US + INDUSTRY + SORTS + INTL
 
 
@@ -102,25 +105,33 @@ def parse(text: str) -> pd.DataFrame:
     return df
 
 
+def fetch_raw(fetch: Fetch, name: str, sleep=time.sleep) -> bytes:
+    return get_bytes(fetch, url(name), source=f"french/{name}", sleep=sleep)
+
+
 def fetch_file(fetch: Fetch, name: str, sleep=time.sleep) -> pd.DataFrame:
-    blob = get_bytes(fetch, url(name), source=f"french/{name}", sleep=sleep)
-    return parse(unzip_text(blob))
+    return parse(unzip_text(fetch_raw(fetch, name, sleep)))
 
 
 def summary(df: pd.DataFrame) -> dict:
     if df.empty:
         return {"rows": 0}
     g = df.groupby(["section", "freq"])["date"].agg(["min", "max", "count"])
+    cols = df.groupby(["section", "freq"])["series"].agg(lambda x: list(dict.fromkeys(x)))
     return {"rows": int(len(df)), "series": int(df["series"].nunique()),
-            "sections": {f"{s} [{f}]": [str(a.date()), str(b.date()), int(n)] for (s, f), (a, b, n) in g.iterrows()}}
+            "sections": {f"{s} [{f}]": [str(a.date()), str(b.date()), int(n)] for (s, f), (a, b, n) in g.iterrows()},
+            "columns": {f"{s} [{f}]": v[:12] for (s, f), v in cols.items()}}
 
 
-def run(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep) -> dict:
-    man = store.get_json("us/french/manifest.json", {}) or {}
+def run(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep, today: str | None = None) -> dict:
+    import hashlib
+    today = today or pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
+    man = store.get_json("ff/manifest.json", {}) or {}
     got, missing = 0, []
     for name in names:
         try:
-            df = fetch_file(fetch, name, sleep)
+            blob = fetch_raw(fetch, name, sleep)
+            df = parse(unzip_text(blob))
         except (HttpError, zipfile.BadZipFile) as e:
             missing.append(name)
             log(f"{name}: 건너뜀({type(e).__name__}: {str(e)[:80]})")
@@ -129,9 +140,12 @@ def run(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep) -> d
             missing.append(name)
             log(f"{name}: 표를 못 읽음")
             continue
-        store.put_frame(f"us/french/{name}.parquet", df)
-        man[name] = {**summary(df), "at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")}
-        store.put_json("us/french/manifest.json", man)
+        store.put(f"ff/raw/{today}/{name}.zip", blob)
+        store.put_frame(f"ff/{name}.parquet", df)
+        sm = summary(df)
+        man[name] = {"rows": sm["rows"], "series": sm["series"], "sections": sm["sections"], "sha256": hashlib.sha256(blob).hexdigest(),
+                     "vintage": today, "raw": f"ff/raw/{today}/{name}.zip"}
+        store.put_json("ff/manifest.json", man)
         got += 1
         first, last = df["date"].min().date(), df["date"].max().date()
         log(f"{name}: 줄 {len(df):,} · 표 {df['section'].nunique()} · {first}~{last}")
@@ -142,7 +156,7 @@ def run(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep) -> d
 
 
 def load(store, name: str) -> pd.DataFrame | None:
-    df = store.get_frame(f"us/french/{name}.parquet")
+    df = store.get_frame(f"ff/{name}.parquet")
     if df is not None and not df.empty:
         df["date"] = pd.to_datetime(df["date"])
     return df

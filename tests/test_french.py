@@ -58,7 +58,7 @@ DAILY = """This file was created by CMPT_ME_BEME_RETS_DAILY.
 def zipped(text: str, name="x.CSV") -> bytes:
     b = io.BytesIO()
     with zipfile.ZipFile(b, "w") as z:
-        z.writestr(name, text)
+        z.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), text)     # 시각을 고정해 같은 내용 = 같은 바이트
     return b.getvalue()
 
 
@@ -74,6 +74,9 @@ class MemStore:
 
     def get_frame(self, name):
         return self.f.get(name)
+
+    def put(self, name, data):
+        self.f[name] = data
 
     def put_frame(self, name, df):
         self.f[name] = df.copy()
@@ -114,10 +117,13 @@ def test_run_saves_and_skips_missing():
             return Response(200, "", zipped(FACTORS))
         return Response(404, "not found")
     st, logs = MemStore(), []
-    s = F.run(fetch, st, ["F-F_Research_Data_Factors", "10_Industry_Portfolios", "No_Such_File"], log=logs.append, sleep=lambda *_: None)
+    s = F.run(fetch, st, ["F-F_Research_Data_Factors", "10_Industry_Portfolios", "No_Such_File"], log=logs.append, sleep=lambda *_: None, today="2026-12-03")
     assert s["받음"] == 2 and s["건너뜀"] == ["No_Such_File"]
-    man = st.get_json("us/french/manifest.json")
+    man = st.get_json("ff/manifest.json")
     assert man["F-F_Research_Data_Factors"]["rows"] == 16 and "Average Value Weighted Returns -- Monthly [M]" in man["10_Industry_Portfolios"]["sections"]
+    import hashlib
+    assert man["10_Industry_Portfolios"]["sha256"] == hashlib.sha256(zipped(INDUSTRY)).hexdigest() and man["10_Industry_Portfolios"]["vintage"] == "2026-12-03"
+    assert st.f["ff/raw/2026-12-03/10_Industry_Portfolios.zip"] == zipped(INDUSTRY)                  # 받은 zip 그대로(판 고정)
     assert F.load(st, "F-F_Research_Data_Factors")["date"].dtype.kind == "M"
 
 
