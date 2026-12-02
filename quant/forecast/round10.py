@@ -784,6 +784,14 @@ def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, r
         dd = ann_diff(s2, u.loc[s2.index[0]:])
         g["G2"] = {"pass": bool(corr_m == corr_m and corr_m >= 0.95 and abs(dd) <= 0.005), "월 수익 상관": corr_m, "연 차이(ETF−U)": dd, **i2,
                    "참고: 일 상관": float(jd.corr().iloc[0, 1]) if len(jd) > 20 else None, "월 수": int(len(jm))}
+        try:                                                                  # 판정 #265 ⑥(보고만, 시도 0): 체결하는 날의 잡음 — 국내 ETF 실제 하루 수익과 U의 차이
+            dif = (jd.iloc[:, 0] - jd.iloc[:, 1]).abs()
+            big = jd.iloc[:, 1].abs() >= 0.02
+            g["G2"]["참고: 체결 괴리(하루 |ETF−U|)"] = {"전체 평균": float(dif.mean()), "전체 95분위": float(dif.quantile(0.95)),
+                                                      "U가 ±2% 넘게 움직인 날 수": int(big.sum()), "그날 평균": float(dif[big].mean()) if big.any() else None,
+                                                      "그날 95분위": float(dif[big].quantile(0.95)) if big.sum() >= 5 else None}
+        except Exception as e:  # noqa: BLE001 — 보고 전용
+            g["G2"]["참고: 체결 괴리(하루 |ETF−U|)"] = {"오류": type(e).__name__}
     else:
         g["G2"] = {"pass": False, **i2}
     sp, info = pick_sp_etf(etf)                                               # 보고만: 설계 처음 고른 분배형(2021 전 상장)

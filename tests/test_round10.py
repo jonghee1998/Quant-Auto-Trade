@@ -133,6 +133,8 @@ def test_gates_pass_and_ignore_sealed_data():
     assert g["pass"], {k: v for k, v in g.items() if k != "_k"}
     assert g["G1"]["K 종류"] == R.K_NAV and g["G1"]["분배락으로 본 날"] == 3
     assert abs(g["G3"]["연 차이(K−실제 TR)"] + 0.0015) < 0.0005 and g["G2"]["월 수익 상관"] > 0.99      # K는 KODEX 보수만큼 실제 TR보다 낮다
+    gap = g["G2"]["참고: 체결 괴리(하루 |ETF−U|)"]
+    assert gap["전체 평균"] < 1e-4 and "그날 평균" in gap                              # 합성 ETF는 U를 그대로 따라가므로 괴리가 거의 0
     idx2 = idx.copy()
     idx2.loc[idx2["date"] >= R.SEAL, "close"] = 1e12
     spy2 = spy.copy()
