@@ -1,0 +1,184 @@
+"""켄 프렌치 자료실(Kenneth R. French Data Library) 받기: python -m quant.ingest.french [--probe FILE] [--files a,b]
+
+대규모 탐색(사람 지시 2026-12-03)의 '발견' 자료: 미국 1926~ 시장·팩터·산업 포트폴리오 일·월 수익, 국제·지역 팩터(1990~).
+- 무료·키 없음. 파일마다 CSV 하나가 든 zip. 표가 여러 개(월·연, 가치가중·동일가중, 종목 수 등)라 표 이름(section)째로 남긴다.
+- 값은 %라서 ÷100. 빈 값(−99.99, −999)은 버린다.
+- 원자료는 R2 `us/french/<파일>.parquet`(긴 표: section, freq, date, series, value) + `us/french/manifest.json`에만. 로그에는 건수·기간만.
+- HTTP는 주입받는다(테스트는 가짜 응답). 없는 파일(404)은 건너뛰고 적는다.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import re
+import time
+import zipfile
+
+import pandas as pd
+
+from .http import Fetch, HttpError, get_bytes
+
+BASE = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp"
+US = ["F-F_Research_Data_Factors", "F-F_Research_Data_Factors_daily", "F-F_Research_Data_5_Factors_2x3", "F-F_Research_Data_5_Factors_2x3_daily",
+      "F-F_Momentum_Factor", "F-F_Momentum_Factor_daily", "F-F_ST_Reversal_Factor", "F-F_ST_Reversal_Factor_daily",
+      "F-F_LT_Reversal_Factor", "F-F_LT_Reversal_Factor_daily"]
+INDUSTRY = [f"{n}_Industry_Portfolios{d}" for n in (10, 12, 17, 30, 49) for d in ("", "_daily")]
+SORTS = ["Portfolios_Formed_on_ME", "Portfolios_Formed_on_BE-ME", "Portfolios_Formed_on_OP", "Portfolios_Formed_on_INV",
+         "10_Portfolios_Prior_12_2", "10_Portfolios_Prior_12_2_Daily", "25_Portfolios_5x5", "6_Portfolios_2x3", "6_Portfolios_2x3_daily"]
+INTL = [f"{r}_{k}" for r in ("Developed", "Developed_ex_US", "Europe", "Japan", "Asia_Pacific_ex_Japan", "North_America")
+        for k in ("3_Factors", "3_Factors_Daily", "5_Factors", "5_Factors_Daily", "Mom_Factor", "Mom_Factor_Daily")] + \
+       ["Emerging_5_Factors", "Emerging_MOM_Factor"]
+FILES = US + INDUSTRY + SORTS + INTL
+
+
+def url(name: str) -> str:
+    return f"{BASE}/{name}_CSV.zip"
+
+
+def unzip_text(blob: bytes) -> str:
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        names = [n for n in z.namelist() if n.lower().endswith(".csv")] or z.namelist()
+        return z.read(names[0]).decode("latin-1")
+
+
+_NUM = re.compile(r"^\s*(\d{4}|\d{6}|\d{8})\s*$")
+
+
+def _date(tok: str) -> tuple[pd.Timestamp, str] | None:
+    t = tok.strip()
+    if not _NUM.match(t):
+        return None
+    if len(t) == 8:
+        return pd.Timestamp(int(t[:4]), int(t[4:6]), int(t[6:])), "D"
+    if len(t) == 6:
+        m = int(t[4:])
+        if not 1 <= m <= 12:
+            return None
+        return pd.Timestamp(int(t[:4]), m, 1) + pd.offsets.MonthEnd(0), "M"
+    return pd.Timestamp(int(t), 12, 31), "A"
+
+
+TITLE_WORDS = ("Monthly", "Annual", "Daily", "Returns", "Factors", "Factor", "Number of Firms", "Firm Size", "Sum of", "Average", "Weight")
+
+
+def _title(line: str) -> str | None:
+    t = line.strip().strip(",").strip()
+    return t if t and len(t) <= 90 and any(w.lower() in t.lower() for w in TITLE_WORDS) and "created" not in t.lower() else None
+
+
+def parse(text: str) -> pd.DataFrame:
+    """CSV 글 → 긴 표(section, freq, date, series, value). 표 머리는 ',이름,이름…'으로 시작하는 줄, 표 이름은 그 앞의 제목 줄(없으면 main)."""
+    rows, section, cols, title = [], "main", None, None
+    for raw in text.splitlines():
+        line = raw.rstrip("\r\n")
+        if not line.strip():
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if parts[0] == "" and len(parts) > 1 and any(parts[1:]):          # 표 머리
+            cols = parts[1:]
+            section, title = title or "main", None
+            continue
+        d = _date(parts[0]) if len(parts) > 1 else None
+        if d is not None and cols is not None:
+            dt, freq = d
+            for c, v in zip(cols, parts[1:]):
+                try:
+                    x = float(v)
+                except ValueError:
+                    continue
+                if x <= -99.0:                                            # −99.99·−999 = 빈 값
+                    continue
+                rows.append((section, freq, dt, c, x))
+            continue
+        if d is None:                                                     # 글 줄: 제목이면 다음 표 이름, 아니면 설명
+            t = _title(line)
+            if t:
+                title, cols = t, None
+    df = pd.DataFrame(rows, columns=["section", "freq", "date", "series", "value"])
+    if df.empty:
+        return df
+    pct = ~df["section"].str.contains(r"Number of Firms|Firm Size|Sum of BE|Value Weight Average of BE", case=False, regex=True)
+    df.loc[pct, "value"] = df.loc[pct, "value"] / 100.0                   # 수익률(%)만 ÷100, 종목 수·크기는 그대로
+    return df
+
+
+def fetch_file(fetch: Fetch, name: str, sleep=time.sleep) -> pd.DataFrame:
+    blob = get_bytes(fetch, url(name), source=f"french/{name}", sleep=sleep)
+    return parse(unzip_text(blob))
+
+
+def summary(df: pd.DataFrame) -> dict:
+    if df.empty:
+        return {"rows": 0}
+    g = df.groupby(["section", "freq"])["date"].agg(["min", "max", "count"])
+    return {"rows": int(len(df)), "series": int(df["series"].nunique()),
+            "sections": {f"{s} [{f}]": [str(a.date()), str(b.date()), int(n)] for (s, f), (a, b, n) in g.iterrows()}}
+
+
+def run(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep) -> dict:
+    man = store.get_json("us/french/manifest.json", {}) or {}
+    got, missing = 0, []
+    for name in names:
+        try:
+            df = fetch_file(fetch, name, sleep)
+        except (HttpError, zipfile.BadZipFile) as e:
+            missing.append(name)
+            log(f"{name}: 건너뜀({type(e).__name__}: {str(e)[:80]})")
+            continue
+        if df.empty:
+            missing.append(name)
+            log(f"{name}: 표를 못 읽음")
+            continue
+        store.put_frame(f"us/french/{name}.parquet", df)
+        man[name] = {**summary(df), "at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")}
+        store.put_json("us/french/manifest.json", man)
+        got += 1
+        first, last = df["date"].min().date(), df["date"].max().date()
+        log(f"{name}: 줄 {len(df):,} · 표 {df['section'].nunique()} · {first}~{last}")
+        sleep(0.5)
+    s = {"받음": got, "건너뜀": missing, "파일 수(전체)": len(man)}
+    log(f"켄 프렌치 요약: {s}")
+    return s
+
+
+def load(store, name: str) -> pd.DataFrame | None:
+    df = store.get_frame(f"us/french/{name}.parquet")
+    if df is not None and not df.empty:
+        df["date"] = pd.to_datetime(df["date"])
+    return df
+
+
+def wide(df: pd.DataFrame, section: str | None = None, freq: str = "M") -> pd.DataFrame:
+    """긴 표 → 날짜×이름(한 표). section 없으면 그 빈도의 첫 표."""
+    d = df[df["freq"] == freq]
+    if section is None:
+        section = d["section"].iloc[0] if len(d) else None
+    d = d[d["section"] == section]
+    return d.pivot_table(index="date", columns="series", values="value", aggfunc="last").sort_index()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--files", default="", help="쉼표로 고르기(빈칸=전부)")
+    ap.add_argument("--probe", default="", help="파일 하나만 받아 표 이름·기간만 출력(저장 안 함)")
+    a = ap.parse_args()
+    from .http import requests_fetch
+    if a.probe:
+        try:
+            df = fetch_file(requests_fetch(), a.probe)
+        except HttpError as e:
+            print(f"probe 실패: {e}")
+            return 1
+        print(f"probe {a.probe}: {summary(df)}")
+        return 0
+    from quant.dl.store import R2, configured
+    if not configured():
+        print("R2 키 없음 → 건너뜀")
+        return 0
+    names = [n.strip() for n in a.files.split(",") if n.strip()] or FILES
+    s = run(requests_fetch(), R2(), names)
+    return 0 if s["받음"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
