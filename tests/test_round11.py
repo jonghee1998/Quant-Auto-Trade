@@ -94,12 +94,37 @@ def test_build_cuts_at_1999(data, raw):
     assert bm.index[0] == pd.Timestamp("1926-07-01") and all(i.month == 7 for i in bm.index)       # 연 BE/ME는 그해 7월부터만
 
 
+CHEAP = ("A1_IMOM", "A3_IREV", "A5_ITSM", "B2_FTSM", "J3_CRASH")
+
+
+def cheap_leaks(monkeypatch, n=3):
+    orig, orig_all = R.leak_test, R.leak_test_all
+    monkeypatch.setattr(R, "leak_test", lambda d: orig(d, n=n))
+    monkeypatch.setattr(R, "leak_test_all", lambda d: orig_all(d, fast=2, slow=1, ids=CHEAP))
+
+
 def test_data_gates_pass(raw, monkeypatch):
-    orig = R.leak_test
-    monkeypatch.setattr(R, "leak_test", lambda d: orig(d, n=3))
+    cheap_leaks(monkeypatch)
     man = {f: {"sha256": "x", "vintage": "2026-12-03"} for f in R.FILES}
     g = R.data_gates(raw, man)
     assert g["pass"], {k: v for k, v in g.items() if isinstance(v, dict) and not v.get("pass")}
+    d5 = next(v for k, v in g.items() if k.startswith("D5"))
+    assert set(d5["모든 줄(판정 #280)"]["줄별"]) == set(CHEAP)
+
+
+def test_d3_rule_from_judgment_280(raw, monkeypatch):
+    """판정 #280: 중앙값 ≤ 0.05%p 그리고 ±0.5%p 안 ≥ 99.5%. 합성 자료는 달 = 일 곱이라 통과, 달 파일을 크게 흔들면 미달."""
+    cheap_leaks(monkeypatch, n=2)
+    man = {f: {"sha256": "x", "vintage": "2026-12-03"} for f in R.FILES}
+    bad = dict(raw)
+    x = raw["30_Industry_Portfolios"].copy()
+    m = x["section"] == R.VW_M
+    x.loc[m, "value"] = x.loc[m, "value"] + 0.002                         # 모든 달 0.2%p 어긋남 → 중앙값 문턱(0.05%p) 넘음
+    bad["30_Industry_Portfolios"] = x
+    g = R.data_gates(bad, man)
+    d3 = next(v for k, v in g.items() if k.startswith("D3"))
+    assert not d3["pass"] and d3["산업30"]["중앙값"] == pytest.approx(0.002, abs=1e-6) and d3["산업10"]["중앙값"] < 1e-9
+    assert not g["pass"]
 
 
 def test_monthly_and_lookback():
@@ -125,6 +150,89 @@ def test_book_lag_and_cost():
 def test_signals_ignore_future_and_test_has_power(data):
     lt = R.leak_test(data, n=4)
     assert lt["same"] == 1.0 and lt["shifted_same"] < 1.0
+
+
+def _fast_models(monkeypatch):
+    from sklearn import ensemble, neural_network
+    monkeypatch.setattr(ensemble, "HistGradientBoostingRegressor", _Fast)
+    monkeypatch.setattr(neural_network, "MLPRegressor", _Fast)
+
+
+def test_leak_test_every_rule(data, late, monkeypatch):
+    """판정 #280 2번: 15줄 모두 — t 뒤를 흔들어도 t까지의 결정(ML은 네 모델 예측)이 같고, 빠른 규칙은 앞을 흔들면 달라진다."""
+    _fast_models(monkeypatch)
+    la = R.leak_test_all(data, fast=2, slow=1)
+    ids = {c["id"] for c in R.cells()}
+    assert set(la["줄별"]) == ids and len(ids) == 15
+    for cid in ids:
+        assert la["줄별"][cid]["same"] == 1.0 and la["줄별"][cid]["빈 결정"] == 0, (cid, la["줄별"][cid])
+    assert la["힘(빠른 규칙 모아서)"] < 1.0
+
+
+def test_leak_test_catches_planted_ml_leak(data, late, monkeypatch):
+    """일부러 한 해 앞 라벨까지 학습하게 바꾸면(미래 누수) 검사가 잡아야 한다."""
+    _fast_models(monkeypatch)
+    orig = R._yearly_fits
+
+    def leaky(dates, first, until=None):
+        for Y, use, last in orig(dates, first, until):
+            yield Y, use, last + pd.offsets.MonthEnd(12)                    # 라벨 끝을 1년 뒤로 = 미래를 본다
+    monkeypatch.setattr(R, "_yearly_fits", leaky)
+    la = R.leak_test_all(data, fast=2, slow=2, ids=("G1_MLIND",))
+    assert la["줄별"]["G1_MLIND"]["same"] < 1.0
+
+
+def test_book_cost_series_leg_fee_and_weights():
+    days = pd.bdate_range("1962-12-26", periods=8)
+    Rr = pd.DataFrame({"MOM": [0.0] * 8, "b": [0.0] * 8}, index=days)
+    rf = pd.Series(0.0, index=days)
+    dec = {days[0]: {"MOM": 1.0}, days[3]: {"b": 1.0}}
+    cost = pd.Series(np.where(days < R.OLD_COST_END, 0.003, 0.001), index=days)
+    nav, info = R.book(Rr, rf, dec, days[1], cost, 0.0, extra_fee={"MOM": 0.0252}, weights=True)
+    assert nav.loc[days[1]] == pytest.approx(0.997)                       # 1962년 체결 = 비용 3배
+    assert nav.loc[days[2]] == pytest.approx(0.997 * (1 - 0.0252 / 252))  # MOM 다리만 하루치 추가 보수
+    v3 = 0.997 * (1 - 0.0252 / 252) ** 3                                 # 12-28·12-31·1963-01-01 사흘 들고
+    assert nav.loc[days[4]] == pytest.approx(v3 * (1 - 0.002))            # 1963년 체결 = 기본 비용(판 쪽 + 산 쪽)
+    w = info["weights"]
+    assert w.loc[days[1], "MOM"] == pytest.approx(1.0) and w.loc[days[4], "b"] == pytest.approx(1.0) and w.loc[days[4], "MOM"] == 0
+
+
+def test_sensitivity_variants_and_promotion(data, raw):
+    """판정 #280 3번: 산업 칸은 ①(어긋남 달·달 파일)·② 비용, 스타일 칸은 ③ 다리 비용까지. 비용이 클수록 사슬 차이는 작아진다."""
+    mgap = R.month_gap(raw, data)
+    a1 = {"id": "A1_IMOM", "n": 10, "L": "12-1", "k": 3, "buf": 0}
+    r = R.evaluate_cell(data, a1, {})
+    out = R.sensitivity(data, a1, r["dec"], r["start"], mgap)
+    s = out["변형"]
+    assert {"비용 2배", "비용 3배", "1963년 전 비용 3배", "어긋남 큰 달을 시장으로", "산업 수익을 달 파일로"} == set(s)
+    base = R.score(a1, r)["chain_diff"]
+    assert base > s["비용 2배"]["chain_diff"] > s["비용 3배"]["chain_diff"]
+    assert out["어긋남 큰 달 수"] == 0                                   # 합성 자료는 달 = 일 곱
+    assert s["산업 수익을 달 파일로"]["chain_diff"] == pytest.approx(base, abs=1e-9)
+    assert s["어긋남 큰 달을 시장으로"]["chain_diff"] == pytest.approx(base, abs=1e-9)
+    assert out["모두 시장보다 나음"] == all(v["ok"] for v in s.values())
+    b1 = {"id": "B1_SROT", "styles": 5, "L": 6, "k": 2, "buf": 0}
+    rb = R.evaluate_cell(data, b1, {})
+    outb = R.sensitivity(data, b1, rb["dec"], rb["start"], mgap)
+    sb = outb["변형"]
+    assert "MOM·SMALL 안쪽 교체 연 2%" in sb and "어긋남 큰 달을 시장으로" not in sb and outb["어긋남 큰 달 수"] is None
+    assert sb["MOM·SMALL 안쪽 교체 연 2%"]["chain_diff"] <= sb["MOM·SMALL 안쪽 교체 연 1%"]["chain_diff"]
+
+
+def test_gate_cells_rw_all_and_sens_filter(data):
+    cs = [c for c in R.cells() if c["id"] in ("A1_IMOM", "B2_FTSM")][:6]
+    rows, navs = {}, {}
+    for c in cs:
+        r = R.evaluate_cell(data, c, {})
+        rows[c["name"]], navs[c["name"]] = R.score(c, r), r["nav"]
+    bench = (1 + data.mkt.loc[R.DISC_START:]).cumprod()
+    g = R.gate_cells(rows, navs, bench, cs, n_trials=641)
+    assert g["rw_all"]["칸"] == 6 and g["n_trials"] == 641 and all("rw_all_p" in v for v in g["cells"].values())
+    for v in g["cells"].values():                                          # 관문 통과를 꾸며 올리기 거르기만 본다
+        v["pass"], v["dsr"] = True, 0.9
+    g = R.promote_with(g, rows, cs, {cs[0]["name"]: {"변형": {}, "모두 시장보다 나음": True}})
+    assert g["promote"] == [cs[0]["name"]]                                 # 민감도가 없거나 못한 칸은 안 올린다
+    assert len(R.promote_with(g, rows, cs, None)["promote"]) == R.MAX_PER_ID   # 민감도 없이 부르면 예전처럼(한 줄 최대 3)
 
 
 @pytest.mark.parametrize("cell", [
@@ -188,8 +296,7 @@ class FakeStore:
 def test_run_gates_only_never_locks(raw, monkeypatch, tmp_path):
     from quant.kr import oneshot
     man = {f: {"sha256": "x", "vintage": "2026-12-03"} for f in R.FILES}
-    orig = R.leak_test
-    monkeypatch.setattr(R, "leak_test", lambda d: orig(d, n=2))
+    cheap_leaks(monkeypatch, n=2)
     monkeypatch.setattr(R, "load_raw", lambda store: (raw, man))
     monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: (_ for _ in ()).throw(AssertionError("관문만인데 잠갔다")))
     assert R.run(object(), FakeStore(raw, man), ids={"R11_GATES"}, sha="t", out=tmp_path, log=lambda *_: None) == 0
@@ -201,8 +308,7 @@ def test_run_saves_cells_then_locks_then_measures(raw, monkeypatch, tmp_path):
     man = {f: {"sha256": "x", "vintage": "2026-12-03"} for f in R.FILES}
     st = FakeStore(raw, man)
     order = []
-    orig = R.leak_test
-    monkeypatch.setattr(R, "leak_test", lambda d: orig(d, n=2))
+    cheap_leaks(monkeypatch, n=2)
     monkeypatch.setenv("DATABASE_URL", "")
     monkeypatch.setattr(R, "load_raw", lambda store: (raw, man))
     monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
@@ -216,3 +322,41 @@ def test_run_saves_cells_then_locks_then_measures(raw, monkeypatch, tmp_path):
         R.run(object(), st, ids={"R11"}, sha="t", out=tmp_path, log=lambda *_: None)
     assert order[0][0] == "lock" and order[0][1] and order[0][2].startswith("cells:") and order[1] == "measure"
     assert len(st.j["lab/r11/cells.json"]["cells"]) == 266
+
+
+def test_rerun_raises_n_and_writes_reason_first():
+    class Cur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, q, p):
+            self.p = p
+
+        def fetchone(self):
+            return (1,)
+
+    class Conn:
+        def cursor(self):
+            return Cur()
+    assert R.lock_count(Conn()) == 1 and R.lock_count(None) == 0
+    meta = {"n_trials": R.PREV_TRIALS + R.ROUND_TRIALS * 2, "rerun": {"reason": "측정 코드 오류(테스트)", "run_no": 2}, "cells": 266}
+    md = R.table(meta, {"pass": True})
+    assert md.splitlines()[0].startswith("다시 잼(2번째): 측정 코드 오류(테스트)") and "907" in md.splitlines()[0]
+
+
+def test_sensitivity_flags_big_gap_months(data, raw):
+    """달 파일이 크게 다른 달에 든 산업이 있으면 그달은 시장 수익으로 바뀌고, '달 파일로' 판은 그만큼 수익이 달라진다."""
+    a1 = {"id": "A1_IMOM", "n": 10, "L": "12-1", "k": 3, "buf": 0}
+    r = R.evaluate_cell(data, a1, {})
+    mgap = R.month_gap(raw, data)
+    gp = mgap[10].copy()
+    m = gp.index[(gp.index >= "1950-01-01") & (gp.index < "1951-01-01")]
+    gp.loc[m] = 0.01                                                       # 1950년 열두 달 모든 산업 +1%p
+    out = R.sensitivity(data, a1, r["dec"], r["start"], {10: gp})
+    base = R.score(a1, r)["chain_diff"]
+    assert out["어긋남 큰 달 수"] == 12
+    assert out["변형"]["산업 수익을 달 파일로"]["chain_diff"] > base      # 든 산업이 달마다 +1%p
+    assert out["변형"]["어긋남 큰 달을 시장으로"]["chain_diff"] != pytest.approx(base)

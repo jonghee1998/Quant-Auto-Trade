@@ -41,6 +41,15 @@ DSR_BAR, WIN_BAR, MOVE_BAR, FWER = 0.50, 0.55, 0.5, 0.10
 MAX_PROMOTE, MAX_PER_ID = 10, 3
 SEED = 20261203
 ML_FIRST = {"G1_MLIND": pd.Timestamp("1947-01-01"), "G2_MLSTY": pd.Timestamp("1978-01-01")}
+# 판정 #280(수익을 보기 전): D3 기준, 누수 검사 범위, 통과 칸 민감도(하나라도 시장보다 못하면 12차로 안 올림)
+D3_MEDIAN, D3_WITHIN, D3_SHARE = 0.0005, 0.005, 0.995    # 어긋남 중앙값 ≤ 0.05%p, ±0.5%p 안 ≥ 99.5%
+LEAK_FAST, LEAK_SLOW = 6, 3                               # id마다 흔드는 날 수(빠른 규칙 / ML·HMM)
+SLOW_IDS = ("J1_HMM", "G1_MLIND", "G2_MLSTY")
+SENS_MULT = (2, 3)                                         # 비용 2배·3배
+OLD_COST_END = pd.Timestamp("1963-01-01")                  # 이 날 전 체결은 비용 3배
+LEG_FEE = (0.01, 0.02)                                     # MOM·SMALL 다리 안쪽 교체 비용(연)
+GAP_BAR = 0.005                                            # 어긋남이 이보다 큰 산업을 든 달 = '어긋남 큰 달'
+KNOWN = {"A1_IMOM": "산업 모멘텀(Moskowitz-Grinblatt 1999, 이 자료에서 처음 찾은 효과)", "A4_52W": "52주 고점(George-Hwang 2004)"}
 FAMILY = {"A": "산업 회전", "B": "스타일·팩터 회전", "J": "체제·조건", "G": "ML"}
 FILES = ["F-F_Research_Data_Factors_daily", "F-F_Research_Data_5_Factors_2x3_daily", "F-F_Momentum_Factor_daily"] + \
         [f"{n}_Industry_Portfolios_daily" for n in (10, 17, 30, 49)] + [f"{n}_Industry_Portfolios" for n in (10, 17, 30, 49)] + \
@@ -220,14 +229,22 @@ def top_k(score: pd.Series, k: int, held: set | None = None, keep_within: int | 
 
 # ---------------------------------------------------------------- 장부(일 단위)
 
-def book(R: pd.DataFrame, rf: pd.Series, decisions: dict[pd.Timestamp, dict[str, float]], start: pd.Timestamp, cost: float, fee: float) -> tuple[pd.Series, dict]:
+def book(R: pd.DataFrame, rf: pd.Series, decisions: dict[pd.Timestamp, dict[str, float]], start: pd.Timestamp, cost, fee: float,
+         extra_fee: dict[str, float] | None = None, weights: bool = False) -> tuple[pd.Series, dict]:
     """decisions: d(신호 날) → 목표 비중({자산: 비중}, 합 ≤ 1, 나머지는 현금). d+1 종가에 맞추고 d+2부터 그 비중의 수익을 받는다.
-    start(첫 체결일)에 평가액 1. 반환: 날마다 평가액, 회전율·갈아타기·평균 보유 수."""
+    start(첫 체결일)에 평가액 1. 반환: 날마다 평가액, 회전율·갈아타기·평균 보유 수.
+    cost: 편도 비용(숫자, 또는 날짜별 Series — 체결 날 값). extra_fee: 자산별 연 추가 보수(판정 #280 ③-③ 종이 포트폴리오 안쪽 교체 비용).
+    weights=True면 info["weights"]에 날마다 장 마감 비중(그날 체결 뒤 = 다음 날 수익을 받는 비중)."""
     days = R.index
     cols = list(R.columns)
     pos = {c: i for i, c in enumerate(cols)}
     Rv = np.nan_to_num(R.to_numpy(dtype=float))
     rfv = np.nan_to_num(rf.reindex(days).to_numpy(dtype=float))
+    cv = np.full(len(days), float(cost)) if np.isscalar(cost) else np.nan_to_num(pd.Series(cost).reindex(days).to_numpy(dtype=float))
+    edrag = np.ones(len(cols))
+    for a, x in (extra_fee or {}).items():
+        if a in pos:
+            edrag[pos[a]] = 1 - x / 252
     exec_at = {}
     for d, w in decisions.items():
         i = days.searchsorted(d)
@@ -239,12 +256,15 @@ def book(R: pd.DataFrame, rf: pd.Series, decisions: dict[pd.Timestamp, dict[str,
     h, c = np.zeros(N), 1.0
     traded, switches, nhold, prev_set = 0.0, 0, [], None
     drag = 1 - fee / 252
+    Wt = np.zeros((T, N)) if weights else None
     for t in range(s0, T):
         if t > s0:
             h *= 1 + Rv[t]
             c *= 1 + rfv[t]
             h *= drag
             c *= drag
+            if extra_fee:
+                h *= edrag
         if t in exec_at:
             V = h.sum() + c
             tgt = np.zeros(N)
@@ -252,7 +272,7 @@ def book(R: pd.DataFrame, rf: pd.Series, decisions: dict[pd.Timestamp, dict[str,
                 tgt[pos[a]] = x
             new_h = tgt * V
             tr = np.abs(new_h - h).sum()
-            V -= cost * tr
+            V -= cv[t] * tr
             traded += tr / max(h.sum() + c, 1e-12)
             h, c = tgt * V, (1 - tgt.sum()) * V
             cur = frozenset(a for a, x in exec_at[t].items() if x > 1e-12)
@@ -260,11 +280,16 @@ def book(R: pd.DataFrame, rf: pd.Series, decisions: dict[pd.Timestamp, dict[str,
                 switches += 1
             prev_set = cur
         nav[t] = h.sum() + c
+        if weights:
+            Wt[t] = h / max(nav[t], 1e-12)
         if prev_set is not None:
             nhold.append(len(prev_set))
     out = pd.Series(nav, index=days).iloc[s0:]
     yrs = max((days[-1] - days[s0]).days / 365.25, 1e-9)
-    return out, {"turnover_per_year": traded / yrs, "switches_per_year": switches / yrs, "avg_holdings": float(np.mean(nhold)) if nhold else 0.0}
+    info = {"turnover_per_year": traded / yrs, "switches_per_year": switches / yrs, "avg_holdings": float(np.mean(nhold)) if nhold else 0.0}
+    if weights:
+        info["weights"] = pd.DataFrame(Wt[s0:], index=days[s0:], columns=cols)
+    return out, info
 
 
 # ---------------------------------------------------------------- 규칙(신호 = d까지의 자료만)
@@ -404,6 +429,8 @@ def daily_swap(d: Data, cell: dict) -> dict:
     start = cell_start(cell)
     out, held = {}, []
     dd = S.index[S.index >= first_decision(d.days, start)]
+    if cell.get("_until") is not None:                                     # 누수 검사 전용
+        dd = dd[dd <= cell["_until"]]
     for t in dd:
         row = S.loc[t].dropna()
         if len(row) < cell["k"] + 1:
@@ -425,11 +452,14 @@ def daily_swap(d: Data, cell: dict) -> dict:
 
 # ---------------------------------------------------------------- 예측 모델(A7·G1·G2) — 확장 창, 매년 1월 다시 학습
 
-def _yearly_fits(dates: pd.DatetimeIndex, first: pd.Timestamp):
-    """예측하는 해 Y마다: 그해 쓰는 신호 날(전년 12월 말 ~ 그해 11월 말)과 학습에 쓸 수 있는 마지막 라벨 달(전년 11월)."""
+def _yearly_fits(dates: pd.DatetimeIndex, first: pd.Timestamp, until: pd.Timestamp | None = None):
+    """예측하는 해 Y마다: 그해 쓰는 신호 날(전년 12월 말 ~ 그해 11월 말)과 학습에 쓸 수 있는 마지막 라벨 달(전년 11월).
+    until: 그 날 뒤에 시작하는 해는 돌지 않는다(누수 검사 전용 — 본 측정 칸에는 없다)."""
     years = sorted({t.year + (1 if t.month == 12 else 0) for t in dates})
     for Y in [y for y in years if y >= first.year]:                       # 첫 해 Y = first.year: 신호는 (Y−1)년 12월 말부터(= Y년 1월을 맞힌다)
         use = [t for t in dates if (t.year == Y - 1 and t.month == 12) or (t.year == Y and t.month <= 11)]
+        if until is not None and use and use[0] > until:
+            break
         if use:
             yield Y, use, pd.Timestamp(Y - 1, 11, 1) + pd.offsets.MonthEnd(0)
 
@@ -442,7 +472,7 @@ def htv_rule(d: Data, cell: dict) -> dict:
     X = M.T.fillna(M.mean(axis=1)).T                                       # 빈 산업은 그달 산업 평균으로
     y = mk.shift(-1).reindex(X.index)                                      # 라벨: 다음 달 시장 초과
     out = {}
-    for Y, use, last_label in _yearly_fits(M.index, cell_start(cell)):
+    for Y, use, last_label in _yearly_fits(M.index, cell_start(cell), cell.get("_until")):
         tr = X.index[((X.index <= last_label - pd.offsets.MonthEnd(1)) & y.notna().to_numpy() & X.notna().all(axis=1).to_numpy())]   # 라벨 달 ≤ 전년 11월
         if len(tr) < 120:
             continue
@@ -519,7 +549,7 @@ def _ml_predict_all(d: Data, cell: dict) -> dict[str, pd.Series]:
     y.index.names = ["date", "asset"]
     y = y.reindex(X.index)
     parts = {k: [] for k in ("ridge", "hgb", "mlp", "avg")}
-    for Y, use, last_label in _yearly_fits(M.index, cell_start(cell)):
+    for Y, use, last_label in _yearly_fits(M.index, cell_start(cell), cell.get("_until")):
         feat_date = X.index.get_level_values(0)
         tr = (feat_date <= last_label - pd.offsets.MonthEnd(1)) & y.notna().to_numpy()   # 라벨 달(다음 달) ≤ 전년 11월 = 1개월 정리 + 엠바고
         if tr.sum() < 500:
@@ -554,7 +584,7 @@ def hmm_rule(d: Data, cell: dict, cache: dict | None = None) -> dict:
     feat = m.to_frame("r") if cell["feat"] == "ret" else pd.DataFrame({"r": m, "v": vol * math.sqrt(21)})
     feat = feat.dropna()
     out = {}
-    for Y, use, _ in _yearly_fits(feat.index, cell_start(cell)):
+    for Y, use, _ in _yearly_fits(feat.index, cell_start(cell), cell.get("_until")):
         fit_end = pd.Timestamp(Y - 1, 12, 1) + pd.offsets.MonthEnd(0)
         hist = feat[feat.index <= fit_end]
         if len(hist) < 120:
@@ -612,7 +642,64 @@ def evaluate_cell(d: Data, cell: dict, cache: dict) -> dict:
     nav, info = book(R, d.rf, dec, start, COST, fee_of(cell))
     bench = (1 + d.mkt.loc[start:]).cumprod()
     bench = bench / bench.iloc[0]
-    return {"nav": nav, "bench": bench, **info, "start": start}
+    return {"nav": nav, "bench": bench, **info, "start": start, "dec": dec}
+
+
+def _vs_market(nav: pd.Series, bench: pd.Series, start: pd.Timestamp) -> tuple[float, float]:
+    """(사슬 차이, 끊김 없는 연복리 차이) — score()와 같은 1년 구간."""
+    starts = W.month_starts(nav.index, f"{start.year}-{start.month:02d}")
+    wr, wb = W.window_returns(nav, starts), W.window_returns(bench, starts)
+    return W.chain_mean(wr) - W.chain_mean(wb), W.continuous_cagr(nav, nav.index[0]) - W.continuous_cagr(bench, bench.index[0])
+
+
+def sensitivity(d: Data, cell: dict, dec: dict, start: pd.Timestamp, mgap: dict[int, pd.DataFrame]) -> dict:
+    """판정 #280 3번(시도 0, 발견 관문을 넘은 칸만): 하나라도 시장보다 못하면(사슬 차이 ≤ 0) 12차로 올리지 않는다.
+    ① 어긋남 큰 달(든 산업의 달 파일 − 일 곱 > ±0.5%p)을 시장 수익으로 / 산업 수익을 달 파일 값으로(달 평균 비중 × 어긋남을 그달 끝에 더함)
+    ② 비용 2배·3배, 1963년 전 체결만 비용 3배  ③ MOM·SMALL 다리에 연 1%·2% 안쪽 교체 비용."""
+    R = universe_frame(d, cell)
+    fee = fee_of(cell)
+    bench = (1 + d.mkt.loc[start:]).cumprod()
+    bench = bench / bench.iloc[0]
+    out, big_n = {}, None
+
+    def put(name, nav):
+        cd, gd = _vs_market(nav, bench, start)
+        out[name] = {"chain_diff": cd, "cagr_diff": gd, "ok": bool(cd > 0)}
+    for m in SENS_MULT:
+        put(f"비용 {m}배", book(R, d.rf, dec, start, COST * m, fee)[0])
+    put("1963년 전 비용 3배", book(R, d.rf, dec, start, pd.Series(np.where(d.days < OLD_COST_END, COST * 3, COST), index=d.days), fee)[0])
+    legs = [a for a in ("MOM", "SMALL") if a in R.columns]
+    if legs:
+        for x in LEG_FEE:
+            put(f"MOM·SMALL 안쪽 교체 연 {x:.0%}", book(R, d.rf, dec, start, COST, fee, extra_fee={a: x for a in legs})[0])
+    n = cell.get("n")
+    if n in mgap:
+        nav, info = book(R, d.rf, dec, start, COST, fee, weights=True)
+        gp = mgap[n]
+        cols = [c for c in info["weights"].columns if c in gp.columns]
+        if cols:
+            Wp = info["weights"][cols].shift(1).fillna(0.0)                      # 그날 수익을 받는 비중 = 전날 장 마감 비중
+            key = [Wp.index.year, Wp.index.month]
+            held = (Wp > 1e-9).groupby(key).any()
+            avgw = Wp.groupby(key).mean()
+            g2 = gp[cols].copy()
+            g2.index = pd.MultiIndex.from_arrays([gp.index.year, gp.index.month])
+            g2 = g2.reindex(held.index)
+            big = ((g2.abs() > GAP_BAR) & held).any(axis=1)
+            corr = (avgw * g2.fillna(0.0)).sum(axis=1)
+            rr = nav.pct_change().fillna(0.0)
+            rb = bench.reindex(nav.index).pct_change().fillna(0.0)
+            ym = pd.MultiIndex.from_arrays([rr.index.year, rr.index.month])
+            flag = big.reindex(ym).fillna(False).to_numpy(dtype=bool)
+            put("어긋남 큰 달을 시장으로", nav.iloc[0] * (1 + rr.where(~flag, rb)).cumprod())
+            mret = (1 + rr).groupby([rr.index.year, rr.index.month]).prod() - 1
+            last = pd.Series(rr.index, index=rr.index).groupby([rr.index.year, rr.index.month]).max()
+            fac = ((1 + mret + corr.reindex(mret.index).fillna(0.0)) / (1 + mret)).to_numpy()
+            r2 = rr.copy()
+            r2.loc[last.values] = (1 + rr.loc[last.values].to_numpy()) * fac - 1
+            put("산업 수익을 달 파일로", nav.iloc[0] * (1 + r2).cumprod())
+            big_n = int(big.sum())
+    return {"변형": out, "어긋남 큰 달 수": big_n, "모두 시장보다 나음": bool(out) and all(v["ok"] for v in out.values())}
 
 
 def score(cell: dict, r: dict) -> dict:
@@ -641,16 +728,20 @@ def score(cell: dict, r: dict) -> dict:
             "start": str(r["start"].date()), "n_windows": int(len(wr)), "_ex_monthly": ex}
 
 
-def gate_cells(rows: dict[str, dict], navs: dict[str, pd.Series], bench_all: pd.Series, cs: list[dict]) -> dict:
-    """발견 관문 1~4 → 칸마다 통과 여부와 올릴 목록."""
+def gate_cells(rows: dict[str, dict], navs: dict[str, pd.Series], bench_all: pd.Series, cs: list[dict], n_trials: int = N_TRIALS,
+               sens: dict | None = None) -> dict:
+    """발견 관문 1~4 → 칸마다 통과 여부와 올릴 목록. sens(통과 칸의 민감도, 판정 #280 3번)는 나중에 promote_with()로 붙인다.
+    266칸 전체 Romano-Wolf(판정 #280 4번)는 보고만 — 판정 기준은 가족별 그대로."""
     by_name = {c["name"]: c for c in cs}
-    dsr = MT.program_dsr(navs, bench_all, N_TRIALS)
+    dsr = MT.program_dsr(navs, bench_all, n_trials)
     rw = {}
     for fam in FAMILY:
         names = [n for n in rows if by_name[n]["family"] == fam and "_ex_monthly" in rows[n]]
         if names:
             ex = pd.DataFrame({n: rows[n]["_ex_monthly"] for n in names})
             rw.update(MT.romano_wolf(ex, reps=2000, block=12.0, seed=SEED, alpha=FWER).to_dict("index"))
+    every = [n for n in rows if "_ex_monthly" in rows[n]]
+    rw_all = MT.romano_wolf(pd.DataFrame({n: rows[n]["_ex_monthly"] for n in every}), reps=2000, block=12.0, seed=SEED, alpha=FWER) if every else None
     out = {}
     for n, r in rows.items():
         if "error" in r:
@@ -662,15 +753,33 @@ def gate_cells(rows: dict[str, dict], navs: dict[str, pd.Series], bench_all: pd.
         g3 = bool(r["win"] >= WIN_BAR and r["chain_diff"] > 0 and r["chain_diff_no_block"] > 0 and r["half1"] > 0 and r["half2"] > 0)
         moved = r["switches_per_year"] >= MOVE_BAR if c["id"] in ("J1_HMM", "G1_MLIND", "G2_MLSTY") else True
         out[n] = {"rw": g1, "rw_p": rw.get(n, {}).get("p_adj"), "dsr": float(dsr.loc[n, "dsr"]) if n in dsr.index else None, "dsr_ok": g2,
-                  "econ": g3, "moved": bool(moved), "pass": g1 and g2 and g3 and bool(moved)}
-    passed = sorted([n for n in out if out[n]["pass"]], key=lambda n: (-(out[n]["dsr"] or 0), rows[n]["turnover_per_year"]))
+                  "econ": g3, "moved": bool(moved), "pass": g1 and g2 and g3 and bool(moved),
+                  "rw_all_p": (float(rw_all.loc[n, "p_adj"]) if rw_all is not None and n in rw_all.index else None)}
+    rwa = {"통과 칸": sorted(n for n in every if bool(rw_all.loc[n, "reject"]))} if rw_all is not None else {"통과 칸": []}
+    gate = {"cells": out, "promote": [], "dsr_var": dsr.attrs.get("trial_var"), "dsr_T": dsr.attrs.get("T"), "n_trials": n_trials,
+            "rw_all": {**rwa, "수": len(rwa["통과 칸"]), "칸": len(every)}}
+    return promote_with(gate, rows, cs, sens)
+
+
+def promote_with(gate: dict, rows: dict, cs: list[dict], sens: dict | None) -> dict:
+    """올릴 목록: 발견 관문 통과 (+ sens가 있으면 민감도 모두 시장보다 나음) → DSR 높은 순, 같으면 회전 낮은 순, 총 10·한 줄 3."""
+    by_name = {c["name"]: c for c in cs}
+    out = gate["cells"]
+
+    def ok(n):
+        return True if sens is None else bool(sens.get(n, {}).get("모두 시장보다 나음", False))
+    for n in out:
+        if sens is not None and out[n].get("pass"):
+            out[n]["sens_ok"] = ok(n)
+    passed = sorted([n for n in out if out[n].get("pass") and ok(n)], key=lambda n: (-(out[n]["dsr"] or 0), rows[n]["turnover_per_year"]))
     promote, per = [], {}
     for n in passed:
         cid = by_name[n]["id"]
         if len(promote) < MAX_PROMOTE and per.get(cid, 0) < MAX_PER_ID:
             promote.append(n)
             per[cid] = per.get(cid, 0) + 1
-    return {"cells": out, "promote": promote, "dsr_var": dsr.attrs.get("trial_var"), "dsr_T": dsr.attrs.get("T")}
+    gate["promote"] = promote
+    return gate
 
 
 # ---------------------------------------------------------------- 자료 관문(잠그기 전, 규칙 수익 없음)
@@ -689,29 +798,37 @@ def data_gates(raw: dict[str, pd.DataFrame], man: dict) -> dict:
         sub = f.loc[f.index >= "1927-07-01"]
         gaps[name] = int(sub.isna().all(axis=1).sum())
     g["D2 빈 날(1927-07~1999-12, 표 전체가 빈 날)"] = {"pass": all(v == 0 for v in gaps.values()), **gaps, "거래일": int(len(base))}
-    worst, diag = {}, {}
+    st, ok = {}, []
+    for n, gp in month_gap(raw, d).items():
+        j = gp.abs().stack().dropna()
+        st[f"산업{n}"] = {"중앙값": float(j.median()) if len(j) else None, "±0.5%p 안": float((j <= D3_WITHIN).mean()) if len(j) else 0.0,
+                          "±0.1%p 안": float((j <= 0.001).mean()) if len(j) else 0.0, "99분위": float(j.quantile(0.99)) if len(j) else None,
+                          "최대": float(j.max()) if len(j) else None, "비교한 칸": int(len(j))}
+        ok.append(bool(len(j)) and st[f"산업{n}"]["중앙값"] <= D3_MEDIAN and st[f"산업{n}"]["±0.5%p 안"] >= D3_SHARE)
+    g["D3 달 수익 = 일 수익 곱(판정 #280: 중앙값 ≤ 0.05%p, ±0.5%p 안 ≥ 99.5%)"] = {"pass": all(ok), **st}
+    g["D4 판(SHA-256)"] = {"pass": all(man.get(f, {}).get("sha256") for f in FILES), "받은 날": sorted({man.get(f, {}).get("vintage") for f in FILES} - {None})}
+    lt = leak_test(d)
+    la = leak_test_all(d)
+    every = bool(la["줄별"]) and all(v["same"] == 1.0 and v.get("빈 결정", 0) == 0 for v in la["줄별"].values())
+    power = la["힘(빠른 규칙 모아서)"]
+    g["D5 시점 규칙(미래 흔들기·하루 당기기)"] = {"pass": lt["same"] == 1.0 and lt["shifted_same"] < 1.0 and every and power is not None and power < 1.0,
+                                           **lt, "모든 줄(판정 #280)": la}
+    g["pass"] = all(v["pass"] for k, v in g.items() if isinstance(v, dict))
+    return g
+
+
+def month_gap(raw: dict[str, pd.DataFrame], d: Data) -> dict[int, pd.DataFrame]:
+    """산업 n마다 (달 파일 수익 − 일 수익 곱), 이름표 = 달력 달 끝. D3 관문과 민감도(판정 #280 3번 ①)에 쓴다."""
     from quant.ingest.french import wide
+    out = {}
     for n in (10, 17, 30, 49):
         mw = wide(raw[f"{n}_Industry_Portfolios"], VW_M, freq="M")
         mw.columns = [str(c).strip() for c in mw.columns]
         mw = mw.loc[:DISC_END]
         dm = monthly(d.ind[n])
         dm.index = dm.index + pd.offsets.MonthEnd(0)
-        j = (mw - dm.reindex(mw.index)).abs().stack().dropna()
-        worst[f"산업{n}"] = float((j <= 0.001).mean()) if len(j) else 0.0
-        if len(j):                                                        # 보고만: 어긋남이 어디에 몰렸나(판정 문턱은 그대로)
-            dec = (j.index.get_level_values(0).year // 10) * 10
-            by_dec = (j <= 0.001).groupby(dec).mean()
-            by_ind = (j <= 0.001).groupby(level=1).mean().sort_values()
-            diag[f"산업{n}"] = {"±0.5%p 안": float((j <= 0.005).mean()), "중앙값": float(j.median()), "99분위": float(j.quantile(0.99)), "최대": float(j.max()),
-                               "연대별 ±0.1%p 안": {int(k): round(float(v), 4) for k, v in by_dec.items()},
-                               "가장 안 맞는 산업 3": {str(k): round(float(v), 4) for k, v in by_ind.head(3).items()}, "비교한 칸": int(len(j))}
-    g["D3 달 수익 = 일 수익 곱(±0.1%p 안 비율)"] = {"pass": all(v >= 0.99 for v in worst.values()), **worst, "참고(어긋남 분포)": diag}
-    g["D4 판(SHA-256)"] = {"pass": all(man.get(f, {}).get("sha256") for f in FILES), "받은 날": sorted({man.get(f, {}).get("vintage") for f in FILES} - {None})}
-    lt = leak_test(d)
-    g["D5 시점 규칙(미래 흔들기·하루 당기기)"] = {"pass": lt["same"] == 1.0 and lt["shifted_same"] < 1.0, **lt}
-    g["pass"] = all(v["pass"] for k, v in g.items() if isinstance(v, dict))
-    return g
+        out[n] = mw - dm.reindex(mw.index)
+    return out
 
 
 def leak_test(d: Data, n: int = 30, seed: int = 274) -> dict:
@@ -735,12 +852,95 @@ def leak_test(d: Data, n: int = 30, seed: int = 274) -> dict:
 
 
 def perturb_after(d: Data, t: pd.Timestamp, rng) -> Data:
+    """t 뒤 값을 아무렇게나(표마다 −3~3배) 바꾼 자료. 금리·BE/ME(쓸 수 있는 날 기준)도 흔든다(판정 #280 2번 — ML·HTV가 쓴다)."""
     def f(x):
         y = x.copy()
         m = y.index > t
         y.loc[m] = y.loc[m] * rng.uniform(-3, 3)
         return y
-    return Data(d.days, f(d.mkt), d.rf, {k: f(v) for k, v in d.ind.items()}, d.bm, f(d.style), f(d.fac), d.vintage)
+    mkt = f(d.mkt)
+    ind = {k: f(v) for k, v in d.ind.items()}
+    style, fac = f(d.style), f(d.fac)
+    rf = f(d.rf)
+    bm = {k: f(v) for k, v in d.bm.items()}
+    return Data(d.days, mkt, rf, ind, bm, style, fac, d.vintage)
+
+
+def leak_cells() -> dict[str, dict]:
+    """id마다 대표 한 칸(설계 순서의 첫 칸, G1은 산업 17 — 산업 49와 같은 코드 길)."""
+    rep_ = {}
+    for c in cells():
+        if c["id"] == "G1_MLIND" and c["n"] != 17:
+            continue
+        rep_.setdefault(c["id"], {k: v for k, v in c.items() if k not in ("name", "family", "hash")})
+    return rep_
+
+
+def _snap(d: Data, cell: dict, t: pd.Timestamp):
+    """t까지의 결정. ML(G1·G2)은 네 모델(릿지·부스팅·신경망·평균)의 예측 전부. 캐시는 매번 새로(흔든 자료의 학습을 섞지 않는다)."""
+    c = {**cell, "_until": t}
+    if cell["id"] in ML_FIRST:
+        p = _ml_predict_all(d, c)
+        return {k: v[v.index.get_level_values(0) <= t] for k, v in p.items()}
+    return {k: v for k, v in decisions(d, c, {}).items() if k <= t}
+
+
+def _upto(snap, t: pd.Timestamp):
+    if snap and isinstance(next(iter(snap.values())), pd.Series):
+        return {k: v[v.index.get_level_values(0) <= t] for k, v in snap.items()}
+    return {k: v for k, v in snap.items() if k <= t}
+
+
+def _same(a, b) -> bool:
+    if set(a) != set(b):
+        return False
+    for k in a:
+        x, y = a[k], b[k]
+        if isinstance(x, pd.Series):
+            if not x.index.equals(y.index) or not np.allclose(x.to_numpy(float), y.to_numpy(float), rtol=1e-9, atol=1e-12, equal_nan=True):
+                return False
+        elif set(x) != set(y) or any(abs(x[z] - y[z]) > 1e-12 for z in x):
+            return False
+    return True
+
+
+def _size(snap) -> int:
+    if snap and isinstance(next(iter(snap.values())), pd.Series):
+        return int(max(len(v) for v in snap.values()))
+    return len(snap)
+
+
+def leak_test_all(d: Data, fast: int = LEAK_FAST, slow: int = LEAK_SLOW, seed: int = 280, ids: tuple | None = None) -> dict:
+    """판정 #280 2번: 모든 줄(id)의 대표 칸에서 't 뒤를 아무렇게나 바꿔도 t까지의 결정(ML은 예측 전부)이 같나'.
+    빠른 규칙은 '13개월 앞부터 흔들면 달라지나'(검사에 힘이 있나)도 같이 센다. ML·HMM은 날 수를 줄이고 t 뒤 해는 돌지 않는다."""
+    rng = np.random.default_rng(seed)
+    me = d.days[month_ends(d.days)]
+    out, power_n, power_same = {}, 0, 0
+    for cid, cell in leak_cells().items():
+        if ids is not None and cid not in ids:
+            continue
+        lo = max(cell_start(cell), DISC_START) + pd.DateOffset(years=3)
+        cand = me[(me >= lo) & (me <= DISC_END - pd.DateOffset(months=1))]
+        if not len(cand):
+            out[cid] = {"표본": 0, "same": None, "빈 결정": 0}
+            continue
+        if cid in SLOW_IDS:
+            ts = [cand[int(q * (len(cand) - 1))] for q in np.linspace(0.15, 0.55, slow)]
+        else:
+            ts = sorted(cand[rng.choice(len(cand), size=min(fast, len(cand)), replace=False)])
+        base = _snap(d, cell, max(ts))
+        same, shifted, empty = 0, 0, 0
+        for t in ts:
+            b = _upto(base, t)
+            empty += _size(b) == 0
+            same += _same(b, _snap(perturb_after(d, t, rng), cell, t))
+            if cid not in SLOW_IDS:
+                hit = _same(b, _snap(perturb_after(d, t - pd.Timedelta(days=400), rng), cell, t))
+                shifted += hit
+                power_n += 1
+                power_same += hit
+        out[cid] = {"표본": len(ts), "same": same / len(ts), "빈 결정": empty, **({} if cid in SLOW_IDS else {"shifted_same": shifted / len(ts)})}
+    return {"줄별": out, "힘(빠른 규칙 모아서)": power_same / power_n if power_n else None}
 
 
 # ---------------------------------------------------------------- 보고
@@ -754,7 +954,10 @@ def pp(v, n=2):
 
 
 def table(meta: dict, gates: dict, rows: dict | None = None, gate: dict | None = None, cs: list[dict] | None = None) -> str:
-    md = [f"# 실험실 11차(설계 #{PLAN_ISSUE}) — 대량 탐색 1라운드, 발견(미국 1927-07~1999-12)", "",
+    md = []
+    if meta.get("rerun"):                                                  # 판정 #280 5번: 다시 잰 이유를 첫 줄에
+        md += [f"다시 잼({meta['rerun']['run_no']}번째): {meta['rerun']['reason']} · 누적 시도 {meta.get('n_trials')}", ""]
+    md += [f"# 실험실 11차(설계 #{PLAN_ISSUE}) — 대량 탐색 1라운드, 발견(미국 1927-07~1999-12)", "",
           f"코드 {meta.get('code_version')} · 누적 시도 {meta.get('n_trials')} · 칸 {meta.get('cells')} · 칸 목록 해시 {meta.get('cells_hash')} · 비용 편도 {COST:.2%} · 보수 연 {FEE_LO:.1%}/{FEE_HI:.1%}", "",
           "## 자료 관문(잠그기 전, 규칙 수익 없음)", ""]
     for k, v in gates.items():
@@ -781,7 +984,22 @@ def table(meta: dict, gates: dict, rows: dict | None = None, gate: dict | None =
         md.append(f"| {n} | {r['start']} | {pct(r['win'], 0)} | {pp(r['chain_diff'])} | {pp(r['chain_diff_no_block'])} | {pp(r['half1'])} | {pp(r['half2'])} | "
                   f"{r['ex_sharpe_ann']:.2f} | {r['ex_t']:.1f} | {g['dsr']:.2f} | {rwp} | {r['turnover_per_year']:.1f} | "
                   f"{pct(r['mdd'], 0)}({r['mdd_trough']}) | {'○' if g['pass'] else '×'} |")
-    md += ["", "## 12차 확인으로 올리는 칸", ""] + ([f"- {n}" for n in gate["promote"]] or ["- 없음(발견 관문을 넘은 칸이 없다)"])
+    ra = gate.get("rw_all") or {}
+    md += ["", f"## 266칸 전체 Romano-Wolf(판정 #280 4번, 보고만): {ra.get('수', 0)}/{ra.get('칸', 0)}칸 통과" +
+           (" — " + ", ".join(ra.get("통과 칸", [])[:20]) if ra.get("통과 칸") else "")]
+    sens = gate.get("sens") or {}
+    if sens:
+        allk = list(dict.fromkeys(k for v in sens.values() for k in v["변형"]))
+        md += ["", "## 발견 관문을 넘은 칸의 민감도(판정 #280 3번 — 하나라도 시장보다 못하면 안 올림, 사슬 차이)", "",
+               "| 칸 | " + " | ".join(allk) + " | 어긋남 큰 달 | 모두 나음 |", "|---|" + "---|" * (len(allk) + 2)]
+        for n, v in sens.items():
+            cells_ = [pp(v["변형"][k]["chain_diff"]) if k in v["변형"] else "—" for k in allk]
+            big_ = "—" if v.get("어긋남 큰 달 수") is None else v["어긋남 큰 달 수"]
+            md.append(f"| {n} | " + " | ".join(cells_) + f" | {big_} | {'○' if v.get('모두 시장보다 나음') else '×'}" +
+                      (f" ({v['오류']})" if v.get("오류") else "") + " |")
+    by_id = {c["name"]: c["id"] for c in cs}
+    md += ["", "## 12차 확인으로 올리는 칸", ""] + ([f"- {n}" + (f" — 이미 알려진 효과: {KNOWN[by_id[n]]}" if by_id[n] in KNOWN else "") for n in gate["promote"]]
+                                                   or ["- 없음(발견 관문 + 민감도를 모두 넘은 칸이 없다)"])
     return "\n".join(md) + "\n"
 
 
@@ -803,6 +1021,16 @@ def plain(v):
 
 
 # ---------------------------------------------------------------- 실행
+
+def lock_count(conn) -> int:
+    """지금까지 R11을 잠근 횟수(다시 잴 때 N을 늘린다 — 판정 #280 5번)."""
+    if conn is None or not hasattr(conn, "cursor"):
+        return 0
+    from quant.kr.oneshot import LOCK
+    with conn.cursor() as cur:
+        cur.execute("select count(*) from experiments where strategy = %s", (KEY + LOCK,))
+        return int(cur.fetchone()[0])
+
 
 def load_raw(store) -> tuple[dict, dict]:
     from quant.ingest import french as F
@@ -833,11 +1061,16 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     if store is not None:
         store.put_json("lab/r11/cells.json", {"hash": meta["cells_hash"], "plan": PLAN_ISSUE, "cells": cs})
     conn = fresh_conn(conn)
+    before = lock_count(conn)
     oneshot.acquire(conn, KEY, plan=PLAN_ISSUE, period=PERIOD, sha=sha, data_version=f"cells:{meta['cells_hash']}", reason=reason)   # 칸 목록을 먼저 적고 잠근다
-    meta["n_trials"] = N_TRIALS
+    n_trials = PREV_TRIALS + ROUND_TRIALS * (before + 1)                  # 다시 재면 그만큼 N이 는다(판정 #280 5번)
+    meta["n_trials"] = n_trials
+    if reason:
+        meta["rerun"] = {"reason": reason, "run_no": before + 1}
     d = build(raw)
     d.vintage = {f: man.get(f, {}).get("sha256") for f in FILES}
-    rows, navs, cache = {}, {}, {}
+    mgap = month_gap(raw, d)
+    rows, navs, cache, decs = {}, {}, {}, {}
     for i, c in enumerate(cs):
         try:
             r = evaluate_cell(d, c, cache)
@@ -846,12 +1079,24 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
             else:
                 rows[c["name"]] = score(c, r)
                 navs[c["name"]] = r["nav"]
+                decs[c["name"]] = (r["dec"], r["start"])
         except Exception as e:  # noqa: BLE001 — 오류 난 칸도 센다
             rows[c["name"]] = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
         if (i + 1) % 20 == 0:
             log(f"{i + 1}/{len(cs)}칸 ({time.time() - t0:.0f}초)")
     bench_all = (1 + d.mkt.loc[DISC_START:]).cumprod()
-    gate = gate_cells(rows, navs, bench_all, cs)
+    gate = gate_cells(rows, navs, bench_all, cs, n_trials)
+    by = {c["name"]: c for c in cs}
+    sens = {}
+    for n, g_ in gate["cells"].items():                                    # 발견 관문을 넘은 칸만 민감도(판정 #280 3번, 시도 0)
+        if g_.get("pass"):
+            try:
+                sens[n] = sensitivity(d, by[n], *decs[n], mgap)
+            except Exception as e:  # noqa: BLE001 — 못 재면 올리지 않는다
+                sens[n] = {"변형": {}, "오류": f"{type(e).__name__}: {str(e)[:120]}", "모두 시장보다 나음": False}
+    gate = promote_with(gate, rows, cs, sens)
+    gate["sens"] = sens
+    log(f"발견 관문 통과 {sum(1 for v in gate['cells'].values() if v.get('pass'))}칸 · 민감도까지 {len(gate['promote'])}칸 올림 · 266칸 전체 RW {gate['rw_all']['수']}칸")
     if store is not None:
         store.put_json("lab/r11/promote.json", {"plan": PLAN_ISSUE, "cells_hash": meta["cells_hash"], "promote": [
             {"name": n, "cell": next(c for c in cs if c["name"] == n), "vintage": d.vintage} for n in gate["promote"]]})
@@ -859,10 +1104,10 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     if conn is not None:
         from quant.lab.registry import DbRegistry, Experiment
         reg = DbRegistry(conn)
-        by = {c["name"]: c for c in cs}
         for n, r in rows.items():
-            m = {k: v for k, v in r.items() if not k.startswith("_")} | {"gate": gate["cells"].get(n), "n_trials": N_TRIALS, "domain": "discovery",
-                                                                        "family": by[n]["family"], "hash": by[n]["hash"]}
+            m = {k: v for k, v in r.items() if not k.startswith("_")} | {"gate": gate["cells"].get(n), "n_trials": n_trials, "domain": "discovery",
+                                                                        "family": by[n]["family"], "hash": by[n]["hash"],
+                                                                        "sens": plain(gate["sens"].get(n)) if n in gate["sens"] else None}
             reg.add(Experiment(f"R11_{n}", by[n]["id"], {"plan": PLAN_ISSUE, "round": 11, "cell": {k: v for k, v in by[n].items() if k not in ("name",)}},
                                PERIOD, "ff:" + ",".join(sorted({man.get(f, {}).get("vintage") or "" for f in FILES})), sha, plain(m), False))
         conn.commit()
