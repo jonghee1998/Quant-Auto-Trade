@@ -146,7 +146,10 @@ def test_gates_fall_back_to_price_index():
 
 def test_pick_sp_etf_prefers_total_return_and_skips_hedged():
     idx, spy, fx, rate, ktr, _ = synth(end="2022-12-31")
-    s, info = R.pick_sp_etf(synth_etf(idx, spy, fx, ktr))
+    etf = synth_etf(idx, spy, fx, ktr)
+    kr = pd.DatetimeIndex(sorted(idx["date"].unique()))
+    tr = pd.DataFrame({"date": kr[kr >= "2017-11-21"], "code": "TEST05", "name": "가짜 200TR", "close": 1.0, "nav": 1.0, "net_assets": 9e9, "index_name": "코스피 200 TR"})
+    s, info = R.pick_sp_etf(pd.concat([etf, tr], ignore_index=True))       # 코스피 200 TR 추종(이름에 TR, 순자산 큼)은 S&P 후보가 아니다
     assert info["총수익형"] and info["후보 수"] == 1 and s.index[0] == pd.Timestamp("2020-08-10")
 
 

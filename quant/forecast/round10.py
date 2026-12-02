@@ -597,6 +597,8 @@ def pick_sp_etf(etf: pd.DataFrame) -> tuple[pd.Series | None, dict]:
     e = etf[etf["code"] != "069500"].copy()
     e["date"] = pd.to_datetime(e["date"])
     nm = e["name"].astype(str).str.replace(" ", "").str.upper()
+    sp = nm.str.contains("S&P500", regex=False) | e.get("index_name", pd.Series("", index=e.index)).astype(str).str.replace(" ", "").str.upper().str.contains("S&P500", regex=False)
+    e, nm = e[sp], nm[sp]                                                   # 코스피 200 TR 추종 등 다른 ETF는 빼고 S&P500만
     bad = nm.str.contains("(H)", regex=False) | nm.str.contains("선물") | nm.str.contains("레버리지") | nm.str.contains("인버스") | nm.str.contains("커버드") | nm.str.contains("2X")
     e = e[~bad & e["close"].notna()]
     first = e.groupby("code")["date"].min()
@@ -708,11 +710,19 @@ def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, r
     if kx is not None and len(kx) and kx["nav"].notna().sum() > 250:
         nav = kx.assign(date=pd.to_datetime(kx["date"])).groupby("date")["nav"].last().astype(float).sort_index()
         ref = (k_tr if k_tr is not None else k_px * pd.Series((1 + K_DIV_PROXY / 252) ** np.arange(len(k_px)), index=k_px.index))
-        ntr, ndist = nav_tr(nav, ref)
+        ntr, ndist = nav_tr(nav, ref, gap=-0.003 if k_tr is not None else -0.001)    # 가격지수 기준이면 작은 분배금(−0.1% 넘게)도 잡는다(잠그기 전에 정함)
         dd = ann_diff(a.level["K"], ntr)
         g["G3"] = {"pass": bool(abs(dd) <= 0.005), "연 차이(K−KODEX200 총수익)": dd, "분배락으로 본 날": ndist, "기간": [str(ntr.index[0].date()), str(ntr.index[-1].date())]}
     else:
         g["G3"] = {"pass": False, "이유": "KODEX 200(069500) NAV 없음"}
+    if kind != "TR" and etf is not None and len(etf) and "index_name" in etf:      # 보고만: 대체 K가 실제 총수익 지수(TR 추종 ETF의 기초지수 값, 2017-11~)와 얼마나 다른가
+        from quant.kr.krx_index import tr200
+        t = etf[[tr200(n, i) for n, i in zip(etf["name"], etf["index_name"])]]
+        if len(t) and t["index_close"].notna().sum() > 250:
+            tri = t.assign(date=pd.to_datetime(t["date"])).groupby("date")["index_close"].median().astype(float).sort_index()
+            proxy = k_px * pd.Series((1 + K_DIV_PROXY / 252) ** np.arange(len(k_px)), index=k_px.index)
+            g["G3"]["참고: 가격+1.2% − 실제 TR(연)"] = ann_diff(proxy, tri)
+            g["G3"]["참고 기간"] = [str(tri.index[0].date()), str(tri.index[-1].date())]
     fx_gap = max_gap_weekdays(fx, DATA_START - pd.Timedelta(days=400), until)
     rm = rate.copy()
     rm.index = pd.DatetimeIndex(rm.index).to_period("M")

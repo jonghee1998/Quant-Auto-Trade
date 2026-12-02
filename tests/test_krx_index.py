@@ -44,7 +44,9 @@ def fake_fetch(holidays=(), fail_on=None, calls=None):
         else:
             rows = [{"BAS_DD": d, "ISU_CD": "069500", "ISU_NM": "가짜 200", "TDD_CLSPRC": "30,000", "NAV": "30,010", "FLUC_RT": "-0.1"},
                     {"BAS_DD": d, "ISU_CD": "TEST01", "ISU_NM": "가짜 미국S&P500TR", "TDD_CLSPRC": "12,000", "NAV": "12,001", "INVSTASST_NETASST_TOTAMT": "5"},
-                    {"BAS_DD": d, "ISU_CD": "TEST02", "ISU_NM": "가짜 반도체", "TDD_CLSPRC": "9,000"}]
+                    {"BAS_DD": d, "ISU_CD": "TEST02", "ISU_NM": "가짜 반도체", "TDD_CLSPRC": "9,000"},
+                    {"BAS_DD": d, "ISU_CD": "TEST03", "ISU_NM": "가짜 200TR", "TDD_CLSPRC": "15,000", "IDX_IND_NM": "코스피 200 TR", "OBJ_STKPRC_IDX": "2,500.5"},
+                    {"BAS_DD": d, "ISU_CD": "TEST04", "ISU_NM": "가짜 200TR 레버리지", "TDD_CLSPRC": "9,000", "IDX_IND_NM": "코스피 200 TR 레버리지"}]
         return Response(200, json.dumps({"OutBlock_1": rows}))
     return fetch
 
@@ -56,7 +58,8 @@ def test_weekdays_skip_weekends():
 
 def test_etf_keeps_only_k200_and_sp500():
     rows = KI.etf_rows(KI.raw(fake_fetch(), "etf", date(2010, 1, 4), "가짜키"), date(2010, 1, 4))
-    assert {r["code"] for r in rows} == {"069500", "TEST01"}
+    assert {r["code"] for r in rows} == {"069500", "TEST01", "TEST03"}                 # 레버리지·다른 ETF는 버린다
+    assert next(r for r in rows if r["code"] == "TEST03")["index_close"] == 2500.5     # 코스피 200 총수익 지수 값
     r = next(r for r in rows if r["code"] == "069500")
     assert r["close"] == 30000.0 and r["nav"] == 30010.0 and r["ret"] == pytest.approx(-0.001)
 
@@ -90,7 +93,7 @@ def test_run_stops_on_error_and_keeps_progress():
     s = KI.run(fake_fetch(fail_on="20100106"), st, "가짜키", "etf", calls=10, last=date(2010, 1, 8), log=lambda *_: None, sleep=lambda *_: None)
     assert s["calls"] == 2 and s["stopped"].startswith("HttpError")
     assert sorted(st.get_json("kr/etf/manifest.json")) == ["2010-01-04", "2010-01-05"]
-    assert set(st.f["kr/etf/2010.parquet"]["code"]) == {"069500", "TEST01"}
+    assert set(st.f["kr/etf/2010.parquet"]["code"]) == {"069500", "TEST01", "TEST03"}
 
 
 def test_year_files_split():
@@ -103,7 +106,7 @@ def test_year_files_split():
 def test_probe_reports_counts_only():
     logs = []
     out = KI.probe(fake_fetch(), date(2015, 6, 15), "가짜키", log=logs.append)
-    assert out["idx"]["코스피 200 있음"] and out["idx"]["TR 이름 있음"] and out["etf"]["069500 있음"] and out["etf"]["S&P500 이름 ETF 수"] == 1
+    assert out["idx"]["코스피 200 있음"] and out["idx"]["TR 이름 있음"] and out["etf"]["069500 있음"] and out["etf"]["S&P500 이름 ETF 수"] == 1 and out["etf"]["코스피 200 TR 추종 ETF 수"] == 1
     assert "TEST01" not in " ".join(logs) and "가짜 반도체" not in " ".join(logs)
     bad = KI.probe(fake_fetch(fail_on="20150615"), date(2015, 6, 15), "가짜키", log=lambda *_: None)
     assert "오류" in bad["idx"] and "오류" in bad["etf"]
