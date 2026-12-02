@@ -906,6 +906,24 @@ def _round9(a, conn, prices, fx, mf, sha, out: Path) -> int:
     return 0 if any("error" not in r for r in res["rows"]) else 1
 
 
+def _round_gc(a, prices, sha, out: Path) -> int:
+    """설계 #247: GC_D1·GC_D2 진단 — 상태·날짜·횟수만. Registry에 시도로 기록하지 않는다."""
+    from . import cross_diag as G
+    r = G.report(prices.get("SPY"), prices.get("VFINX"))
+    lines = G.conclude(r)
+    meta = {"plan_issue": 247, "code_version": sha, "data_date": str(prices.index[-1].date()), "시도": "0(진단)"}
+    md = ["# 골든크로스 진단(설계 #247) — 시도 0, 수익 계산 없음", "", "## GC_D1 200일선과 같은가", ""]
+    for k, v in r["GC_D1"].items():
+        md.append(f"- {k}: {v}")
+    md += ["", "## GC_D2 큰 하락에서 피함 신호", ""] + [f"- {k}: {v}" for k, v in r["GC_D2"].items()]
+    md += ["", "## 미리 적은 결론", ""] + [f"- {x}" for x in lines]
+    text = "\n".join(md) + "\n"
+    (out / f"forecast-{a.period}.md").write_text(text)
+    (out / f"forecast-{a.period}.json").write_text(json.dumps({"meta": meta, **r, "conclusion": lines}, ensure_ascii=False, default=str, indent=1))
+    print(text)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--period", choices=["dev", "valid"], default="dev")
@@ -921,6 +939,10 @@ def main() -> int:
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    if any(i.strip().startswith("GC_") for i in a.ids.split(",")):          # 골든크로스 진단(설계 #247): 시도 0, 수익 계산 없음
+        with psycopg.connect(url) as conn:
+            prices, _ = load_prices(conn)
+        return _round_gc(a, prices, sha, out)
     with psycopg.connect(url) as conn:
         prices, fx = load_prices(conn)
         prices = prices.loc[:, [c for c in prices.columns if prices[c].notna().any()]]
