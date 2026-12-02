@@ -271,3 +271,73 @@ def originals(rows: list[dict]) -> dict:
 def period_key(pe: pd.Timestamp, fiscal_period: str) -> str | None:
     k = kind_of(fiscal_period)
     return f"{pe.year}.{pe.month:02d} {k}" if k else None
+
+
+# ------------------------------------------------------------------ 9차(설계 #235): 잠정실적 공시일 사건
+DEDUP_DAYS = 40
+
+
+def prelim_events(prelim: tuple[set, dict], corp_of: dict, p: P.Panel, uni: Universe, periodic: pd.DataFrame | None = None,
+                  *, dedup: int = DEDUP_DAYS) -> tuple[pd.DataFrame, dict]:
+    """잠정실적 공시 접수일 → 사건표(열 ci·code·f·sig_i·filed). f = 접수일 이상 첫 거래일, sig_i = f+1(반응을 안 날) → entry_lag 1이면 f+2 체결.
+    같은 회사가 dedup거래일 안에 다시 내면 첫 것만. 같은 회사 정기보고서(periodic의 sig_i)가 [f−20, f+1]에 있으면 버린다. f−1에 후보인 것만."""
+    done, dates = prelim
+    code_of = {}
+    for code, corp in corp_of.items():
+        if str(code).endswith("0") or corp not in code_of:
+            code_of[corp] = str(code)
+    ci = {c: k for k, c in enumerate(p.codes.astype(str))}
+    per = {}
+    if periodic is not None and len(periodic):
+        for c, g in periodic.groupby("code"):
+            per[str(c)] = np.sort(g["sig_i"].to_numpy(int))
+    dv = p.dates.values
+    rows, cnt = [], {"공시": 0, "중복": 0, "정기보고서 겹침": 0, "후보 아님": 0, "시세 없음": 0}
+    cache: dict[int, np.ndarray] = {}
+    for corp, ds in dates.items():
+        code = code_of.get(corp)
+        if code is None or code not in ci:
+            cnt["시세 없음"] += len(ds)
+            continue
+        j = ci[code]
+        last = -10 ** 9
+        for d in ds:
+            cnt["공시"] += 1
+            f = int(np.searchsorted(dv, np.datetime64(d), side="left"))
+            if f < 1 or f + 2 >= len(dv):
+                cnt["시세 없음"] += 1
+                continue
+            if f - last < dedup:
+                cnt["중복"] += 1
+                continue
+            last = f
+            s = per.get(code)
+            if s is not None and len(s) and ((s >= f - 20) & (s <= f + 1)).any():
+                cnt["정기보고서 겹침"] += 1
+                continue
+            if f - 1 not in cache:
+                cache[f - 1] = uni.mask(f - 1)
+            if not cache[f - 1][j]:
+                cnt["후보 아님"] += 1
+                continue
+            rows.append((j, code, f, f + 1, pd.Timestamp(d)))
+    ev = pd.DataFrame(rows, columns=["ci", "code", "f", "sig_i", "filed"])
+    return ev.sort_values(["f", "ci"]).reset_index(drop=True), cnt
+
+
+def reaction(ev: pd.DataFrame, A: np.ndarray, gone_day: np.ndarray, peer_fn, gone_loss: float = 0.5) -> np.ndarray:
+    """반응: f−1 종가 → f+1 종가의 수익 − 같은 창 칸 맞수(체결일 f+2 기준) 같은 비중 평균. f+1 종가 뒤 시세는 읽지 않는다."""
+    out = []
+    for ci, f in zip(ev["ci"].astype(int), ev["f"].astype(int)):
+        a, b = f - 1, f + 1
+        pe = np.asarray(peer_fn(ci, f + 2), dtype=int)
+        if not len(pe):
+            out.append(np.nan)
+            continue
+        def win(u):
+            with np.errstate(invalid="ignore", divide="ignore"):
+                r = A[b, u] / A[a, u] - 1
+            g = (gone_day[u] > a) & (gone_day[u] <= b)
+            return np.where(g, (1 + r) * (1 - gone_loss) - 1, r)
+        out.append(float(win(np.array([ci]))[0] - np.nanmean(win(pe))))
+    return np.array(out, dtype=float)
