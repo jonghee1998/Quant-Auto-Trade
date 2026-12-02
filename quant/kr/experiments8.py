@@ -261,8 +261,9 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     log(f"최소 검출 효과(사건 연구): 월 {mde * 100:.2f}% vs 왕복 비용 {rt * 100:.2f}%")
     power_ok = bool(mde <= rt)
 
-    oneshot.acquire(conn, key, plan=PLAN_ISSUE, period=period, sha=sha, reason=reason)   # 수익을 계산하기 **전에** 잠근다
     from .run import fresh_conn
+    conn = fresh_conn(conn)                                   # 관문·대조 계산이 길어 처음 연결은 쉬다가 끊긴다(첫 실행 46816196945) — 잠그기 직전에 새로 연다
+    oneshot.acquire(conn, key, plan=PLAN_ISSUE, period=period, sha=sha, reason=reason)   # 수익을 계산하기 **전에** 잠근다
     conn = fresh_conn(conn)
 
     # ---------------- 수익
