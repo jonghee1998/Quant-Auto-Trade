@@ -41,6 +41,10 @@ INDUSTRY = """  This file was created using the 202410 CRSP database.
   Number of Firms in Portfolios
 ,NoDur,Durbl
 192607,     40,     12
+
+  Value-Weighted Average of BE/ME
+,NoDur,Durbl
+  1926,   0.81,   0.55
 """
 
 DAILY = """This file was created by CMPT_ME_BEME_RETS_DAILY.
@@ -93,6 +97,8 @@ def test_parse_industry_sections_and_missing():
     assert ew.loc["1926-07-31", "NoDur"] == pytest.approx(0.0045)
     n = F.wide(df, "Number of Firms in Portfolios")
     assert n.loc["1926-07-31", "NoDur"] == 40                                 # 종목 수는 ÷100 하지 않는다
+    be = df[df["section"] == "Value-Weighted Average of BE/ME"]
+    assert be[be["series"] == "NoDur"]["value"].iloc[0] == pytest.approx(0.81)   # 장부/시가 비율도 그대로
 
 
 def test_parse_daily():
