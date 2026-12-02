@@ -97,7 +97,7 @@ def parse(text: str) -> pd.DataFrame:
     df = pd.DataFrame(rows, columns=["section", "freq", "date", "series", "value"])
     if df.empty:
         return df
-    pct = ~df["section"].str.contains(r"Number of Firms|Firm Size|Sum of BE|Value Weight Average of BE", case=False, regex=True)
+    pct = ~df["section"].str.contains(r"Number of Firms|Firm Size|Sum of BE|Average of BE", case=False, regex=True)
     df.loc[pct, "value"] = df.loc[pct, "value"] / 100.0                   # 수익률(%)만 ÷100, 종목 수·크기는 그대로
     return df
 
