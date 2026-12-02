@@ -37,9 +37,11 @@ REV_WIN, REV_QUIET, REV_MAX, REV_MIN_N = 10, 20, 3, 300
 
 
 # ------------------------------------------------------------------ K200P
-def k200p(p: P.Panel, gone_day: np.ndarray, n_top: int = 200, gone_loss: float = 0.5) -> tuple[pd.Series, dict]:
-    """한국 지수 대역의 날별 지수. 구성은 6·12월 마지막 거래일의 **전날** 시총으로 정하고 다음 거래일부터 쓴다(시작은 첫날 시총)."""
-    kospi = (p.market.reindex(p.codes) == "KOSPI").to_numpy() & p.common.reindex(p.codes).fillna(False).to_numpy(dtype=bool)
+def k200p(p: P.Panel, gone_day: np.ndarray, n_top: int = 200, gone_loss: float = 0.5, kospi_at: np.ndarray | None = None) -> tuple[pd.Series, dict]:
+    """한국 지수 대역의 날별 지수. 구성은 6·12월 마지막 거래일의 **전날** 시총으로 정하고 다음 거래일부터 쓴다(시작은 첫날 시총).
+    kospi_at(날 × 종목): 그날 유가증권 시장이었나(그 시점 값, 판정 #252). 없으면 마지막으로 본 시장."""
+    common = p.common.reindex(p.codes).fillna(False).to_numpy(dtype=bool)
+    kospi_last = (p.market.reindex(p.codes) == "KOSPI").to_numpy() & common
     mc = p.mcap.to_numpy()
     R = np.nan_to_num(p.ret.to_numpy(), nan=0.0)
     tr = p.traded.to_numpy(dtype=bool)
@@ -47,6 +49,7 @@ def k200p(p: P.Panel, gone_day: np.ndarray, n_top: int = 200, gone_loss: float =
     recon = {i for i in range(1, len(dates) - 1) if dates[i].month in (6, 12) and dates[i + 1].month != dates[i].month}
 
     def pick(i):
+        kospi = (kospi_at[i] & common) if kospi_at is not None else kospi_last
         m = np.where(kospi & tr[i] & np.isfinite(mc[i]), mc[i], -np.inf)
         top = np.argsort(-m)[:n_top]
         return top[np.isfinite(m[top])]
@@ -177,6 +180,44 @@ def pick_controls(up: pd.DataFrame, A, gone, peers, busy: dict, n_days: int) -> 
     return pd.DataFrame(rows, columns=["ci", "sig_i", "f_of"]), stat
 
 
+def paired_rev(up: pd.DataFrame, ctrl: pd.DataFrame, ctx, peers) -> dict:
+    """판정 #252 2번: 대조가 있는 사건만 같은 사건끼리 짝지어(사건 car − 그 사건 대조 car 평균) 차이를 낸다.
+    시즌 묶음 평균·t, 중앙값, 5% 절사평균, 사건 수 가중 평균. 잴 힘(2.8 × 시즌 sd ÷ √시즌)을 먼저 적고, 그것이 0.5%p를 넘으면 '가를 수 없음(잴 힘 없음)'."""
+    def one(ci, sig):
+        c = L.event_car(pd.DataFrame({"ci": [ci], "sig_i": [sig]}), ctx, h=20, lag=1, bench=peers)
+        return (c["car"].iloc[0], c["entry"].iloc[0]) if len(c) else (np.nan, None)
+    rows = []
+    for f, g in ctrl.groupby("f_of"):
+        e = up[up["f"] == f]
+        if not len(e):
+            continue
+        ce, ent = one(int(e["ci"].iloc[0]), int(e["sig_i"].iloc[0]))
+        cs = [one(int(c), int(s))[0] for c, s in zip(g["ci"], g["sig_i"])]
+        cs = [x for x in cs if np.isfinite(x)]
+        if np.isfinite(ce) and cs and ent is not None:
+            rows.append((ent, ce - float(np.mean(cs))))
+    if not rows:
+        return {"짝": 0, "결론": "판정 불가(짝 없음)"}
+    d = pd.DataFrame(rows, columns=["entry", "car"])
+    ss = L.season_stats(d)
+    x = d["car"].to_numpy()
+    lo, hi = np.quantile(x, [0.05, 0.95])
+    out = {"짝": int(len(d)), "시즌": ss, "중앙값": float(np.median(x)), "5% 절사평균": float(x[(x >= lo) & (x <= hi)].mean()),
+           "사건 수 가중 평균": float(x.mean())}
+    mde = ss.get("mde")
+    if len(d) < REV_MIN_N:
+        out["결론"] = f"판정 불가(짝 {len(d)}개 < {REV_MIN_N})"
+    elif mde is None or mde > 0.005:
+        out["결론"] = f"가를 수 없음(잴 힘 없음 — 최소 검출 효과 {(mde or 0) * 100:.2f}%p > 0.5%p). 잠정 숫자는 받지 않는다(크기가 g*에 못 미침)."
+    elif abs(ss["mean"]) <= 0.005:
+        out["결론"] = "잠정실적 반등은 대부분 단기 되돌림 — 정보 효과로 보지 않음. 잠정실적 숫자 받기는 하지 않는다."
+    elif ss["mean"] > 0.005 and (ss.get("t") or 0) >= 2:
+        out["결론"] = "정보 성분이 있어 보이지만 크기가 g*(3.29%)에 못 미친다. 개발 구간 사건형은 닫힌 채로 둔다."
+    else:
+        out["결론"] = "가를 수 없음."
+    return out
+
+
 # ------------------------------------------------------------------ 실행
 def run_round(px, fund_api, fund_xbrl, corp, filings, prelim, alive, conn, store=None, *, period: str, ids: set, sha: str, log=print) -> dict:
     import warnings
@@ -193,7 +234,10 @@ def run_round(px, fund_api, fund_xbrl, corp, filings, prelim, alive, conn, store
     fin_k = E6.is_fin(corp, pk.codes).to_numpy()
     uk = V.Universe(pk, **E1.UNIV, drop=fin_k)
     ck = L.book_ctx(pk, uk)
-    idx, comp = k200p(pk, ck.gone_day)
+    pxk = px[px["date"] <= "2020-06-30"]
+    mk = (pxk.assign(k=pxk["market"] == "KOSPI").pivot_table(index="date", columns="code", values="k", aggfunc="last")
+          .reindex(index=pk.dates, columns=pk.codes).fillna(False).to_numpy(dtype=bool))
+    idx, comp = k200p(pk, ck.gone_day, kospi_at=mk)
     extra["K200P 구성"] = {"재구성 횟수": len(comp), "종목 수(처음 세 번)": [len(v) for v in list(comp.values())[:3]]}
     kodex = None
     spy = None
@@ -201,7 +245,7 @@ def run_round(px, fund_api, fund_xbrl, corp, filings, prelim, alive, conn, store
         if conn is not None:
             with conn.cursor() as cur:
                 cur.execute("""select p.date, p.close * coalesce(p.adj_factor, 1) from prices_daily p join instruments i on i.id = p.instrument_id
-                               where i.market = 'KR' and i.name = 'KODEX 200' and p.date <= %s order by p.date""", (SEAL.date(),))
+                               where i.market = 'KR' and (i.code = '069500' or i.name = 'KODEX 200') and p.date <= %s order by p.date""", (SEAL.date(),))
                 kd = cur.fetchall()
             if kd:
                 kodex = pd.Series([float(v) for _, v in kd], index=pd.to_datetime([d for d, _ in kd]))
@@ -245,7 +289,7 @@ def run_round(px, fund_api, fund_xbrl, corp, filings, prelim, alive, conn, store
         hb = L.hold_bench(ck, 1, len(pk.dates) - 1)
         kc = L.monthly(hb["cap"])
         for nm, (a, b) in (("A 2012~2016", MIX_A), ("B 2010~2019-11", MIX_B)):
-            months = [t for t in km.index if pd.Timestamp(a) + pd.offsets.MonthEnd(0) < t <= pd.Timestamp(b) + pd.offsets.MonthEnd(1)]
+            months = [t for t in km.index if pd.Timestamp(a) <= t <= pd.Timestamp(b) + pd.offsets.MonthEnd(0)]   # 보유 달 = 구간 안 달력 달(판정 #252: 꼬리표 맞춤)
             for dv in (0.0, K_DIV):
                 for side, ser in (("KB_MIX", km), ("KB_MIX_CAP", kc)):
                     k = f"{side} {nm} 배당{'+2%p' if dv else '0'}"
@@ -289,20 +333,8 @@ def run_round(px, fund_api, fund_xbrl, corp, filings, prelim, alive, conn, store
             busy.setdefault(c, []).append(s_)
         busy = {k: np.array(sorted(v)) for k, v in busy.items()}
         ctrl, st = pick_controls(up, ctx.A, ctx.gone_day, peers, busy, len(p.dates))
-        cu = L.event_car(up, ctx, h=20, lag=1, bench=peers)
-        cc = L.event_car(ctrl, ctx, h=20, lag=1, bench=peers)
-        su, sc = E9.season_series(cu), E9.season_series(cc)
-        dd = (su - sc).dropna()
-        rev = {"UP": L.season_stats(cu), "대조": L.season_stats(cc), "대조 수": int(len(ctrl)), **st,
-               "차이(UP − 대조) 시즌 평균": float(dd.mean()) if len(dd) else None, "차이 t": L.tstat_safe(dd) if len(dd) > 2 else None}
-        if len(ctrl) < REV_MIN_N:
-            rev["결론"] = "판정 불가(대조 300건 미만)"
-        elif dd.mean() is not None and -0.005 <= dd.mean() <= 0.005:
-            rev["결론"] = "잠정실적 반등은 대부분 단기 되돌림 — 정보 효과로 보지 않음. 잠정실적 숫자 받기는 하지 않는다."
-        elif dd.mean() > 0.005 and (rev["차이 t"] or 0) >= 2:
-            rev["결론"] = "정보 성분이 있어 보이지만 크기가 g*(3.29%)에 못 미친다. 개발 구간 사건형은 닫힌 채로 둔다."
-        else:
-            rev["결론"] = "가를 수 없음."
+        rev = paired_rev(up, ctrl, ctx, peers)
+        rev.update({"대조 수": int(len(ctrl)), **st})
         rev["주의"] = "대조의 '앞뒤 20일 안 공시 없음'은 표본 정의라 앞날 정보가 들어간다 — 매매 규칙이 아니다."
     except Exception as e:  # noqa: BLE001
         rev = {"오류": f"{type(e).__name__}: {str(e)[:120]}"}
