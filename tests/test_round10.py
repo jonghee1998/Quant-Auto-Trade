@@ -203,7 +203,7 @@ def test_run_locks_before_measuring(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", "")
     monkeypatch.setattr(R, "load_inputs", lambda conn, store: R.Inputs(idx, etf, spy, fx, rate))
     monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
-    monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: order.append("lock"))
+    monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: order.append(("lock", k["period"])))
 
     def fake_measure(*a, **k):
         order.append("measure")
@@ -211,7 +211,8 @@ def test_run_locks_before_measuring(monkeypatch, tmp_path):
     monkeypatch.setattr(R, "measure", fake_measure)
     with pytest.raises(SystemExit):
         R.run(FakeConn(), None, ids={"R10"}, sha="t", out=tmp_path, log=lambda *_: None)
-    assert order == ["lock", "measure"]
+    assert order == [("lock", "oos"), "measure"]                                    # 장부의 구간 이름은 허용된 값(dev·valid·holdout·oos)만 — 1회차가 'all'로 잠금에서 막혔다
+    assert R.PERIOD in ("dev", "valid", "holdout", "oos")
 
 
 def test_run_refuses_second_time(monkeypatch, tmp_path):
