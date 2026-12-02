@@ -130,3 +130,16 @@ def test_run_saves_and_skips_missing():
 def test_file_list_has_core_sets():
     assert "F-F_Research_Data_Factors_daily" in F.FILES and "49_Industry_Portfolios" in F.FILES and "Developed_3_Factors" in F.FILES
     assert F.url("X").endswith("/X_CSV.zip")
+
+
+def test_list_names_reads_library_links():
+    html = ('<a href="ftp/F-F_Research_Data_Factors_CSV.zip">CSV</a> <a href="ftp/F-F_Research_Data_Factors_TXT.zip">TXT</a>'
+            '<a href="ftp/Japan_Value_Growth_CSV.zip">CSV</a><a href="FTP/Japan_Value_Growth_CSV.zip">CSV</a>')
+    seen = []
+
+    def fetch(u, params=None, headers=None):
+        seen.append(u)
+        return Response(200, html, html.encode())
+    assert F.list_names(fetch) == ["F-F_Research_Data_Factors", "Japan_Value_Growth"]
+    assert F.list_names(fetch, "japan") == ["Japan_Value_Growth"]
+    assert seen[0] == F.LIBRARY
