@@ -34,15 +34,19 @@ SHILLER_COLS = {"date": "date", "p": "P", "d": "D", "e": "E", "cpi": "CPI", "rat
 
 # ---------------------------------------------------------------- Shiller
 
-def shiller_url(fetch: Fetch, sleep=time.sleep) -> tuple[str, str]:
-    """(주소, 어디서 찾았나). shillerdata.com 첫 화면의 ie_data.xls 링크 → 없으면 예일 옛 주소."""
+def shiller_url(fetch: Fetch, sleep=time.sleep, log=None) -> tuple[str, str]:
+    """(주소, 어디서 찾았나). shillerdata.com 첫 화면의 ie_data.xls 링크 → 없으면 예일 옛 주소. log가 있으면 찾은 흔적을 적는다(probe)."""
     try:
-        html = get_text(fetch, SHILLER_HOME, source="shiller/home", sleep=sleep)
-        m = _XLS.search(html.replace("&amp;", "&"))
+        html = get_text(fetch, SHILLER_HOME, source="shiller/home", sleep=sleep).replace("&amp;", "&")
+        m = _XLS.search(html)
         if m:
             return m.group(1), "shillerdata.com"
-    except HttpError:
-        pass
+        if log:
+            links = re.findall(r"""href=["']([^"']+)["']""", html)
+            log(f"shillerdata.com: 글자 {len(html):,} · 링크 {len(links)} · xls 든 링크 {[x[:120] for x in links if 'xls' in x.lower()][:5]}")
+    except HttpError as e:
+        if log:
+            log(f"shillerdata.com: {str(e)[:120]}")
     return SHILLER_YALE, "yale"
 
 
@@ -128,10 +132,14 @@ def run(fetch: Fetch, store, what: str, *, api_key: str = "", log=print, sleep=t
     man = (store.get_json("longrun/manifest.json", {}) or {}) if store is not None else {}
     got, bad = [], []
     if what == "shiller":
-        url, src = shiller_url(fetch, sleep)
+        url, src = shiller_url(fetch, sleep, log if probe else None)
         try:
             blob = get_bytes(fetch, url, source="shiller/xls", sleep=sleep)
-            df = parse_shiller(read_xls(blob))
+            sh = read_xls(blob)
+            if probe:                                                      # 공개 자료의 머리글 모양만(첫 12줄 앞 14칸)
+                for i in range(min(12, len(sh))):
+                    log(f"  시트 {i}: " + " | ".join(str(x)[:14] for x in sh.iloc[i].tolist()[:14]))
+            df = parse_shiller(sh)
         except (HttpError, ValueError) as e:
             log(f"shiller: 실패({type(e).__name__}: {str(e)[:120]}) · 찾은 곳 {src}")
             return {"받음": [], "실패": ["shiller"]}
