@@ -224,3 +224,13 @@ def test_calendar_ignores_etf_holiday_rows():
     assert list(R.kr_calendar(idx, etf)) == [days[0], days[1], days[3]]
     etf2 = etf.assign(close=[10.0, 11.0, 11.5, 12.0], value=[5.0, 6.0, 4.0, 7.0])                                  # 7일에 진짜 거래 → K가 빠진 날로 잡힌다
     assert list(R.kr_calendar(idx, etf2)) == list(days)
+
+
+def test_tr_name_is_krw_total_return_only():
+    days = pd.bdate_range("2020-01-02", periods=5)
+    idx = pd.concat([pd.DataFrame({"date": days, "name": "코스피 200", "close": 1.0}),
+                     pd.DataFrame({"date": days, "name": "코스피 200 25/50 NTR USD 지수", "close": 2.0})], ignore_index=True)
+    tr, px, name = R.k_series(idx)
+    assert tr is None and name is None and len(px) == 5                     # USD·NTR 지수는 원화 총수익이 아니다
+    tr2, _, name2 = R.k_series(pd.concat([idx, pd.DataFrame({"date": days, "name": "코스피 200 TR", "close": 3.0})], ignore_index=True))
+    assert name2 == "코스피 200 TR" and float(tr2.iloc[0]) == 3.0
