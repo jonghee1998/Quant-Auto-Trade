@@ -833,3 +833,30 @@ def car_summary(c: pd.DataFrame) -> dict:
         return {"events": 0, "mean": None, "t": None}
     m = c.groupby(c["entry"].dt.to_period("M"))["car"].mean()
     return {"events": int(len(c)), "mean": float(c["car"].mean()), "months": int(len(m)), "t": tstat_safe(m) if len(m) > 2 else None}
+
+
+# ------------------------------------------------------------------ 측정 도구: '그냥 들고 있기'와 비교(판정 #227 1번, 시도 아님)
+def hold_bench(ctx: BookCtx, start_i: int, end_i: int) -> pd.DataFrame:
+    """회전 비용 없이 그냥 들고 있는 기준선 2개의 날별 평가액: 전날 후보의 시가총액 가중(cap)·같은 비중(eq).
+    비용·세금을 물리지 않는다 — 사건 장부(비용 냄)와 나란히 놓으면 매매로 잃는 돈이 그대로 보인다."""
+    eq = np.zeros(end_i - start_i + 1)
+    for k, d in enumerate(range(start_i, end_i + 1)):
+        u = np.flatnonzero(ctx.mask(d - 1)) if d > 0 else np.array([], dtype=int)
+        eq[k] = float(ctx.R[d, u].mean()) if len(u) else 0.0
+    idx = ctx.dates[start_i:end_i + 1]
+    cap = np.cumprod(1 + ctx.idle_ret[start_i:end_i + 1])
+    return pd.DataFrame({"cap": cap, "eq": np.cumprod(1 + eq)}, index=idx)
+
+
+def abs_report(book: dict, hold: pd.DataFrame, months: pd.DatetimeIndex | None = None) -> dict:
+    """사건 장부의 **절대** 세후 수익(매매 비용·거래세를 이미 낸 평가액, 국내 양도세 0 가정)과 '그냥 들고 있기' 대비 차이.
+    `slot_book`의 같은 시점 기준선은 같은 비용을 내서 차이에서 비용이 지워진다 — 이 표가 그 빈칸을 채운다."""
+    r = monthly(book["nav"])
+    rb = monthly(book["nav_base"])
+    hc, he = monthly(hold["cap"]), monthly(hold["eq"])
+    if months is not None:
+        r, rb, hc, he = (x.reindex(months) for x in (r, rb, hc, he))
+    out = {"장부": stats(r), "같은 시점 기준선(비용 냄)": stats(rb), "그냥 들고 있기 cap": stats(hc), "그냥 들고 있기 eq": stats(he),
+           "장부 − 들고 있기 cap": excess_t(r, hc), "장부 − 들고 있기 eq": excess_t(r, he),
+           "기준선 회전 비용(기준선 − 들고 있기 eq, 월)": excess_t(rb, he)["mean"]}
+    return out

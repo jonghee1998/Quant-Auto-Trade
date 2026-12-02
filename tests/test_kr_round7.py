@@ -303,3 +303,18 @@ def test_sp_calendar_maps_signal_month_to_the_next_calendar_month_without_duplic
 def test_rerun_needs_a_human_token_and_adds_trials():
     from quant.kr import experiments7 as E7
     assert E7.N_TRIALS == E7.PREV_TRIALS + E7.ROUND_TRIALS * (1 + E7.RERUNS) and E7.RERUN_REASON
+
+
+def test_hold_bench_shows_trading_costs_that_the_matched_baseline_cancels():
+    """같은 비용을 내는 기준선과의 차이에서는 비용이 지워지지만, 그냥 들고 있기와 비교하면 비용만큼 뒤진다."""
+    from quant.kr import lab as L
+    px, _, corp, _ = _synth(n=20, end="2012-12-31", vol=0.0)
+    p, uni, ctx = _ctx(px, corp)
+    ev = pd.DataFrame([(c, s, 0.05) for s in range(270, 480, 25) for c in range(5)], columns=["ci", "sig_i", "sue_mc"])
+    b = L.slot_book(ev, ctx, hold=10, start_i=270, end_i=len(p.dates) - 1)
+    h = L.hold_bench(ctx, 270, len(p.dates) - 1)
+    rep = L.abs_report(b, h)
+    assert np.allclose(h["cap"], 1.0) and np.allclose(h["eq"], 1.0)          # 가격이 안 움직이면 그냥 들고 있기는 그대로
+    assert rep["장부"]["cagr"] < 0 and rep["장부 − 들고 있기 eq"]["mean"] < 0 # 사고판 장부는 비용만큼 잃는다
+    d = (L.monthly(b["nav"]) - L.monthly(b["nav_base"])).abs().max()
+    assert d < 1e-9                                                           # 같은 시점 기준선과의 차이에서는 비용이 지워진다
