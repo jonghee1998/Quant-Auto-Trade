@@ -42,6 +42,19 @@ def test_parse_shiller_ignores_side_table_header():
     assert set(df["series"]) == {"P", "D", "E", "CPI", "GS10"} and df["date"].min() == pd.Timestamp("1871-01-01")
 
 
+def test_parse_shiller_multi_row_header_bond_returns():
+    """채권 총수익 열은 머리글이 네 줄(Monthly / Total / Bond / Returns)이다 — 이어 붙여 BOND_TR로."""
+    sh = sheet()
+    col = pd.Series([None] * len(sh))
+    col.iloc[0:4] = ["Monthly", "Total", "Bond", "Returns"]                 # 머리글 줄(3번)과 그 위 세 줄
+    col.iloc[4:] = [1.004] * (len(sh) - 4)
+    sh = pd.concat([sh, col.rename(8)], axis=1)
+    sh.columns = range(sh.shape[1])
+    df = L.parse_shiller(sh)
+    b = df[df["series"] == "BOND_TR"]
+    assert len(b) == 14 and b["value"].iloc[0] == pytest.approx(1.004)
+
+
 def test_parse_shiller_needs_header():
     with pytest.raises(ValueError):
         L.parse_shiller(pd.DataFrame([[1, 2], [3, 4]]))
