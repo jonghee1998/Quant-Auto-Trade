@@ -135,6 +135,15 @@ def main() -> int:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    if a.mode == "run" and any(s.strip().startswith("R10") for s in a.ids.split(",")):   # 10차(설계 #259): 지수·ETF(R2) + SPY·환율·금리(DB)만 읽는다
+        from quant.forecast import round10 as R10
+        if not os.environ.get("DATABASE_URL"):
+            print("DATABASE_URL 없음 → 실행 안 함(10차는 잠금·SPY·환율이 DB에 있다)")
+            return 1
+        import psycopg
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        ids10 = {s.strip() for s in a.ids.split(",") if s.strip()}
+        return R10.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids10, sha=sha, out=out, log=lambda s: print(s, flush=True))
     px, fund, corp, man, fman = load_all(R2())
     if a.mode == "summary":
         p = P.Panel.build(px)
