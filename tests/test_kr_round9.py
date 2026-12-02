@@ -88,7 +88,7 @@ def test_round9_stops_before_lock_when_power_is_short(monkeypatch):
     called = []
     monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: called.append("lock"))
     monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
-    for k, v in {"N_RND": 3, "G3_N": 2, "G0_TOL": 1.0, "G4_MED": 0, "G4_FALL": 1.0, "G5_UP": 1, "G5_SEASONS": 0, "PEER_RULE": "①제외3일"}.items():
+    for k, v in {"N_RND": 3, "G3_N": 2, "G0_TOL": 1.0, "G4_MED": 0, "G4_FALL": 1.0, "G5_UP": 1, "G5_SEASONS": 0, "PEER_RULE": "①제외3일", "G6_REF": "비용"}.items():
         monkeypatch.setattr(E9, k, v)
     r = E9.run_round(px, fx.iloc[0:0], fx, corp, fil, (set(dates), dates), set(px["code"]), None, None, period="dev", ids={"K9"}, sha="t", log=QUIET)
     assert called == [] and "잴 힘 없음" in r["json"]["conclusion"]
@@ -152,3 +152,43 @@ def test_g3_uses_the_same_peer_rule_as_the_main_calculation():
         react = V.reaction(ev, ctx.A, ctx.gone_day, pe)
         g = E9.g3_leak(px, q, p, ev, react, [0, 1], lambda codes: E6.is_fin(corp, codes).to_numpy(), {"min_mcap": 1e11, "min_value": 5e8}, excl, rule)
         assert g["같은 비율"] == 1.0
+
+
+def test_missing_code_reasons_split_listing_after_panel_end():
+    from quant.kr import events as V
+    px, fx, corp, p, uni, ctx, cm = _base()
+    cm2 = {**cm, "T99990": "00009999"}
+    dates = {"00009999": np.array([np.datetime64("2013-05-01")], dtype="datetime64[ns]"),
+             "00008888": np.array([np.datetime64("2013-05-01")], dtype="datetime64[ns]")}
+    _, cnt = V.prelim_events((set(dates), dates), cm2, p, uni, None, first_seen={"T99990": pd.Timestamp("2018-01-02")})
+    why = cnt["시세 없음(이유·해)"]
+    assert why["패널 끝 뒤 상장(전체 시세에서 첫 거래일이 끊은 날 뒤)"] == {2013: 1}
+    assert why["고유번호에 맞는 종목코드가 회사표에 없음"] == {2013: 1}
+
+
+def test_g6_compares_with_g_star_before_lock(monkeypatch):
+    """승인된 다시 돌기(판정 #243 2번): 최소 검출 효과를 g*(20일, 수익 없이 굴린 u)와 비교하고, 그 값은 잠그기 전에 적힌다."""
+    from quant.kr import experiments9 as E9
+    from quant.kr import oneshot
+    px, fx, corp, fil = _synth(n=60, seed=3, end="2017-04-28", vol=0.02)
+    rng = np.random.default_rng(1)
+    dates = {f"{j + 1:08d}": np.array(sorted(pd.to_datetime([f"{y}-{m:02d}-01" for y in range(2011, 2017) for m in (1, 4, 7, 10)])
+                                             + pd.to_timedelta(int(rng.integers(0, 3)) * 30 + 1, "D")), dtype="datetime64[ns]")
+             for j in range(60) if j % 3 == 0}
+    seen = {}
+
+    def lock(*a, **k):
+        seen["lock"] = True
+        raise SystemExit("잠금 확인")
+    monkeypatch.setattr(oneshot, "acquire", lock)
+    monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
+    for k, v in {"N_RND": 3, "G3_N": 2, "G0_TOL": 1.0, "G4_MED": 0, "G4_FALL": 1.0, "G5_UP": 1, "G5_SEASONS": 0}.items():
+        monkeypatch.setattr(E9, k, v)
+    logs = []
+    try:
+        E9.run_round(px, fx.iloc[0:0], fx, corp, fil, (set(dates), dates), set(px["code"]), None, None, period="dev", ids={"K9"}, sha="t", log=logs.append)
+    except SystemExit:
+        pass
+    g6 = [x for x in logs if x.startswith("G6:")]
+    assert E9.N_TRIALS == 363 and E9.HOLDS == (20,) and g6 and "g*" in g6[0]
+    assert any(x.startswith("20일:") for x in logs[:logs.index(g6[0])])          # g*가 G6보다 먼저 적힌다

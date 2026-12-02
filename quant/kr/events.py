@@ -278,7 +278,7 @@ DEDUP_DAYS = 40
 
 
 def prelim_events(prelim: tuple[set, dict], corp_of: dict, p: P.Panel, uni: Universe, periodic: pd.DataFrame | None = None,
-                  *, dedup: int = DEDUP_DAYS) -> tuple[pd.DataFrame, dict]:
+                  *, dedup: int = DEDUP_DAYS, first_seen: dict | None = None) -> tuple[pd.DataFrame, dict]:
     """잠정실적 공시 접수일 → 사건표(열 ci·code·f·sig_i·filed). f = 접수일 이상 첫 거래일, sig_i = f+1(반응을 안 날) → entry_lag 1이면 f+2 체결.
     같은 회사가 dedup거래일 안에 다시 내면 첫 것만. 같은 회사 정기보고서(periodic의 sig_i)가 [f−20, f+1]에 있으면 버린다. f−1에 후보인 것만."""
     done, dates = prelim
@@ -303,8 +303,12 @@ def prelim_events(prelim: tuple[set, dict], corp_of: dict, p: P.Panel, uni: Univ
     for corp, ds in dates.items():
         code = code_of.get(corp)
         if code is None or code not in ci:
+            fs = (first_seen or {}).get(code)
+            why = ("고유번호에 맞는 종목코드가 회사표에 없음" if code is None
+                   else "패널 끝 뒤 상장(전체 시세에서 첫 거래일이 끊은 날 뒤)" if fs is not None and fs > p.dates[-1]
+                   else "종목코드는 있으나 전체 시세에도 없음" if fs is None else "패널 기간 안 시세 있으나 코드 불일치")
             for d in ds:
-                miss("종목코드 없음(고유번호에 맞는 코드가 시세에 없음)", d)
+                miss(why, d)
             cnt["공시"] += len(ds)
             continue
         j = ci[code]

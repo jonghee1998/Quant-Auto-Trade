@@ -27,11 +27,14 @@ from . import lab as L
 from . import panel as P
 
 PLAN_ISSUE: int | None = 235
-PREV_TRIALS, ROUND_TRIALS, RERUNS = 362, 3, 0     # 가설 줄 3개(K9_UP·K9_UP60·K9_DN). 다시 돌 때마다 +3
+# 판정 #243 2번(사람 승인 2026-12-02): K9_UP 한 줄만, G6 잣대를 왕복 비용 대신 g*(20일, 수익 없이 굴린 u)로 바꿔 한 번 더 돈다.
+# 시도는 +1만(누적 363). K9_UP60·K9_DN은 이번에 재지 않는다.
+PREV_TRIALS, ROUND_TRIALS, RERUNS = 362, 1, 0
 N_TRIALS = PREV_TRIALS + ROUND_TRIALS * (1 + RERUNS)   # 365
 RERUN_REASON = ""
 TH_UP, TH_DN, LAG, GAP, COST_RT = 0.03, -0.03, 2, 0.093, 0.0063
-HOLDS = (20, 60)
+HOLDS = (20,)                                       # 승인된 다시 돌기는 20일 한 줄(설계 #235의 60일 줄은 재지 않는다)
+G6_REF = "g*"                                       # 최소 검출 효과를 g*(20일)와 비교(설계 원안은 왕복 비용 0.63%)
 GONE, SLIP2 = 0.5, 0.0030
 TAX_BY_YEAR = E5.TAX_BY_YEAR
 PERIODS = {"dev": ("2012-01-01", "2016-12-31", "2017-04"), "valid": ("2017-01-01", "2019-11-30", "2020-03")}
@@ -156,6 +159,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     px = px.copy()
     px["date"] = pd.to_datetime(px["date"])
     cut = E1.cut_date(pd.DatetimeIndex(sorted(px["date"].unique())), cut_ym)
+    first_seen = px.groupby(px["code"].astype(str))["date"].min().to_dict()   # '종목코드 없음'을 가르는 데만 쓴다(판정 #243 3번) — 날짜 말고 값은 안 본다
     px = px[px["date"] <= cut]
     p = P.Panel.build(px, traded_by="volume")
     fin_of = lambda codes: E6.is_fin(corp, codes).to_numpy()  # noqa: E731
@@ -167,7 +171,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     per_all = V.build_events(fx, fa, p, uni=uni, corp_of=cm, prelim=None)
     lo, hi = pd.Timestamp(start), pd.Timestamp(end)
     n_days = len(p.dates)
-    pe_all, cnt = V.prelim_events(prelim, cm, p, uni, per_all)
+    pe_all, cnt = V.prelim_events(prelim, cm, p, uni, per_all, first_seen=first_seen)
     ev = pe_all[(pe_all["filed"] >= lo) & (pe_all["filed"] <= hi)].reset_index(drop=True)
     q = C.quarter_table(fx, fa)
     ttm = C.ttm_matrix(q, p)
@@ -194,7 +198,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     ev["react"] = react
     up, dn = ev[ev["react"] >= TH_UP], ev[ev["react"] <= TH_DN]
     meta = {"plan_issue": PLAN_ISSUE, "track": "kr", "round": 9, "period": period, "code_version": sha, "data_cut": str(cut.date()), "note": NOTE}
-    extra: dict = {"누적 시도": N_TRIALS, "잠정실적 걸러내기": cnt, "사건(구간·후보)": int(len(ev)), "UP": int(len(up)), "DN": int(len(dn))}
+    extra: dict = {"누적 시도": PREV_TRIALS, "잠정실적 걸러내기": cnt, "사건(구간·후보)": int(len(ev)), "UP": int(len(up)), "DN": int(len(dn))}
     start_i = int(np.searchsorted(p.dates.values, np.datetime64(lo), side="left"))
 
     # ---------------- 관문
@@ -242,13 +246,6 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     mde = 2.8 * sd / np.sqrt(n_seasons)
     avg = pd.concat(ss, axis=1).mean(axis=1) if ss else pd.Series(dtype=float)
     t_rnd = L.tstat_safe(avg) if len(avg) > 2 else None
-    extra["G6 최소 검출 효과"] = {"시즌 sd": sd, "시즌": n_seasons, "mde": mde, "왕복 비용": COST_RT, "무작위 시즌 평균 t": t_rnd}
-    log(f"G6: 최소 검출 효과 {mde * 100:.2f}% (시즌 {n_seasons}, sd {sd * 100:.2f}%) vs 0.63%")
-    if not mde <= COST_RT:
-        con = conclusion("G6")
-        log(con)
-        return {"md": table(period, extra, [con]), "json": {"meta": meta, "extra": extra, "conclusion": con}}
-
     # ---------------- g*(수익 없이)
     ks, gs = {}, {}
     for h in HOLDS:
@@ -259,9 +256,19 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
         extra[f"슬롯·g*({h}일)"] = {"K": k, **occ, "g*": gs[h]}
         log(f"{h}일: K {k} · 슬롯 찬 비율 u {occ['u']:.2f} · g* {gs[h] * 100:.2f}%")
 
+
+    ref = gs[HOLDS[0]] if G6_REF == "g*" else COST_RT
+    extra["G6 최소 검출 효과"] = {"시즌 sd": sd, "시즌": n_seasons, "mde": mde, "잣대": G6_REF, "잣대 값": ref, "왕복 비용": COST_RT, "무작위 시즌 평균 t": t_rnd}
+    log(f"G6: 최소 검출 효과 {mde * 100:.2f}% (시즌 {n_seasons}, sd {sd * 100:.2f}%) vs {G6_REF} {ref * 100:.2f}%")
+    if not mde <= ref:
+        con = conclusion("G6")
+        log(con)
+        return {"md": table(period, extra, [con]), "json": {"meta": meta, "extra": extra, "conclusion": con}}
+
     from .run import fresh_conn
     conn = fresh_conn(conn)
     oneshot.acquire(conn, key, plan=PLAN_ISSUE, period=period, sha=sha, reason=reason)   # 수익을 계산하기 **전에** 잠근다
+    extra["누적 시도"] = N_TRIALS                             # 잠근 뒤에야 이번 라운드 시도를 더한다
     conn = fresh_conn(conn)
 
     # ---------------- 수익
@@ -334,8 +341,9 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
             except Exception as e:  # noqa: BLE001
                 log(f"{nm} 계산 실패(보고 전용): {type(e).__name__}: {str(e)[:100]}")
                 return {"오류": type(e).__name__}
-        dn_st = guard("K9_DN", lambda: L.season_stats(L.event_car(dn, ctx, h=20, lag=1, bench=peers)))
-        extra["K9_DN"] = {**dn_st, "맞음": bool((dn_st.get("mean") or 0) <= -0.010 and (dn_st.get("t") or 0) <= -2)}
+        if ROUND_TRIALS >= 3:                                # K9_DN은 시도 줄 — 승인된 한 줄 다시 돌기에서는 재지 않는다
+            dn_st = guard("K9_DN", lambda: L.season_stats(L.event_car(dn, ctx, h=20, lag=1, bench=peers)))
+            extra["K9_DN"] = {**dn_st, "맞음": bool((dn_st.get("mean") or 0) <= -0.010 and (dn_st.get("t") or 0) <= -2)}
         extra["K9_UP 들고 있기 cap 대비(보고)"] = guard("K9_UP_CAP", lambda: {h: L.season_stats(L.event_car(up, ctx, h=h, lag=1, bench="cap"), cost=COST_RT)
                                                                           for h in HOLDS})
         if peers_size is not None:
@@ -377,21 +385,21 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
 
     # ---------------- 결정
     promoted, lines = [], []
-    for name in ("K9_UP", "K9_UP60"):
+    for name in [n for n in ("K9_UP", "K9_UP60") if n in res]:
         st, ab = res[name]["사건 연구(시즌)"], res[name]["절대"]
         lines.append(f"{name}: 칸 대비 시즌 평균(비용 전) {(st['mean'] or 0) * 100:+.2f}%(t {(st['t'] or 0):.1f}), g* {res[name]['g*'] * 100:.2f}%. "
                      f"장부는 비용·거래세를 낸 뒤 세후 연 {(ab['장부']['cagr'] or 0) * 100:+.1f}%, 그냥 들고 있기 eq 연 {(ab['그냥 들고 있기 eq']['cagr'] or 0) * 100:+.1f}%, "
                      f"cap 연 {(ab['그냥 들고 있기 cap']['cagr'] or 0) * 100:+.1f}%.")
     if period == "dev":
         f20 = [k for k, v in rules_all["K9_UP"].items() if not v]
-        f60 = [k for k, v in rules_all["K9_UP60"].items() if not v]
+        f60 = [k for k, v in rules_all["K9_UP60"].items() if not v] if "K9_UP60" in rules_all else ["재지 않음"]
         if not rules_all["K9_UP"]["D9 무작위 대조 |t| < 2"]:
             dec = conclusion("D9")
         elif not f20:
             dec, promoted = conclusion("통과", line="K9_UP"), ["K9_UP"]
-        elif not f60:
+        elif "K9_UP60" in rules_all and not f60:
             dec, promoted = conclusion("통과", line="K9_UP60"), ["K9_UP60"]
-        elif not rules_all["K9_UP"]["D1 시즌 평균 ≥ g*·t 2"] and not rules_all["K9_UP60"]["D1 시즌 평균 ≥ g*·t 2"]:
+        elif not rules_all["K9_UP"]["D1 시즌 평균 ≥ g*·t 2"] and not rules_all.get("K9_UP60", {}).get("D1 시즌 평균 ≥ g*·t 2", False):
             dec = conclusion("D1")
         else:
             dec = conclusion("탈락", fails=f"K9_UP: {', '.join(f20)} / K9_UP60: {', '.join(f60)}")
@@ -413,7 +421,7 @@ def run_round(px: pd.DataFrame, fund_api: pd.DataFrame, fund_xbrl: pd.DataFrame,
     for s_ in lines:
         log(s_)
     if store is not None:
-        store.put_json(f"kr/lab/k9/{period}.json", {"promoted": promoted, "K20": ks[20], "K60": ks[60], "conclusion": lines, "sha": sha})
+        store.put_json(f"kr/lab/k9/{period}.json", {"promoted": promoted, **{f"K{h}": ks[h] for h in ks}, "conclusion": lines, "sha": sha})
     if conn is not None:
         from quant.forecast.run import _plain
         from quant.lab.registry import DbRegistry, Experiment
