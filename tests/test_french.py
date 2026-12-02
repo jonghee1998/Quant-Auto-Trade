@@ -1,0 +1,120 @@
+"""켄 프렌치 자료 받기: 가짜 응답(zip 안 CSV)만, 인터넷 없음."""
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+
+import pandas as pd
+import pytest
+
+from quant.ingest import french as F
+from quant.ingest.http import Response
+
+FACTORS = """This file was created by CMPT_ME_BEME_RETS using the 202410 CRSP database.
+The 1-month TBill rate data until 202405 are from Ibbotson and Associates Inc.
+
+,Mkt-RF,SMB,HML,RF
+192607,    2.96,   -2.56,   -2.43,    0.22
+192608,    2.64,   -1.17,    3.82,    0.25
+192609,    0.36,   -1.40,    0.13,    0.23
+
+ Annual Factors: January-December
+,Mkt-RF,SMB,HML,RF
+  1927,   29.47,   -2.46,   -3.75,    3.12
+
+Copyright 2024 Kenneth R. French
+"""
+
+INDUSTRY = """  This file was created using the 202410 CRSP database.
+  Missing data are indicated by -99.99 or -999.
+
+  Average Value Weighted Returns -- Monthly
+,NoDur,Durbl
+192607,   1.45,  15.55
+192608,   3.97, -99.99
+
+  Average Equal Weighted Returns -- Monthly
+,NoDur,Durbl
+192607,   0.45,   5.00
+
+  Number of Firms in Portfolios
+,NoDur,Durbl
+192607,     40,     12
+"""
+
+DAILY = """This file was created by CMPT_ME_BEME_RETS_DAILY.
+
+,Mkt-RF,SMB,HML,RF
+19260701,    0.10,   -0.25,   -0.27,    0.009
+19260702,    0.45,   -0.33,   -0.06,    0.009
+"""
+
+
+def zipped(text: str, name="x.CSV") -> bytes:
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr(name, text)
+    return b.getvalue()
+
+
+class MemStore:
+    def __init__(self):
+        self.j, self.f = {}, {}
+
+    def get_json(self, name, default=None):
+        return json.loads(json.dumps(self.j[name])) if name in self.j else default
+
+    def put_json(self, name, obj):
+        self.j[name] = json.loads(json.dumps(obj))
+
+    def get_frame(self, name):
+        return self.f.get(name)
+
+    def put_frame(self, name, df):
+        self.f[name] = df.copy()
+
+
+def test_parse_factors_monthly_and_annual():
+    df = F.parse(FACTORS)
+    m = F.wide(df, freq="M")
+    assert list(m.columns) == ["HML", "Mkt-RF", "RF", "SMB"] and len(m) == 3
+    assert m.loc["1926-07-31", "Mkt-RF"] == pytest.approx(0.0296) and m.index[0] == pd.Timestamp("1926-07-31")
+    a = df[df["freq"] == "A"]
+    assert a["section"].iloc[0] == "Annual Factors: January-December" and a[a["series"] == "Mkt-RF"]["value"].iloc[0] == pytest.approx(0.2947)
+    assert set(df[df["freq"] == "M"]["section"]) == {"main"}                  # 설명 문장은 표 이름이 아니다
+
+
+def test_parse_industry_sections_and_missing():
+    df = F.parse(INDUSTRY)
+    vw = F.wide(df, "Average Value Weighted Returns -- Monthly")
+    assert vw.loc["1926-07-31", "Durbl"] == pytest.approx(0.1555) and pd.isna(vw.loc["1926-08-31", "Durbl"])     # −99.99는 버린다
+    ew = F.wide(df, "Average Equal Weighted Returns -- Monthly")
+    assert ew.loc["1926-07-31", "NoDur"] == pytest.approx(0.0045)
+    n = F.wide(df, "Number of Firms in Portfolios")
+    assert n.loc["1926-07-31", "NoDur"] == 40                                 # 종목 수는 ÷100 하지 않는다
+
+
+def test_parse_daily():
+    d = F.wide(F.parse(DAILY), freq="D")
+    assert d.index[1] == pd.Timestamp("1926-07-02") and d.loc["1926-07-02", "Mkt-RF"] == pytest.approx(0.0045)
+
+
+def test_run_saves_and_skips_missing():
+    def fetch(url, params=None, headers=None):
+        if "Industry" in url:
+            return Response(200, "", zipped(INDUSTRY))
+        if "F-F_Research_Data_Factors_CSV" in url:
+            return Response(200, "", zipped(FACTORS))
+        return Response(404, "not found")
+    st, logs = MemStore(), []
+    s = F.run(fetch, st, ["F-F_Research_Data_Factors", "10_Industry_Portfolios", "No_Such_File"], log=logs.append, sleep=lambda *_: None)
+    assert s["받음"] == 2 and s["건너뜀"] == ["No_Such_File"]
+    man = st.get_json("us/french/manifest.json")
+    assert man["F-F_Research_Data_Factors"]["rows"] == 16 and "Average Value Weighted Returns -- Monthly [M]" in man["10_Industry_Portfolios"]["sections"]
+    assert F.load(st, "F-F_Research_Data_Factors")["date"].dtype.kind == "M"
+
+
+def test_file_list_has_core_sets():
+    assert "F-F_Research_Data_Factors_daily" in F.FILES and "49_Industry_Portfolios" in F.FILES and "Developed_3_Factors" in F.FILES
+    assert F.url("X").endswith("/X_CSV.zip")
