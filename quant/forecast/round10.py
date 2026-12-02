@@ -972,12 +972,65 @@ def load_inputs(conn, store) -> Inputs:
     return Inputs(idx, etf, spy, fx, rate, {"rate": rinfo})
 
 
+def drawdowns(level: pd.Series, top: int = 3) -> list[dict]:
+    """깊은 낙폭 top개: 고점·바닥·회복 날짜와 깊이(겹치지 않게)."""
+    s = level.dropna()
+    if s.empty:
+        return []
+    dd = s / s.cummax() - 1
+    out, used = [], pd.Series(False, index=s.index)
+    for _ in range(top):
+        d = dd[~used]
+        if d.empty or d.min() >= 0:
+            break
+        trough = d.idxmin()
+        peak = s.loc[:trough].idxmax()
+        after = s.loc[trough:]
+        rec = after[after >= s.loc[peak]]
+        end = rec.index[0] if len(rec) else s.index[-1]
+        out.append({"고점": str(peak.date()), "바닥": str(trough.date()), "회복": str(rec.index[0].date()) if len(rec) else None, "깊이": float(d.min())})
+        used.loc[peak:end] = True
+    return out
+
+
+def k_check(inp: Inputs) -> dict:
+    """판정 #270 1순위(시도 0, 규칙 수익 아님): K 자료 검산 — 최대 낙폭 날짜, 봉인 구간 K와 실제 코스피 200 TR, 가장 큰 하루 움직임과 가격지수 비교."""
+    k, kinfo = kodex_k(inp.idx, inp.etf)
+    tri = real_tr(inp.etf)
+    _, k_px, _ = k_series(inp.idx)
+    out = {"K 만들기": kinfo}
+    if k is None:
+        return out | {"이유": "K 없음"}
+    out["K 낙폭(깊은 3개)"] = drawdowns(k)
+    if k_px is not None:
+        out["코스피 200 가격지수 낙폭(깊은 3개)"] = drawdowns(k_px)
+    if tri is not None:
+        out["실제 TR 낙폭(깊은 3개, 2017-11~)"] = drawdowns(tri)
+        out["K − 실제 TR 연 차이(2017-11~2025-06)"] = ann_diff(k.loc[:SEAL - pd.Timedelta(days=1)], tri.loc[:SEAL - pd.Timedelta(days=1)])
+        out["K − 실제 TR 연 차이(봉인 2025-07~)"] = ann_diff(k.loc[SEAL:], tri.loc[SEAL:])
+        out["실제 TR 마지막 날"] = str(tri.index[-1].date())
+    if k_px is not None:
+        j = pd.concat([k.pct_change(), k_px.pct_change()], axis=1, keys=["K", "가격"]).dropna()
+        gap = (j["K"] - j["가격"]).abs().sort_values(ascending=False).head(8)
+        out["K와 가격지수의 하루 차이가 가장 큰 날"] = [{"날": str(d.date()), "K": float(j.loc[d, "K"]), "가격지수": float(j.loc[d, "가격"])} for d in gap.index]
+    u = with_fee(us_on_kr(inp.spy, inp.fx, pd.DatetimeIndex(k.index)).ffill(), FEES["U"])
+    out["U 낙폭(깊은 3개)"] = drawdowns(u)
+    return out
+
+
 def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     """lab-kr에서 부른다. ids에 R10_GATES만 있으면 관문까지(잠금 없음), R10이면 관문 → 잠금 → 1회 측정."""
     from quant.kr import oneshot
     from quant.kr.run import fresh_conn
     inp = load_inputs(conn, store)
     data_date = str(max(inp.spy.index.max(), inp.idx["date"].max() if len(inp.idx) else inp.spy.index.max()).date()) if len(inp.spy) else None
+    if ids == {"R10_KCHECK"}:                                                # 판정 #270 1순위: 자료 검산(시도 0, 잠금과 무관)
+        kc = k_check(inp)
+        md = "\n".join(["# 10차 K 자료 검산(판정 #270 1순위, 시도 0)", "", f"자료 끝 {data_date}", ""] +
+                        [f"- {k}: {json.dumps(plain(v), ensure_ascii=False, default=str)}" for k, v in kc.items()]) + "\n"
+        (out / "r10-kcheck.md").write_text(md)
+        print(md)
+        return 0
     meta = {"plan_issue": PLAN_ISSUE, "round": 10, "code_version": sha, "data_date": data_date, "n_trials": PREV_TRIALS}
     reason = os.environ.get("R10_RERUN") or None
     if oneshot.taken(conn, KEY) and not reason and "R10_GATES" not in ids:
