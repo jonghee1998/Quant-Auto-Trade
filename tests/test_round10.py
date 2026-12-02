@@ -33,7 +33,7 @@ def synth_etf(idx, spy, fx, ktr):
         nav[nav.index >= d] *= 0.99                      # 분배락
     u = R.us_on_kr(spy, fx, kr).ffill()
     sp = (u * np.exp(-0.0025 / 252 * np.arange(len(u)))).loc["2020-08-10":]
-    return pd.concat([pd.DataFrame({"date": kr, "code": "069500", "name": "가짜 200", "close": nav.to_numpy(), "nav": nav.to_numpy(), "net_assets": 1e3}),
+    return pd.concat([pd.DataFrame({"date": kr, "code": "069500", "name": "가짜 200", "close": nav.to_numpy(), "nav": nav.to_numpy(), "net_assets": 1e3, "value": 1e6}),
                       pd.DataFrame({"date": sp.index, "code": "TEST01", "name": "가짜 미국S&P500TR", "close": sp.to_numpy(), "nav": sp.to_numpy(), "net_assets": 5e2}),
                       pd.DataFrame({"date": sp.index, "code": "TEST02", "name": "가짜 미국S&P500(H)", "close": sp.to_numpy(), "nav": sp.to_numpy(), "net_assets": 9e2})],
                      ignore_index=True)
@@ -215,3 +215,12 @@ def test_run_refuses_second_time(monkeypatch, tmp_path):
     monkeypatch.setattr(oneshot, "taken", lambda conn, key: ["R10_LOCK"])
     with pytest.raises(SystemExit):
         R.run(FakeConn(), None, ids={"R10"}, sha="t", out=tmp_path, log=lambda *_: None)
+
+
+def test_calendar_ignores_etf_holiday_rows():
+    days = pd.DatetimeIndex(["2015-01-05", "2015-01-06", "2015-01-07", "2015-01-08"])
+    idx = pd.DataFrame({"date": days[[0, 1, 3]], "name": "코스피 200", "close": [1.0, 1.1, 1.2]})
+    etf = pd.DataFrame({"date": days, "code": "069500", "close": [10.0, 11.0, 11.0, 12.0], "value": [5.0, 6.0, 6.0, 7.0]})   # 7일은 6일을 되풀이(휴장일 줄)
+    assert list(R.kr_calendar(idx, etf)) == [days[0], days[1], days[3]]
+    etf2 = etf.assign(close=[10.0, 11.0, 11.5, 12.0], value=[5.0, 6.0, 4.0, 7.0])                                  # 7일에 진짜 거래 → K가 빠진 날로 잡힌다
+    assert list(R.kr_calendar(idx, etf2)) == list(days)

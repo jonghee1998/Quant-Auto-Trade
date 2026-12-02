@@ -583,9 +583,21 @@ def k_series(idx: pd.DataFrame) -> tuple[pd.Series | None, pd.Series | None, str
     return (ser(nm == tr_name) if tr_name else None), price, tr_name
 
 
+def etf_trading_days(etf: pd.DataFrame) -> pd.DatetimeIndex:
+    """ETF 자료로 본 한국 거래일: 069500이 거래대금 > 0이고, 바로 앞 날과 (종가·거래대금)이 같지 않은 날.
+    ETF 서비스는 휴장일에도 줄을 준다(받기 요약: 휴장일 0일) — 휴장일 줄은 값이 비었거나 앞 날을 되풀이하므로 뺀다."""
+    if etf is None or not len(etf):
+        return pd.DatetimeIndex([])
+    k = etf[etf["code"] == "069500"].assign(date=lambda x: pd.to_datetime(x["date"])).sort_values("date")
+    k = k[k["close"].notna() & (k["value"].fillna(0) > 0)]
+    same = (k["close"] == k["close"].shift()) & (k["value"] == k["value"].shift())
+    return pd.DatetimeIndex(k.loc[~same, "date"])
+
+
 def kr_calendar(idx: pd.DataFrame, etf: pd.DataFrame) -> pd.DatetimeIndex:
+    """한국 거래일 = 지수 서비스가 줄을 준 날 ∪ ETF로 본 거래일(서로 독립인 두 출처 — G1이 K 빠진 날을 잡게)."""
     ds = set(pd.to_datetime(idx["date"])) if idx is not None and len(idx) else set()
-    ds |= set(pd.to_datetime(etf["date"])) if etf is not None and len(etf) else set()
+    ds |= set(etf_trading_days(etf))
     return pd.DatetimeIndex(sorted(ds))
 
 
@@ -687,8 +699,9 @@ def gates(idx: pd.DataFrame, etf: pd.DataFrame, spy: pd.Series, fx: pd.Series, r
     g = {}
     k_use, kind = (k_tr, "TR") if k_tr is not None and k_tr.reindex(cal).notna().mean() >= 0.99 else (k_px, "가격+1.2%")
     cov = float(k_use.reindex(cal).notna().mean()) if k_use is not None and len(cal) else 0.0
+    idx_days = set(pd.to_datetime(idx["date"])) if idx is not None and len(idx) else set()
     g["G1"] = {"pass": cov >= 0.99, "덮은 비율": cov, "한국 거래일": int(len(cal)), "K 종류": kind, "총수익 지수 이름": tr_name,
-               "시작": str(cal[0].date()) if len(cal) else None}
+               "시작": str(cal[0].date()) if len(cal) else None, "ETF로만 거래일인 날": int(sum(1 for d in cal if d not in idx_days))}
     if k_use is None or not g["G1"]["pass"]:
         for x in ("G2", "G3", "G4", "G5"):
             g[x] = {"pass": False, "이유": "G1 미달 — K 없음"}
