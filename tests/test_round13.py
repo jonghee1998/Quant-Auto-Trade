@@ -301,6 +301,13 @@ def test_jst_usd_and_annual_book():
     assert np.isnan(out.loc[1902]) and out.loc[1903] == pytest.approx(1.10 * (1 - R.FEE_H) - 1)   # 빈 해는 건너뜀
 
 
+def test_jst_odd_years_become_missing():
+    usd = pd.DataFrame({"DEU": [0.1, 1e9, 0.05], "USA": [0.02, 0.03, -0.97]}, index=[1922, 1923, 1924])
+    clean, odd = R.jst_clean(usd)
+    assert np.isnan(clean.loc[1923, "DEU"]) and np.isnan(clean.loc[1924, "USA"]) and clean.loc[1922, "DEU"] == 0.1
+    assert odd == {"DEU": [1923], "USA": [1924]}
+
+
 def test_jst_check_runs(raw):
     r = R.jst_check(raw["jst"], ["AUS", "BEL", "JPN"], "B1_TILT_M")
     assert r["countries"] == 3 and r["years"] >= 80 and "diff" in r

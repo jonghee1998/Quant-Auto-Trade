@@ -65,6 +65,7 @@ D_COST_OLD, D_COST_NEW, D_FIXED_END = 0.005, 0.001, pd.Timestamp("1975-05-01")
 D_FEE = 0.005
 GD_STARTS = (pd.Timestamp("1928-10-01"), pd.Timestamp("1932-06-30"))
 JST_FIRST, JST_LAST, JST_MIN_YEARS = 1880, 1969, 10
+JST_ODD = (-0.95, 5.0)                                 # 달러 연 수익이 이 밖이면 자료 오류(통화 단위 바뀜 등)로 보고 빈 해로 친다
 JST_COST = COST_OLD
 ML_FIRST = pd.Period("1985-01", "M")
 FEATS = ["d1", "d3", "d6", "d12_1", "d60", "dy_pct", "dy_diff", "vol_diff", "dd_h"]
@@ -661,6 +662,12 @@ def jst_frames(jst: pd.DataFrame, last: int | None = JST_LAST) -> tuple[pd.DataF
     return usd, w["eq_dp"]
 
 
+def jst_clean(usd: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """⑥용: 달러 연 수익이 JST_ODD 밖인 해는 빈 해로(돌리기 전에 정한 규칙). 반환: (고친 표, 나라별 뺀 해)."""
+    odd = (usd < JST_ODD[0]) | (usd > JST_ODD[1])
+    return usd.mask(odd), {c: [int(y) for y in usd.index[odd[c]]] for c in usd.columns if odd[c].any()}
+
+
 def jst_plan_annual(mom: pd.Series, vp: pd.Series, cid: str) -> pd.Series:
     """연 단위로 바꾼 같은 규칙(12-1 → 지난 한 해 상대 수익, 가치 백분위 최소 기록 10년). 값 = 그해 말 맞출 H 비중, 빈 값 = 그대로."""
     if cid == "A1_RM121":
@@ -713,6 +720,7 @@ def jst_pair_returns(rH: pd.Series, rU: pd.Series, plan: pd.Series, ready: pd.Se
 def jst_check(jst: pd.DataFrame, isos: list[str], cid: str) -> dict:
     """⑥: 나라마다 연 장부 → 해마다 쌍 평균(있는 쌍만) vs 미국, 1880~1969 연복리 비교."""
     usd, dp = jst_frames(jst)
+    usd, odd = jst_clean(usd)
     years = [y for y in usd.index if JST_FIRST - 1 <= y <= JST_LAST]
     usd, dp = usd.reindex(years), dp.reindex(years)
     rU = usd["USA"]
@@ -736,7 +744,8 @@ def jst_check(jst: pd.DataFrame, isos: list[str], cid: str) -> dict:
         return {"pass": False, "years": int(ok.sum()), "why": "해가 모자람"}
     g = float(np.prod(1 + pool[ok]) ** (1 / ok.sum()) - 1)
     gu = float(np.prod(1 + rU[ok]) ** (1 / ok.sum()) - 1)
-    return {"pass": bool(g > gu), "years": int(ok.sum()), "countries": len(R.columns), "cagr": g, "cagr_us": gu, "diff": g - gu}
+    return {"pass": bool(g > gu), "years": int(ok.sum()), "countries": len(R.columns), "cagr": g, "cagr_us": gu, "diff": g - gu,
+            "odd_years": {k: v for k, v in odd.items() if k in isos or k == "USA"}}
 
 
 # ---------------------------------------------------------------- 다중검정·관문
@@ -870,6 +879,7 @@ def q2(raw: dict) -> dict:
     cnt = kf.notna().groupby(kf.index.year).sum()
     ky = ky.where(cnt == 12)
     usd, _ = jst_frames(raw["jst"], last=None)
+    tr = raw["jst"][raw["jst"]["series"] == "eq_tr"]["value"]
     corr, keep = {}, []
     for iso in PAIRS:
         if iso not in usd.columns or iso not in ky.columns:
@@ -879,7 +889,10 @@ def q2(raw: dict) -> dict:
             corr[iso] = float(j["j"].corr(j["k"]))
             if corr[iso] >= Q2_BAR:
                 keep.append(iso)
-    return {"pass": bool(keep), "상관": corr, "⑥에 쓰는 나라": keep, "뺀 나라": [k for k in corr if k not in keep]}
+    _, odd = jst_clean(usd.loc[:JST_LAST])
+    scale_ok = bool(tr.abs().median() < 1.0)                           # 소수(0.08)여야 한다 — %로 왔으면 미달
+    return {"pass": bool(keep) and scale_ok, "상관": corr, "⑥에 쓰는 나라": keep, "뺀 나라": [k for k in corr if k not in keep],
+            "eq_tr 중앙값": float(tr.median()), "1969까지 이상한 해(빈 해로)": {k: v for k, v in odd.items() if k in keep or k == "USA"}}
 
 
 def data_gates(raw: dict, man: dict, leak: dict | None = None) -> dict:
