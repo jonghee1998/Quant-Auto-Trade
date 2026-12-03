@@ -212,7 +212,8 @@ def us_trend(d: FData, n: int = TREND_N) -> pd.Series:
 def f_target(d: FData, cell: dict, preds: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """칸 → (목표 h 표, 준비 여부 표). 빈 값 = 아직 모름."""
     isos = list(d.fx.columns)
-    base = d.fx.notna() & d.us.notna().to_numpy()[:, None]
+    rates = d.rate[isos].notna() & d.rate["USA"].notna().to_numpy()[:, None]      # t 달 말에 맺는 헤지(t+1 달)는 t 달 금리가 있어야 한다(판정 #318 ①)
+    base = d.fx.notna() & d.us.notna().to_numpy()[:, None] & rates
     r = cell["rule"]
     if r == "fixed":
         return pd.DataFrame(cell["h"], index=d.fx.index, columns=isos).where(base), base
@@ -307,6 +308,9 @@ def book_f(hed: pd.DataFrame, unh: pd.DataFrame, plan: pd.DataFrame, t0s: pd.Ser
             vH = np.where(did, tg0 * V2, vH)
             vU = np.where(did, (1 - tg0) * V2, vU)
             ntr += did
+        if np.isnan(H[i + 1][alive]).any() or np.isnan(U[i + 1][alive]).any():   # 열린 통화의 수익이 비면 조용히 빠지지 않게 멈춘다(판정 #318 ①)
+            bad = [cols[k] for k in np.flatnonzero(alive & (np.isnan(H[i + 1]) | np.isnan(U[i + 1])))]
+            raise ValueError(f"{months[i + 1]} 열린 통화의 수익이 비었다: {bad}")
         with np.errstate(invalid="ignore"):
             vH = np.where(alive, vH * (1 + H[i + 1]) * fh, vH)
             vU = np.where(alive, vU * (1 + U[i + 1]) * fu, vU)
@@ -975,6 +979,9 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     """lab-kr에서 부른다. R14_GATES: 자료 관문 + S0·S1·S2(잠금 없음). R14: 관문 → 점검 → 칸 목록 → 잠금 → 1회 → 판정 → 조건부 ML → 기록."""
     from quant.kr import oneshot
     from quant.kr.run import fresh_conn
+    if "R14_DIAG" in ids:
+        from . import round14_diag
+        return round14_diag.run(store, sha=sha, out=out, log=log)
     if "R14C" in ids:
         prom = (store.get_json("lab/r14/promote.json", {}) or {}) if store is not None else {}
         if not prom.get("promote"):

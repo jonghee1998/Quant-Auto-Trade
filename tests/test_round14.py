@@ -46,6 +46,9 @@ def synth_raw(end_year: int = 2003, seed: int = 1) -> dict:
     raw[R.KF_M] = _long(pd.DataFrame({"Mkt-RF": mk - 0.003, "RF": 0.003, "SMB": rng.normal(0, 0.02, len(km)), "HML": rng.normal(0, 0.02, len(km))},
                                      index=kme), "main", "M")
     raw["F-F_Momentum_Factor"] = _long(pd.DataFrame({"Mom": rng.normal(0.006, 0.03, len(km))}, index=kme), "main", "M")
+    raw["F-F_Research_Data_5_Factors_2x3"] = _long(pd.DataFrame({"Mkt-RF": mk - 0.003, "SMB": rng.normal(0, 0.02, len(km)), "HML": rng.normal(0, 0.02, len(km)),
+                                                               "RMW": rng.normal(0.002, 0.015, len(km)), "CMA": rng.normal(0.002, 0.015, len(km)), "RF": 0.003},
+                                                              index=kme), "main", "M")
     days = pd.bdate_range("1926-07-01", f"{end_year}-12-31")
     T = len(days)
     md = rng.normal(0.0004, 0.01, T)
@@ -324,3 +327,55 @@ def test_full_run_conditional_ml_not_counted(raw, fast_ml, monkeypatch, tmp_path
     assert js["meta"]["n_trials"] == 665 + len(rows)
     assert "E1_LVOL" not in rows                                                                  # S2(저변동 ETF 없음)로 안 잼
     assert len(st.j["lab/r14/promote.json"]["promote"]) <= 4
+
+
+def test_late_rates_open_later_and_no_silent_drop(raw):
+    late = dict(raw)
+    s = "IR3TIB01NLM156N"
+    late[s] = raw[s][raw[s]["date"] >= "1982-01-01"].reset_index(drop=True)        # 금리가 환율보다 늦게 시작(실제 네덜란드처럼)
+    keep = R.q2(late, R.q1(late)["keep"])["keep"]
+    d = R.build_f(late, keep)
+    cs = {c["id"]: c for c in R.cells()}
+    for cid in ("F0_H50", "F7_TRH"):
+        plan, t0s = R.f_plan(d, cs[cid])
+        assert t0s["NLD"] == pd.Period("1982-01", "M")                              # 헤지 판 금리가 생긴 달부터 연다(판정 #318 ①)
+        r, ev = R.score_f(d, plan, t0s)
+        assert r["ccy_scored"] == r["ccy_open"] == len(keep)                         # 장부와 기준이 같은 통화 바구니
+        assert ev["navs"].notna().sum().equals(ev["refs"].notna().sum())
+        assert r["switches_per_ccy_year"] < 1.5 if cid == "F0_H50" else True        # 해마다 한 번 맞춤
+
+
+def test_book_stops_on_missing_return():
+    idx = pd.period_range("1990-01", periods=3, freq="M")
+    hed = pd.DataFrame({"FRA": [0.0, np.nan, 0.0]}, index=idx)
+    unh = pd.DataFrame({"FRA": [0.0, 0.01, 0.0]}, index=idx)
+    with pytest.raises(ValueError):
+        R.book_f(hed, unh, pd.DataFrame({"FRA": [0.5, np.nan, np.nan]}, index=idx), pd.Series({"FRA": idx[0]}))
+
+
+def test_dsr_cells_uses_own_length_and_family():
+    from quant.lab import metrics as Mx
+    from quant.lab import multitest as MT
+    rng = np.random.default_rng(5)
+    ex = {"A": pd.Series(rng.normal(0.002, 0.02, 300)), "B": pd.Series(rng.normal(0.0, 0.02, 300)), "C": pd.Series(rng.normal(0.003, 0.02, 860))}
+    fam = {"A": "F", "B": "F", "C": "E"}
+    out = MT.dsr_cells(ex, fam, 672)
+    sr = {k: v.mean() / v.std() for k, v in ex.items()}
+    var_f = max(float(np.var([sr["A"], sr["B"]], ddof=1)), 1 / 300)
+    exp_a = Mx.deflated_sharpe(pd.Series(np.r_[1.0, np.cumprod(1 + ex["A"].to_numpy())]), 672, var_f)
+    assert out["A"] == pytest.approx(exp_a)
+    exp_c = Mx.deflated_sharpe(pd.Series(np.r_[1.0, np.cumprod(1 + ex["C"].to_numpy())]), 672, 1 / 860)    # 가족에 혼자면 1/T
+    assert out["C"] == pytest.approx(exp_c)
+
+
+def test_diag_runs_report_only(raw, monkeypatch, tmp_path):
+    from quant.kr import oneshot
+    monkeypatch.setattr(R, "load_raw", lambda store: (dict(raw), {"ff": {}, "macro": {}}))
+    monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: (_ for _ in ()).throw(AssertionError("진단인데 잠갔다")))
+    st = FakeStore()
+    assert R.run(None, st, ids={"R14_DIAG"}, sha="t", out=tmp_path, log=lambda *_: None) == 0
+    js = st.j["lab/r14/diag318.json"]
+    assert set(js["dsr_new"]) == {"F0_H50", "F1_CARRY", "F2_PPP", "F3_CV", "F7_TRH", "E2_QUAL", "C1_JAN"}
+    assert "MOM" in js["rows"]["E2_QUAL"]["ff5_mom"]["betas"] and "RMW" in js["rows"]["E2_QUAL"]["ff5_mom"]["betas"]
+    assert "보고만" in (tmp_path / "r14_diag.md").read_text()
+
