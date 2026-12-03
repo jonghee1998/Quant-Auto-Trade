@@ -87,3 +87,21 @@ def program_dsr(navs: dict[str, pd.Series], bench: pd.Series, n_trials: int) -> 
     out = pd.DataFrame(rows).T
     out.attrs["trial_var"], out.attrs["T"] = var, T
     return out
+
+
+def dsr_cells(ex: dict[str, pd.Series], family: dict[str, str], n_trials: int) -> dict[str, float]:
+    """칸마다 DSR(판정 #318 ②, 14차 뒤 라운드부터): 그 칸의 달 초과수익으로, T = 그 칸의 달 수, 시도들의 샤프 분산 =
+    max(1/T, 같은 가족 칸들의 달 초과 샤프 분산) — 표에 적는 '우연 최고 샤프(N, 칸의 년수)'와 같은 기준이 되게."""
+    from .metrics import deflated_sharpe
+    srs = {k: float(v.dropna().mean() / v.dropna().std()) for k, v in ex.items() if len(v.dropna()) > 2 and v.dropna().std() > 0}
+    out = {}
+    for k, v in ex.items():
+        x = v.dropna()
+        if len(x) < 3:
+            out[k] = float("nan")
+            continue
+        peers = [srs[j] for j in srs if family.get(j) == family.get(k)]
+        var = max(float(np.var(peers, ddof=1)) if len(peers) > 1 else 0.0, 1.0 / len(x))
+        out[k] = deflated_sharpe(pd.Series(np.r_[1.0, np.cumprod(1 + x.to_numpy(float))]), n_trials, var)
+    return out
+
