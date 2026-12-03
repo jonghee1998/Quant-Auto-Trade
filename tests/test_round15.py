@@ -176,6 +176,10 @@ def test_gap_return_counts_from_last_price():
                       "index_close": [10.0, 10.0, np.nan, 11.0, 11.0], "value": 1e9, "volume": 1.0, "net_assets": 1.0, "shares": 1.0})
     out = R._per_code(g, d)
     assert np.isnan(out["tr"].iloc[2]) and out["tr"].iloc[3] == pytest.approx(0.10) and not out["exdiv"].any()
+    h = pd.DataFrame({"date": d[:3], "code": "TEST01", "close": [100.0, 95.0, 95.0], "nav": [100.0, np.nan, 95.0],     # NAV 칸만 빈 날
+                      "index_close": [100.0, 95.0, 95.0], "value": 1e9, "volume": 1.0, "net_assets": 1.0, "shares": 1.0})
+    o = R._per_code(h, d[:3])
+    assert not o["exdiv"].any() and o["tr"].iloc[2] == pytest.approx(0.0)              # 없는 분배금을 만들지 않음
 
 
 def test_dv_uses_only_past():

@@ -172,15 +172,19 @@ def _per_code(g: pd.DataFrame, cal: pd.DatetimeIndex) -> pd.DataFrame:
     g = g.drop_duplicates("date", keep="last").set_index("date").sort_index()
     first = g.index[0]
     g = g.reindex(cal[(cal >= first) & (cal <= g.index[-1])])
-    prev = {c: g[c].ffill().shift(1) for c in ("close", "nav", "index_close")}   # 빈 줄 다음 날은 마지막 값부터(빈 날 수익 0, 움직임은 다음 날에 — Codex #325)
-    rn = g["nav"] / prev["nav"] - 1
-    rr = g["index_close"] / prev["index_close"] - 1
-    rc = g["close"] / prev["close"] - 1
+    # 빈 줄·빈 칸 다음 날은 마지막 값부터(빈 날 수익 0, 움직임은 다음 날에 — Codex #325). 분배락은 NAV와 지수가 둘 다 있는 날끼리만 비교한다.
+    both = g["nav"].notna() & g["index_close"].notna()
+    pn = g["nav"].where(both).ffill().shift(1)
+    pi = g["index_close"].where(both).ffill().shift(1)
+    rn = (g["nav"] / pn - 1).where(both)
+    rr = (g["index_close"] / pi - 1).where(both)
     ex = ((rn - rr) < EX_GAP) & rn.notna() & rr.notna()
-    dist = ((rr - rn) * prev["nav"]).where(ex, 0.0).fillna(0.0)
-    g["tr"] = rc + dist / prev["close"]
+    dist = ((rr - rn) * pn).where(ex, 0.0).fillna(0.0)
+    pc = g["close"].ffill().shift(1)
+    g["tr"] = g["close"] / pc - 1 + dist / pc
     g["exdiv"] = ex
     g["rn"], g["rr"] = rn, rr
+    g["rn_nav"] = g["nav"] / g["nav"].ffill().shift(1) - 1
     g["listed"] = np.arange(len(g)) >= LIST_DAYS
     g["vmed"] = g["value"].shift(1).rolling(VALUE_WIN, min_periods=VALUE_WIN).median()
     return g
@@ -285,7 +289,7 @@ def nav_consistency(per: dict[str, pd.DataFrame], by_key: dict[str, list[str]]) 
     for _k, codes in by_key.items():
         if len(codes) < 2:
             continue
-        rn = pd.DataFrame({c: per[c]["rn"] for c in codes})
+        rn = pd.DataFrame({c: per[c]["rn_nav"] for c in codes})
         rn = rn.where(rn.abs() < 0.3)
         for c in codes:
             others = rn.drop(columns=c)
