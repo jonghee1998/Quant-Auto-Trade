@@ -175,3 +175,56 @@ def test_bundle_members_reads_every_file():
         z.writestr("France.csv", "c,d\n")
     assert F.bundle_members(buf.getvalue()) == {"Japan.csv": "a,b\n", "France.csv": "c,d\n"}
     assert F.bundle_url("F-F_International_Countries").endswith("/ftp/F-F_International_Countries.zip")
+
+
+DAT = """
+       Value-Weight Dollar Returns      All 4 Data Items Not Reqd
+                  -- BE/ME --   --- E/P ---
+            Mkt   High    Low   High    Low
+  198701  -3.48  -0.36  -9.23  -1.21  -6.89
+  198702 -99.99   1.00   2.00   3.00   4.00
+  198703   1.50  -0.73  -3.57  -3.32  -2.40
+
+       Value-Weight Dollar Returns      All 4 Data Items Reqd
+            Mkt   High    Low   High    Low
+  198701  -3.00  -0.30  -9.00  -1.00  -6.00
+  1987   12.00   1.00   2.00   3.00   4.00
+"""
+
+
+def test_parse_dat_sections_and_missing():
+    df = F.parse_dat(DAT)
+    nr = df[df["section"].str.endswith("Not Reqd")]
+    assert list(nr["value"]) == [-0.0348, 0.015] and set(nr["freq"]) == {"M"}            # −99.99는 버린다
+    assert set(df["section"]) == {"Value-Weight Dollar Returns All 4 Data Items Not Reqd", "Value-Weight Dollar Returns All 4 Data Items Reqd"}
+    assert df[df["freq"] == "A"]["value"].iloc[0] == pytest.approx(0.12)
+
+
+def test_parse_bundle_and_run_bundles():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Japan.Dat", DAT)
+        z.writestr("Austrlia.Dat", DAT)
+    df = F.parse_bundle(buf.getvalue())
+    assert set(df["iso"]) == {"JPN", "AUS"} and set(df["series"]) == {"Mkt"}
+
+    class St:
+        def __init__(self):
+            self.b, self.j, self.f = {}, {}, {}
+
+        def put(self, k, v):
+            self.b[k] = v
+
+        def put_json(self, k, v):
+            self.j[k] = v
+
+        def get_json(self, k, d=None):
+            return self.j.get(k, d)
+
+        def put_frame(self, k, v):
+            self.f[k] = v
+    st = St()
+    s = F.run_bundles(lambda u, p=None, h=None: Response(200, "", buf.getvalue()), st, ["F-F_International_Countries"], log=lambda *_: None,
+                      sleep=lambda s: None, today="2026-12-03")
+    assert s["받음"] == 1 and st.j["ff/manifest.json"]["F-F_International_Countries"]["series"] == 2
+    assert "ff/F-F_International_Countries.parquet" in st.f and "ff/raw/2026-12-03/F-F_International_Countries.zip" in st.b

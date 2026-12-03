@@ -52,6 +52,84 @@ def bundle_members(blob: bytes) -> dict[str, str]:
         return {n: z.read(n).decode("latin-1") for n in z.namelist() if not n.endswith("/")}
 
 
+COUNTRY_ISO = {"Austria": "AUT", "Austrlia": "AUS", "Belgium": "BEL", "Canada": "CAN", "Denmark": "DNK", "Finland": "FIN", "France": "FRA",
+               "Germany": "DEU", "HongKong": "HKG", "Ireland": "IRL", "Italy": "ITA", "Japan": "JPN", "Malaysia": "MYS", "Nethrlnd": "NLD",
+               "NewZland": "NZL", "Norway": "NOR", "Singapor": "SGP", "Spain": "ESP", "Sweden": "SWE", "Swtzrlnd": "CHE", "UK": "GBR"}
+BUNDLES = ["F-F_International_Countries", "F-F_International_Countries_Wout_Div"]
+
+
+def parse_dat(text: str) -> pd.DataFrame:
+    """나라별 .Dat(고정 폭 글) → 긴 표(section, freq, date, series='Mkt', value). 표 이름은 'Returns'가 든 제목 줄, 열은 첫 숫자(Mkt)만.
+    값은 %라서 ÷100, −99.99(빈 값)는 버린다."""
+    rows, section = [], "main"
+    for line in text.splitlines():
+        t = line.strip()
+        if not t:
+            continue
+        tok = t.split()
+        d = _date(tok[0])
+        if d is None:
+            if "return" in t.lower():
+                section = " ".join(t.split())
+            continue
+        if len(tok) < 2:
+            continue
+        try:
+            v = float(tok[1])
+        except ValueError:
+            continue
+        if v <= -99.0:
+            continue
+        dt, freq = d
+        rows.append((section, freq, dt, "Mkt", v / 100.0))
+    return pd.DataFrame(rows, columns=["section", "freq", "date", "series", "value"])
+
+
+def parse_bundle(blob: bytes) -> pd.DataFrame:
+    """묶음 zip(나라 .Dat 여럿) → 긴 표(iso, country, section, freq, date, series, value)."""
+    parts = []
+    for name, text in bundle_members(blob).items():
+        stem = name.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        df = parse_dat(text)
+        if df.empty:
+            continue
+        df.insert(0, "country", stem)
+        df.insert(0, "iso", COUNTRY_ISO.get(stem, stem.upper()[:3]))
+        parts.append(df)
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["iso", "country", "section", "freq", "date", "series", "value"])
+
+
+def run_bundles(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep, today: str | None = None) -> dict:
+    """묶음 zip을 받아 R2 ff/raw/<날>/<이름>.zip + ff/<이름>.parquet + ff/manifest.json(SHA-256)."""
+    import hashlib
+    today = today or pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
+    man = store.get_json("ff/manifest.json", {}) or {}
+    got, missing = 0, []
+    for name in names:
+        try:
+            blob = get_bytes(fetch, bundle_url(name), source=f"french/{name}", sleep=sleep)
+            df = parse_bundle(blob)
+        except (HttpError, zipfile.BadZipFile) as e:
+            missing.append(name)
+            log(f"{name}: 건너뜀({type(e).__name__}: {str(e)[:80]})")
+            continue
+        if df.empty:
+            missing.append(name)
+            log(f"{name}: 표를 못 읽음")
+            continue
+        store.put(f"ff/raw/{today}/{name}.zip", blob)
+        store.put_frame(f"ff/{name}.parquet", df)
+        man[name] = {"rows": int(len(df)), "series": int(df["iso"].nunique()), "sections": sorted(df["section"].unique().tolist()),
+                     "sha256": hashlib.sha256(blob).hexdigest(), "vintage": today, "raw": f"ff/raw/{today}/{name}.zip", "bundle": True}
+        store.put_json("ff/manifest.json", man)
+        got += 1
+        log(f"{name}: 줄 {len(df):,} · 나라 {df['iso'].nunique()} · 표 {df['section'].nunique()} · {df['date'].min().date()}~{df['date'].max().date()}")
+        sleep(0.5)
+    s = {"받음": got, "건너뜀": missing}
+    log(f"켄 프렌치 묶음 요약: {s}")
+    return s
+
+
 def unzip_text(blob: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
         names = [n for n in z.namelist() if n.lower().endswith(".csv")] or z.namelist()
@@ -209,6 +287,7 @@ def main() -> int:
     ap.add_argument("--probe", default="", help="파일 하나만 받아 표 이름·기간만 출력(저장 안 함)")
     ap.add_argument("--list", nargs="?", const="", default=None, help="자료실 파일 이름 목록(정규식으로 거르기, 저장 안 함)")
     ap.add_argument("--bundle-probe", default="", help="묶음 zip 하나의 안쪽 파일 이름과 첫 파일 머리를 출력(저장 안 함)")
+    ap.add_argument("--bundles", default="", help="묶음 zip 받기(쉼표, 'all' = 나라별 수익 두 판)")
     a = ap.parse_args()
     from .http import requests_fetch
     if a.bundle_probe:
@@ -256,6 +335,10 @@ def main() -> int:
     if not configured():
         print("R2 키 없음 → 건너뜀")
         return 0
+    if a.bundles:
+        names_b = BUNDLES if a.bundles == "all" else [n.strip() for n in a.bundles.split(",") if n.strip()]
+        sb = run_bundles(requests_fetch(), R2(), names_b)
+        return 0 if sb["받음"] else 1
     names = [n.strip() for n in a.files.split(",") if n.strip()] or FILES
     s = run(requests_fetch(), R2(), names)
     return 0 if s["받음"] else 1
