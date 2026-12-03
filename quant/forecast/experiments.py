@@ -16,8 +16,8 @@ from .strategy import ForecastRanker, MarketTimer
 # 이 실험 묶음을 설계한 Fable 계획 Issue 번호(라벨 lab:fable-plan). lab-forecast는 이게 없으면 돌지 않는다.
 # 1차(30개)는 Fable 설계 없이 만들어졌다(실수). 2차 #59, 3차 #66, 4차 #73, 5차 #79(가계 모형 — quant/forecast/round5.py), 6차 #85(round6.py),
 # 7차 #93(여러 자산 ETF 추세추종 — round7.py, 누적 시도 82 + 10), 8차 #109(변동성·분위수 예측과 비중 직접 학습 — round8.py, 누적 183).
-# 지금 번호 323 = 15차(같은 지수 ETF 상대 괴리 — round15.py).
-PLAN_ISSUE: int | None = 323
+# 지금 번호 331 = 16차(과거 자료 칸 0, 실시간 장부 P2·P3·P4 — ledger16.py·ml16.py).
+PLAN_ISSUE: int | None = 331
 
 UNIVERSE = ["SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU", "XLB", "XLRE", "XLC",
             "SOXX", "EFA", "EEM", "EWJ", "VGK", "EWY", "EWT", "EWZ", "MCHI", "INDA", "TLT", "IEF", "GLD", "VNQ"]

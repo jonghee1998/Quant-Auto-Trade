@@ -1,0 +1,132 @@
+"""16차 실시간 장부 P2·P3·P4(설계 #331): 합성 종가·가짜 ETF 코드만, 인터넷 없음."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from quant.forecast import ledger16 as L
+from quant.forecast import ml16 as ML
+
+CODES = {"U": "TEST01", "NDX": "TEST02", "HDIV": "TEST03", "QUAL": "TEST04"}
+
+
+class St:
+    def __init__(self):
+        self.j = {}
+
+    def get_json(self, k, d=None):
+        return json.loads(json.dumps(self.j[k])) if k in self.j else d
+
+    def put_json(self, k, v):
+        self.j[k] = json.loads(json.dumps(v))
+
+
+def fake_model(coef=(1.0, 0, 0, 0, 0, 0)) -> dict:
+    """릿지 = 지난 1개월 상대수익을 그대로 예측(모멘텀), 부스팅 = 0. 표준화 없음."""
+    return {"feats": ML.FEATS, "mu": {f: 0.0 for f in ML.FEATS}, "sd": {f: 1.0 for f in ML.FEATS},
+            "ridge": {"coef": list(coef), "intercept": 0.0}, "hgb": [{"baseline": 0.0, "trees": []}]}
+
+
+def prices(seed: int = 2, end: str = "2027-03-31", trend_ndx: float = 0.0008) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2023-01-02", end)
+    u = 100 * np.exp(np.cumsum(rng.normal(0.0004, 0.01, len(days))))
+    return pd.DataFrame({"U": u, "NDX": u * np.exp(np.cumsum(rng.normal(trend_ndx - 0.0004, 0.006, len(days)))),
+                         "HDIV": u * np.exp(np.cumsum(rng.normal(-0.0002, 0.005, len(days)))),
+                         "QUAL": u * np.exp(np.cumsum(rng.normal(0.0001, 0.004, len(days))))}, index=days)
+
+
+def test_p2_band_and_cooldown():
+    assert L.p2_target({"u_ma": 1.02, "rel": 0.03}, "U") == "NDX"
+    assert L.p2_target({"u_ma": 1.005, "rel": 0.03}, "U") == "U"                     # 띠 안 → 그대로
+    assert L.p2_target({"u_ma": 1.005, "rel": 0.01}, "NDX") == "NDX"
+    assert L.p2_target({"u_ma": 0.98, "rel": 0.05}, "NDX") == "U" and L.p2_target({"u_ma": 1.05, "rel": -0.03}, "NDX") == "U"
+    assert L.p2_step("U", 0, {"u_ma": 1.02, "rel": 0.03}) == ("NDX", True, L.COOL)
+    assert L.p2_step("NDX", 3, {"u_ma": 0.9, "rel": -0.1}) == ("NDX", False, 2)         # 쉬는 날에는 안 바꿈
+
+
+def test_record_once_catchup_and_restore():
+    px = prices()
+    st = St()
+    s1 = L.record(px, CODES, fake_model(), "h1", st, log=lambda *_: None)
+    assert s1["적음"] == L.MAX_CATCHUP and st.j[f"{L.ROOT}/index.json"]["days"][0] == str(L.START.date())
+    first = st.j[f"{L.ROOT}/{L.START.date()}.json"]
+    assert set(first["lines"]) == set(L.LINES) and first["codes"] == CODES and "state_after" in first
+    st.j[f"{L.ROOT}/{L.START.date()}.json"]["lines"]["P2_TRNDX"]["오늘"] = "바꿈"
+    del st.j[f"{L.ROOT}/index.json"]                                                   # 기록 뒤·index 전에 멈춘 셈
+    L.record(px, CODES, fake_model(), "h1", st, log=lambda *_: None)
+    assert st.j[f"{L.ROOT}/{L.START.date()}.json"]["lines"]["P2_TRNDX"]["오늘"] == "바꿈"   # 덮어쓰지 않음
+    clean = St()
+    for _ in range(3):
+        L.record(px, CODES, fake_model(), "h1", clean, log=lambda *_: None)
+    k = sorted(clean.j[f"{L.ROOT}/index.json"]["days"])[45]                         # 두 번째 실행(되살린 뒤)이 적은 날
+    assert st.j[f"{L.ROOT}/{k}.json"]["lines"] == clean.j[f"{L.ROOT}/{k}.json"]["lines"]    # 되살린 상태로 이어 적어도 같다
+
+
+def test_model_hash_and_codes_must_match():
+    px = prices()
+    st = St()
+    L.record(px, CODES, fake_model(), "h1", st, log=lambda *_: None)
+    assert L.record(px, CODES, fake_model(), "다른해시", st, log=lambda *_: None)["이유"] == "모델 해시 다름"
+    assert L.record(px, CODES | {"NDX": "TEST09"}, fake_model(), "h1", st, log=lambda *_: None)["이유"] == "그릇 다름"
+    assert L.record(px, CODES, None, None, St(), log=lambda *_: None)["이유"] == "모델 없음"
+
+
+def test_month_end_decisions_and_listing_rule():
+    px = prices()
+    d = pd.Timestamp("2027-01-29")
+    preds = L.p3_preds(fake_model(), "ridge", px, d)
+    assert set(preds) == {"U", "NDX", "HDIV", "QUAL"} and preds["U"] == 0.0
+    young = px.copy()
+    young.loc[:"2026-03-31", "QUAL"] = np.nan                                         # 상장 10개월 → 못 고름
+    assert "QUAL" not in L.p3_preds(fake_model(), "ridge", young, d)
+    assert L.p3_target({"U": 0.0, "NDX": -0.01, "HDIV": -0.002}, "NDX") == "U"        # 모두 0 이하 → U
+    assert L.p3_target({"U": 0.0, "NDX": 0.004, "HDIV": 0.002}, "U") == "NDX"
+    assert L.p3_target({"U": 0.0, "NDX": 0.004, "HDIV": 0.002}, "HDIV") == "HDIV"      # 0.3%p 넘게 높지 않으면 그대로
+    st = St()
+    for _ in range(4):
+        L.record(px, CODES, fake_model(), "h1", st, log=lambda *_: None)
+    recs = [st.j[f"{L.ROOT}/{x}.json"] for x in st.j[f"{L.ROOT}/index.json"]["days"]]
+    for r in recs:
+        dd = pd.Timestamp(r["date"])
+        p3 = r["lines"]["P3_RIDGE"]
+        assert (p3["예측"] is not None) == L.is_month_end(dd)                           # 달 마지막 거래일에만 정함
+        if not L.is_month_end(dd):
+            assert p3["내일"] == p3["오늘"] or p3["내일"] == "U"
+
+
+def test_future_prices_do_not_change_past_decisions():
+    px = prices(end="2027-02-26")
+    T = pd.Timestamp("2027-01-15")
+    a, b = St(), St()
+    for _ in range(3):
+        L.record(px, CODES, fake_model(), "h1", a, log=lambda *_: None)
+    shaken = px.copy()
+    rng = np.random.default_rng(9)
+    shaken.loc[shaken.index > T] = rng.uniform(1, 500, shaken.loc[shaken.index > T].shape)
+    for _ in range(3):
+        L.record(shaken, CODES, fake_model(), "h1", b, log=lambda *_: None)
+    days = [x for x in a.j[f"{L.ROOT}/index.json"]["days"] if pd.Timestamp(x) <= T]
+    assert days and all(a.j[f"{L.ROOT}/{x}.json"]["lines"] == b.j[f"{L.ROOT}/{x}.json"]["lines"] for x in days)
+    early = St()                                                                      # 힘: 하루 당긴 판(다음 날 값을 오늘로)은 결정이 달라진다
+    for _ in range(3):
+        L.record(px.shift(-1).dropna(), CODES, fake_model(), "h1", early, log=lambda *_: None)
+    common = [x for x in days if f"{L.ROOT}/{x}.json" in early.j]
+    assert any(a.j[f"{L.ROOT}/{x}.json"]["lines"]["P2_TRNDX"]["신호"] != early.j[f"{L.ROOT}/{x}.json"]["lines"]["P2_TRNDX"]["신호"] for x in common)
+
+
+def test_missing_sleeve_moves_to_u():
+    px = prices()
+    st = St()
+    L.record(px, CODES, fake_model(), "h1", st, log=lambda *_: None)
+    idx = st.j[f"{L.ROOT}/index.json"]
+    idx["state"]["P3_RIDGE"] = {"보유": "HDIV"}
+    st.j[f"{L.ROOT}/index.json"] = idx
+    nxt = px.index[px.index > pd.Timestamp(idx["days"][-1])][0]
+    px.loc[nxt:, "HDIV"] = np.nan                                                     # 줄이 끊김(상장폐지 같은 일)
+    L.record(px, CODES, fake_model(), "h1", st, log=lambda *_: None)
+    r = st.j[f"{L.ROOT}/{nxt.date()}.json"]["lines"]["P3_RIDGE"]
+    assert r["오늘"] == "HDIV" and (r["내일"] == "U" or L.is_month_end(nxt))

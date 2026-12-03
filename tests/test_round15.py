@@ -78,7 +78,7 @@ def test_cells_match_design():
     cs = R.cells()
     assert [c["id"] for c in cs] == ["X1_RP10", "X2_RP25", "X3_DV10", "X4_DV25", "X5_RIDGE", "X6_HGB", "X7_MLP"]
     assert [c["theta"] for c in cs[:4]] == [0.001, 0.0025, 0.001, 0.0025] and all(c["family"] == "X" for c in cs)
-    assert R.N_EFF_TABLE + R.N_EFF_ADD == 63 and R.PREV_TRIALS == 672 and R.PLAN_ISSUE == 323
+    assert R.N_EFF_TABLE + R.N_EFF_ADD == 63 and R.PREV_TRIALS == 672 and R.PLAN_ISSUE == 323   # 15차 자체 번호(지금 라운드 번호와 별개)
 
 
 def test_group_keys():

@@ -32,7 +32,7 @@ def synth(n=1800, seed=3, codes=("SPY", "QQQ", "SHY")):
 
 
 def test_plan_and_trial_count():
-    assert PLAN_ISSUE == 323      # 지금은 15차(설계 #323)가 이 계획 번호를 쓴다
+    assert PLAN_ISSUE == 331      # 지금은 16차(설계 #331)가 이 계획 번호를 쓴다
     assert R.N_COMBOS == 68 and R.PREV_TRIALS8 + R.N_COMBOS + 3 + 17 + 3 + R.RERUN_TRIALS8 == R.N_TRIALS8 == 205
     assert len({c["name"] for s in R.ROUND8 for c in s.combos}) == sum(len(s.combos) for s in R.ROUND8)   # 조합 이름이 겹치지 않는다
 

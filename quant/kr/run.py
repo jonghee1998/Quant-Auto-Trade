@@ -135,6 +135,10 @@ def main() -> int:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    if a.mode == "run" and any(s.strip() == "R16_TRAIN" for s in a.ids.split(",")):       # 16차(설계 #331): 얼린 ML 학습 1회(R2만, 시도 0)
+        from quant.forecast import ml16 as ML16
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        return ML16.run(R2(), sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R15") for s in a.ids.split(",")):   # 15차(설계 #323): KRX 전체 ETF·지수 날(R2) + 잠금·장부(DB)
         from quant.forecast import round15 as R15
         if not os.environ.get("DATABASE_URL"):
