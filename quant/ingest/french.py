@@ -42,6 +42,16 @@ def url(name: str) -> str:
     return f"{BASE}/{name}_CSV.zip"
 
 
+def bundle_url(name: str) -> str:
+    """_CSV·_TXT 꼬리 없이 올라온 묶음(예: F-F_International_Countries) — 안에 파일이 여럿."""
+    return f"{BASE}/{name}.zip"
+
+
+def bundle_members(blob: bytes) -> dict[str, str]:
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        return {n: z.read(n).decode("latin-1") for n in z.namelist() if not n.endswith("/")}
+
+
 def unzip_text(blob: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
         names = [n for n in z.namelist() if n.lower().endswith(".csv")] or z.namelist()
@@ -198,8 +208,22 @@ def main() -> int:
     ap.add_argument("--files", default="", help="쉼표로 고르기(빈칸=전부)")
     ap.add_argument("--probe", default="", help="파일 하나만 받아 표 이름·기간만 출력(저장 안 함)")
     ap.add_argument("--list", nargs="?", const="", default=None, help="자료실 파일 이름 목록(정규식으로 거르기, 저장 안 함)")
+    ap.add_argument("--bundle-probe", default="", help="묶음 zip 하나의 안쪽 파일 이름과 첫 파일 머리를 출력(저장 안 함)")
     a = ap.parse_args()
     from .http import requests_fetch
+    if a.bundle_probe:
+        try:
+            mem = bundle_members(get_bytes(requests_fetch(), bundle_url(a.bundle_probe), source=f"french/{a.bundle_probe}"))
+        except (HttpError, zipfile.BadZipFile) as e:
+            print(f"묶음 probe 실패: {e}")
+            return 1
+        names = sorted(mem)
+        print(f"묶음 {a.bundle_probe}: 파일 {len(names)}개 — {names[:40]}")
+        for n in names[:2]:
+            print(f"--- {n} 첫 30줄")
+            for line in mem[n].splitlines()[:30]:
+                print("  " + line[:160])
+        return 0
     if a.list is not None:
         page, pat = None, a.list
         if pat.startswith("page:"):                                          # 'page:Data_Library/xxx.html[|정규식]'

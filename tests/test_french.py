@@ -166,3 +166,12 @@ def test_list_links_reports_plain_zip_bundles():
     html = '<a href="ftp/F-F_International_Countries.zip">x</a><a href="ftp/A_CSV.zip">c</a>'
     F.list_links(lambda u, p=None, h=None: Response(200, html, html.encode()))
     assert F.list_links.other == ["F-F_International_Countries"]
+
+
+def test_bundle_members_reads_every_file():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Japan.csv", "a,b\n")
+        z.writestr("France.csv", "c,d\n")
+    assert F.bundle_members(buf.getvalue()) == {"Japan.csv": "a,b\n", "France.csv": "c,d\n"}
+    assert F.bundle_url("F-F_International_Countries").endswith("/ftp/F-F_International_Countries.zip")
