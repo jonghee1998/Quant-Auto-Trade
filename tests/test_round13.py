@@ -10,6 +10,7 @@ import pytest
 from quant.forecast import round13 as R
 
 SEC = "Value-Weight Dollar Returns All 4 Data Items Not Reqd"
+LATE = {"AUT": "1987-01", "DNK": "1989-01"}                                   # 실제 자료처럼 늦게 시작하는 나라
 JST_ISOS = ("AUS", "BEL", "CAN", "DNK", "FRA", "DEU", "ITA", "JPN", "NLD", "NOR", "ESP", "SWE", "CHE", "GBR", "FIN", "USA")
 
 
@@ -34,8 +35,11 @@ def synth_raw(end_year: int = 2003, seed: int = 0) -> dict:
     def bundle(vals):
         parts = []
         for iso, v in vals.items():
-            parts.append(pd.DataFrame({"iso": iso, "country": iso, "section": SEC, "freq": "M", "date": me, "series": "Mkt", "value": v}))
-            parts.append(pd.DataFrame({"iso": iso, "country": iso, "section": "Value-Weight Dollar Returns All 4 Data Items Reqd", "freq": "M",
+            keep = months >= pd.Period(LATE.get(iso, "1975-01"), "M")
+            parts.append(pd.DataFrame({"iso": iso, "country": iso, "section": "Value-Weight Local Returns All 4 Data Items Not Reqd", "freq": "M",
+                                       "date": me, "series": "Mkt", "value": v * 2})[keep])
+            parts.append(pd.DataFrame({"iso": iso, "country": iso, "section": SEC, "freq": "M", "date": me, "series": "Mkt", "value": v})[keep])
+            parts.append(pd.DataFrame({"iso": iso, "country": iso, "section": "Value-Weight Dollar Returns All 4 Data Items Required", "freq": "M",
                                        "date": me, "series": "Mkt", "value": v * 0.5}))
         return pd.concat(parts, ignore_index=True)
     raw = {"ctry": bundle(H), "ctry_x": bundle(X)}
@@ -137,8 +141,9 @@ def test_cells_match_design():
 
 def test_build_cuts_at_1999(raw, data):
     assert data.rH.index.max() == pd.Period("1999-12", "M") and data.rH.index.min() == pd.Period("1975-01", "M")
-    assert list(data.rH.columns) == list(R.PAIRS) and data.rH.notna().all().all()
-    assert data.rH.iloc[0, 0] == pytest.approx(raw["ctry"].query("iso == 'AUS' and section == @SEC")["value"].iloc[0])   # 'Not Reqd' 표
+    assert list(data.rH.columns) == list(R.PAIRS) and data.rH.drop(columns=list(LATE)).notna().all().all()
+    assert data.rH.iloc[0, 0] == pytest.approx(raw["ctry"].query("iso == 'AUS' and section == @SEC")["value"].iloc[0])   # 달러 'Not Reqd' 표(현지 통화 표가 앞에 있어도)
+    assert data.rH["AUT"].first_valid_index() == pd.Period("1987-01", "M") and data.rX["DNK"].first_valid_index() == pd.Period("1989-01", "M")
     bad = data.copy()
     bad.rU = pd.concat([bad.rU, pd.Series([0.01], index=pd.PeriodIndex([pd.Period("2000-01", "M")]))])
     with pytest.raises(R.DiscoveryCut):
@@ -151,7 +156,8 @@ def test_dividend_yields(data):
     dy = R.h_dy(data)
     t = pd.Period("1980-06", "M")
     assert dy.loc[t, "JPN"] == pytest.approx((data.rH - data.rX).loc[t - 11:t, "JPN"].sum())
-    assert dy.loc[pd.Period("1975-11", "M")].isna().all() and dy.loc[pd.Period("1975-12", "M")].notna().all()
+    assert dy.loc[pd.Period("1975-11", "M")].isna().all() and dy.loc[pd.Period("1975-12", "M")].drop(list(LATE)).notna().all()
+    assert dy["AUT"].first_valid_index() == pd.Period("1987-12", "M")
     u = R.us_dy(data)
     for t, q in (("1975-01", "1974-09"), ("1975-03", "1974-09"), ("1975-04", "1974-12"), ("1975-06", "1974-12"), ("1975-07", "1975-03")):
         assert u.loc[pd.Period(t, "M")] == pytest.approx(data.D.loc[pd.Period(q, "M")] / data.P.loc[pd.Period(t, "M")])
@@ -169,9 +175,9 @@ def _S(cols=("AUS", "JPN"), n=8, **series):
 def test_buffer_unanimity_and_keep():
     nan = np.nan
     S = _S(m6=[nan, 0.06, 0.03, -0.02, -0.06, 0.0, 0.051, 0.05])
-    plan, t0 = R.rule_plan(S, {"rule": "mom", "L": 6, "buf": 0.05})
-    assert t0 == pd.Period("1990-02", "M")
-    assert plan["AUS"].tolist()[:7] == pytest.approx([1.0, nan, nan, 0.0, nan, 1.0, nan], nan_ok=True)   # 완충 넘을 때만, 그 사이는 그대로
+    plan, t0s = R.rule_plan(S, {"rule": "mom", "L": 6, "buf": 0.05})
+    assert set(t0s) == {pd.Period("1990-02", "M")}
+    assert plan["AUS"].tolist()[:8] == pytest.approx([nan, 1.0, nan, nan, 0.0, nan, 1.0, nan], nan_ok=True)   # 완충 넘을 때만, 그 사이는 그대로
     S = _S(m3=[0.1, 0.1, -0.1, -0.1, 0.1, 0.1, 0.1, 0.1], m6=[0.1, 0.1, -0.1, 0.1, 0.1, 0.1, 0.1, 0.1], m121=[0.1, -0.1, -0.1, -0.1, 0.1, 0.1, 0.1, 0.1])
     plan, _ = R.rule_plan(S, {"rule": "unan", "Ls": [3, 6, "12-1"]})
     assert plan["JPN"].tolist() == pytest.approx([1.0, nan, 0.0, nan, 1.0, nan, nan, nan], nan_ok=True)      # 셋 다 같은 쪽일 때만
@@ -180,8 +186,8 @@ def test_buffer_unanimity_and_keep():
 def test_value_reversal_and_vm_rules():
     nan = np.nan
     S = _S(vpct=[nan, 0.75, 0.5, 0.29, 0.31, 0.7, 0.69, 0.1], m121=[0.0] * 8)
-    plan, t0 = R.rule_plan(S, {"rule": "val", "hi": 0.7, "lo": 0.3})
-    assert t0 == pd.Period("1990-02", "M") and plan["AUS"].tolist()[:6] == pytest.approx([1.0, nan, 0.0, nan, 1.0, nan], nan_ok=True)
+    plan, t0s = R.rule_plan(S, {"rule": "val", "hi": 0.7, "lo": 0.3})
+    assert t0s["AUS"] == pd.Period("1990-02", "M") and plan["AUS"].tolist()[1:7] == pytest.approx([1.0, nan, 0.0, nan, 1.0, nan], nan_ok=True)
     S = _S(lpct=[0.1, 0.5, 0.85, 0.3, 0.15, 0.5, 0.5, 0.5])
     plan, _ = R.rule_plan(S, {"rule": "lrev", "lo": 0.2, "hi": 0.8})
     assert plan["AUS"].tolist()[:5] == pytest.approx([1.0, nan, 0.0, nan, 1.0], nan_ok=True)              # 바닥 → H, 꼭대기 → U
@@ -193,7 +199,7 @@ def test_value_reversal_and_vm_rules():
 def test_tilt_rules_rebalance_only_on_change():
     nan = np.nan
     S = _S(m121=[0.06, 0.07, 0.0, 0.0, -0.05, -0.2, 0.05, 0.05])
-    plan, t0 = R.rule_plan(S, {"rule": "tilt_m", "w": [0.2, 0.5, 0.8], "buf": 0.05})
+    plan, t0s = R.rule_plan(S, {"rule": "tilt_m", "w": [0.2, 0.5, 0.8], "buf": 0.05})
     assert plan["AUS"].tolist() == pytest.approx([0.8, nan, 0.5, nan, 0.2, nan, 0.8, nan], nan_ok=True)
     S = _S(m121=[0.1, 0.1, 0.1, -0.1, -0.1, 0.1, 0.1, 0.1], vpct=[0.5, 0.6, 0.4, 0.4, 0.6, 0.6, 0.6, 0.6])
     plan, _ = R.rule_plan(S, {"rule": "tilt_vm", "step": [0.15, 0.15], "band": 0.15})
@@ -206,17 +212,37 @@ def test_book_costs_fees_and_start_in_u():
     rH = pd.DataFrame({"AUS": [0.0, 0.0, 0.10, 0.0]}, index=idx)
     rU = pd.Series([0.0, 0.0, 0.0, 0.05], index=idx)
     plan = pd.DataFrame({"AUS": [1.0, 0.0, np.nan, np.nan]}, index=idx)
-    nav, ntr = R.book_pairs(rH, rU, plan, idx[0], fees=False)
+    nav, ntr = R.book_pairs(rH, rU, plan, pd.Series({"AUS": idx[0]}), fees=False)
     v1 = 1 - 2 * R.COST_OLD                                  # 1989-11 말 U → H 통째(2배 × 편도 0.50%)
     v2 = v1 * (1 - 2 * R.COST_OLD)                           # 1989-12 말 H → U(아직 1990 전)
     assert nav["AUS"].tolist() == pytest.approx([1.0, v1, v2, v2 * 1.05])
     assert ntr[0] == 2
-    nav_f, _ = R.book_pairs(rH, rU, pd.DataFrame({"AUS": [np.nan] * 4}, index=idx), idx[0])
+    nav_f, _ = R.book_pairs(rH, rU, pd.DataFrame({"AUS": [np.nan] * 4}, index=idx), pd.Series({"AUS": idx[0]}))
     assert nav_f["AUS"].iloc[-1] == pytest.approx(1.05 * (1 - R.FEE_U / 12) ** 3)   # 보수는 달마다 1/12, 시작은 U
     late = pd.period_range("1990-01", periods=2, freq="M")
     nav2, _ = R.book_pairs(pd.DataFrame({"AUS": [0.0, 0.0]}, index=late), pd.Series([0.0, 0.0], index=late),
-                           pd.DataFrame({"AUS": [0.5, np.nan]}, index=late), late[0], fees=False)
+                           pd.DataFrame({"AUS": [0.5, np.nan]}, index=late), pd.Series({"AUS": late[0]}), fees=False)
     assert nav2["AUS"].iloc[-1] == pytest.approx(1 - 2 * 0.5 * R.COST_NEW)   # 1990부터 0.25%, 절반만 옮김
+
+
+def test_late_pair_opens_later(data):
+    S = R.signals(data)
+    plan, t0s = R.rule_plan(S, R.cells()[6])                # B1: 12-1이 준비된 달
+    assert t0s["AUT"] == pd.Period("1987-12", "M") and t0s["JPN"] == pd.Period("1975-12", "M")
+    navs, ntr = R.book_pairs(data.rH, data.rU, plan, t0s)
+    assert navs["AUT"].loc[:pd.Period("1987-11", "M")].isna().all() and navs.loc[pd.Period("1987-12", "M"), "AUT"] == 1.0
+    p = R.pooled(navs)
+    t = pd.Period("1980-06", "M")
+    exp = navs.drop(columns=["AUT", "DNK"]).pct_change(fill_method=None).loc[t].mean()
+    assert p.pct_change().loc[t.to_timestamp(how="end").normalize()] == pytest.approx(exp)   # 그 달 열린 쌍만 평균
+    st = R.structure(plan, t0s)
+    assert st["pairs"]["AUT"] == 1.0 and st["pooled"] == 1.0                # 기울이기는 늘 ≥ 0.2
+    v, t3 = R.rule_plan(S, R.cells()[3])                    # A3: 배당수익률 12개월 + 기록 120개월이 쌓인 뒤
+    assert t3["AUT"] == pd.Period("1997-11", "M") and t3["DNK"] == pd.Period("1999-11", "M") and t3["JPN"] == pd.Period("1985-11", "M")
+    r3, _ = R.score_cell_pairs(data, v, t3)
+    assert "DNK" not in r3["_pairs"] and r3["pairs_open"] == 17 and r3["pairs_scored"] == 16   # 1년 구간이 없는 쌍은 쌍별 통계에서 뺀다
+    mix = R.mix_plan(t0s)
+    assert mix.loc[pd.Period("1987-12", "M"), "AUT"] == 0.5 and np.isnan(mix.loc[pd.Period("1986-12", "M"), "AUT"])
 
 
 def test_structure_share():
@@ -224,7 +250,7 @@ def test_structure_share():
     plan = pd.DataFrame({"AUS": np.nan, "JPN": np.nan}, index=idx)
     plan.loc[idx[0], "AUS"] = 1.0                            # AUS는 늘 H
     plan.loc[idx[24], "JPN"] = 1.0                           # JPN은 마지막 1년만 H
-    st = R.structure(plan, idx[0], idx[-1])
+    st = R.structure(plan, pd.Series({"AUS": idx[0], "JPN": idx[0]}), idx[-1])
     assert st["pairs"]["AUS"] == 1.0
     assert st["pairs"]["JPN"] == pytest.approx(10 / 25)      # 25개 구간 중 H가 3달 이상 든 것(평균 ≥ 0.2) 10개
     assert st["pooled"] == 1.0 and st["need_win"] == pytest.approx(0.55)
@@ -324,11 +350,11 @@ def test_feasible_needs_unhedged_one_year(raw):
 
 def test_score_pairs_and_d(data, raw):
     S = R.signals(data)
-    plan, t0 = R.rule_plan(S, R.cells()[6])                 # B1
-    r, ev = R.score_cell_pairs(data, plan, t0)
+    plan, t0s = R.rule_plan(S, R.cells()[6])                # B1
+    r, ev = R.score_cell_pairs(data, plan, t0s)
     assert set(r["_pairs"]) == set(R.PAIRS) and 0 <= r["pair_chain_pos_share"] <= 1 and r["n_windows"] > 100
-    assert r["switches_per_pair_year"] > 0 and ev["pooled"].index[0] == t0.to_timestamp(how="end").normalize()
-    chk = R.checks_pairs(data, plan, t0, r, ml=False)
+    assert r["switches_per_pair_year"] > 0 and ev["pooled"].index[0] == min(t0s).to_timestamp(how="end").normalize()
+    chk = R.checks_pairs(data, plan, t0s, r, ml=False)
     assert {"alpha", "vs_mix", "ok"} <= set(chk["sel"]) and {"breakeven", "late_1m", "old_cost_x2"} <= set(chk["rob"])
     fr = R.d_frames(raw)
     for cid in ("D1_HDIV", "D2_TECH"):
@@ -365,10 +391,11 @@ def test_data_gates_pass(raw, fast_ml, monkeypatch):
     _cheap_leak(monkeypatch)
     g = R.data_gates(raw, {"names": {"2026-11-30": {"kept": 3}}})
     assert g["pass"], {k: v for k, v in g.items() if isinstance(v, dict) and not v.get("pass")}
+    assert g["Q1 나라 자료"]["늦게 시작(그 달부터 연다)"] == {"AUT": "1987-01", "DNK": "1989-01"} and g["Q1 나라 자료"]["쌍 × 연(S3)"] < 425
     assert g["Q2 JST 맞춤"]["⑥에 쓰는 나라"] and all(v > 0.99 for v in g["Q2 JST 맞춤"]["상관"].values())
     bad = dict(raw, ctry=raw["ctry"][~((raw["ctry"]["iso"] == "ITA") & (raw["ctry"]["date"] == pd.Timestamp("1980-03-31")))])
     g = R.data_gates(bad, {})
-    assert not g["Q1 나라 자료"]["pass"] and g["Q1 나라 자료"]["빈 달"] == {"ITA": 1} and not g["pass"]
+    assert not g["Q1 나라 자료"]["pass"] and g["Q1 나라 자료"]["시작 뒤 빈 달"] == {"ITA": 1} and not g["pass"]
 
 
 def test_run_gates_only_never_locks(raw, fast_ml, monkeypatch, tmp_path):

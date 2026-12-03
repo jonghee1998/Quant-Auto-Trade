@@ -74,6 +74,7 @@ PAIR_SHARE_BAR = 2 / 3
 ALPHA_BAR, BREAKEVEN_BAR, ML_SWITCH_BAR = 0.01, 0.005, 0.5
 STRUCT_BAR, STRUCT_W = 0.75, 0.2
 Q1_DY_MAX, Q2_BAR = 0.15, 0.90
+Q1_LATEST = pd.Period("1995-01", "M")                  # 이보다 늦게 시작하는 나라는 관문 미달(쓸 해가 너무 적다)
 MAX_PROMOTE, MAX_PER_FAMILY, MAX_D = 4, 2, 1
 SEED = 20261203
 FAMILY = {"A": "쌍 갈아타기(규칙)", "B": "쌍 기울이기(규칙)", "C": "쌍 패널 ML", "D": "미국 스타일 고정 보유"}
@@ -127,14 +128,19 @@ def _per(ix) -> pd.PeriodIndex:
 
 
 def country_monthly(long: pd.DataFrame, end: pd.Period | None = DISC_LAST) -> pd.DataFrame:
-    """나라 묶음 긴 표 → 달 × iso(Mkt, 소수). 'Not Reqd' 표(조건 없는 넓은 시장)를 쓰고, 없으면 첫 달 표."""
+    """나라 묶음 긴 표 → 달 × iso(Mkt, 소수). 'Dollar … Not Reqd' 표(달러, 조건 없는 넓은 시장)를 쓰고, 없으면 첫 달 표."""
     d = long[(long["freq"] == "M") & (long["series"] == "Mkt")]
     secs = list(dict.fromkeys(d["section"]))
-    pick = [s for s in secs if "not reqd" in s.lower()] or secs[:1]
+    pick = [s for s in secs if "not reqd" in s.lower() and "dollar" in s.lower()] or [s for s in secs if "not reqd" in s.lower()] or secs[:1]
     d = d[d["section"] == pick[0]] if pick else d.iloc[:0]
     w = d.pivot_table(index="date", columns="iso", values="value", aggfunc="last").sort_index()
     w.index = _per(w.index)
     return w.loc[:end] if end is not None else w
+
+
+def country_start(h: pd.Series, x: pd.Series) -> pd.Period | None:
+    a, b = h.first_valid_index(), x.first_valid_index()
+    return None if a is None or b is None else max(a, b)
 
 
 def us_monthly(long: pd.DataFrame, end: pd.Period | None = DISC_LAST) -> pd.Series:
@@ -184,6 +190,11 @@ def build(raw: dict) -> Data:
     months = pd.period_range(DISC_FIRST, DISC_LAST, freq="M")
     rH = country_monthly(raw["ctry"]).reindex(index=months, columns=list(PAIRS))
     rX = country_monthly(raw["ctry_x"]).reindex(index=months, columns=list(PAIRS))
+    for c in PAIRS:                                                    # 나라마다 두 판이 다 있는 첫 달부터(그 전은 빈 값 — 그 쌍은 늦게 연다)
+        f = country_start(rH[c], rX[c])
+        if f is not None:
+            rH.loc[rH.index < f, c] = np.nan
+            rX.loc[rX.index < f, c] = np.nan
     rU = us_monthly(raw[KF_M]).reindex(months)
     P, D = shiller_pd(raw["shiller"])
     d = Data(rH, rX, rU, P, D)
@@ -253,8 +264,9 @@ def _apply_band(target: pd.DataFrame, band: float | None) -> pd.DataFrame:
     return out
 
 
-def rule_plan(S: dict, cell: dict, preds: dict | None = None) -> tuple[pd.DataFrame, pd.Period | None]:
-    """칸 → (달 × iso 맞춤 표: 값 = 그 달 말에 맞출 H 비중, 빈 값 = 그대로, 첫 결정 달 t0). D칸은 쓰지 않는다."""
+def rule_plan(S: dict, cell: dict, preds: dict | None = None) -> tuple[pd.DataFrame, pd.Series]:
+    """칸 → (달 × iso 맞춤 표: 값 = 그 달 말에 맞출 H 비중, 빈 값 = 그대로; 쌍마다 첫 결정 달 t0s — 신호가 준비된 달, 못 여는 쌍은 빠짐).
+    장부는 쌍마다 자기 t0에 U로 연다(설계 '신호에 필요한 기록이 쌓인 뒤부터'). D칸은 쓰지 않는다."""
     r = cell["rule"]
     if r == "mom":
         x = S[cell["L"]]
@@ -281,16 +293,14 @@ def rule_plan(S: dict, cell: dict, preds: dict | None = None) -> tuple[pd.DataFr
         lo, mid, hi = cell["w"]
         tgt = pd.DataFrame(np.where(m >= cell["buf"], hi, np.where(m <= -cell["buf"], lo, mid)), index=m.index, columns=m.columns).where(m.notna())
         ready = m.notna()
-        t0 = _first(ready)
-        return (_apply_band(tgt.loc[t0:], None) if t0 is not None else tgt.iloc[:0]), t0
+        return _apply_band(tgt, None), _first(ready)
     elif r == "tilt_vm":
         m, v = S["12-1"], S["vpct"]
         sm, sv = cell["step"]
         tgt = 0.5 + sm * np.sign(m) + sv * np.sign(v - 0.5)
         ready = m.notna() & v.notna()
         tgt = tgt.where(ready).clip(0.2, 0.8)
-        t0 = _first(ready)
-        return (_apply_band(tgt.loc[t0:], cell["band"]) if t0 is not None else tgt.iloc[:0]), t0
+        return _apply_band(tgt, cell["band"]), _first(ready)
     elif r == "ml":
         p = preds[cell["model"]]
         want = _side(p, p >= cell["band"], p <= -cell["band"])
@@ -299,16 +309,17 @@ def rule_plan(S: dict, cell: dict, preds: dict | None = None) -> tuple[pd.DataFr
         raise ValueError(r)
     if not isinstance(ready, pd.DataFrame):
         ready = pd.DataFrame(ready, index=want.index, columns=want.columns)
-    t0 = _first(ready)
-    if t0 is None:
-        return want.iloc[:0], None
-    return _positions_to_trades(want.loc[t0:]), t0
+    return _positions_to_trades(want.where(ready)), _first(ready)
 
 
-def _first(ready: pd.DataFrame) -> pd.Period | None:
-    ok = ready.all(axis=1)
-    ok = ok[ok]
-    return ok.index[0] if len(ok) else None
+def _first(ready: pd.DataFrame) -> pd.Series:
+    """쌍마다 신호가 처음 준비된 달(끝까지 안 되는 쌍은 빠짐)."""
+    out = {}
+    for c in ready.columns:
+        ok = ready[c].to_numpy(bool)
+        if ok.any():
+            out[c] = ready.index[int(np.argmax(ok))]
+    return pd.Series(out, dtype=object)
 
 
 def _positions_to_trades(want: pd.DataFrame) -> pd.DataFrame:
@@ -387,22 +398,29 @@ def cost_path(months: pd.PeriodIndex, old_mult: float = 1.0, flat: float | None 
     return np.where(months < COST_SWITCH, COST_OLD * old_mult, COST_NEW)
 
 
-def book_pairs(rH: pd.DataFrame, rU: pd.Series, plan: pd.DataFrame, t0: pd.Period, *, old_mult: float = 1.0, flat: float | None = None,
+def book_pairs(rH: pd.DataFrame, rU: pd.Series, plan: pd.DataFrame, t0s: pd.Series, *, old_mult: float = 1.0, flat: float | None = None,
                fees: bool = True) -> tuple[pd.DataFrame, np.ndarray]:
-    """쌍마다 달 평가액(t0 달 말 = 1, 맞추기 전). t 달 말 맞춤 비용은 t+1 달 수익에 들어간다. 반환: 평가액(달 × iso), 맞춘 횟수(iso)."""
-    months = rH.loc[t0:].index
-    R = rH.loc[t0:].to_numpy(float)
+    """쌍마다 자기 첫 결정 달(t0s) 말에 평가액 1(맞추기 전, U)로 연다 — 그 전은 빈 값. t 달 말 맞춤 비용은 t+1 달 수익에 들어간다.
+    반환: 평가액(달 × iso, 첫 달 = 가장 이른 t0), 맞춘 횟수(iso)."""
+    cols = [c for c in rH.columns if c in t0s.index]
+    g0 = min(t0s[c] for c in cols)
+    months = rH.loc[g0:].index
+    R = rH.loc[g0:, cols].to_numpy(float)
     U = rU.reindex(months).to_numpy(float)
-    Pn = plan.reindex(index=months, columns=rH.columns).to_numpy(float)
+    Pn = plan.reindex(index=months, columns=cols).to_numpy(float)
     c = cost_path(months, old_mult, flat)
+    first = np.array([months.get_loc(t0s[x]) for x in cols])
     M, K = R.shape
     vH, vU = np.zeros(K), np.ones(K)
     nav = np.full((M, K), np.nan)
-    nav[0] = 1.0
     ntr = np.zeros(K)
     fh, fu = (1 - FEE_H / 12, 1 - FEE_U / 12) if fees else (1.0, 1.0)
-    for i in range(M - 1):
-        tg = Pn[i]
+    for i in range(M):
+        nav[i, first == i] = 1.0
+        if i == M - 1:
+            break
+        alive = first <= i
+        tg = np.where(alive, Pn[i], np.nan)
         m = ~np.isnan(tg)
         if m.any():
             tg0 = np.nan_to_num(tg)
@@ -413,16 +431,20 @@ def book_pairs(rH: pd.DataFrame, rU: pd.Series, plan: pd.DataFrame, t0: pd.Perio
             vH = np.where(did, tg0 * V2, vH)
             vU = np.where(did, (1 - tg0) * V2, vU)
             ntr += did
-        vH = vH * (1 + R[i + 1]) * fh
-        vU = vU * (1 + U[i + 1]) * fu
-        nav[i + 1] = vH + vU
-    return pd.DataFrame(nav, index=months, columns=rH.columns), ntr
+        with np.errstate(invalid="ignore"):
+            vH = np.where(alive, vH * (1 + R[i + 1]) * fh, vH)
+            vU = np.where(alive, vU * (1 + U[i + 1]) * fu, vU)
+        nav[i + 1, alive] = (vH + vU)[alive]
+    return pd.DataFrame(nav, index=months, columns=cols), ntr
 
 
-def held_weights(plan: pd.DataFrame, t0: pd.Period, last: pd.Period = DISC_LAST) -> pd.DataFrame:
-    """달마다 들고 있던 목표 H 비중(t 달 말 맞춤 → t+1 달). 흘러간 비중(수익에 따른 변화)은 넣지 않는다 — 구조 점검은 수익을 안 본다."""
-    months = pd.period_range(t0, last, freq="M")
-    pos = plan.reindex(months).ffill().fillna(0.0)
+def held_weights(plan: pd.DataFrame, t0s: pd.Series, last: pd.Period = DISC_LAST) -> pd.DataFrame:
+    """달마다 들고 있던 목표 H 비중(t 달 말 맞춤 → t+1 달), 쌍이 열리기 전은 빈 값. 흘러간 비중은 넣지 않는다 — 구조 점검은 수익을 안 본다."""
+    cols = list(t0s.index)
+    months = pd.period_range(min(t0s), last, freq="M")
+    pos = plan.reindex(index=months, columns=cols).ffill().fillna(0.0)
+    for c in cols:
+        pos.loc[pos.index < t0s[c], c] = np.nan
     return pos.shift(1).iloc[1:]
 
 
@@ -431,9 +453,9 @@ def ts(ix: pd.PeriodIndex) -> pd.DatetimeIndex:
 
 
 def pooled(navs: pd.DataFrame, cols=None) -> pd.Series:
-    """모은 장부: 쌍 달 수익의 단순 평균 → 평가액(첫 달 1)."""
-    x = navs if cols is None else navs[list(cols)]
-    r = x.pct_change().iloc[1:].mean(axis=1)
+    """모은 장부: 그 달 열려 있던 쌍의 달 수익 단순 평균 → 평가액(첫 달 1)."""
+    x = navs if cols is None else navs[[c for c in cols if c in navs.columns]]
+    r = x.pct_change(fill_method=None).iloc[1:].mean(axis=1)
     out = pd.concat([pd.Series([1.0], index=x.index[:1]), (1 + r).cumprod()])
     return pd.Series(out.to_numpy(), index=ts(x.index))
 
@@ -449,10 +471,12 @@ def pair_nav(navs: pd.DataFrame, iso: str) -> pd.Series:
     return pd.Series(navs[iso].to_numpy(), index=ts(navs.index))
 
 
-def mix_plan(t0: pd.Period, cols, last: pd.Period = DISC_LAST) -> pd.DataFrame:
-    months = pd.period_range(t0, last, freq="M")
-    p = pd.DataFrame(np.nan, index=months, columns=list(cols))
-    p.loc[[m for m in months if m == t0 or (m.month == 12 and m < last)]] = 0.5
+def mix_plan(t0s: pd.Series, last: pd.Period = DISC_LAST) -> pd.DataFrame:
+    """50:50 그냥 들고 있기: 쌍마다 자기 첫 달과 그 뒤 해마다 12월 말에 맞춘다."""
+    months = pd.period_range(min(t0s), last, freq="M")
+    p = pd.DataFrame(np.nan, index=months, columns=list(t0s.index))
+    for c, t in t0s.items():
+        p.loc[[m for m in months if m == t or (m.month == 12 and t < m < last)], c] = 0.5
     return p
 
 
@@ -512,23 +536,26 @@ def score(nav: pd.Series, ref: pd.Series, split: pd.Timestamp, gd: bool = False)
     return out
 
 
-def eval_pairs(d: Data, plan: pd.DataFrame, t0: pd.Period, **kw) -> dict:
-    navs, ntr = book_pairs(d.rH, d.rU, plan, t0, **kw)
-    return {"navs": navs, "trades": ntr, "pooled": pooled(navs), "u": u_nav(d.rU, t0)}
+def eval_pairs(d: Data, plan: pd.DataFrame, t0s: pd.Series, **kw) -> dict:
+    navs, ntr = book_pairs(d.rH, d.rU, plan, t0s, **kw)
+    years = np.maximum(navs.notna().sum().to_numpy() - 1, 1) / 12
+    return {"navs": navs, "trades": ntr, "years": years, "pooled": pooled(navs), "u": u_nav(d.rU, navs.index[0])}
 
 
-def score_cell_pairs(d: Data, plan: pd.DataFrame, t0: pd.Period) -> tuple[dict, dict]:
-    ev = eval_pairs(d, plan, t0)
+def score_cell_pairs(d: Data, plan: pd.DataFrame, t0s: pd.Series) -> tuple[dict, dict]:
+    """모은 장부 성적 + 쌍별(1년 구간이 하나라도 있는 쌍만 센다)."""
+    ev = eval_pairs(d, plan, t0s)
     r = score(ev["pooled"], ev["u"], HALF)
     pair = {}
-    for iso in PAIRS:
+    for iso in ev["navs"].columns:
         wr, wb = windows_pair(pair_nav(ev["navs"], iso), ev["u"])
-        pair[iso] = {"win": W.win_rate(wr, wb), "chain_diff": W.chain_mean(wr) - W.chain_mean(wb)}
-    years = max(len(ev["navs"]) - 1, 1) / 12
-    r.update({"pair_win_median": float(np.median([p["win"] for p in pair.values()])),
-              "pair_chain_pos_share": float(np.mean([p["chain_diff"] > 0 for p in pair.values()])),
+        if len(wr):
+            pair[iso] = {"win": W.win_rate(wr, wb), "chain_diff": W.chain_mean(wr) - W.chain_mean(wb), "start": str(t0s[iso]), "windows": int(len(wr))}
+    r.update({"pairs_open": int(len(ev["navs"].columns)), "pairs_scored": len(pair),
+              "pair_win_median": float(np.median([p["win"] for p in pair.values()])) if pair else float("nan"),
+              "pair_chain_pos_share": float(np.mean([p["chain_diff"] > 0 for p in pair.values()])) if pair else float("nan"),
               "no_jpn_chain_diff": chain_vs(pooled(ev["navs"], [c for c in PAIRS if c != NO_JPN]), ev["u"]),
-              "switches_per_pair_year": float(ev["trades"].mean() / years), "_pairs": pair})
+              "switches_per_pair_year": float(np.mean(ev["trades"] / ev["years"])), "_pairs": pair})
     return r, ev
 
 
@@ -615,15 +642,23 @@ def score_cell_d(fr: dict, cid: str) -> tuple[dict, pd.Series, pd.Series]:
 
 # ---------------------------------------------------------------- 구조·실행 가능 점검(수익 안 봄, 시도로 세지 않음)
 
-def structure(plan: pd.DataFrame, t0: pd.Period, last: pd.Period = DISC_LAST) -> dict:
-    """1년 구간(매달 시작) 가운데 H 평균 비중 ≥ 0.2인 구간의 비율 s: 모은 장부(쌍 평균 비중)와 쌍별 중앙값."""
-    w = held_weights(plan, t0, last)
+def structure(plan: pd.DataFrame, t0s: pd.Series, last: pd.Period = DISC_LAST) -> dict:
+    """1년 구간(매달 시작) 가운데 H 평균 비중 ≥ 0.2인 구간의 비율 s: 모은 장부(그 달 열린 쌍의 평균 비중)와 쌍별 중앙값(구간이 있는 쌍만)."""
+    empty = {"pooled": 0.0, "median": 0.0, "pairs": {}, "need_win": None}
+    if not len(t0s):
+        return empty
+    w = held_weights(plan, t0s, last)
     if len(w) < 12:
-        return {"pooled": 0.0, "median": 0.0, "pairs": {}, "need_win": None}
-    roll = w.rolling(12).mean().shift(-11).iloc[: len(w) - 11]
-    per_pair = {c: float((roll[c] >= STRUCT_W - 1e-12).mean()) for c in w.columns}
-    pool = float((w.mean(axis=1).rolling(12).mean().shift(-11).iloc[: len(w) - 11] >= STRUCT_W - 1e-12).mean())
-    return {"pooled": pool, "median": float(np.median(list(per_pair.values()))), "pairs": per_pair,
+        return empty
+    roll = w.rolling(12).mean().shift(-11)
+    per_pair = {}
+    for c in w.columns:
+        rr = roll[c].dropna()
+        if len(rr):
+            per_pair[c] = float((rr >= STRUCT_W - 1e-12).mean())
+    pr = w.mean(axis=1).rolling(12).mean().shift(-11).dropna()
+    pool = float((pr >= STRUCT_W - 1e-12).mean()) if len(pr) else 0.0
+    return {"pooled": pool, "median": float(np.median(list(per_pair.values()))) if per_pair else 0.0, "pairs": per_pair,
             "need_win": (WIN_BAR / pool) if pool > 0 else None}
 
 
@@ -811,18 +846,18 @@ def shift_plan(plan: pd.DataFrame) -> pd.DataFrame:
     return plan.shift(1)
 
 
-def checks_pairs(d: Data, plan: pd.DataFrame, t0: pd.Period, r: dict, ml: bool) -> dict:
+def checks_pairs(d: Data, plan: pd.DataFrame, t0s: pd.Series, r: dict, ml: bool) -> dict:
     """④ 고르기 대 기울이기 + ⑤ 비용·체결(시도 0)."""
-    ev = eval_pairs(d, plan, t0)
-    mix = eval_pairs(d, mix_plan(t0, d.rH.columns), t0)
+    ev = eval_pairs(d, plan, t0s)
+    mix = eval_pairs(d, mix_plan(t0s), t0s)
     a, m, u = ev["pooled"].pct_change().iloc[1:], mix["pooled"].pct_change().iloc[1:], ev["u"].pct_change().iloc[1:]
     reg = ols_hac((a - u).to_numpy(), (m - u).to_numpy()[:, None], lags=12)
     vs_mix = chain_vs(ev["pooled"], mix["pooled"])
     sel = {"alpha": float(reg["coef"][0] * 12), "alpha_t": float(reg["t"][0]), "beta_mix": float(reg["coef"][1]), "vs_mix": vs_mix,
            "ok": bool(reg["coef"][0] * 12 >= ALPHA_BAR and vs_mix > 0)}
-    be = breakeven(lambda c: chain_vs(eval_pairs(d, plan, t0, flat=c)["pooled"], ev["u"]))
-    late = chain_vs(eval_pairs(d, shift_plan(plan), t0)["pooled"], ev["u"])
-    old2 = chain_vs(eval_pairs(d, plan, t0, old_mult=2.0)["pooled"], ev["u"])
+    be = breakeven(lambda c: chain_vs(eval_pairs(d, plan, t0s, flat=c)["pooled"], ev["u"]))
+    late = chain_vs(eval_pairs(d, shift_plan(plan), t0s)["pooled"], ev["u"])
+    old2 = chain_vs(eval_pairs(d, plan, t0s, old_mult=2.0)["pooled"], ev["u"])
     moved = (r["switches_per_pair_year"] >= ML_SWITCH_BAR) if ml else True
     rob = {"breakeven": be, "late_1m": late, "old_cost_x2": old2, "moved": bool(moved),
            "ok": bool((be is None or be >= BREAKEVEN_BAR) and late > 0 and old2 > 0 and moved)}
@@ -859,15 +894,31 @@ def promote_list(gate: dict, rows: dict, cs: list[dict]) -> list[str]:
 # ---------------------------------------------------------------- 자료 관문(잠그기 전, 규칙 수익 없음)
 
 def q1(raw: dict) -> dict:
+    """나라마다 두 판(배당 포함·미포함)이 다 있는 첫 달부터 1999-12까지 빈 달 0, 첫 달 ≤ 1995-01, 배당수익률 0~15%.
+    1975-01보다 늦게 시작하는 나라는 그 달부터 연다(설계 '신호에 필요한 기록이 쌓인 뒤부터 장부를 연다')."""
     months = pd.period_range(DISC_FIRST, DISC_LAST, freq="M")
     h = country_monthly(raw["ctry"]).reindex(index=months, columns=list(PAIRS))
     x = country_monthly(raw["ctry_x"]).reindex(index=months, columns=list(PAIRS))
-    miss = {c: int(h[c].isna().sum() + x[c].isna().sum()) for c in PAIRS}
+    starts, gaps, late = {}, {}, []
+    for c in PAIRS:
+        f = country_start(h[c], x[c])
+        if f is None or f > Q1_LATEST:
+            late.append(c)
+            continue
+        if f > DISC_FIRST:
+            starts[c] = str(f)
+        g = int(h[c].loc[f:].isna().sum() + x[c].loc[f:].isna().sum())
+        if g:
+            gaps[c] = g
+        h.loc[h.index < f, c] = np.nan
+        x.loc[x.index < f, c] = np.nan
     dy = (h - x).rolling(12, min_periods=12).sum()
     lo, hi = float(np.nanmin(dy.to_numpy())), float(np.nanmax(dy.to_numpy()))
     bad_dy = [c for c in PAIRS if (dy[c].min() < 0) or (dy[c].max() > Q1_DY_MAX)]
-    return {"pass": bool(sum(miss.values()) == 0 and not bad_dy), "빈 달": {k: v for k, v in miss.items() if v}, "배당수익률 범위": [lo, hi],
-            "범위 밖 나라": bad_dy, "표": list(dict.fromkeys(raw["ctry"].loc[raw["ctry"]["freq"] == "M", "section"]))[:4]}
+    pair_years = round(sum((DISC_LAST.ordinal - pd.Period(starts.get(c, str(DISC_FIRST)), "M").ordinal + 1) / 12 for c in PAIRS if c not in late), 1)
+    return {"pass": bool(not gaps and not late and not bad_dy), "늦게 시작(그 달부터 연다)": starts, "시작 뒤 빈 달": gaps, "1995 뒤 시작·없음": late,
+            "배당수익률 범위": [lo, hi], "범위 밖 나라": bad_dy, "쌍 × 연(S3)": pair_years,
+            "표": list(dict.fromkeys(raw["ctry"].loc[raw["ctry"]["freq"] == "M", "section"]))[:4]}
 
 
 def q2(raw: dict) -> dict:
@@ -954,7 +1005,7 @@ def _snap(d: Data, cell: dict, T: pd.Period):
         return {"hold": pd.DataFrame({"x": [1.0]})}
     S = signals(d)
     preds = ml_predict(d, S, until=T) if cell["rule"] == "ml" else None
-    plan, t0 = rule_plan(S, cell, preds)
+    plan, _ = rule_plan(S, cell, preds)
     out = {"plan": plan.loc[:T]}
     if preds is not None:
         out["pred"] = preds[cell["model"]].loc[:T]
@@ -987,8 +1038,8 @@ def leak_test(d: Data, fast: int = 6, slow: int = 2, seed: int = 300, ids: tuple
             continue
         if cell["rule"] == "ml" and full is None:
             full = ml_predict(d, S)
-        _, t0 = rule_plan(S, cell, full if cell["rule"] == "ml" else None)
-        cand = list(pd.period_range(t0 + 36, DISC_LAST - 2, freq="M"))
+        _, t0s = rule_plan(S, cell, full if cell["rule"] == "ml" else None)
+        cand = list(pd.period_range(min(t0s) + 36, DISC_LAST - 2, freq="M"))
         if cell["rule"] == "ml":
             Ts = [cand[int(q * (len(cand) - 1))] for q in np.linspace(0.2, 0.6, slow)]
         else:
@@ -1032,8 +1083,13 @@ def table(meta: dict, gates: dict, pre: dict | None = None, rows: dict | None = 
         for n, p in pre.items():
             st = p["structure"]
             need = "—" if st.get("need_win") is None else f"{st['need_win']:.0%}"
-            md.append(f"| {n} | {p.get('t0') or '—'} | {st['pooled']:.0%} | {st['median']:.0%} | {need} | {p.get('s2', '—')} | {'○' if p['measure'] else '× 뺌'} |")
-        md += ["", "S3 검정력(독립 연수 × 쌍): 쌍 가족 17 × 25 = 425 · D 73년. 이미 알려진 효과: " + "; ".join(f"{k} {v}" for k, v in KNOWN.items())]
+            tp = sorted((p.get("t0_pairs") or {}).values())
+            first = p.get("t0") or "—"
+            if tp and tp[-1] != tp[0]:
+                first = f"{tp[0]}~{tp[-1]}({len(tp)}쌍)"
+            md.append(f"| {n} | {first} | {st['pooled']:.0%} | {st['median']:.0%} | {need} | {p.get('s2', '—')} | {'○' if p['measure'] else '× 뺌'} |")
+        md += ["", f"S3 검정력(독립 연수 × 쌍): 쌍 가족 {gates.get('Q1 나라 자료', {}).get('쌍 × 연(S3)', '—')}(설계 17 × 25 = 425, 늦게 시작한 나라만큼 적음) · D 73년. "
+               "이미 알려진 효과: " + "; ".join(f"{k} {v}" for k, v in KNOWN.items())]
     if rows is None:
         md += ["", "규칙 수익 계산 없음(관문만 또는 관문 미달 — 잠그지 않음)."]
         return "\n".join(md) + "\n"
@@ -1104,10 +1160,11 @@ def prechecks(d: Data, raw: dict, cs: list[dict]) -> tuple[dict, dict, dict]:
             ok2 = fe[c["id"]]["ok"]
             pre[n] = {"t0": str(D_DEC.date()), "structure": st, "s2": "○" if ok2 else "×", "measure": bool(ok2)}
             continue
-        plan, t0 = rule_plan(S, c, preds)
-        st = structure(plan, t0) if t0 is not None else {"pooled": 0.0, "median": 0.0, "pairs": {}, "need_win": None}
-        plans[n] = (plan, t0)
-        pre[n] = {"t0": str(t0), "structure": st, "s2": "—", "measure": bool(t0 is not None and st["pooled"] >= STRUCT_BAR and st["median"] >= STRUCT_BAR)}
+        plan, t0s = rule_plan(S, c, preds)
+        st = structure(plan, t0s)
+        plans[n] = (plan, t0s)
+        pre[n] = {"t0": str(min(t0s)) if len(t0s) else None, "t0_pairs": {k: str(v) for k, v in t0s.items()}, "structure": st, "s2": "—",
+                  "measure": bool(len(t0s) and st["pooled"] >= STRUCT_BAR and st["median"] >= STRUCT_BAR)}
     return pre, plans, preds
 
 
@@ -1165,8 +1222,8 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
             if c["family"] == "D":
                 rows[n] = score_cell_d(fr, c["id"])[0]
             else:
-                plan, t0 = plans[n]
-                rows[n] = score_cell_pairs(d, plan, t0)[0]
+                plan, t0s = plans[n]
+                rows[n] = score_cell_pairs(d, plan, t0s)[0]
         except Exception as e:  # noqa: BLE001 — 오류 난 칸도 센다
             rows[n] = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
     log(f"칸 {len(rows)}개 잼 ({time.time() - t0_:.0f}초)")
@@ -1183,8 +1240,8 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
                 gc["jst"] = None
                 gc["pass"] = bool(gc["rob"]["ok"])
             else:
-                plan, t0 = plans[n]
-                gc.update(checks_pairs(d, plan, t0, rows[n], ml=fam == "C"))
+                plan, t0s = plans[n]
+                gc.update(checks_pairs(d, plan, t0s, rows[n], ml=fam == "C"))
                 gc["jst"] = jst_check(raw["jst"], q2keep, by[n]["id"]) if by[n]["id"] in JST_CELLS and raw.get("jst") is not None else None
                 gc["pass"] = bool(gc["sel"]["ok"] and gc["rob"]["ok"] and (gc["jst"] is None or gc["jst"]["pass"]))
         except Exception as e:  # noqa: BLE001 — 못 재면 올리지 않는다
