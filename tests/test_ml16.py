@@ -92,3 +92,16 @@ def test_features_invariant_to_common_factor():
     lv2 = lv.mul(fx, axis=0)
     b = ML.features(lv2.groupby(days.to_period("M")).last(), lv2)
     pd.testing.assert_frame_equal(a, b, atol=1e-10)
+
+
+def test_rv3_takes_month_last_day_even_if_missing():
+    """달 마지막 날의 63일 변동성이 빈 값이면 같은 달 앞날 값으로 메우지 않는다(Codex #332)."""
+    days = pd.bdate_range("2015-01-01", "2016-12-30")
+    rng = np.random.default_rng(1)
+    lv = pd.DataFrame({c: 100 * np.exp(np.cumsum(rng.normal(0.0003, 0.01, len(days)))) for c in ("U", "NDX", "HDIV", "QUAL")}, index=days)
+    lv.loc[pd.Timestamp("2016-06-29"), "NDX"] = np.nan                                # 달말 하루 전 값이 빠짐 → 달말의 63일 창이 빔
+    f = ML.features(lv.groupby(days.to_period("M")).last(), lv)
+    row = f[(f["sleeve"] == "NDX") & (f["month"] == pd.Period("2016-06", "M"))]
+    assert row["rv3"].isna().all()
+    ok = f[(f["sleeve"] == "QUAL") & (f["month"] == pd.Period("2016-06", "M"))]
+    assert ok["rv3"].notna().all()

@@ -51,7 +51,8 @@ def features(month_lv: pd.DataFrame, day_lv: pd.DataFrame | None, sleeves=SLEEVE
         if day_lv is not None and s in day_lv and s not in no_daily:
             dR = (np.log(day_lv[s]) - np.log(day_lv["U"])).diff()
             v = dR.rolling(63, min_periods=63).std() * math.sqrt(252)
-            f["rv3"] = v.groupby(v.index.to_period("M")).last().reindex(f.index)
+            last = pd.Series(v.index, index=v.index).groupby(v.index.to_period("M")).max()   # 달의 마지막 날 값 그대로(빈 값이면 빈 값 — 앞날 값으로 메우지 않음, Codex #332)
+            f["rv3"] = pd.Series(v.loc[last.to_numpy()].to_numpy(), index=last.index).reindex(f.index)
         else:
             f["rv3"] = np.nan
         f["sleeve"] = s
