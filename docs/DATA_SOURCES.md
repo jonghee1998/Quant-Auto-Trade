@@ -13,7 +13,7 @@
 | `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` (선택) | NAVER API HUB 검색(뉴스) — 네이버 클라우드 콘솔에서 발급한 Client ID·Secret (예전 developers.naver.com 키는 안 됨) | 한국 시장 뉴스 | 하루 25,000 |
 | `FINNHUB_TOKEN` | Finnhub | 미국 종목 뉴스 | 분당 60 |
 | `KRX_API_KEY` | KRX OPEN API(openapi.krx.co.kr) | **2010-01-04~** 한국 전 종목 일별매매정보(사라진 종목 포함) — 2010~2019 백필용. 키 신청 **뒤 서비스별 이용신청도 따로** 해야 한다(유가증권·코스닥 일별매매정보, 10차부터 지수 'KOSPI 시리즈 일별시세정보'·증권상품 'ETF 일별매매정보' — 2026-12-02 승인). 비상업적 이용만·자료 재배포 금지 → 원자료는 R2에만 | 키 1개당 하루 10,000 |
-| (키 없음) | 켄 프렌치 자료실(Kenneth R. French Data Library) | 미국 시장·팩터(규모·가치·모멘텀·수익성·투자·반전)·산업 10/12/17/30/49·정렬 포트폴리오 일·월 1926~, 국제·지역 팩터 1990~ — 대량 탐색 발견 자료(설계 #274). `lab-data` 워크플로 `french`. 받은 zip 그대로 R2 `ff/raw/<받은 날>/`, 긴 표 `ff/<이름>.parquet`, 판 고정 `ff/manifest.json`(SHA-256) | 제한 없음(파일 78개) |
+| (키 없음) | 켄 프렌치 자료실(Kenneth R. French Data Library) | 미국 시장·팩터(규모·가치·모멘텀·수익성·투자·반전)·산업 10/12/17/30/49·정렬 포트폴리오 일·월 1926~, 국제·지역 팩터 1990~ — 대량 탐색 발견 자료(설계 #274). `lab-data` 워크플로 `french`. 받은 zip 그대로 R2 `ff/raw/<받은 날>/`, 긴 표 `ff/<이름>.parquet`, 판 고정 `ff/manifest.json`(SHA-256) · 나라별 수익은 꼬리 없는 묶음 zip(`F-F_International_Countries`·`_Wout_Div`, 안에 나라 파일 여럿 — `french-bundle-probe`로 확인, 13차 #300) | 제한 없음(파일 108개) |
 | (키 없음) | JST Macrohistory(Jordà·Schularick·Taylor, macrohistory.net) | 17~18개 선진국 연 1870~2020: 주식 총수익·배당수익률·환율 등 — 13차(설계 #300) 긴 역사 부호 점검. `lab-data` `jst-probe`·`jst`, R2 `longrun/jst`(SHA-256). 비상업 이용 조건 | 제한 없음 |
 | `SEC_USER_AGENT` | SEC EDGAR (키 없음) | 미국 재무(매출·영업이익·순이익·EPS·자본, 공시일 기준) | 초당 10회 · 값은 `앱이름 연락이메일` 형식 |
 

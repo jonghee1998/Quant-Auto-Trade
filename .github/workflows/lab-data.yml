@@ -11,7 +11,7 @@ on:
         description: '할 일'
         type: choice
         default: french-probe
-        options: [french-list, french-probe, french, shiller-probe, shiller, fred-long, jst-probe, jst]
+        options: [french-list, french-probe, french-bundle-probe, french, shiller-probe, shiller, fred-long, jst-probe, jst]
       files: { description: 'french: 파일 고르기(쉼표, 빈칸=전부) · french-probe: 파일 하나', default: '' }
 permissions:
   contents: read
@@ -45,6 +45,9 @@ jobs:
             french-list)
               [[ -z "$FILES" || "$FILES" =~ ^(page:[A-Za-z0-9_./-]+)?[A-Za-z0-9_|.-]*$ ]] || { echo "files 는 거를 이름 조각(| 로 여럿) 또는 page:<자료실 html>"; exit 1; }
               python -u -m quant.ingest.french --list "$FILES" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            french-bundle-probe)
+              [[ "$FILES" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "files 는 묶음 이름 하나"; exit 1; }
+              python -u -m quant.ingest.french --bundle-probe "$FILES" | tee -a "$GITHUB_STEP_SUMMARY" ;;
             french-probe)
               f="${FILES:-F-F_Research_Data_Factors}"
               [[ "$f" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "files 는 파일 이름 하나"; exit 1; }
