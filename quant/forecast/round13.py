@@ -482,14 +482,21 @@ def mix_plan(t0s: pd.Series, last: pd.Period = DISC_LAST) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- 평가(구간·사슬)
 
-def windows_pair(nav: pd.Series, ref: pd.Series) -> tuple[pd.Series, pd.Series]:
+def windows_pair(nav: pd.Series, ref: pd.Series, start_cost: pd.Series | None = None) -> tuple[pd.Series, pd.Series]:
+    """같은 시작일의 1년 구간(칸, 기준). 늦게 연 장부(앞쪽 빈 값)는 두 쪽 모두 그 장부의 첫 날부터 같은 구간만 잰다(Codex #309 — 13차 실행 뒤 고침).
+    start_cost: 시작일마다 칸 쪽 편도 비용(구간마다 새로 사는 투자자, 10차 방식). 없으면 0(11~14차 방식)."""
+    first = nav.first_valid_index()
+    if first is not None:
+        nav = nav.loc[first:]
     ref = ref.reindex(nav.index)
     starts = W.month_starts(nav.index)
-    return W.window_returns(nav, starts), W.window_returns(ref / ref.iloc[0], starts)
+    wr, wb = W.window_returns(nav, starts, start_cost=start_cost), W.window_returns(ref, starts)
+    both = wr.index.intersection(wb.index)
+    return wr.loc[both], wb.loc[both]
 
 
-def chain_vs(nav: pd.Series, ref: pd.Series) -> float:
-    wr, wb = windows_pair(nav, ref)
+def chain_vs(nav: pd.Series, ref: pd.Series, start_cost: pd.Series | None = None) -> float:
+    wr, wb = windows_pair(nav, ref, start_cost)
     return W.chain_mean(wr) - W.chain_mean(wb)
 
 
@@ -504,8 +511,11 @@ def halves(nav: pd.Series, ref: pd.Series, split: pd.Timestamp) -> tuple[float, 
 
 
 def _cagr_diff(a: pd.Series, b: pd.Series) -> float:
-    a, b = a.dropna(), b.dropna()
+    a = a.dropna()
     if len(a) < 2 or (a.index[-1] - a.index[0]).days < 365:
+        return float("nan")
+    b = b.loc[a.index[0]:a.index[-1]].dropna()                             # 기준도 칸 장부가 있는 기간만
+    if len(b) < 2:
         return float("nan")
     return W.continuous_cagr(a, a.index[0]) - W.continuous_cagr(b, b.index[0])
 
@@ -517,8 +527,8 @@ def monthly_ex(nav: pd.Series, ref: pd.Series) -> pd.Series:
     return (a.pct_change() - b.pct_change()).iloc[1:]
 
 
-def score(nav: pd.Series, ref: pd.Series, split: pd.Timestamp, gd: bool = False) -> dict:
-    wr, wb = windows_pair(nav, ref)
+def score(nav: pd.Series, ref: pd.Series, split: pd.Timestamp, gd: bool = False, start_cost: pd.Series | None = None) -> dict:
+    wr, wb = windows_pair(nav, ref, start_cost)
     j = pd.concat([wr, wb], axis=1, keys=["r", "b"]).dropna()
     blk = W.best_block(wr, wb)
     h1, h2 = halves(nav, ref, split)

@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25   # 실험실 테스트가 늘어 CI에서 8~13분(2026-12-03) — 15분 문턱에 가까워 늘림
     steps:
       - uses: actions/checkout@v4
         with:

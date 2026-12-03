@@ -465,3 +465,18 @@ def test_diag_dollar_regression_and_end_sensitivity(raw, data, fast_ml, monkeypa
     assert set(js["dollar"]["cells"]) == set(D.CELLS) and isinstance(js["dollar"]["close_family"], bool)
     assert set(js["end_sensitivity"]["D2_TECH"]) == {"1998-12", "1999-12", "2000-12"}
     assert "달러 방향 베팅" in (tmp_path / "r13_diag.md").read_text()
+
+
+def test_windows_pair_aligns_late_book_and_charges_start_cost():
+    """늦게 연 장부는 기준도 같은 구간만(Codex #309), start_cost를 주면 구간마다 사는 비용이 들어간다(Codex #308 ②)."""
+    days = pd.bdate_range("1980-01-01", "1999-12-31")
+    rng = np.random.default_rng(7)
+    ref = pd.Series(np.cumprod(1 + rng.normal(0.0004, 0.01, len(days))), index=days)
+    nav = pd.Series(np.cumprod(1 + rng.normal(0.0004, 0.01, len(days))), index=days)
+    late = nav.where(days >= pd.Timestamp("1985-01-01"))
+    wr, wb = R.windows_pair(late, ref)
+    assert wr.index.equals(wb.index) and wr.index[0] >= pd.Timestamp("1985-01-01")
+    trimmed = R.chain_vs(late.loc["1985-01-01":], ref.loc["1985-01-01":])
+    assert R.chain_vs(late, ref) == pytest.approx(trimmed)
+    cost = pd.Series(0.01, index=days)
+    assert R.chain_vs(nav, ref, cost) == pytest.approx(R.chain_vs(nav, ref) - 0.01, abs=2e-3)

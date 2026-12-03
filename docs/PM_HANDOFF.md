@@ -13,6 +13,7 @@ _마지막 갱신: 2026-12-03 (11~14차 결과·사용자 결정·후보 장부)
 - 엔진 Fable 지원(`model: "fable"`, `ORCH_FABLE`)은 AO #374·PD #136·Quant #3.
 
 ## 장애·원인
+- 2026-12-03: 실험실 PR 몇 개를 CI만 보고 반영(반영 권한의 'Codex 지적 없음' 확인 빠짐) → 지적을 모두 다시 읽어 정리(`docs/LAB_RESULTS.md` 'Codex 검수 정리'). 재발 방지: 반영 전 `pulls/<n>/comments`·`reviews`와 Codex 👍를 확인, 고친 커밋은 '@codex review'로 다시 받는다. 같은 날 CI test 작업이 8~13분이라 문턱을 15 → 25분으로.
 - 2026-12-01: #186 최종 PR #193이 main과 `docs/DATA_SOURCES.md`에서 충돌해 중단 → 원인: run 도중 #194가 같은 문서 줄을 바꿈. 조치: PM이 병합 해결·`orch:go` → #193 반영(엔진 첫 완료 run). 재발 방지: 허브 매뉴얼 11장 + CI `doc-sync`.
 - 2026-12-01: `brief`·`lab-fable`·`lab-idea`가 상황판 전체 일시정지·Opus OFF·시간대를 무시(ORCH_FABLE만 봄) → 원인: 엔진 밖 워크플로에 스위치 판정 없음. 조치: `scripts/orch/gate.mjs` 관문(엔진 2.9.0).
 - 2026-11 (엔진 멈춤 기간): Claude 토큰·codex-login·`ORCH_PAUSED`가 안 풀려 PM이 직접 PR로 진행 → 2026-12-01 #186이 구현·Codex 검수·CI·반영까지 돌아 해소 확인.
