@@ -163,7 +163,7 @@ def build_f(raw: dict, isos: list[str] | None = None) -> FData:
         r = monthly(_series(raw.get(f"IR3TIB01{cc}M156N")))
         if iso == "USA" and r is None:
             r = monthly(_series(raw.get("fred_TB3MS")))
-        p = monthly(_series(raw.get(f"CPALTT01{cc}M661N")))
+        p = monthly(_series(raw.get(f"CPI_{cc}")))
         rate[iso] = (r / 100.0).reindex(months) if r is not None else pd.Series(np.nan, index=months)
         cpi[iso] = p.reindex(months) if p is not None else pd.Series(np.nan, index=months)
     d = FData(us, fx, eq, pd.DataFrame(rate), pd.DataFrame(cpi))
@@ -690,9 +690,9 @@ def q1(raw: dict) -> dict:
         return {"pass": False, "why": str(e), "keep": []}
     keep, why = [], {}
     us_r = monthly(_series(raw.get(US_RATE))) if raw.get(US_RATE) is not None else monthly(_series(raw.get("fred_TB3MS")))
-    us_p = monthly(_series(raw.get("CPALTT01USM661N")))
+    us_p = monthly(_series(raw.get("CPI_US")))
     for iso, cc in CCY.items():
-        parts = {"금리": monthly(_series(raw.get(f"IR3TIB01{cc}M156N"))), "CPI": monthly(_series(raw.get(f"CPALTT01{cc}M661N"))), "환율": fx.get(iso)}
+        parts = {"금리": monthly(_series(raw.get(f"IR3TIB01{cc}M156N"))), "CPI": monthly(_series(raw.get(f"CPI_{cc}"))), "환율": fx.get(iso)}
         bad = []
         for k, s in parts.items():
             if s is None:

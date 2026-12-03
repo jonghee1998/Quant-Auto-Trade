@@ -71,7 +71,7 @@ def synth_raw(end_year: int = 2003, seed: int = 1) -> dict:
         else:
             raw[f"IR3TIB01{cc}M156N"] = _fred(f"IR3TIB01{cc}M156N", fm, r)
         if iso != "AUS":                                                                                       # 월 CPI 없음 → 뺀다
-            raw[f"CPALTT01{cc}M661N"] = _fred(f"CPALTT01{cc}M661N", fm, 50 * np.exp(np.cumsum(rng.normal(0.004, 0.003, len(fm)))))
+            raw[f"CPI_{cc}"] = _fred(f"CPI_{cc}", fm, 50 * np.exp(np.cumsum(rng.normal(0.004, 0.003, len(fm)))))
     dd = pd.bdate_range("1971-01-01", f"{end_year}-12-31")
     for iso, (s, inv) in R.DEX.items():
         f = fxs[iso].dropna()
