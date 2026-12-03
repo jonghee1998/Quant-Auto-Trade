@@ -77,11 +77,16 @@ def parse_shiller(sheet: pd.DataFrame) -> pd.DataFrame:
     if hdr is None:
         raise ValueError("실러 표에서 머리글 줄(Date·P·CAPE)을 못 찾음")
     names = [str(c).strip().lower() for c in sheet.iloc[hdr].tolist()]
+
+    def joined(j):                                                         # 여러 줄로 나뉜 머리글(예: Monthly / Total / Bond / Returns)
+        parts = [str(sheet.iat[i, j]).strip() for i in range(max(0, hdr - 4), hdr + 1)]
+        return " ".join(" ".join(p for p in parts if p and p.lower() != "nan").lower().split())
     keep, seen = {}, set()
     for j, n in enumerate(names):                                          # 같은 이름이 또 나오면 처음 것만(오른쪽 다른 표)
-        if n in SHILLER_COLS and SHILLER_COLS[n] not in seen:
-            keep[j] = SHILLER_COLS[n]
-            seen.add(SHILLER_COLS[n])
+        key = n if n in SHILLER_COLS else joined(j)
+        if key in SHILLER_COLS and SHILLER_COLS[key] not in seen:
+            keep[j] = SHILLER_COLS[key]
+            seen.add(SHILLER_COLS[key])
     if "date" not in [SHILLER_COLS.get(n) for n in names]:
         raise ValueError("Date 열이 없음")
     dj = next(j for j, n in keep.items() if n == "date")
