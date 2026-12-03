@@ -180,6 +180,10 @@ def test_gap_return_counts_from_last_price():
                       "index_close": [100.0, 95.0, 95.0], "value": 1e9, "volume": 1.0, "net_assets": 1.0, "shares": 1.0})
     o = R._per_code(h, d[:3])
     assert not o["exdiv"].any() and o["tr"].iloc[2] == pytest.approx(0.0)              # 없는 분배금을 만들지 않음
+    c = pd.DataFrame({"date": d[:3], "code": "TEST01", "close": [100.0, np.nan, 95.0], "nav": [100.0, 95.0, 95.0],     # 분배락 날 종가만 빈 날
+                      "index_close": [100.0, 100.0, 100.0], "value": 1e9, "volume": 1.0, "net_assets": 1.0, "shares": 1.0})
+    o = R._per_code(c, d[:3])
+    assert o["exdiv"].iloc[1] and o["tr"].iloc[2] == pytest.approx(0.0)                # 분배금은 다음 종가 날로 넘겨 잃지 않음
 
 
 def test_dv_uses_only_past():

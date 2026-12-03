@@ -180,8 +180,11 @@ def _per_code(g: pd.DataFrame, cal: pd.DatetimeIndex) -> pd.DataFrame:
     rr = (g["index_close"] / pi - 1).where(both)
     ex = ((rn - rr) < EX_GAP) & rn.notna() & rr.notna()
     dist = ((rr - rn) * pn).where(ex, 0.0).fillna(0.0)
+    have = g["close"].notna()
+    cum = dist.cumsum()                                                    # 종가가 빈 날의 분배금은 다음 종가 날로 넘긴다(Codex #325)
+    carried = (cum - cum.where(have).ffill().shift(1).fillna(0.0)).where(have)
     pc = g["close"].ffill().shift(1)
-    g["tr"] = g["close"] / pc - 1 + dist / pc
+    g["tr"] = g["close"] / pc - 1 + carried / pc
     g["exdiv"] = ex
     g["rn"], g["rr"] = rn, rr
     g["rn_nav"] = g["nav"] / g["nav"].ffill().shift(1) - 1
