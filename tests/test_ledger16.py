@@ -90,12 +90,37 @@ def test_month_end_decisions_and_listing_rule():
     for _ in range(4):
         L.record(px, CODES, fake_model(), "h1", st, log=lambda *_: None)
     recs = [st.j[f"{L.ROOT}/{x}.json"] for x in st.j[f"{L.ROOT}/index.json"]["days"]]
+    per_month: dict = {}
     for r in recs:
         dd = pd.Timestamp(r["date"])
         p3 = r["lines"]["P3_RIDGE"]
-        assert (p3["예측"] is not None) == L.is_month_end(dd)                           # 달 마지막 거래일에만 정함
-        if not L.is_month_end(dd):
+        if p3["예측"] is not None:
+            assert L.is_month_end(dd) and not p3["늦게 정함"]                           # 달 마지막 거래일에 정함(합성 달력엔 달말 휴장 없음)
+            per_month[dd.to_period("M")] = per_month.get(dd.to_period("M"), 0) + 1
+        else:
             assert p3["내일"] == p3["오늘"] or p3["내일"] == "U"
+    assert per_month and all(v == 1 for v in per_month.values())                      # 달마다 한 번만(합성 12/31처럼 달말로 보이는 날이 또 와도)
+
+
+def test_month_end_holiday_decides_late_and_missing_etf_day_waits():
+    """달 마지막 평일이 휴장이면 다음 달 첫 기록 날에 그 달 실제 마지막 거래일 값으로 늦게 정하고(Codex #332),
+    지수 달력에는 있는데 ETF 자료가 아직 없는 날은 건너뛰지 않고 기다린다."""
+    px = prices()
+    px = px.drop(pd.Timestamp("2027-01-29"))                                         # 1월 마지막 평일이 휴장인 셈
+    st = St()
+    for _ in range(4):
+        L.record(px, CODES, fake_model(), "h1", st, log=lambda *_: None)
+    jan28 = st.j[f"{L.ROOT}/2027-01-28.json"]["lines"]["P3_RIDGE"]
+    feb1 = st.j[f"{L.ROOT}/2027-02-01.json"]["lines"]["P3_RIDGE"]
+    assert jan28["예측"] is None and feb1["늦게 정함"] and feb1["신호 날"] == "2027-01-28" and feb1["예측"] is not None
+    gap = prices()
+    hole = pd.Timestamp("2026-12-15")
+    gap.loc[hole, :] = np.nan                                                         # 그날 ETF 자료가 아직 안 옴
+    g = St()
+    L.record(gap, CODES, fake_model(), "h1", g, log=lambda *_: None)
+    assert g.j[f"{L.ROOT}/index.json"]["days"][-1] < str(hole.date())                 # 그 앞에서 멈춤(건너뛰지 않음)
+    L.record(prices(), CODES, fake_model(), "h1", g, log=lambda *_: None)
+    assert f"{L.ROOT}/{hole.date()}.json" in g.j                                      # 자료가 오면 그날부터 이어 적음
 
 
 def test_future_prices_do_not_change_past_decisions():

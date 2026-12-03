@@ -4,6 +4,7 @@
 - P2_TRNDX(일): U 종가가 200거래일 평균 × 1.01 위이고 ln(N/N₋₁₂₆) − ln(U/U₋₁₂₆) > +2%p면 NDX, U < 평균 × 0.99이거나 상대 < −2%p면 U,
   그 사이는 지금 보유. 바꾸기로 정한 날 뒤 10거래일은 다시 정하지 않는다. d 종가 신호 → d+1 종가 체결.
 - P3_RIDGE·P4_HGB(달): 달 마지막 거래일 종가에 얼린 모델(`ml16`)로 NDX·HDIV·QUAL의 다음 달 U 대비 상대수익을 예측(U = 0).
+  달 마지막 평일이 휴장이라 그날을 못 알아보면 다음 달 첫 기록 날에 그 달 실제 마지막 거래일 값으로 늦게 정한다('늦게 정함').
   모두 0 이하면 U, 아니면 최고가 지금 보유보다 +0.3%p 넘게 높고 0보다 클 때만 바꾼다. 상장 13개월이 안 된 그릇은 못 고른다. 다음 거래일 체결.
 - 첫 상태: P2는 시작 전날까지의 가격으로 규칙을 돌려 얻은 보유(수익은 계산하지 않음), P3·P4는 시작 전 마지막 달말의 결정.
 - 저장: R2 `ledger/r16/v1/<한국 거래일>.json`(한 번 적은 날은 덮어쓰지 않음, 날마다 `state_after`) + `index.json`. 최대 30일 따라잡기.
@@ -132,9 +133,9 @@ def record(px: pd.DataFrame, codes: dict[str, str], model: dict | None, model_sh
         return {"적음": 0, "이유": "모델 없음"}
     done = sorted(index.get("days", []))
     state = index.get("state") or {}
-    have = px.dropna(how="all").index
+    cal = px.index                                                          # 거래일 달력 그대로(ETF 자료가 늦은 날도 빼지 않고, U가 없으면 거기서 기다림 — Codex #332)
     last = max((pd.Timestamp(x) for x in done), default=START - pd.Timedelta(days=1))
-    days = list(have[(have > last) & (have >= START)])
+    days = list(cal[(cal > last) & (cal >= START)])
     wrote = 0
     for d in days:
         if wrote >= MAX_CATCHUP:                                             # 새로 적는 날만 센다(이미 적힌 날을 되살리는 것은 세지 않음)
@@ -154,10 +155,14 @@ def record(px: pd.DataFrame, codes: dict[str, str], model: dict | None, model_sh
         prev = px.index[px.index < d]
         if not state:
             state["P2_TRNDX"] = p2_history_state(px, prev[-1]) if len(prev) else {"보유": "U", "쉬는 날": 0}
-            me = [x for x in prev if is_month_end(x)]
+            done_months = sorted(set(prev.to_period("M")) - {d.to_period("M")})   # 시작 전 마지막으로 끝난 달의 실제 마지막 거래일에 정한 값
             for line, which in (("P3_RIDGE", "ridge"), ("P4_HGB", "hgb")):
-                t0 = p3_target(p3_preds(model, which, px, me[-1]), "U") if me else "U"
-                state[line] = {"보유": t0}
+                if done_months:
+                    m0 = done_months[-1]
+                    sd = prev[prev.to_period("M") == m0][-1]
+                    state[line] = {"보유": p3_target(p3_preds(model, which, px, sd), "U"), "정한 달": str(m0)}
+                else:
+                    state[line] = {"보유": "U", "정한 달": str(d.to_period("M") - 1)}
         rec = {"date": str(d.date()), "version": VERSION, "code": sha, "model_sha": model_sha, "codes": codes,
                "written_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"), "lines": {}}
         after = {}
@@ -169,16 +174,28 @@ def record(px: pd.DataFrame, codes: dict[str, str], model: dict | None, model_sh
             nxt, changed, cool2 = "U", cur != "U", COOL if cur != "U" else cool2
         rec["lines"]["P2_TRNDX"] = {"오늘": cur, "내일": nxt, "바꿈": changed, "신호": sig, "쉬는 날": cool}
         after["P2_TRNDX"] = {"보유": nxt, "쉬는 날": cool2}
+        month = d.to_period("M")
         for line, which in (("P3_RIDGE", "ridge"), ("P4_HGB", "hgb")):
             cur3 = state[line]["보유"]
-            nxt3, preds = cur3, None
-            if is_month_end(d):
-                preds = p3_preds(model, which, px, d)
-                nxt3 = p3_target(preds, cur3)
-            elif cur3 != "U" and pd.isna(px.loc[d, cur3]):
+            decided = pd.Period(state[line].get("정한 달", str(month - 1)), "M")
+            nxt3, preds, late, sig_day, due = cur3, None, False, None, None
+            if is_month_end(d):                                              # 달 마지막 거래일 종가 신호
+                due, sig_day = month, d
+            elif decided < month - 1:                                        # 달말이 휴장(12/31·1/1 밖)이라 놓쳤으면 그 달 실제 마지막 거래일 값으로 늦게
+                prior = px.index[(px.index < d) & (px.index.to_period("M") == month - 1)]
+                due = month - 1
+                if len(prior):
+                    sig_day, late = prior[-1], True
+            if due is not None and decided < due:
+                if sig_day is not None:
+                    preds = p3_preds(model, which, px, sig_day)
+                    nxt3 = p3_target(preds, cur3)
+                decided = due
+            if nxt3 != "U" and pd.isna(px.loc[d, nxt3]):                    # 그릇 줄이 없으면 U로
                 nxt3 = "U"
-            rec["lines"][line] = {"오늘": cur3, "내일": nxt3, "바꿈": nxt3 != cur3, "예측": preds}
-            after[line] = {"보유": nxt3}
+            rec["lines"][line] = {"오늘": cur3, "내일": nxt3, "바꿈": nxt3 != cur3, "예측": preds, "늦게 정함": late,
+                                  "신호 날": str(sig_day.date()) if sig_day is not None else None}
+            after[line] = {"보유": nxt3, "정한 달": str(decided)}
         rec["state_after"] = after
         store.put_json(path, rec)
         state = after
