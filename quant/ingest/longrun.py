@@ -1,4 +1,4 @@
-"""오래된 공개 자료 받기(12차 발견용, 설계 #274): python -m quant.ingest.longrun --what shiller|fred [--probe]
+"""오래된 공개 자료 받기(12차 발견용, 설계 #274 · 13차 #300): python -m quant.ingest.longrun --what shiller|fred|jst [--probe]
 
 - Shiller `ie_data.xls`(1871~ 월: S&P 종합 가격·배당·이익·CPI·장기금리·CAPE). 실러 교수 자료는 예일 주소에서 shillerdata.com으로
   옮겨 갔다 → 그 첫 화면에서 ie_data.xls 링크를 찾고, 없으면 예일 주소를 쓴다. 키 없음.
@@ -25,6 +25,9 @@ SHILLER_HOME = "https://shillerdata.com/"
 SHILLER_YALE = "http://www.econ.yale.edu/~shiller/data/ie_data.xls"
 _XLS = re.compile(r"""((?:https?:)?//[^"'\s<>]+?ie_data\.xls[^"'\s<>]*)""", re.IGNORECASE)   # shillerdata.com은 '//img1.wsimg.com/…' 꼴
 FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
+JST_PAGES = ("https://www.macrohistory.net/database/", "https://www.macrohistory.net/", "https://www.nber.org/research/data/jorda-schularick-taylor-macrohistory")
+_JST = re.compile(r"""href=["']([^"']*JST[^"']*\.(?:xlsx|dta|csv)[^"']*)["']""", re.IGNORECASE)
+JST_COLS = ("year", "iso", "country", "eq_tr", "eq_dp", "eq_capgain", "xrusd", "bill_rate", "bond_tr", "cpi")
 FRED_LONG = {"AAA": "1919-01-01", "BAA": "1919-01-01", "TB3MS": "1934-01-01", "GS10": "1953-04-01"}
 FRED_LAG_DAYS = 45
 SHILLER_COLS = {"date": "date", "p": "P", "d": "D", "e": "E", "cpi": "CPI", "rate gs10": "GS10", "long interest rate gs10": "GS10",
@@ -111,6 +114,59 @@ def read_xls(blob: bytes) -> pd.DataFrame:
     return pd.read_excel(io.BytesIO(blob), sheet_name="Data", header=None)
 
 
+# ---------------------------------------------------------------- JST Macrohistory(연, 1870~, 18개국) — 13차 설계 #300 ⑥ 긴 역사 부호 점검
+
+def jst_url(fetch: Fetch, sleep=time.sleep, log=None) -> str | None:
+    """macrohistory.net(또는 NBER) 쪽에서 JST 자료 링크를 찾는다. xlsx를 먼저, 판(R6 등) 번호가 큰 것을 먼저."""
+    found = []
+    for page in JST_PAGES:
+        try:
+            html = get_text(fetch, page, source="jst/page", sleep=sleep).replace("&amp;", "&")
+        except HttpError as e:
+            if log:
+                log(f"jst {page}: {str(e)[:100]}")
+            continue
+        for u in _JST.findall(html):
+            if u.startswith("//"):
+                u = "https:" + u
+            elif u.startswith("/"):
+                u = re.match(r"https?://[^/]+", page).group(0) + u
+            found.append(u)
+        if log:
+            log(f"jst {page}: 링크 {len(found)}개 {[x[:120] for x in found[:6]]}")
+        if found:
+            break
+    if not found:
+        return None
+    def rank(u):
+        m = re.search(r"R(\d+)", u)
+        return (u.lower().split("?")[0].endswith(".xlsx"), int(m.group(1)) if m else 0)
+    return sorted(found, key=rank, reverse=True)[0]
+
+
+def parse_jst(df: pd.DataFrame) -> pd.DataFrame:
+    """JST 표(나라·해마다 한 줄) → 긴 표(date = 그해 12월 31일, iso, series, value). 숫자 열만, 있는 것만."""
+    cols = {c.lower().strip(): c for c in df.columns}
+    if "year" not in cols or "iso" not in cols:
+        raise ValueError("JST 표에 year·iso 열이 없다")
+    keep = [cols[c] for c in JST_COLS if c in cols and c not in ("year", "iso", "country")]
+    long = df.melt(id_vars=[cols["year"], cols["iso"]], value_vars=keep, var_name="series", value_name="value")
+    long.columns = ["year", "iso", "series", "value"]
+    long["value"] = pd.to_numeric(long["value"], errors="coerce")
+    long = long.dropna(subset=["value"])
+    long["date"] = pd.to_datetime(long["year"].astype(int).astype(str) + "-12-31")
+    long["series"] = long["series"].str.lower()
+    return long[["date", "iso", "series", "value"]].sort_values(["iso", "series", "date"]).reset_index(drop=True)
+
+
+def read_jst(blob: bytes, url: str) -> pd.DataFrame:
+    if url.lower().split("?")[0].endswith(".dta"):
+        return pd.read_stata(io.BytesIO(blob))
+    if url.lower().split("?")[0].endswith(".csv"):
+        return pd.read_csv(io.BytesIO(blob))
+    return pd.read_excel(io.BytesIO(blob), sheet_name=0)
+
+
 # ---------------------------------------------------------------- FRED 월 시장 금리(1919~)
 
 def fred_long(fetch: Fetch, series: str, api_key: str, sleep=time.sleep) -> pd.DataFrame:
@@ -158,6 +214,22 @@ def run(fetch: Fetch, store, what: str, *, api_key: str = "", log=print, sleep=t
         if not probe:
             _record(store, man, "ie_data.xls", blob, df, today, src)
         got.append("shiller")
+    elif what == "jst":
+        url = jst_url(fetch, sleep, log if probe else None)
+        if not url:
+            log("jst: 자료 링크를 못 찾음")
+            return {"받음": [], "실패": ["jst"]}
+        try:
+            blob = get_bytes(fetch, url, source="jst/file", sleep=sleep)
+            raw_df = read_jst(blob, url)
+            df = parse_jst(raw_df)
+        except (HttpError, ValueError) as e:
+            log(f"jst: 실패({type(e).__name__}: {str(e)[:120]})")
+            return {"받음": [], "실패": ["jst"]}
+        log(f"jst: 줄 {len(df):,} · 나라 {df['iso'].nunique()} · 열 {sorted(df['series'].unique())} · {df['date'].min().year}~{df['date'].max().year}")
+        if not probe:
+            _record(store, man, "jst" + ("." + url.lower().split("?")[0].rsplit(".", 1)[-1]), blob, df, today, url.split("?")[0][:200])
+        got.append("jst")
     elif what == "fred":
         if not api_key:
             log("FRED_API_KEY 없음 → 건너뜀")
@@ -197,7 +269,7 @@ def load(store, name: str) -> pd.DataFrame | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--what", choices=["shiller", "fred"], required=True)
+    ap.add_argument("--what", choices=["shiller", "fred", "jst"], required=True)
     ap.add_argument("--probe", action="store_true", help="받아서 기간만 출력(저장 안 함)")
     a = ap.parse_args()
     from .http import requests_fetch

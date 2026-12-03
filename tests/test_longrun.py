@@ -129,3 +129,28 @@ def test_fred_long_market_rate_release_lag_and_key_hidden():
 def test_fred_without_key_skips():
     s = L.run(fake({}), Store(), "fred", api_key="", log=lambda *_: None)
     assert s == {"받음": [], "실패": list(L.FRED_LONG)}
+
+
+def test_jst_url_prefers_latest_xlsx():
+    html = ('<a href="/app/download/1/JSTdatasetR5.xlsx?t=1">a</a><a href="https://www.macrohistory.net/app/download/2/JSTdatasetR6.dta">b</a>'
+            '<a href="/app/download/3/JSTdatasetR6.xlsx?t=9">c</a>')
+    f = fake({L.JST_PAGES[0]: Response(200, html)})
+    assert L.jst_url(f, sleep=lambda s: None) == "https://www.macrohistory.net/app/download/3/JSTdatasetR6.xlsx?t=9"
+    assert L.jst_url(fake({}), sleep=lambda s: None) is None
+
+
+def test_parse_jst_long_table():
+    raw = pd.DataFrame({"year": [1900, 1901, 1900], "iso": ["USA", "USA", "JPN"], "country": ["US", "US", "Japan"],
+                        "eq_tr": [0.1, "NA", 0.05], "eq_dp": [0.04, 0.05, None], "xrusd": [1.0, 1.0, 2.0], "gdp": [1, 2, 3]})
+    df = L.parse_jst(raw)
+    assert set(df["series"]) == {"eq_tr", "eq_dp", "xrusd"} and df["date"].min() == pd.Timestamp("1900-12-31")
+    assert len(df[(df["iso"] == "USA") & (df["series"] == "eq_tr")]) == 1      # 'NA'는 버린다
+
+
+def test_run_jst_saves(monkeypatch):
+    raw = pd.DataFrame({"year": [1900, 1901], "iso": ["USA", "USA"], "eq_tr": [0.1, 0.2]})
+    monkeypatch.setattr(L, "read_jst", lambda blob, url: raw)
+    f = fake({L.JST_PAGES[0]: Response(200, '<a href="/d/JSTdatasetR6.xlsx">x</a>'), "https://www.macrohistory.net/d/": Response(200, "", b"XLSX")})
+    st = Store()
+    s = L.run(f, st, "jst", log=lambda *_: None, sleep=lambda s: None, today="2026-12-03")
+    assert s["받음"] == ["jst"] and st.b["longrun/raw/2026-12-03/jst.xlsx"] == b"XLSX" and st.j["longrun/manifest.json"]["jst"]["rows"] == 2
