@@ -7,13 +7,13 @@
 |---|---|---|---|
 | `DATABASE_URL` | Neon Postgres | 저장소(없으면 건수만 확인) | 무료 플랜 |
 | `TIINGO_TOKEN` | Tiingo | 미국 ETF 일봉·수정주가, 긴 과거용 펀드(VFINX·VWIGX·VEIEX·FRESX·VFITX·VUSTX — 실험실 관문) | 시간당 50, 하루 1,000 |
-| `FRED_API_KEY` | FRED | VIX, 원/달러, 금리, 물가, 실업률(발표일 포함) | 넉넉함 |
+| `FRED_API_KEY` | FRED | VIX, 원/달러, 금리, 물가, 실업률(발표일 포함) · 14차(설계 #314): OECD 월 3개월 금리 `IR3TIB01{CC}M156N`·CPI `CPALTT01{CC}M661N`(17개국)과 일 환율 `DEX*` — `lab-data` `oecd`(`quant/ingest/oecd.py`), R2 `macro/`(SHA-256), 발표 늦춤은 쓰는 쪽에서 | 넉넉함 |
 | `DATA_GO_KR_KEY` | 공공데이터포털(금융위원회 주식·증권상품 시세) | 한국 주식·ETF 일봉 전 종목(T+1 13시) | 개발 하루 10,000 |
 | (키 없음) | 구글 뉴스 RSS — 한국 헤드라인 기본. 제목·언론사·시각만, 공식 API 아님 | 한국 시장 뉴스(홈) | 질의 4개/일 |
 | `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` (선택) | NAVER API HUB 검색(뉴스) — 네이버 클라우드 콘솔에서 발급한 Client ID·Secret (예전 developers.naver.com 키는 안 됨) | 한국 시장 뉴스 | 하루 25,000 |
 | `FINNHUB_TOKEN` | Finnhub | 미국 종목 뉴스 | 분당 60 |
 | `KRX_API_KEY` | KRX OPEN API(openapi.krx.co.kr) | **2010-01-04~** 한국 전 종목 일별매매정보(사라진 종목 포함) — 2010~2019 백필용. 키 신청 **뒤 서비스별 이용신청도 따로** 해야 한다(유가증권·코스닥 일별매매정보, 10차부터 지수 'KOSPI 시리즈 일별시세정보'·증권상품 'ETF 일별매매정보' — 2026-12-02 승인). 비상업적 이용만·자료 재배포 금지 → 원자료는 R2에만 | 키 1개당 하루 10,000 |
-| (키 없음) | 켄 프렌치 자료실(Kenneth R. French Data Library) | 미국 시장·팩터(규모·가치·모멘텀·수익성·투자·반전)·산업 10/12/17/30/49·정렬 포트폴리오 일·월 1926~, 국제·지역 팩터 1990~ — 대량 탐색 발견 자료(설계 #274). `lab-data` 워크플로 `french`. 받은 zip 그대로 R2 `ff/raw/<받은 날>/`, 긴 표 `ff/<이름>.parquet`, 판 고정 `ff/manifest.json`(SHA-256) · 나라별 수익은 꼬리 없는 묶음 zip(`F-F_International_Countries`·`_Wout_Div`, 안에 나라 `.Dat` 21개 — `french-bundle-probe`로 확인, 13차 #300) → `french-bundles`가 나라마다 'Mkt' 열만(달·연, 값 ÷100, −99.99 버림) `ff/<묶음 이름>.parquet`(iso·country 열 더함)에 · 배당수익률 정렬 `Portfolios_Formed_on_D-P`(달 판만, 13차 D1) | 제한 없음(파일 109개 + 묶음 2개) |
+| (키 없음) | 켄 프렌치 자료실(Kenneth R. French Data Library) | 미국 시장·팩터(규모·가치·모멘텀·수익성·투자·반전)·산업 10/12/17/30/49·정렬 포트폴리오 일·월 1926~, 국제·지역 팩터 1990~ — 대량 탐색 발견 자료(설계 #274). `lab-data` 워크플로 `french`. 받은 zip 그대로 R2 `ff/raw/<받은 날>/`, 긴 표 `ff/<이름>.parquet`, 판 고정 `ff/manifest.json`(SHA-256) · 나라별 수익은 꼬리 없는 묶음 zip(`F-F_International_Countries`·`_Wout_Div`, 안에 나라 `.Dat` 21개 — `french-bundle-probe`로 확인, 13차 #300) → `french-bundles`가 나라마다 'Mkt' 열만(달·연, 값 ÷100, −99.99 버림) `ff/<묶음 이름>.parquet`(iso·country 열 더함)에 · 배당수익률 정렬 `Portfolios_Formed_on_D-P`(달 판만, 13차 D1) · 14차(#314) 정렬 더함: 베타·분산(+일)·잔차 분산·E/P·CF/P·순발행·발생액, `6_Portfolios_ME_Prior_12_2`(+일) | 제한 없음(파일 120개쯤 + 묶음 2개) |
 | (키 없음) | JST Macrohistory(Jordà·Schularick·Taylor, macrohistory.net) | 17~18개 선진국 연 1870~2020: 주식 총수익·배당수익률·환율 등 — 13차(설계 #300) 긴 역사 부호 점검. `lab-data` `jst-probe`·`jst`, R2 `longrun/jst`(SHA-256). 비상업 이용 조건 | 제한 없음 |
 | `SEC_USER_AGENT` | SEC EDGAR (키 없음) | 미국 재무(매출·영업이익·순이익·EPS·자본, 공시일 기준) | 초당 10회 · 값은 `앱이름 연락이메일` 형식 |
 

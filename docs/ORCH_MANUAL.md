@@ -39,7 +39,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | `LAB_AUTO` | Variable · 선택 | `lab-idea` 주간 자동 아이디어(`on`일 때만) | 자동 아이디어 없음 |
 | `LAB_MONTHLY_PLANS` | Variable · 선택 | `lab-idea` 월 실험 계획 상한(기본 10) | 기본값 |
 | `DATABASE_URL` | Secret(Actions) + Cloudflare Worker 비밀값 · Neon | 수집·브리프·실험실 저장, 화면 조회(`lib/source.ts`) | 화면 '데이터 연결 중', 수집은 건수만 |
-| `TIINGO_TOKEN`·`FRED_API_KEY`·`DATA_GO_KR_KEY`·`FINNHUB_TOKEN`·`SEC_USER_AGENT`·`OPENDART_KEY`·`KRX_API_KEY` | Secret · 이 저장소 | `ingest`·`kr-*`·`dl-*` 수집(`quant/ingest`, `quant/kr`) | 그 소스만 건너뜀 |
+| `TIINGO_TOKEN`·`FRED_API_KEY`·`DATA_GO_KR_KEY`·`FINNHUB_TOKEN`·`SEC_USER_AGENT`·`OPENDART_KEY`·`KRX_API_KEY` | Secret · 이 저장소 | `ingest`·`kr-*`·`dl-*` 수집(`quant/ingest`, `quant/kr`), `lab-data`의 `fred-long`·`oecd`는 `FRED_API_KEY`만 | 그 소스만 건너뜀 |
 | `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET` | Secret · 이 저장소 | 뉴스 수집, 브리프 종목 뉴스 보강 | 건너뜀 |
 | `R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`·`R2_ENDPOINT`·`R2_BUCKET` | Secret · 이 저장소 (Cloudflare R2) | 실험실·한국 자료 파일 보관 | 해당 작업 실패 |
 | `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID` | Secret · 이 저장소 | `deploy-cf`(화면 → Cloudflare Workers) | 배포 실패 |
