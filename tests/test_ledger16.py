@@ -73,6 +73,9 @@ def test_model_hash_and_codes_must_match():
     assert L.record(px, CODES, fake_model(), "다른해시", st, log=lambda *_: None)["이유"] == "모델 해시 다름"
     assert L.record(px, CODES | {"NDX": "TEST09"}, fake_model(), "h1", st, log=lambda *_: None)["이유"] == "그릇 다름"
     assert L.record(px, CODES, None, None, St(), log=lambda *_: None)["이유"] == "모델 없음"
+    del st.j[f"{L.ROOT}/index.json"]                                                   # index가 사라져도 되살리는 기록이 지킨다
+    assert L.record(px, CODES, fake_model(), "다른해시", st, log=lambda *_: None)["이유"] == "되살린 기록의 모델·그릇 다름"
+    assert L.record(px, CODES | {"QUAL": "TEST09"}, fake_model(), "h1", st, log=lambda *_: None)["이유"] == "되살린 기록의 모델·그릇 다름"
 
 
 def test_month_end_decisions_and_listing_rule():

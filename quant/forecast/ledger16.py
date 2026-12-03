@@ -146,6 +146,9 @@ def record(px: pd.DataFrame, codes: dict[str, str], model: dict | None, model_sh
             if not old.get("state_after"):
                 log(f"16차 장부: {d.date()} 기록에 상태가 없음 → 멈춤")
                 break
+            if old.get("model_sha") != model_sha or old.get("codes") != codes:  # 되살리는 기록도 얼린 모델·그릇이 같아야 한다(Codex #332)
+                log(f"16차 장부: {d.date()} 기록의 모델 해시·그릇이 지금과 다름 → 멈춤")
+                return {"적음": wrote, "이유": "되살린 기록의 모델·그릇 다름"}
             state = old["state_after"]
             done.append(str(d.date()))
             continue
