@@ -448,3 +448,20 @@ def test_full_run_writes_report(raw, fast_ml, monkeypatch, tmp_path):
             R.run(None, st, ids={"R13C"}, sha="t", out=tmp_path, log=lambda *_: None)
     else:
         assert R.run(None, st, ids={"R13C"}, sha="t", out=tmp_path, log=lambda *_: None) == 0
+
+
+def test_diag_dollar_regression_and_end_sensitivity(raw, data, fast_ml, monkeypatch, tmp_path):
+    from quant.forecast import round13_diag as D
+    from quant.kr import oneshot
+    monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: (_ for _ in ()).throw(AssertionError("진단인데 잠갔다")))
+    fx = D.fx_index(raw, data.rH.index)
+    usd = R.country_monthly(raw["ctry"]).reindex(index=data.rH.index, columns=list(R.PAIRS))
+    t = pd.Period("1980-03", "M")
+    assert fx.loc[t] == pytest.approx(((1 + usd.loc[t]) / (1 + 2 * usd.loc[t]) - 1).dropna().mean())   # 합성: 현지 = 달러 × 2
+    monkeypatch.setattr(R, "load_raw", lambda store: (raw, {"ff": {}, "longrun": {}, "names": {}}))
+    st = FakeStore()
+    assert R.run(None, st, ids={"R13_DIAG"}, sha="t", out=tmp_path, log=lambda *_: None) == 0
+    js = st.j["lab/r13/diag311.json"]
+    assert set(js["dollar"]["cells"]) == set(D.CELLS) and isinstance(js["dollar"]["close_family"], bool)
+    assert set(js["end_sensitivity"]["D2_TECH"]) == {"1998-12", "1999-12", "2000-12"}
+    assert "달러 방향 베팅" in (tmp_path / "r13_diag.md").read_text()
