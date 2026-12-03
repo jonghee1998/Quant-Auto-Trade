@@ -56,7 +56,7 @@
 - 만들 자리: `.github/workflows/kr-data.yml`
 - 하는 일(수동 실행, `task`로 고름): `krx-probe`(KRX 응답 형식만 확인) · `krx`(2010~2019 시세 백필) · `revisions`(정정공시 대조)
 - 순서: 키를 넣고 **krx-probe 먼저** → 모르는 필드·없는 필드가 없으면 `krx months=120`(한 번에 다 받힌다, 호출 약 4,900번) → 그 뒤 `revisions`
-- 10차(설계 #259): `krx-index-probe`(지수·ETF 응답 형식·코스피 200 TR 이름 확인) → `krx-index`(2010-01-04~어제 평일, 지수·ETF 각각 최대 4,500번, 받은 날은 건너뜀). 원자료는 R2 `kr/idx/`·`kr/etf/`에만(ETF는 069500과 S&P500 이름만 남김).
+- 10차(설계 #259): `krx-index-probe`(지수·ETF 응답 형식·코스피 200 TR 이름 확인) → `krx-index`(2010-01-04~어제 평일, 지수·ETF 각각 최대 4,500번, 받은 날은 건너뜀). 원자료는 R2 `kr/idx/`·`kr/etf/`에만(ETF는 069500과 S&P500 이름만 남김 — 2026-12-03부터는 미국 주식 ETF 전부도 남김: 후보 장부 `quant/forecast/ledger_cand.py`의 퀄리티·러셀2000·배당다우존스·나스닥100 가격, 앞으로만 쌓임).
 - 14차 발견(`lab-kr ids=R14_GATES`·`R14`, 진입점 `quant/kr/run.py`)은 R2만 읽는다: `ff/` 나라 묶음(달러·현지 통화)·미국 팩터·정렬, `macro/`(FRED OECD 금리·CPI·DEX), `longrun/fred_TB3MS`(미국 금리 대체), `kr/etf_names/`. DB는 잠금·장부만.
 - 13차 발견(`lab-kr ids=R13_GATES`·`R13`, 진입점 `quant/kr/run.py`)은 R2만 읽는다: `ff/` 나라 묶음 두 판·미국 팩터 달·일·D 다리 파일, `longrun/ie_data`(실러 P·D)·`longrun/jst`, `kr/etf_names/`. DB는 잠금·장부만.
 - 13차(설계 #300) S2 실행 가능 점검: `kr-data` `etf-names` — 2026-11-30·2025-11-28(휴장이면 앞 평일)에 'ETF 일별매매정보'를 한 번씩 불러 이름이나 기초지수가 미국 주식(미국·나스닥·NASDAQ·S&P·다우존스)인 ETF의 코드·이름·기초지수·환헤지('(H)') 표시만 R2 `kr/etf_names/<날>.json`에 둔다(가격 없음, 로그는 건수만).
