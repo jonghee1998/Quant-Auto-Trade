@@ -1,8 +1,8 @@
-# One-time (or after expiry) Codex login from a phone, for Codex plan audits (plan-review.yml).
+# One-time (or after expiry) Codex login from a phone (usage dashboard in the hub, Codex audits in projects).
 #   Actions → codex-login → Run workflow. The login URL and one-time code appear in this run's summary
-#   (no Issue comment in this repo). Approve on the phone within 15 minutes.
+#   (and, in the hub repo that has usage.yml, as a comment on the `orch:usage` Issue). Approve on the phone within 15 minutes.
 # The login is encrypted with secret CODEX_AUTH_KEY (AES-256) and kept in the Actions cache.
-# Usage tracking (usage.yml) lives only in jonghee1998/ai-orchestrator.
+# Same file in every repo (engine file): the usage-only steps run only where .github/workflows/usage.yml exists.
 name: codex-login
 
 on:
@@ -54,6 +54,14 @@ jobs:
           echo "::notice title=Codex 로그인 코드::${URL:-?}  코드: ${CODE:-?}"
           echo "$MSG"
           echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
+          if gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/usage.yml" --silent 2>/dev/null; then
+            ISSUE=$(gh api "repos/$GITHUB_REPOSITORY/issues?labels=orch:usage&state=open&per_page=1" --jq '.[0].number // empty')
+            if [ -z "$ISSUE" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/labels" -f name=orch:usage -f color=c2e0c6 -f description="AI 사용량 스냅샷 (자동)" --silent 2>/dev/null || true
+              ISSUE=$(gh api "repos/$GITHUB_REPOSITORY/issues" -f title="[orch] AI 사용량 (자동 갱신)" -f body="사용량 스냅샷이 곧 여기에 기록됩니다." -f "labels[]=orch:usage" --jq .number)
+            fi
+            [ -n "$ISSUE" ] && gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -f body="$MSG" --silent
+          fi
           for i in $(seq 1 90); do kill -0 $LP 2>/dev/null || break; sleep 10; done
           wait $LP; rc=$?
           if [ $rc -eq 0 ] && codex login status >/dev/null 2>&1; then echo "ok=true" >> "$GITHUB_OUTPUT"; echo "✅ 로그인 완료" >> "$GITHUB_STEP_SUMMARY"
@@ -74,7 +82,7 @@ jobs:
         with:
           path: ~/.orch/codex-auth.enc
           key: codex-auth-${{ github.run_id }}
-      - name: Prune old login cache entries
+      - name: Prune old entries (and refresh usage now, hub only)
         if: steps.login.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,3 +90,6 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
+          if gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/usage.yml" --silent 2>/dev/null; then
+            gh workflow run usage.yml --ref main -R "$GITHUB_REPOSITORY"
+          fi

@@ -26,3 +26,9 @@ test("삭제된 줄과 줄 번호", () => {
   const h = scan(addedLines(d));
   assert.equal(h.length, 1); assert.equal(h[0].line, 2); assert.equal(h[0].file, "a.md");
 });
+
+test("허브와 같은 외부 디자인 스킬(.claude/skills/impeccable)은 건너뛰고, 다른 .claude 파일은 검사", () => {
+  const phone = "010-1234-5678";
+  assert.deepEqual(scan([{ file: ".claude/skills/impeccable/scripts/data/font-index.json", line: 1, text: phone }]), []);
+  assert.equal(scan([{ file: ".claude/skills/other/SKILL.md", line: 1, text: phone }]).length, 1);
+});

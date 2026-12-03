@@ -14,10 +14,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0   # doc-sync가 base와 비교
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - name: 구조 변경 ↔ 문서 정합성 (허브 매뉴얼 11장)
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: node scripts/orch/doc-sync.mjs "$BASE"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

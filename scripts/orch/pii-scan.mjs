@@ -14,7 +14,8 @@ export const RULES = [
   { name: "JWT/Supabase 키", re: /eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/ },
   { name: "Supabase 비밀키", re: /sb_secret_[A-Za-z0-9_-]{10,}/ },
 ];
-const SKIP_FILES = [/^package-lock\.json$/, /^scripts\/orch\/pii-scan(\.test)?\.mjs$/];
+// .claude/skills/impeccable: 허브와 같은 외부 스킬 원문(내용은 scripts/check-projects.mjs가 허브 원본과 대조, 허브는 ecc/third-party.lock.json 해시 고정).
+const SKIP_FILES = [/^package-lock\.json$/, /^scripts\/orch\/pii-scan(\.test)?\.mjs$/, /^\.claude\/skills\/impeccable\//];
 
 /** unified diff → [{file, line, text}] (추가된 줄만) */
 export function addedLines(diff) {
@@ -46,9 +47,13 @@ export function scan(lines) {
 
 function main() {
   const base = process.argv[2] || process.env.PII_BASE || "origin/main";
+  const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 });
   let diff;
-  try { diff = execFileSync("git", ["diff", "--unified=0", `${base}...HEAD`], { encoding: "utf8", maxBuffer: 64 << 20 }); }
-  catch { diff = execFileSync("git", ["diff", "--unified=0", "HEAD~1", "HEAD"], { encoding: "utf8", maxBuffer: 64 << 20 }); }
+  try {
+    // base가 이미 HEAD를 포함하면(main push에서 기본값 origin/main) 빈 비교가 되므로 직전 커밋과 비교한다.
+    if (git(["merge-base", base, "HEAD"]).trim() === git(["rev-parse", "HEAD"]).trim()) throw new Error("base contains HEAD");
+    diff = git(["diff", "--unified=0", `${base}...HEAD`]);
+  } catch { diff = git(["diff", "--unified=0", "HEAD~1", "HEAD"]); }
   const hits = scan(addedLines(diff));
   if (!hits.length) { console.log("pii-scan: 추가된 줄에서 개인정보 패턴 없음"); return; }
   // 값은 다시 출력하지 않는다(공개 로그). 위치와 종류만.

@@ -22,14 +22,14 @@
     {
       "id": "0.4",
       "title": "브랜치·권한·반영 정책",
-      "status": "todo",
-      "note": "main 규칙(삭제·강제 push 금지, 필수 검사 test)"
+      "status": "done",
+      "note": "main 규칙 확인(삭제·강제 push 금지, 필수 test) · pii·screens·db 추가 권장"
     },
     {
       "id": "0.5",
       "title": "엔진·워크플로 설치",
       "status": "done",
-      "note": "엔진 설치 PR"
+      "note": "엔진 2.9.0(허브와 동일) · 스위치 관문·정합성 CI 포함"
     },
     {
       "id": "0.6",

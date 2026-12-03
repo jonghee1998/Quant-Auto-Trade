@@ -18,6 +18,21 @@
 - **미래 데이터 금지**: 백테스트·신호는 그날까지 알 수 있었던 값만 씁니다(재무는 공시일, 매크로는 발표일 기준). 신호는 다음 거래일에 체결합니다.
 - 비밀값은 GitHub Actions secrets·Cloudflare Worker 비밀값으로만 읽고, 이름만 문서에 적습니다. `NEXT_PUBLIC_`에 키를 넣지 않습니다.
 - 운영 방식은 [docs/ORCH_MANUAL.md](docs/ORCH_MANUAL.md), 전체 계획은 [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)를 따릅니다.
+- **PM 세션(사람과 대화하는 Claude)**은 무엇보다 먼저 [허브 매뉴얼 0장 '새 PM 세션 시작'](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#0-새-pm-세션-시작-필수-조회) 필수 조회를 합니다.
+
+## 구조 변경 (모든 프로젝트 공통)
+
+- 구조·스택·인증·환경변수·AI 팀 연결·디자인·배포·운영 정책을 바꾸는 스텝은 지시에 적힌 영향 문서(`docs/architecture.json`·`docs/roadmap.json`·이 파일·`docs/ORCH_MANUAL.md`·`docs/DATA_SOURCES.md`·디자인 문서·`docs/PM_HANDOFF.md`·테스트)도 함께 고칩니다. 규칙은 `docs/impact-map.json`과 [허브 매뉴얼 11장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업).
+- 새 환경변수를 읽는 코드를 넣으면 `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표에 이름·위치·쓰는 곳을 더합니다(값은 쓰지 않음). CI의 `scripts/orch/doc-sync.mjs`가 확인합니다.
+- AI를 부르는 워크플로를 새로 만들면 AI 단계 앞에 `scripts/orch/gate.mjs`(상황판 스위치 관문)를 둡니다 — 워크플로는 보호 경로라 PM이 PR로 올립니다.
+- 정말 문서 영향이 없으면 그 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 SUMMARY에도 적습니다(면제는 그 커밋이 바꾼 파일에만 적용).
+
+## 디자인 스킬 Impeccable (허브와 같은 내용)
+
+1. 화면(UI) 스텝은 `.claude/skills/impeccable` 스킬을 따릅니다. 이 앱은 **Operate 모드**(훑어보기·일관성·모바일 우선)입니다. 화면은 개발 전에 시안을 먼저 보여 주고 승인받습니다(PM_HANDOFF '결정한 것').
+2. 기존 화면을 고치는 스텝은 refinement입니다. 스텝에 '새 디자인'이 없으면 기존 색·컴포넌트·문구를 유지합니다.
+3. `PRODUCT.md`·`DESIGN.md`가 아직 없습니다. 다음 화면 계획의 첫 스텝에서 Impeccable 형식으로 승인된 시안과 코드(`app/globals.css`)를 근거로 씁니다.
+4. 엔진 실행 환경에서는 스킬의 실행 파일(`scripts/impeccable`)을 돌리지 않고 "Launcher unavailable" 절차를 따릅니다. 문서와 코드가 다르면 코드가 기준이고 SUMMARY에 적습니다.
 
 ## 스킬
 

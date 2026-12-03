@@ -3,7 +3,7 @@ name: lab-idea
 # 1) Issue에 lab:idea 라벨(저장소 주인만) → Fable이 검토 댓글. 자동 아이디어(lab:auto)는 '시험할 만함'이면 바로 lab:approve.
 # 2) lab:approve 라벨 → Fable이 오케스트레이터 계획 Issue([plan] 실험: …)를 씀 → plan-review → 엔진이 구현.
 # 3) 매주 월요일(LAB_AUTO=on일 때만) Fable이 새 아이디어 2개를 lab:idea + lab:auto Issue로 낸다.
-# 모델: ORCH_FABLE이 off면 Opus. 월 계획 수 상한 LAB_MONTHLY_PLANS(기본 10).
+# 모델·실행 여부: 상황판 스위치(scripts/orch/gate.mjs — 일시정지·시간대·Fable/Opus OFF 대체). 건너뛰면 Issue에 알림(다시 켠 뒤 라벨을 다시 붙이면 재시도). 월 계획 수 상한 LAB_MONTHLY_PLANS(기본 10).
 run-name: "lab-idea ${{ github.event.label.name || 'auto' }} #${{ github.event.issue.number }}"
 on:
   issues:
@@ -28,18 +28,36 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Context
-        id: ctx
+      - name: 상황판 스위치 확인 (scripts/orch/gate.mjs)
+        id: gate
+        env:
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+        run: node scripts/orch/gate.mjs fable
+      - name: 스위치 때문에 건너뜀 알림
+        if: steps.gate.outputs.run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.event.issue.number }}
-          FABLE: ${{ vars.ORCH_FABLE }}
+          WHY: ${{ steps.gate.outputs.reason }}
+        run: |
+          gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "⏸️ 상황판 스위치 때문에 건너뜀: $WHY — 다시 켠 뒤 라벨을 다시 붙이면 재시도합니다."
+      - name: Context
+        id: ctx
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number }}
         run: |
           mkdir -p .orch
           gh issue view "$N" --repo "$GITHUB_REPOSITORY" --json title,body --jq '"# " + .title + "\n\n" + (.body // "")' > .orch/IDEA.md
           gh issue list --repo "$GITHUB_REPOSITORY" --label lab:idea --state all --limit 100 --json number,title --jq '.[] | "#\(.number) \(.title)"' > .orch/PAST_IDEAS.md
-          if [ "$FABLE" = "off" ]; then echo "model=--model opus" >> "$GITHUB_OUTPUT"; else echo "model=--model claude-fable-5-2 --fallback-model opus" >> "$GITHUB_OUTPUT"; fi
       - uses: anthropics/claude-code-action@v1
+        if: steps.gate.outputs.run == 'true'
         continue-on-error: true
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -60,9 +78,10 @@ jobs:
             - 보유 기간(중장기/스윙), 자산, 신호 규칙, 리밸런싱, 비교 기준(S&P 보유), 통과 기준(docs/LAB.md 후보 기준), 조절값 범위(작게)
           claude_args: >-
             --max-turns 30
-            ${{ steps.ctx.outputs.model }}
+            ${{ steps.gate.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write"
       - name: Post review
+        if: steps.gate.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.event.issue.number }}
@@ -88,12 +107,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Budget and context
-        id: ctx
+      - name: 상황판 스위치 확인 (scripts/orch/gate.mjs)
+        id: gate
+        env:
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+        run: node scripts/orch/gate.mjs fable
+      - name: 스위치 때문에 건너뜀 알림
+        if: steps.gate.outputs.run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.event.issue.number }}
-          FABLE: ${{ vars.ORCH_FABLE }}
+          WHY: ${{ steps.gate.outputs.reason }}
+        run: |
+          gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "⏸️ 상황판 스위치 때문에 건너뜀: $WHY — 다시 켠 뒤 라벨을 다시 붙이면 재시도합니다."
+      - name: Budget and context
+        id: ctx
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number }}
           CAP: ${{ vars.LAB_MONTHLY_PLANS }}
         run: |
           mkdir -p .orch
@@ -104,9 +141,8 @@ jobs:
           if [ "$used" -ge "$cap" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "이번 달 실험 계획 상한($cap개)에 닿아 다음 달로 미룹니다."; exit 0; fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
           gh issue view "$N" --repo "$GITHUB_REPOSITORY" --json title,body,comments --jq '"# " + .title + "\n\n" + (.body // "") + "\n\n" + ([.comments[] | select(.body | startswith("### Fable 검토")) | .body] | last // "")' > .orch/IDEA.md
-          if [ "$FABLE" = "off" ]; then echo "model=--model opus" >> "$GITHUB_OUTPUT"; else echo "model=--model claude-fable-5-2 --fallback-model opus" >> "$GITHUB_OUTPUT"; fi
       - uses: anthropics/claude-code-action@v1
-        if: steps.ctx.outputs.skip == 'false'
+        if: steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
         continue-on-error: true
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -120,10 +156,10 @@ jobs:
             .orch/LAB_PLAN.json 에 JSON 하나만 쓴다(설명 없이). goal은 60자 이내.
           claude_args: >-
             --max-turns 30
-            ${{ steps.ctx.outputs.model }}
+            ${{ steps.gate.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write"
       - name: Open plan Issue (owner token)
-        if: steps.ctx.outputs.skip == 'false'
+        if: steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ secrets.BOT_PAT }}
           N: ${{ github.event.issue.number }}
@@ -147,17 +183,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: 상황판 스위치 확인 (scripts/orch/gate.mjs)
+        id: gate
+        env:
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
+        run: node scripts/orch/gate.mjs fable
       - name: Context
         id: ctx
+        if: steps.gate.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          FABLE: ${{ vars.ORCH_FABLE }}
         run: |
           mkdir -p .orch
           gh issue list --repo "$GITHUB_REPOSITORY" --label lab:idea --state all --limit 100 --json number,title --jq '.[] | "#\(.number) \(.title)"' > .orch/PAST_IDEAS.md
           gh issue list --repo "$GITHUB_REPOSITORY" --label lab:plan --state all --limit 50 --json number,title,comments --jq '.[] | "#\(.number) \(.title)\n" + ([.comments[].body | select(startswith("### 실험 결과"))] | join("\n"))' > .orch/PAST_RESULTS.md
-          if [ "$FABLE" = "off" ]; then echo "model=--model opus" >> "$GITHUB_OUTPUT"; else echo "model=--model claude-fable-5-2 --fallback-model opus" >> "$GITHUB_OUTPUT"; fi
       - uses: anthropics/claude-code-action@v1
+        if: steps.gate.outputs.run == 'true'
         continue-on-error: true
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -168,9 +214,10 @@ jobs:
             지난 결과에서 배운 점을 반영해 겹치지 않는 새 아이디어 2개를 .orch/IDEAS.json 에 [{"title": "40자 이내", "body": "가설·근거·필요 데이터 3~5줄"}] 형식으로만 쓴다.
           claude_args: >-
             --max-turns 30
-            ${{ steps.ctx.outputs.model }}
+            ${{ steps.gate.outputs.args }}
             --allowedTools "Read,Glob,Grep,Write"
       - name: Open idea Issues (owner token → review runs)
+        if: steps.gate.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ secrets.BOT_PAT }}
         run: |
