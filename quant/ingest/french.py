@@ -23,6 +23,7 @@ BASE = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp"
 LIBRARY = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html"
 _LINK = re.compile(r"ftp/([A-Za-z0-9_.\-]+?)_CSV\.zip", re.IGNORECASE)
 _TXT = re.compile(r"ftp/([A-Za-z0-9_.\-]+?)_TXT\.zip", re.IGNORECASE)
+_ZIP = re.compile(r"ftp/([A-Za-z0-9_.\-]+?)\.zip", re.IGNORECASE)        # _CSV·_TXT 없이 올라온 묶음(예: F-F_International_Countries.zip)
 US = ["F-F_Research_Data_Factors", "F-F_Research_Data_Factors_daily", "F-F_Research_Data_5_Factors_2x3", "F-F_Research_Data_5_Factors_2x3_daily",
       "F-F_Momentum_Factor", "F-F_Momentum_Factor_daily", "F-F_ST_Reversal_Factor", "F-F_ST_Reversal_Factor_daily",
       "F-F_LT_Reversal_Factor", "F-F_LT_Reversal_Factor_daily"]
@@ -121,6 +122,8 @@ def list_links(fetch: Fetch, pattern: str = "", sleep=time.sleep, page: str | No
     low = {n.lower() for n in csv}
     txt = sorted(n for n in dict.fromkeys(_TXT.findall(html)) if n.lower() not in low)
     keep = (lambda ns: [n for n in ns if re.search(pattern, n, re.IGNORECASE)]) if pattern else (lambda ns: ns)
+    other = sorted(n for n in dict.fromkeys(_ZIP.findall(html)) if not re.search(r"_(CSV|TXT)$", n, re.IGNORECASE))
+    list_links.other = keep(other)                                         # 함수 속성으로 돌려준다(반환 모양은 그대로)
     return keep(csv), keep(txt)
 
 
@@ -214,6 +217,8 @@ def main() -> int:
             print(n)
         for n in txt:
             print(f"TXT만: {n}")
+        for n in getattr(list_links, "other", []):
+            print(f"묶음 zip: {n}")
         return 0
     if a.probe:
         try:
