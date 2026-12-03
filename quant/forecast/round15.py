@@ -45,7 +45,8 @@ LIST_DAYS = 60
 VALUE_MIN = 5e8
 VALUE_WIN = 20
 COST = 0.0005                          # 편도
-EX_GAP = -0.003                        # 분배락: NAV 수익 − 지수 수익 < −0.3%p
+EX_GAP = -0.001                        # 분배락: NAV 수익 − 지수 수익 < −0.10%p — 설계 0.30%p가 XG3에서 미달(연 −0.68%p)해 미리 정한 대응 ②로 바꿈(관문 2회차, 수익 안 봄)
+EX_GAP_DESIGN = -0.003                 # 설계 #323의 문턱(보고용)
 BLOCK_AFTER = 3                        # 찾은 분배락 날 포함 3거래일(그날·+1·+2) 사고팔지 않음
 BLOCK_MONTH_END = 4                    # 지난해까지 분배락이 있었던 달의 마지막 4거래일(앞쪽 2일을 미래 정보 없이 대신 — PM)
 DV_WIN = 60
@@ -261,7 +262,7 @@ def prepare(etf: pd.DataFrame, *, first: pd.Timestamp = DISC_FIRST, last: pd.Tim
         info["keys_ge2_members"] = int((cnt >= 2).sum())
         info["keys_ge2_clean"] = int((cl >= 2).sum())
         rates = {}                                                         # 진단: 분배락으로 잡힌 날이 (ETF·년)마다 몇 번인가(문턱별) — 낮은 문턱의 헛잡음 보기
-        for name, gap in (("0.30", EX_GAP), ("0.10", -0.001), ("0.05", -0.0005)):
+        for name, gap in (("0.30", EX_GAP_DESIGN), ("0.10", -0.001), ("0.05", -0.0005)):
             r = []
             for c, g in per.items():                                       # (ETF, 해)마다 센다 — 관측 200일 이상인 해만(부분 해 제외)
                 if not clean.get(c, False):
@@ -720,7 +721,8 @@ def xg3(etf: pd.DataFrame) -> dict:
     raw = a["close"] / a["close"].ffill().shift(1) - 1
     out["ann_diff_without_dist"] = ann(raw, b["tr"])[0]
     diag = {}
-    for name, gap, ref in (("문턱0.10", -0.001, None), ("문턱0.05", -0.0005, None), ("TR지수·0.30", EX_GAP, tr_idx), ("TR지수·0.10", -0.001, tr_idx),
+    for name, gap, ref in (("설계 문턱0.30", EX_GAP_DESIGN, None), ("문턱0.10", -0.001, None), ("문턱0.05", -0.0005, None), ("TR지수·0.30", EX_GAP_DESIGN, tr_idx),
+                           ("TR지수·0.10", -0.001, tr_idx),
                            ("TR지수·0.05", -0.0005, tr_idx)):
         x = _per_code(pr, cal, gap=gap, ref=ref)
         navtr = x["nav"] / x["nav"].ffill().shift(1) - 1 + (x["tr"] - (x["close"] / x["close"].ffill().shift(1) - 1)) * x["close"].ffill().shift(1) / x["nav"].ffill().shift(1)
