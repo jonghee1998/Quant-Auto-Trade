@@ -263,13 +263,13 @@ def prepare(etf: pd.DataFrame, *, first: pd.Timestamp = DISC_FIRST, last: pd.Tim
         rates = {}                                                         # 진단: 분배락으로 잡힌 날이 (ETF·년)마다 몇 번인가(문턱별) — 낮은 문턱의 헛잡음 보기
         for name, gap in (("0.30", EX_GAP), ("0.10", -0.001), ("0.05", -0.0005)):
             r = []
-            for c, g in per.items():
+            for c, g in per.items():                                       # (ETF, 해)마다 센다 — 관측 200일 이상인 해만(부분 해 제외)
                 if not clean.get(c, False):
                     continue
-                rn, rr = g["rn"], g["rr"]
-                yrs = rn.notna().sum() / 252.0
-                if yrs >= 1:
-                    r.append(float((((rn - rr) < gap) & rn.notna() & rr.notna()).sum()) / yrs)
+                ok = g["rn"].notna() & g["rr"].notna()
+                hit = ((g["rn"] - g["rr"]) < gap) & ok
+                by = pd.DataFrame({"ok": ok, "hit": hit}).groupby(g.index.year).sum()
+                r += [float(h) for h, o in zip(by["hit"], by["ok"]) if o >= 200]
             rates[name] = {"중앙값": round(float(np.median(r)), 1), "90%": round(float(np.percentile(r, 90)), 1)} if r else None
         info["exdiv_per_year"] = rates
     by_key: dict[str, list[str]] = {}
