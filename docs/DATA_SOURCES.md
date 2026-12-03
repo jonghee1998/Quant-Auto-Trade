@@ -13,7 +13,7 @@
 | `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` (선택) | NAVER API HUB 검색(뉴스) — 네이버 클라우드 콘솔에서 발급한 Client ID·Secret (예전 developers.naver.com 키는 안 됨) | 한국 시장 뉴스 | 하루 25,000 |
 | `FINNHUB_TOKEN` | Finnhub | 미국 종목 뉴스 | 분당 60 |
 | `KRX_API_KEY` | KRX OPEN API(openapi.krx.co.kr) | **2010-01-04~** 한국 전 종목 일별매매정보(사라진 종목 포함) — 2010~2019 백필용. 키 신청 **뒤 서비스별 이용신청도 따로** 해야 한다(유가증권·코스닥 일별매매정보, 10차부터 지수 'KOSPI 시리즈 일별시세정보'·증권상품 'ETF 일별매매정보' — 2026-12-02 승인). 비상업적 이용만·자료 재배포 금지 → 원자료는 R2에만 | 키 1개당 하루 10,000 |
-| (키 없음) | 켄 프렌치 자료실(Kenneth R. French Data Library) | 미국 시장·팩터(규모·가치·모멘텀·수익성·투자·반전)·산업 10/12/17/30/49·정렬 포트폴리오 일·월 1926~, 국제·지역 팩터 1990~ — 대량 탐색 발견 자료(설계 #274). `lab-data` 워크플로 `french`. 받은 zip 그대로 R2 `ff/raw/<받은 날>/`, 긴 표 `ff/<이름>.parquet`, 판 고정 `ff/manifest.json`(SHA-256) · 나라별 수익은 꼬리 없는 묶음 zip(`F-F_International_Countries`·`_Wout_Div`, 안에 나라 파일 여럿 — `french-bundle-probe`로 확인, 13차 #300) | 제한 없음(파일 108개) |
+| (키 없음) | 켄 프렌치 자료실(Kenneth R. French Data Library) | 미국 시장·팩터(규모·가치·모멘텀·수익성·투자·반전)·산업 10/12/17/30/49·정렬 포트폴리오 일·월 1926~, 국제·지역 팩터 1990~ — 대량 탐색 발견 자료(설계 #274). `lab-data` 워크플로 `french`. 받은 zip 그대로 R2 `ff/raw/<받은 날>/`, 긴 표 `ff/<이름>.parquet`, 판 고정 `ff/manifest.json`(SHA-256) · 나라별 수익은 꼬리 없는 묶음 zip(`F-F_International_Countries`·`_Wout_Div`, 안에 나라 `.Dat` 21개 — `french-bundle-probe`로 확인, 13차 #300) → `french-bundles`가 나라마다 'Mkt' 열만(달·연, 값 ÷100, −99.99 버림) `ff/<묶음 이름>.parquet`(iso·country 열 더함)에 · 배당수익률 정렬 `Portfolios_Formed_on_D-P`(달 판만, 13차 D1) | 제한 없음(파일 109개 + 묶음 2개) |
 | (키 없음) | JST Macrohistory(Jordà·Schularick·Taylor, macrohistory.net) | 17~18개 선진국 연 1870~2020: 주식 총수익·배당수익률·환율 등 — 13차(설계 #300) 긴 역사 부호 점검. `lab-data` `jst-probe`·`jst`, R2 `longrun/jst`(SHA-256). 비상업 이용 조건 | 제한 없음 |
 | `SEC_USER_AGENT` | SEC EDGAR (키 없음) | 미국 재무(매출·영업이익·순이익·EPS·자본, 공시일 기준) | 초당 10회 · 값은 `앱이름 연락이메일` 형식 |
 
@@ -57,6 +57,7 @@
 - 하는 일(수동 실행, `task`로 고름): `krx-probe`(KRX 응답 형식만 확인) · `krx`(2010~2019 시세 백필) · `revisions`(정정공시 대조)
 - 순서: 키를 넣고 **krx-probe 먼저** → 모르는 필드·없는 필드가 없으면 `krx months=120`(한 번에 다 받힌다, 호출 약 4,900번) → 그 뒤 `revisions`
 - 10차(설계 #259): `krx-index-probe`(지수·ETF 응답 형식·코스피 200 TR 이름 확인) → `krx-index`(2010-01-04~어제 평일, 지수·ETF 각각 최대 4,500번, 받은 날은 건너뜀). 원자료는 R2 `kr/idx/`·`kr/etf/`에만(ETF는 069500과 S&P500 이름만 남김).
+- 13차(설계 #300) S2 실행 가능 점검: `kr-data` `etf-names` — 2026-11-30·2025-11-28(휴장이면 앞 평일)에 'ETF 일별매매정보'를 한 번씩 불러 이름이나 기초지수가 미국 주식(미국·나스닥·NASDAQ·S&P·다우존스)인 ETF의 코드·이름·기초지수·환헤지('(H)') 표시만 R2 `kr/etf_names/<날>.json`에 둔다(가격 없음, 로그는 건수만).
 
 ## 수집 연속 판정(1단계 완료 조건)
 

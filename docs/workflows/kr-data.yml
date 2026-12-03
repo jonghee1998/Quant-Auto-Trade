@@ -1,6 +1,7 @@
 name: kr-data
 # 한국 자료 보강: ① KRX OPEN API로 2010~2019 전 종목 시세 백필 ② OpenDART 정정공시 대조(진단) ③ 2015~2018 재무 백필(5차 설계 #159)
 # ④ KRX 지수(KOSPI 시리즈)·ETF 일별(10차 설계 #259): task=krx-index-probe 로 확인한 뒤 task=krx-index (서비스별 이용신청 필요).
+# ⑤ task=etf-names: 2026-11-30·2025-11-28의 미국 주식 ETF 이름·기초지수·환헤지 표시만(13차 S2 실행 가능 점검, 설계 #300).
 # task=krx-probe 로 먼저 응답 형식을 확인한 뒤 task=krx 로 받는다. 로그에는 건수만 남긴다(종목 이름·코드 없음).
 # 필요한 Secrets: KRX_API_KEY(①), OPENDART_KEY·DATABASE_URL(②), R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET(①)
 run-name: "kr-data ${{ inputs.task }}"
@@ -11,7 +12,7 @@ on:
         description: '할 일'
         type: choice
         default: krx-probe
-        options: [krx-probe, krx, revisions, revisions-r2, fund, krx-index-probe, krx-index]
+        options: [krx-probe, krx, revisions, revisions-r2, fund, krx-index-probe, krx-index, etf-names]
       months: { description: 'krx: 이번에 받을 달 수(전부는 120)', default: '24' }
       years: { description: 'revisions·fund: 볼 연도 범위(예 2015-2026)', default: '2015-2026' }
       reports: { description: 'fund: 이번에 받을 (연도·보고서) 수', default: '8' }
@@ -72,5 +73,7 @@ jobs:
             krx-index)
               # 지수·ETF 일별 2010-01-04~어제(평일). 받은 날은 건너뛴다. 서비스마다 4,500번까지(하루 한도 10,000 안)
               python -u -m quant.kr.krx_index --what both --calls 4500 | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            etf-names)
+              python -u -m quant.kr.krx_index --names 2026-11-30,2025-11-28 | tee -a "$GITHUB_STEP_SUMMARY" ;;
             *) echo "모르는 task: $TASK"; exit 1 ;;
           esac

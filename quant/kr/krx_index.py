@@ -1,4 +1,4 @@
-"""KRX OPEN API 지수·ETF 일별 받기(설계 #259): python -m quant.kr.krx_index --what idx|etf [--probe] [--calls 9000]
+"""KRX OPEN API 지수·ETF 일별 받기(설계 #259): python -m quant.kr.krx_index --what idx|etf [--probe] [--calls 9000] | --names 날짜,날짜
 
 10차(최종 목표 첫 공식 답)는 코스피200 총수익(K)과 국내 상장 ETF 검산(G2·G3)이 필요하다.
 - 지수: 'KOSPI 시리즈 일별시세정보'(idx/kospi_dd_trd). 하루 한 번 부르면 그날 KOSPI 시리즈 지수 전부(코스피 200 포함)가 온다.
@@ -192,6 +192,63 @@ def probe(fetch: Fetch, d: date, key: str, log=print) -> dict:
     return out
 
 
+US_WORDS = ("미국", "나스닥", "NASDAQ", "S&P", "다우존스")
+
+
+def us_like(name: str | None, index_name: str | None) -> bool:
+    """이름이나 기초지수 이름이 미국 주식을 가리키는 ETF(13차 S2 실행 가능 점검용)."""
+    n, i = _norm(name), _norm(index_name)
+    return any(_norm(w) in n or _norm(w) in i for w in US_WORDS)
+
+
+def hedged(name: str | None) -> bool:
+    """환헤지 표시: 국내 ETF 이름 끝의 '(H)'."""
+    return "(H)" in _norm(name)
+
+
+def etf_names(fetch: Fetch, store, key: str, asked: list[date], *, log=print, sleep=time.sleep, back: int = 7) -> dict:
+    """정한 날마다(휴장이면 앞 평일로 최대 back일) 상장 ETF 전부를 한 번 불러 미국 주식 ETF의 이름·기초지수·환헤지 표시만 남긴다.
+    R2 `kr/etf_names/<그날>.json`({date, asked, rows:[{code, name, index_name, hedged}]}) + `kr/etf_names/manifest.json`. 로그에는 건수만."""
+    man = store.get_json("kr/etf_names/manifest.json", {}) or {}
+    out = {}
+    for a in asked:
+        d, rows = a, []
+        for _ in range(back):
+            while d.weekday() >= 5:
+                d -= timedelta(days=1)
+            rows = raw(fetch, "etf", d, key)
+            sleep(0.12)
+            if rows:
+                break
+            d -= timedelta(days=1)
+        if not rows:
+            log(f"{a}: {back}일 안에 줄이 없음")
+            out[a.isoformat()] = None
+            continue
+        kept = []
+        for r in rows:
+            code, _isin, name = ident(r)
+            index_name = str(r.get("IDX_IND_NM") or "").strip() or None
+            if code and us_like(name, index_name):
+                kept.append({"code": code, "name": name, "index_name": index_name, "hedged": hedged(name)})
+        kept.sort(key=lambda x: x["code"])
+        store.put_json(f"kr/etf_names/{d.isoformat()}.json", {"date": d.isoformat(), "asked": a.isoformat(), "rows": kept})
+        man[a.isoformat()] = {"date": d.isoformat(), "all": len(rows), "kept": len(kept), "unhedged": sum(1 for k in kept if not k["hedged"])}
+        out[a.isoformat()] = man[a.isoformat()]
+        log(f"ETF 이름 {a} → {d}: 전체 {len(rows)} · 미국 주식 {len(kept)} · 환노출 {man[a.isoformat()]['unhedged']}")
+    store.put_json("kr/etf_names/manifest.json", man)
+    return out
+
+
+def load_names(store, asked: str) -> pd.DataFrame | None:
+    """etf_names가 남긴 그날 목록(없으면 None)."""
+    m = (store.get_json("kr/etf_names/manifest.json", {}) or {}).get(asked)
+    if not m:
+        return None
+    js = store.get_json(f"kr/etf_names/{m['date']}.json", None)
+    return None if js is None else pd.DataFrame(js["rows"], columns=["code", "name", "index_name", "hedged"])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--what", choices=["idx", "etf", "both"], default="both")
@@ -199,6 +256,7 @@ def main() -> int:
     ap.add_argument("--probe", action="store_true", help="하루만 불러 응답 형식만 확인(저장하지 않음)")
     ap.add_argument("--probe-date", default="2015-06-15")
     ap.add_argument("--recheck", type=int, default=0, help="최근 며칠 안의 '줄 0' 날을 다시 부른다(매일 이어 받기용)")
+    ap.add_argument("--names", default="", help="쉼표로 나눈 날짜(예 2026-11-30,2025-11-28)마다 미국 주식 ETF 이름 목록만 저장")
     a = ap.parse_args()
     key = os.environ.get("KRX_API_KEY")
     if not key:
@@ -212,6 +270,9 @@ def main() -> int:
     if not configured():
         print("R2 키 없음 → 건너뜀")
         return 0
+    if a.names:
+        res = etf_names(requests_fetch(), R2(), key, [date.fromisoformat(x.strip()) for x in a.names.split(",") if x.strip()])
+        return 0 if all(v for v in res.values()) else 1
     store, ok = R2(), True
     for what in (["idx", "etf"] if a.what == "both" else [a.what]):
         s = run(requests_fetch(), store, key, what, a.calls, recheck=a.recheck)
