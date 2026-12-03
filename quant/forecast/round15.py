@@ -260,6 +260,18 @@ def prepare(etf: pd.DataFrame, *, first: pd.Timestamp = DISC_FIRST, last: pd.Tim
         cl = pd.Series({k: sum(1 for c in per if keys[c] == k and clean.get(c, False)) for k in cnt.index})
         info["keys_ge2_members"] = int((cnt >= 2).sum())
         info["keys_ge2_clean"] = int((cl >= 2).sum())
+        rates = {}                                                         # 진단: 분배락으로 잡힌 날이 (ETF·년)마다 몇 번인가(문턱별) — 낮은 문턱의 헛잡음 보기
+        for name, gap in (("0.30", EX_GAP), ("0.10", -0.001), ("0.05", -0.0005)):
+            r = []
+            for c, g in per.items():
+                if not clean.get(c, False):
+                    continue
+                rn, rr = g["rn"], g["rr"]
+                yrs = rn.notna().sum() / 252.0
+                if yrs >= 1:
+                    r.append(float((((rn - rr) < gap) & rn.notna() & rr.notna()).sum()) / yrs)
+            rates[name] = {"중앙값": round(float(np.median(r)), 1), "90%": round(float(np.percentile(r, 90)), 1)} if r else None
+        info["exdiv_per_year"] = rates
     by_key: dict[str, list[str]] = {}
     for c in per:
         if clean.get(c, False):
@@ -668,6 +680,7 @@ def xg1(panels: dict[str, Panel], info: dict) -> dict:
     top = sorted(panels, key=lambda k: -yrs[k])[:15]
     return {"pass": bool(len(panels) >= 2), "groups": len(panels), "etf": info.get("etf"), "unclean_dropped": info.get("unclean_dropped"),
             "unclean_why": info.get("unclean_why"), "keys_ge2_members": info.get("keys_ge2_members"), "keys_ge2_clean": info.get("keys_ge2_clean"),
+            "exdiv_per_year": info.get("exdiv_per_year"),
             "no_index_name": info.get("no_index_name"), "open_years_top10": open_years[:10],
             "groups_open_ge5y": int(sum(1 for v in open_years if v >= 5)),
             "top_groups": [{"묶음": k, "ETF": len(panels[k].codes), "열린 년": yrs[k]} for k in top]}            # 기초지수 이름(공개)만, ETF 코드 없음
@@ -1034,7 +1047,7 @@ def table(meta: dict, gates: dict, pre: dict | None = None, rows: dict | None = 
     for k, v in gates.items():
         if isinstance(v, dict):
             vv = {a: b for a, b in v.items() if a != "pass"}
-            L.append(f"- {k}: {'○' if v.get('pass') else '×'} {json.dumps(plain(vv), ensure_ascii=False)[:400]}")
+            L.append(f"- {k}: {'○' if v.get('pass') else '×'} {json.dumps(plain(vv), ensure_ascii=False)[:2500]}")
     if pre:
         L += ["", "## 수익 보기 전 점검(S0 TE·회전, S1 결정표)", "", "| 칸 | 잼 | TE | 연 갈아타기/묶음 | μ* | c | S1 | 이유 |", "|---|---|---|---|---|---|---|---|"]
         for n, p in pre.items():
