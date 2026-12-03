@@ -35,13 +35,19 @@ NAMES = pd.DataFrame([
 ])
 
 
-def etf_frame(days):
+def etf_frame(days, holidays=()):
+    """가짜 ETF 일별 + 지수 ETF(069500) 줄. holidays: 앞 날 값을 되풀이하는 휴장일 줄(KRX 응답 특성)."""
     rows = []
-    for d in days:
+    for i, d in enumerate(days):
+        rows.append({"date": d, "code": "069500", "name": "가짜 200", "close": 300.0 + i, "nav": 300.0 + i, "net_assets": 1, "value": 1e9 + i})
         for code, na in (("TEST01", 100), ("TEST02", 300), ("TEST03", 900), ("TEST04", 50), ("TEST05", 20), ("TEST06", 70), ("TEST07", 999),
                          ("TEST08", 80), ("TEST09", 5000)):
-            rows.append({"date": d, "code": code, "name": code, "close": 100.0, "nav": 100.0, "net_assets": na})
-    return pd.DataFrame(rows)
+            rows.append({"date": d, "code": code, "name": code, "close": 100.0, "nav": 100.0, "net_assets": na, "value": 1e6})
+    df = pd.DataFrame(rows)
+    for h in holidays:
+        prev = df[df["date"] == max(d for d in days if d < h)].copy()
+        df = pd.concat([df, prev.assign(date=h)], ignore_index=True)
+    return df
 
 
 def test_pick_largest_plain_unhedged():
@@ -69,10 +75,11 @@ def test_tilt_target_12_1():
     assert L.tilt_target(k, u, pd.Period("2025-06", "M")) == (None, None)
 
 
-def _inputs(days):
+def _inputs(days, holidays=()):
     kd = pd.bdate_range("2024-01-01", days[-1])
-    idx = pd.DataFrame({"date": kd, "name": "코스피 200", "close": np.linspace(300, 420, len(kd))})
-    etf = etf_frame(days)
+    trade = kd[~((kd.month == 12) & (kd.day == 31)) & ~((kd.month == 1) & (kd.day == 1))]    # 지수 서비스는 거래일에만 줄을 준다
+    idx = pd.DataFrame({"date": trade, "name": "코스피 200", "close": np.linspace(300, 420, len(trade))})
+    etf = etf_frame(days, holidays)
     spy = pd.Series(np.linspace(400, 450, len(kd)), index=kd)
     fx = pd.Series(1300.0, index=kd)
     return R10.Inputs(idx, etf, spy, fx, pd.Series(dtype=float))
@@ -164,3 +171,14 @@ def test_tilt_decision_waits_for_missing_levels(monkeypatch):
     assert j4["늦게 정함"] and not j4["결정 미룸"] and j4["내일 K 몫"] == 0.8 and j4["내일 맞춤"]
     assert st.j[f"{L.ROOT}/2027-01-05.json"]["rules"]["B1_TILT"]["오늘 K 몫"] == 0.8
     assert st.j[f"{L.ROOT}/index.json"]["state"]["B1_TILT"]["정한 달"] == "2026-12"
+
+
+def test_holiday_repeat_rows_are_not_trading_days(monkeypatch):
+    """휴장일(12-31)에 앞 날을 되풀이한 ETF 줄이 와도 그날을 기록하지 않는다 — 러셀 ETF는 1월 첫 거래일에 '오늘'이 된다(Codex)."""
+    days = _days("2026-12-03", "2027-01-08")
+    _k_full(monkeypatch, days[-1])
+    st = St()
+    L.record(_inputs(days, holidays=[pd.Timestamp("2026-12-31")]), [NAMES, NAMES], st, log=lambda *_: None)
+    assert f"{L.ROOT}/2026-12-31.json" not in st.j and "2026-12-31" not in st.j[f"{L.ROOT}/index.json"]["days"]
+    assert st.j[f"{L.ROOT}/2026-12-30.json"]["rules"]["C1_JAN"] == {"오늘": "TEST02", "내일": "TEST05"}
+    assert st.j[f"{L.ROOT}/2027-01-04.json"]["rules"]["C1_JAN"]["오늘"] == "TEST05"

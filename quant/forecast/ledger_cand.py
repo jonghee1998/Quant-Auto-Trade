@@ -125,7 +125,8 @@ def record(inp: R10.Inputs, names: list[pd.DataFrame] | None, store, *, sha: str
     done = sorted(index.get("days", []))
     picks = index.get("picks")
     state = index.get("state") or {}
-    cal = pd.DatetimeIndex(sorted(etf["date"].unique()))
+    cal = R10.kr_calendar(inp.idx, etf)                                    # 휴장일에 앞 날을 되풀이한 ETF 줄은 거래일로 안 본다(10차 달력, Codex)
+    cal = cal[cal <= etf["date"].max()]
     wrote = 0
     for d in todo_days(cal, done):
         path = f"{ROOT}/{d.date()}.json"
