@@ -975,10 +975,58 @@ def lock_count(conn) -> int:
         return int(cur.fetchone()[0])
 
 
+def diag(store, *, sha: str, out, log=print) -> int:
+    """판정 #296 2·4번(시도 0, 잠금·장부 줄 없음, 새 판정 없음 — 보고만).
+    2. G3 10칸: 비용 0(체결 비용·보수 모두 0)과 1975-05 이후만(보통 비용)으로 시장 대비 사슬 차이.
+    4. 잰 C 6칸(C4·C6): 국채 다리 구간을 반 달 늦은 판(지금: 달 k에 R(k+1))과 반 달 이른 판(달 k에 R(k) — 체결 전 구간이 섞여 국채 쪽에 유리)으로."""
+    t0 = time.time()
+    raw, man = load_raw(store)
+    d = build(raw)
+    S = signals(d)
+    A = assets(d)
+    preds = g3_predict(S, d)
+    cs = [c for c in cells() if c["id"] in ("G3_MLTIME", "C4_FED", "C6_TREND")]
+    cs = [c for c in cs if c["id"] != "C4_FED" or c["p"] == 0.3]
+    zero = pd.Series(0.0, index=d.days)
+    rows = {}
+    for c in cs:
+        dec = decisions(d, S, c, preds)
+        nav, info, start = book(d, A, dec, cost_series(d))
+        bench = bench_of(d, A, start)
+        r = {"보통": chain_vs(nav, bench, start)}
+        if c["id"] == "G3_MLTIME":
+            nav0 = R11.book(A, d.rf.loc[A.index], dec, start, zero.reindex(A.index), 0.0)[0]
+            r["비용·보수 0"] = chain_vs(nav0, bench, start)
+            late = {t: w for t, w in dec.items() if t >= FIXED_END}
+            if late:
+                nav1, _, s1 = book(d, A, late, cost_series(d))
+                r["1975-05 이후만"] = chain_vs(nav1, bench_of(d, A, s1), s1)
+        else:
+            Rm = bond_monthly(d.fred)
+            pk = A.index.to_period("M")
+            n = pd.Series(1, index=A.index).groupby(pk).transform("count").to_numpy()
+            early = A.copy()
+            early["BOND"] = np.power(1 + Rm.reindex(pk).to_numpy(), 1 / n) - 1
+            r["국채 반 달 이른 판"] = chain_vs(book(d, early, dec, cost_series(d))[0], bench, start)
+        rows[c["name"]] = r
+    md = [f"# 12차 판정 #296 2·4번 진단(시도 0, 보고만) · 코드 {sha} · {round(time.time() - t0)}초", "",
+          "| 칸 | " + " | ".join(dict.fromkeys(k for v in rows.values() for k in v)) + " |", "|---|" + "---|" * len(dict.fromkeys(k for v in rows.values() for k in v))]
+    keys = list(dict.fromkeys(k for v in rows.values() for k in v))
+    for n_, r in rows.items():
+        md.append(f"| {n_} | " + " | ".join(R11.pp(r.get(k)) for k in keys) + " |")
+    md = "\n".join(md) + "\n"
+    (out / "r12_diag.md").write_text(md)
+    (out / "r12_diag.json").write_text(json.dumps(plain(rows), ensure_ascii=False, indent=1))
+    print(md)
+    return 0
+
+
 def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
-    """lab-kr에서 부른다. R12_GATES: 자료 관문만. R12: 관문 → 구조 점검 → 칸 목록 → 잠금 → 1회 → 판정 → 기록."""
+    """lab-kr에서 부른다. R12_GATES: 자료 관문만. R12: 관문 → 구조 점검 → 칸 목록 → 잠금 → 1회 → 판정 → 기록. R12_DIAG: 판정 #296 진단(보고만)."""
     from quant.kr import oneshot
     from quant.kr.run import fresh_conn
+    if "R12_DIAG" in ids:
+        return diag(store, sha=sha, out=out, log=log)
     t0 = time.time()
     raw, man = load_raw(store)
     cs = cells()

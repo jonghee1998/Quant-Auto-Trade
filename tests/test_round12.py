@@ -293,3 +293,17 @@ def test_run_structure_then_lock_then_measure(raw, fast_ml, monkeypatch, tmp_pat
     saved = st.j["lab/r12/cells.json"]
     assert len(saved["cells"]) == 84 and len(saved["structure"]) == 84
     assert set(saved["excluded"]) == {n for n, v in saved["structure"].items() if v < R.STRUCT_BAR}
+
+
+def test_diag_reports_cost_free_and_bond_brackets(raw, fast_ml, monkeypatch, tmp_path):
+    from quant.kr import oneshot
+    monkeypatch.setattr(R, "load_raw", lambda store: (raw, {"longrun": {}, "ff": {}}))
+    monkeypatch.setattr(oneshot, "acquire", lambda *a, **k: (_ for _ in ()).throw(AssertionError("진단인데 잠갔다")))
+    assert R.run(None, FakeStore(), ids={"R12_DIAG"}, sha="t", out=tmp_path, log=lambda *_: None) == 0
+    rows = json.loads((tmp_path / "r12_diag.json").read_text())
+    assert len(rows) == 16
+    g = [v for k, v in rows.items() if k.startswith("G3")]
+    c = [v for k, v in rows.items() if k.startswith("C")]
+    assert all({"보통", "비용·보수 0", "1975-05 이후만"} <= set(v) for v in g)
+    assert all(v["비용·보수 0"] >= v["보통"] - 1e-12 for v in g)              # 비용을 빼면 나빠질 수 없다
+    assert all({"보통", "국채 반 달 이른 판"} == set(v) for v in c)
