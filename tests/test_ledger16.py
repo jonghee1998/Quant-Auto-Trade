@@ -48,6 +48,18 @@ def test_p2_band_and_cooldown():
     assert L.p2_step("NDX", 3, {"u_ma": 0.9, "rel": -0.1}) == ("NDX", False, 2)         # 쉬는 날에는 안 바꿈
 
 
+def test_p2_relative_return_uses_shared_dates():
+    """한쪽(NDX) 옛 값이 빠져도 상대수익은 같은 두 날짜로 잰다 — 같은 길을 걸은 두 다리는 상대 0(Codex #332)."""
+    days = pd.bdate_range("2025-01-01", periods=300)
+    path = 100 * np.exp(np.linspace(0, 0.3, len(days)))
+    px = pd.DataFrame({"U": path, "NDX": path, "HDIV": path, "QUAL": path}, index=days)
+    px.loc[days[200], "NDX"] = np.nan
+    sig = L.p2_signal(px, days[-1])
+    assert sig is not None and abs(sig["rel"]) < 1e-12
+    px.loc[days[-1 - L.REL_N], "NDX"] = np.nan                                        # 기준 날 값이 없으면 신호 없음
+    assert L.p2_signal(px, days[-1]) is None
+
+
 def test_record_once_catchup_and_restore():
     px = prices()
     st = St()

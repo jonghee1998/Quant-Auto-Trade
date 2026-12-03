@@ -46,14 +46,21 @@ def closes(etf: pd.DataFrame, codes: dict[str, str], cal: pd.DatetimeIndex) -> p
 
 
 def p2_signal(px: pd.DataFrame, d: pd.Timestamp) -> dict | None:
-    """d까지의 종가로 U/200일 평균과 6개월 상대수익. 자료가 모자라면 None."""
+    """d까지의 종가로 U/200일 평균(U 종가 200개)과 6개월 상대수익. 상대수익은 두 다리 모두 같은 거래일 달력의 d와 126거래일 전 값으로
+    (한쪽 값이 빠졌다고 날짜가 어긋나지 않게 — Codex #332). 필요한 값이 없으면 None."""
+    cal = px.index[px.index <= d]
+    if len(cal) <= REL_N or cal[-1] != d:
+        return None
+    a, b = cal[-1 - REL_N], d
+    vals = [px.at[x, c] for x in (a, b) for c in ("U", "NDX")]
+    if any(pd.isna(v) or v <= 0 for v in vals):
+        return None
     u = px["U"].loc[:d].dropna()
-    n = px["NDX"].loc[:d].dropna()
-    if len(u) < MA_N or len(n) <= REL_N or len(u) <= REL_N or u.index[-1] != d or n.index[-1] != d:
+    if len(u) < MA_N:
         return None
     ma = float(u.iloc[-MA_N:].mean())
-    rel = math.log(n.iloc[-1] / n.iloc[-1 - REL_N]) - math.log(u.iloc[-1] / u.iloc[-1 - REL_N])
-    return {"u_ma": float(u.iloc[-1] / ma), "rel": float(rel)}
+    rel = math.log(px.at[b, "NDX"] / px.at[a, "NDX"]) - math.log(px.at[b, "U"] / px.at[a, "U"])
+    return {"u_ma": float(px.at[d, "U"] / ma), "rel": float(rel)}
 
 
 def p2_target(sig: dict | None, cur: str) -> str:
