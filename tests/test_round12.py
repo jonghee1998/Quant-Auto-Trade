@@ -40,7 +40,7 @@ def synth_raw(end_year: int = 2001, seed: int = 0) -> dict:
     gm = months[months >= "1953-04-01"]
     fred["GS10"] = pd.Series(np.clip(3 + np.cumsum(rng.normal(0, 0.12, len(gm))), 1.0, 15.0), index=gm)
     bt = R.par_return(fred["GS10"], 10) + 1
-    sh["BOND_TR"] = bt.reindex(months)
+    sh["BOND_TR"] = bt.shift(-1).reindex(months)                           # 실러처럼 t → t+1 구간을 t에 적는다
     raw = {"shiller": _long(sh)}
     for s_, v in fred.items():
         df = v.rename("value").reset_index().rename(columns={"index": "date"})
@@ -240,7 +240,7 @@ def test_data_gates_pass(raw, monkeypatch):
     g = R.data_gates(raw, {})
     assert g["pass"], {k: v for k, v in g.items() if isinstance(v, dict) and not v.get("pass")}
     z4 = next(v for k, v in g.items() if k.startswith("Z4"))
-    assert z4["GS10판 vs 실러 BOND_TR 상관"] > 0.99
+    assert z4["GS10판 vs 실러 BOND_TR 상관(같은 구간)"] > 0.99 and z4["참고: 이름표 그대로 맞춘 상관"] < 0.9
 
 
 def test_data_gates_fail_on_bad_release_lag(raw, monkeypatch):

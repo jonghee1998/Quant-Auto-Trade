@@ -765,13 +765,19 @@ def data_gates(raw: dict, man: dict, leak=None) -> dict:
     a.index, b.index = pd.PeriodIndex(a.index, freq="M"), pd.PeriodIndex(b.index, freq="M")
     span = pd.period_range("1953-05", "1999-12", freq="M")
     c_ab = float(pd.concat([a.reindex(span), b.reindex(span)], axis=1).dropna().corr().iloc[0, 1])
-    c_sh = None
+    c_sh = c_raw = None
     if "BOND_TR" in sh:
+        # 실러 BOND_TR은 달 t → t+1 구간을 t에 적는다(1871-01 값 1.004177 = 1월 쿠폰 + 1월→2월 금리 변화로 확인).
+        # 우리 R(o)는 o−1 → o 구간이라 같은 구간끼리 맞춘다: R(o) ↔ BOND_TR(o−1).
         bt = sh["BOND_TR"] - 1
         bt.index = pd.PeriodIndex(bt.index, freq="M")
-        jj = pd.concat([b.reindex(span), bt.reindex(span)], axis=1).dropna()
+        al = pd.Series(bt.to_numpy(), index=bt.index + 1)
+        jj = pd.concat([b.reindex(span), al.reindex(span)], axis=1).dropna()
         c_sh = float(jj.corr().iloc[0, 1]) if len(jj) > 100 else None
-    g["Z4 채권 수익 맞춰 보기(1953-05~1999)"] = {"pass": c_sh is not None and c_sh >= 0.90, "AAA판 vs GS10판 상관(보고)": c_ab, "GS10판 vs 실러 BOND_TR 상관": c_sh}
+        j0 = pd.concat([b.reindex(span), bt.reindex(span)], axis=1).dropna()
+        c_raw = float(j0.corr().iloc[0, 1]) if len(j0) > 100 else None
+    g["Z4 채권 수익 맞춰 보기(1953-05~1999)"] = {"pass": c_sh is not None and c_sh >= 0.90, "AAA판 vs GS10판 상관(보고)": c_ab,
+                                           "GS10판 vs 실러 BOND_TR 상관(같은 구간)": c_sh, "참고: 이름표 그대로 맞춘 상관": c_raw}
     lt = (leak or leak_test)(d)
     g["Z5 미래 흔들기·안 알려진 값 흔들기·당긴 판"] = {"pass": lt["pass"], **lt}
     tails = {"실러": str(sh.index.max().date()), "FRED": str(d.fred.index.max().date()), "켄 프렌치": str(d.days.max().date())}
