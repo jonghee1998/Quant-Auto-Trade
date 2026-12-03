@@ -60,6 +60,15 @@ def test_p2_relative_return_uses_shared_dates():
     assert L.p2_signal(px, days[-1]) is None
 
 
+def test_month_levels_same_date():
+    """달말 수준은 그릇마다 따로 '마지막 값'을 고르지 않고 같은 날짜(U가 있는 마지막 거래일) 값만 — 그날 빠진 그릇은 그 달 빈 값."""
+    px = prices()
+    me = pd.Timestamp("2026-11-30")
+    px.loc[me, "NDX"] = np.nan
+    ml = L.month_levels(px, pd.Timestamp("2026-12-15"))
+    assert np.isnan(ml.loc[pd.Period("2026-11", "M"), "NDX"]) and ml.loc[pd.Period("2026-11", "M"), "U"] == px.at[me, "U"]
+
+
 def test_record_once_catchup_and_restore():
     px = prices()
     st = St()

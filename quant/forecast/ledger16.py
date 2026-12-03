@@ -90,8 +90,13 @@ def p2_history_state(px: pd.DataFrame, until: pd.Timestamp) -> dict:
 
 
 def month_levels(px: pd.DataFrame, d: pd.Timestamp) -> pd.DataFrame:
+    """달마다 U 종가가 있는 마지막 거래일의 모든 그릇 값(같은 날짜) — 그날 값이 없는 그릇은 그 달 빈 값(그 달 상대값을 만들지 않음)."""
     p = px.loc[:d]
-    return p.groupby(p.index.to_period("M")).last()
+    p = p[p["U"].notna()]
+    last = pd.Series(p.index, index=p.index).groupby(p.index.to_period("M")).max()
+    out = p.loc[last.to_numpy()]
+    out.index = last.index
+    return out
 
 
 def p3_preds(model: dict, which: str, px: pd.DataFrame, d: pd.Timestamp) -> dict[str, float]:
