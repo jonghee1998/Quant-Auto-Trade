@@ -110,3 +110,26 @@ def test_probe_reports_counts_only():
     assert "TEST01" not in " ".join(logs) and "가짜 반도체" not in " ".join(logs)
     bad = KI.probe(fake_fetch(fail_on="20150615"), date(2015, 6, 15), "가짜키", log=lambda *_: None)
     assert "오류" in bad["idx"] and "오류" in bad["etf"]
+
+
+def test_etf_names_us_list_hedge_and_holiday_step_back():
+    calls = []
+    base = fake_fetch(holidays={"20261127"}, calls=calls)
+
+    def fetch(url, params=None, headers=None):
+        r = base(url, params, headers)
+        js = json.loads(r.text)
+        if js["OutBlock_1"]:
+            d = params["basDd"]
+            js["OutBlock_1"] += [{"BAS_DD": d, "ISU_CD": "TEST05", "ISU_NM": "가짜 미국배당다우존스(H)"},
+                                 {"BAS_DD": d, "ISU_CD": "TEST06", "ISU_NM": "가짜 테크", "IDX_IND_NM": "NASDAQ 100"}]
+        return Response(200, json.dumps(js))
+    st = MemStore()
+    out = KI.etf_names(fetch, st, "가짜키", [date(2026, 11, 30), date(2026, 11, 28)], log=lambda *_: None, sleep=lambda s: None)
+    assert out["2026-11-30"]["date"] == "2026-11-30"
+    assert out["2026-11-28"]["date"] == "2026-11-26"                      # 토요일 → 금요일(휴장, 빈 응답) → 목요일
+    assert [c[1] for c in calls] == ["20261130", "20261127", "20261126"]
+    df = KI.load_names(st, "2026-11-30")
+    assert set(df["code"]) == {"TEST01", "TEST05", "TEST06"}               # 이름의 '미국'·기초지수의 NASDAQ
+    assert df.set_index("code")["hedged"].to_dict() == {"TEST01": False, "TEST05": True, "TEST06": False}
+    assert KI.load_names(st, "2020-01-01") is None

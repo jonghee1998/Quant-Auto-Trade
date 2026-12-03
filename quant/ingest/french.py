@@ -30,7 +30,8 @@ US = ["F-F_Research_Data_Factors", "F-F_Research_Data_Factors_daily", "F-F_Resea
 INDUSTRY = [f"{n}_Industry_Portfolios{d}" for n in (10, 12, 17, 30, 49) for d in ("", "_daily")]
 SORTS = ["Portfolios_Formed_on_ME", "Portfolios_Formed_on_BE-ME", "Portfolios_Formed_on_OP", "Portfolios_Formed_on_INV",
          "Portfolios_Formed_on_ME_Daily", "Portfolios_Formed_on_BE-ME_Daily", "Portfolios_Formed_on_OP_Daily", "Portfolios_Formed_on_INV_Daily",
-         "10_Portfolios_Prior_12_2", "10_Portfolios_Prior_12_2_Daily", "25_Portfolios_5x5", "6_Portfolios_2x3", "6_Portfolios_2x3_daily"]
+         "10_Portfolios_Prior_12_2", "10_Portfolios_Prior_12_2_Daily", "25_Portfolios_5x5", "6_Portfolios_2x3", "6_Portfolios_2x3_daily",
+         "Portfolios_Formed_on_D-P"]                                       # 배당수익률 정렬(달 판만 있음, 13차 D1)
 INTL = [f"{r}_{k}" for r in ("Developed", "Developed_ex_US", "Europe", "Japan", "Asia_Pacific_ex_Japan", "North_America")
         for k in ("3_Factors", "3_Factors_Daily", "5_Factors", "5_Factors_Daily", "Mom_Factor", "Mom_Factor_Daily")] + \
        ["Emerging_5_Factors", "Emerging_MOM_Factor"] + \
