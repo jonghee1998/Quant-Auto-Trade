@@ -1,6 +1,7 @@
 name: ledger
 # 주문 없는 실시간 장부(판정 #270 ②·#280 ⑧·#296): KRX 지수·ETF를 이어 받고(최근 7일의 '줄 0' 날은 다시 확인) 10차 규칙
-# B_SPX·B_8020·C1_RM12의 그날 종가 뒤 신호를 R2 ledger/r10/v1/에 한국 거래일마다 한 번 적는다. **주문 없음.** 로그에는 날짜·건수만.
+# B_SPX·B_8020·C1_RM12의 그날 종가 뒤 신호를 R2 ledger/r10/v1/에, 13·14차 후보 5줄(사람 결정 2026-12-03)을 ledger/cand/v1/에 한국 거래일마다 한 번 적는다.
+# **주문 없음.** 로그에는 날짜·건수만.
 # 필요한 Secrets: KRX_API_KEY, DATABASE_URL, R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET
 run-name: "ledger"
 on:
@@ -40,3 +41,11 @@ jobs:
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: python -u -m quant.forecast.ledger10
+      - name: 후보 장부 적기(주문 없음)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python -u -m quant.forecast.ledger_cand

@@ -3,7 +3,7 @@
 10차(최종 목표 첫 공식 답)는 코스피200 총수익(K)과 국내 상장 ETF 검산(G2·G3)이 필요하다.
 - 지수: 'KOSPI 시리즈 일별시세정보'(idx/kospi_dd_trd). 하루 한 번 부르면 그날 KOSPI 시리즈 지수 전부(코스피 200 포함)가 온다.
 - ETF: 'ETF 일별매매정보'(etp/etf_bydd_trd). 그날 상장 ETF 전부가 오지만 실험에 쓰는 것만 남긴다
-  (코스피200 대표 069500, 이름이나 기초지수 이름에 S&P500이 든 것).
+  (코스피200 대표 069500, 이름이나 기초지수 이름에 S&P500이 든 것, 그리고 2026-12-03부터 미국 주식 ETF 전부 — 후보 장부 `ledger_cand`).
 - 2010-01-04부터 어제까지 평일만 부른다. 휴장일은 빈 응답 → manifest에 0줄로 적어 다시 부르지 않는다.
 - 하루 한도(키 1개 10,000번)를 넘지 않게 --calls로 끊고, 받은 날은 건너뛴다. 실패하면 받은 데까지 저장하고 멈춘다.
 - 키: KRX_API_KEY + 서비스별 이용신청(지수 'KOSPI 시리즈 일별시세정보', 증권상품 'ETF 일별매매정보'). 없으면 401.
@@ -44,8 +44,9 @@ def tr200(name: str | None, index_name: str | None) -> bool:
 
 
 def keep_etf(code: str | None, name: str | None, index_name: str | None) -> bool:
-    """실험에 쓰는 ETF만: 코스피200 대표(069500), 코스피 200 TR 추종(총수익 지수 값), S&P500 이름이 든 것(검산 G2·G3용)."""
-    return code == KODEX200 or tr200(name, index_name) or "S&P500" in _norm(name) or "S&P500" in _norm(index_name)
+    """실험에 쓰는 ETF만: 코스피200 대표(069500), 코스피 200 TR 추종(총수익 지수 값), S&P500 이름이 든 것(검산 G2·G3용),
+    미국 주식 ETF(후보 장부의 퀄리티·러셀2000·배당다우존스·나스닥100 등 — 이 줄을 넣은 날부터 앞으로만 쌓인다)."""
+    return code == KODEX200 or tr200(name, index_name) or "S&P500" in _norm(name) or "S&P500" in _norm(index_name) or us_like(name, index_name)
 
 
 def raw(fetch: Fetch, what: str, d: date, key: str) -> list[dict]:
