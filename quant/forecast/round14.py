@@ -191,7 +191,8 @@ def carry(d: FData) -> pd.DataFrame:
 def ppp_z(d: FData, min_obs: int = PPP_MIN) -> pd.DataFrame:
     """실질환율 q = log(자국 통화당 달러 × 미국 CPI(t−2) ÷ 자국 CPI(t−2)) → 그 달까지의 확장 z(최소 min_obs). 기준은 임의(z는 상관없음)."""
     isos = list(d.fx.columns)
-    logS = -np.log1p(d.fx).cumsum(skipna=False)
+    logS = (-np.log1p(d.fx)).cumsum()                                 # 늦게 시작하는 통화는 그 전이 빈 값(누적은 시작부터)
+    logS = logS.where(d.fx.notna())
     q = logS.add(np.log(d.cpi["USA"]).shift(2), axis=0) - np.log(d.cpi[isos]).shift(2)
     out = {}
     for c in isos:

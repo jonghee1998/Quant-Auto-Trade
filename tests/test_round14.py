@@ -208,6 +208,10 @@ def test_rules_and_fixed_plan(data):
     assert set(np.unique(tgt.stack().dropna())) <= {0.2, 0.8}
     p2, t2 = R.f_plan(data, cs["F2_PPP"])
     assert min(t2) >= pd.Period("1979-12", "M")                               # z는 기록 60달 뒤부터
+    late = data.copy()
+    late.fx.loc[late.fx.index < pd.Period("1977-01", "M"), "CAN"] = np.nan     # 늦게 시작하는 통화도 z가 나온다
+    z = R.ppp_z(late)
+    assert z["CAN"].first_valid_index() == pd.Period("1977-01", "M") + 59
 
 
 def test_book_costs_and_drop_before():
