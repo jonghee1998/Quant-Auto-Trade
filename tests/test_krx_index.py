@@ -133,3 +133,14 @@ def test_etf_names_us_list_hedge_and_holiday_step_back():
     assert set(df["code"]) == {"TEST01", "TEST05", "TEST06"}               # 이름의 '미국'·기초지수의 NASDAQ
     assert df.set_index("code")["hedged"].to_dict() == {"TEST01": False, "TEST05": True, "TEST06": False}
     assert KI.load_names(st, "2020-01-01") is None
+
+
+def test_etf_all_keeps_everything_but_leverage_inverse():
+    """15차(설계 #323): 전체 ETF 판은 레버리지·인버스만 빼고 남기며 kr/etf_all/에 따로 둔다(기존 kr/etf/는 그대로)."""
+    st = MemStore()
+    s = KI.run(fake_fetch(), st, "가짜키", "etf_all", calls=10, last=date(2010, 1, 5), log=lambda *_: None, sleep=lambda *_: None)
+    assert s["calls"] == 2 and "kr/etf/manifest.json" not in st.j
+    df = KI.load(st, "etf_all")
+    assert set(df["code"]) == {"069500", "TEST01", "TEST02", "TEST03"}                 # 반도체(다른 묶음)도 남고 레버리지만 빠짐
+    assert "volume" in df.columns and len(df) == 2 * 4
+    assert KI.etf_all_rows([{"BAS_DD": "20100104", "ISU_CD": "TEST09", "ISU_NM": "가짜 200선물인버스2X"}], date(2010, 1, 4)) == []

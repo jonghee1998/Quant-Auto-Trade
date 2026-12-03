@@ -8,6 +8,7 @@
 - 하루 한도(키 1개 10,000번)를 넘지 않게 --calls로 끊고, 받은 날은 건너뛴다. 실패하면 받은 데까지 저장하고 멈춘다.
 - 키: KRX_API_KEY + 서비스별 이용신청(지수 'KOSPI 시리즈 일별시세정보', 증권상품 'ETF 일별매매정보'). 없으면 401.
 - 약관: 비상업적 이용, 재배포 금지 → 원자료는 R2(`kr/idx/<연도>.parquet`, `kr/etf/<연도>.parquet`)에만. 로그에는 건수만.
+- `--what etf_all`(15차 설계 #323): 같은 서비스에서 레버리지·인버스만 빼고 모든 ETF 줄(거래량 포함)을 `kr/etf_all/<연도>.parquet` + manifest에 따로 둔다.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import pandas as pd
 from quant.ingest.http import Fetch, HttpError, get_json
 from quant.ingest.krx import BASE, FIRST, ident, num
 
-SERVICES = {"idx": "idx/kospi_dd_trd", "etf": "etp/etf_bydd_trd"}
+SERVICES = {"idx": "idx/kospi_dd_trd", "etf": "etp/etf_bydd_trd", "etf_all": "etp/etf_bydd_trd"}
 IDX_FIELDS = {"IDX_CLSS": "cls", "IDX_NM": "name", "CLSPRC_IDX": "close", "CMPPREVDD_IDX": "chg", "FLUC_RT": "flt_rt",
               "OPNPRC_IDX": "open", "HGPRC_IDX": "high", "LWPRC_IDX": "low", "ACC_TRDVOL": "volume", "ACC_TRDVAL": "value", "MKTCAP": "mcap"}
 ETF_FIELDS = {"TDD_CLSPRC": "close", "NAV": "nav", "FLUC_RT": "flt_rt", "CMPPREVDD_PRC": "chg", "TDD_OPNPRC": "open", "TDD_HGPRC": "high",
@@ -32,6 +33,8 @@ KNOWN_EXTRA = {"BAS_DD"}
 KODEX200 = "069500"
 IDX_COLS = ["date", "cls", "name", "close", "ret", "open", "high", "low", "volume", "value", "mcap"]
 ETF_COLS = ["date", "code", "name", "close", "nav", "ret", "net_assets", "index_name", "index_close", "value", "shares"]
+ETF_ALL_COLS = ETF_COLS + ["volume"]
+LEV_WORDS = ("레버리지", "인버스", "2X", "3X")                              # 15차(설계 #323) 전체 ETF 판에서 빼는 이름
 
 
 def _norm(s) -> str:
@@ -94,7 +97,23 @@ def etf_rows(rows: list[dict], d: date) -> list[dict]:
     return out
 
 
-PARSE = {"idx": (idx_rows, IDX_COLS), "etf": (etf_rows, ETF_COLS)}
+def etf_all_rows(rows: list[dict], d: date) -> list[dict]:
+    """15차(설계 #323, 같은 지수 ETF 상대 괴리): 레버리지·인버스를 뺀 그날 모든 ETF 줄(거래량 포함). 경로 `kr/etf_all/` — 기존 `kr/etf/`와 장부는 그대로."""
+    out = []
+    for r in rows:
+        v = {dst: r.get(src) for src, dst in ETF_FIELDS.items()}
+        code, _isin, name = ident(r)
+        if not code or any(w in _norm(name) for w in LEV_WORDS):
+            continue
+        flt = num(v.get("flt_rt"))
+        out.append({"date": d.isoformat(), "code": code, "name": name, "close": num(v.get("close")), "nav": num(v.get("nav")),
+                    "ret": None if flt is None else flt / 100.0, "net_assets": num(v.get("net_assets")),
+                    "index_name": str(v.get("index_name") or "").strip() or None, "index_close": num(v.get("index_close")),
+                    "value": num(v.get("value")), "shares": num(v.get("shares")), "volume": num(v.get("volume"))})
+    return out
+
+
+PARSE = {"idx": (idx_rows, IDX_COLS), "etf": (etf_rows, ETF_COLS), "etf_all": (etf_all_rows, ETF_ALL_COLS)}
 
 
 def weekdays(first: date, last: date) -> list[date]:
@@ -252,7 +271,7 @@ def load_names(store, asked: str) -> pd.DataFrame | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--what", choices=["idx", "etf", "both"], default="both")
+    ap.add_argument("--what", choices=["idx", "etf", "both", "etf_all"], default="both", help="etf_all: 레버리지·인버스 뺀 모든 ETF → kr/etf_all/(15차)")
     ap.add_argument("--calls", type=int, default=4500, help="이번 실행에서 부를 최대 횟수(서비스마다)")
     ap.add_argument("--probe", action="store_true", help="하루만 불러 응답 형식만 확인(저장하지 않음)")
     ap.add_argument("--probe-date", default="2015-06-15")
