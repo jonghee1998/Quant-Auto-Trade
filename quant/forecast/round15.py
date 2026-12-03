@@ -369,14 +369,18 @@ def book_group(p: Panel, sig: np.ndarray | None, theta: float, *, cost: float = 
     start = -1
 
     def trade(side: str, t: int, j: int) -> None:
-        """t 종가에 side를 j로 바꾼다(그날 수익은 옛 보유가 번 뒤): 처음이면 편도 1번, 아니면 파는 쪽·사는 쪽 2번."""
+        """t 종가에 side를 j로 바꾼다(그날 수익은 옛 보유가 번 뒤): 처음이면 편도 1번, 아니면 파는 쪽·사는 쪽 2번.
+        갈아타기 수는 실제로 체결된 것만 센다(처음 들어가기 제외, Codex #325)."""
         k = 2 if cur[side] >= 0 else 1
+        if cur[side] >= 0:
+            cnt["sw" if side == "c" else "bm"] += 1
         a = arr[side]
         a[t] = (1 + (0.0 if np.isnan(a[t]) else a[t])) * (1 - cost * k) - 1
         cur[side] = j
         holds[side][t] = j
 
     def can_fill(t: int, old: int, new: int) -> bool:
+        """파는 쪽·사는 쪽이 막혔거나 사는 쪽 값이 없으면 안 된다. 파는 쪽 값이 없으면(상장폐지·빈 줄) 마지막 값으로 판 것으로 본다(그날 수익 0)."""
         return not (old >= 0 and p.block[t, old]) and not p.block[t, new] and bool(np.isfinite(p.close[t, new]))
 
     def order(side: str, t: int, j: int) -> None:
@@ -417,7 +421,6 @@ def book_group(p: Panel, sig: np.ndarray | None, theta: float, *, cost: float = 
             j = _largest(p, t, okbuy)
             if j >= 0 and j != tgt["b"]:
                 order("b", t, j)
-                cnt["bm"] += 1
         h = tgt["c"]
         if h < 0 or bl[h]:                                                 # 칸(분배락 막힌 ETF는 팔지 않음)
             continue
@@ -441,7 +444,6 @@ def book_group(p: Panel, sig: np.ndarray | None, theta: float, *, cost: float = 
                 j = jj
         if j >= 0 and j != h:
             order("c", t, j)
-            cnt["sw"] += 1
     if start < 0:
         return None
     cell[:start] = np.nan
