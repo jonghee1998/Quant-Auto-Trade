@@ -31,7 +31,10 @@ INDUSTRY = [f"{n}_Industry_Portfolios{d}" for n in (10, 12, 17, 30, 49) for d in
 SORTS = ["Portfolios_Formed_on_ME", "Portfolios_Formed_on_BE-ME", "Portfolios_Formed_on_OP", "Portfolios_Formed_on_INV",
          "Portfolios_Formed_on_ME_Daily", "Portfolios_Formed_on_BE-ME_Daily", "Portfolios_Formed_on_OP_Daily", "Portfolios_Formed_on_INV_Daily",
          "10_Portfolios_Prior_12_2", "10_Portfolios_Prior_12_2_Daily", "25_Portfolios_5x5", "6_Portfolios_2x3", "6_Portfolios_2x3_daily",
-         "Portfolios_Formed_on_D-P"]                                       # 배당수익률 정렬(달 판만 있음, 13차 D1)
+         "Portfolios_Formed_on_D-P",                                       # 배당수익률 정렬(달 판만 있음, 13차 D1)
+         "Portfolios_Formed_on_BETA", "Portfolios_Formed_on_VAR", "Portfolios_Formed_on_VAR_Daily", "Portfolios_Formed_on_RESVAR",
+         "Portfolios_Formed_on_E-P", "Portfolios_Formed_on_CF-P", "Portfolios_Formed_on_NI", "Portfolios_Formed_on_AC",
+         "6_Portfolios_ME_Prior_12_2", "6_Portfolios_ME_Prior_12_2_Daily"]  # 14차(설계 #314): 저변동·모멘텀 대형 등
 INTL = [f"{r}_{k}" for r in ("Developed", "Developed_ex_US", "Europe", "Japan", "Asia_Pacific_ex_Japan", "North_America")
         for k in ("3_Factors", "3_Factors_Daily", "5_Factors", "5_Factors_Daily", "Mom_Factor", "Mom_Factor_Daily")] + \
        ["Emerging_5_Factors", "Emerging_MOM_Factor"] + \
