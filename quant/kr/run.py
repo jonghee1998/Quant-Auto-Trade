@@ -135,6 +135,15 @@ def main() -> int:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    if a.mode == "run" and any(s.strip().startswith("R12") for s in a.ids.split(",")):   # 12차(설계 #290): 실러·FRED·켄 프렌치(R2) + 잠금·장부(DB)
+        from quant.forecast import round12 as R12
+        if not os.environ.get("DATABASE_URL"):
+            print("DATABASE_URL 없음 → 실행 안 함(12차는 잠금·장부가 DB에 있다)")
+            return 1
+        import psycopg
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        ids12 = {s.strip() for s in a.ids.split(",") if s.strip()}
+        return R12.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids12, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R11") for s in a.ids.split(",")):   # 11차(설계 #274): 켄 프렌치 자료(R2) + 잠금·장부(DB)
         from quant.forecast import round11 as R11
         if not os.environ.get("DATABASE_URL"):
