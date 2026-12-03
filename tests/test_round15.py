@@ -169,6 +169,15 @@ def test_sell_side_missing_price_sells_at_last_value():
     assert bk.hold_c[11] == 1 and bk.hold_b[11] == 1 and bk.switches == 1 and bk.base_moves == 1 and bk.cancels == 0
 
 
+def test_gap_return_counts_from_last_price():
+    """빈 줄 다음 날 수익은 마지막 값부터(100 → 빈 날 → 110이면 다음 날 +10%)."""
+    d = pd.bdate_range("2012-01-02", periods=5)
+    g = pd.DataFrame({"date": d, "code": "TEST01", "close": [100.0, 100.0, np.nan, 110.0, 110.0], "nav": [100.0, 100.0, np.nan, 110.0, 110.0],
+                      "index_close": [10.0, 10.0, np.nan, 11.0, 11.0], "value": 1e9, "volume": 1.0, "net_assets": 1.0, "shares": 1.0})
+    out = R._per_code(g, d)
+    assert np.isnan(out["tr"].iloc[2]) and out["tr"].iloc[3] == pytest.approx(0.10) and not out["exdiv"].any()
+
+
 def test_dv_uses_only_past():
     p = _toy({t: -0.004 for t in range(0, 120)})                                      # B가 늘 싸면 dv는 0 근처 → 안 옮김
     s = R.signal(p, "dv", 60)

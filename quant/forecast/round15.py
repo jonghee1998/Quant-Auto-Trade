@@ -172,12 +172,13 @@ def _per_code(g: pd.DataFrame, cal: pd.DatetimeIndex) -> pd.DataFrame:
     g = g.drop_duplicates("date", keep="last").set_index("date").sort_index()
     first = g.index[0]
     g = g.reindex(cal[(cal >= first) & (cal <= g.index[-1])])
-    rn = g["nav"].pct_change(fill_method=None)
-    rr = g["index_close"].pct_change(fill_method=None)
-    rc = g["close"].pct_change(fill_method=None)
+    prev = {c: g[c].ffill().shift(1) for c in ("close", "nav", "index_close")}   # 빈 줄 다음 날은 마지막 값부터(빈 날 수익 0, 움직임은 다음 날에 — Codex #325)
+    rn = g["nav"] / prev["nav"] - 1
+    rr = g["index_close"] / prev["index_close"] - 1
+    rc = g["close"] / prev["close"] - 1
     ex = ((rn - rr) < EX_GAP) & rn.notna() & rr.notna()
-    dist = ((rr - rn) * g["nav"].shift(1)).where(ex, 0.0).fillna(0.0)
-    g["tr"] = rc + dist / g["close"].shift(1)
+    dist = ((rr - rn) * prev["nav"]).where(ex, 0.0).fillna(0.0)
+    g["tr"] = rc + dist / prev["close"]
     g["exdiv"] = ex
     g["rn"], g["rr"] = rn, rr
     g["listed"] = np.arange(len(g)) >= LIST_DAYS
