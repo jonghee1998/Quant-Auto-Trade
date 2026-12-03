@@ -167,18 +167,19 @@ def trading_days(df: pd.DataFrame) -> pd.DatetimeIndex:
     return pd.DatetimeIndex(sorted(pd.to_datetime(df["date"]).unique()))
 
 
-def _per_code(g: pd.DataFrame, cal: pd.DatetimeIndex) -> pd.DataFrame:
-    """한 ETF의 날짜별 줄(거래일 달력에 맞춤) + 분배락·총수익·자격 재료."""
+def _per_code(g: pd.DataFrame, cal: pd.DatetimeIndex, *, gap: float = EX_GAP, ref: pd.Series | None = None) -> pd.DataFrame:
+    """한 ETF의 날짜별 줄(거래일 달력에 맞춤) + 분배락·총수익·자격 재료. gap·ref(기준 지수 값)는 진단에서만 바꾼다."""
     g = g.drop_duplicates("date", keep="last").set_index("date").sort_index()
     first = g.index[0]
     g = g.reindex(cal[(cal >= first) & (cal <= g.index[-1])])
+    idx = g["index_close"] if ref is None else ref.reindex(g.index)
     # 빈 줄·빈 칸 다음 날은 마지막 값부터(빈 날 수익 0, 움직임은 다음 날에 — Codex #325). 분배락은 NAV와 지수가 둘 다 있는 날끼리만 비교한다.
-    both = g["nav"].notna() & g["index_close"].notna()
+    both = g["nav"].notna() & idx.notna()
     pn = g["nav"].where(both).ffill().shift(1)
-    pi = g["index_close"].where(both).ffill().shift(1)
+    pi = idx.where(both).ffill().shift(1)
     rn = (g["nav"] / pn - 1).where(both)
-    rr = (g["index_close"] / pi - 1).where(both)
-    ex = ((rn - rr) < EX_GAP) & rn.notna() & rr.notna()
+    rr = (idx / pi - 1).where(both)
+    ex = ((rn - rr) < gap) & rn.notna() & rr.notna()
     dist = ((rr - rn) * pn).where(ex, 0.0).fillna(0.0)
     have = g["close"].notna()
     cum = dist.cumsum()                                                    # 종가가 빈 날의 분배금은 다음 종가 날로 넘긴다(Codex #325)
@@ -247,6 +248,18 @@ def prepare(etf: pd.DataFrame, *, first: pd.Timestamp = DISC_FIRST, last: pd.Tim
     clean = fixed["clean"] if fixed else {c: clean_index(g) for c, g in per.items()}
     info["etf"] = len(per)
     info["unclean_dropped"] = sum(1 for c in per if not clean.get(c, False))
+    if not fixed:                                                          # 진단: 왜 빠졌나(지수 값 없음 / 상관 낮음), 열쇠별
+        why = {}
+        for c, g in per.items():
+            if clean.get(c, False):
+                continue
+            j = g[["rn", "rr"]].dropna()
+            why["지수 값 모자람" if len(j) < MIN_OBS else "상관 < 0.98"] = why.get("지수 값 모자람" if len(j) < MIN_OBS else "상관 < 0.98", 0) + 1
+        info["unclean_why"] = why
+        cnt = pd.Series(keys).value_counts()
+        cl = pd.Series({k: sum(1 for c in per if keys[c] == k and clean.get(c, False)) for k in cnt.index})
+        info["keys_ge2_members"] = int((cnt >= 2).sum())
+        info["keys_ge2_clean"] = int((cl >= 2).sum())
     by_key: dict[str, list[str]] = {}
     for c in per:
         if clean.get(c, False):
@@ -652,17 +665,23 @@ def xg0(etf: pd.DataFrame, man: dict | None, idx_dates: pd.DatetimeIndex | None 
 def xg1(panels: dict[str, Panel], info: dict) -> dict:
     yrs = {k: round(float((p.elig.sum(axis=1) >= 2).sum()) / 252.0, 1) for k, p in panels.items()}
     open_years = sorted(yrs.values(), reverse=True)
+    top = sorted(panels, key=lambda k: -yrs[k])[:15]
     return {"pass": bool(len(panels) >= 2), "groups": len(panels), "etf": info.get("etf"), "unclean_dropped": info.get("unclean_dropped"),
+            "unclean_why": info.get("unclean_why"), "keys_ge2_members": info.get("keys_ge2_members"), "keys_ge2_clean": info.get("keys_ge2_clean"),
             "no_index_name": info.get("no_index_name"), "open_years_top10": open_years[:10],
-            "groups_open_ge5y": int(sum(1 for v in open_years if v >= 5))}
+            "groups_open_ge5y": int(sum(1 for v in open_years if v >= 5)),
+            "top_groups": [{"묶음": k, "ETF": len(panels[k].codes), "열린 년": yrs[k]} for k in top]}            # 기초지수 이름(공개)만, ETF 코드 없음
 
 
 def xg3(etf: pd.DataFrame) -> dict:
-    """분배금 재구성 검산: 코스피200 PR(069500, 분배)을 재구성한 총수익 vs 코스피200 TR 추종 ETF(분배 없음) — 연 차이 ≤ 0.65%p."""
+    """분배금 재구성 검산: 코스피200 PR(069500, 분배)을 재구성한 총수익 vs 코스피200 TR 추종 ETF(분배 없음) — 연 차이 ≤ 0.65%p.
+    진단(보고만, 수익 규칙과 무관): 분배락 문턱별·TR 지수 기준별 차이, 종가 대신 NAV로 본 차이(괴리 잡음 뺌)."""
     df = etf.assign(date=pd.to_datetime(etf["date"]))
     df = df[(df["date"] >= DISC_FIRST) & (df["date"] <= DISC_END)]
     cal = trading_days(df)
     df = df[df["date"].isin(cal)]
+    for c in ("close", "nav", "index_close", "net_assets"):
+        df[c] = pd.to_numeric(df[c], errors="coerce")
     pr = df[df["code"] == KODEX200]
     from quant.kr.krx_index import tr200
     is_tr = pd.Series([tr200(n, i) for n, i in zip(df["name"], df["index_name"])], index=df.index)
@@ -670,16 +689,32 @@ def xg3(etf: pd.DataFrame) -> dict:
     if pr.empty or trs.empty:
         return {"pass": False, "why": "코스피200 PR·TR ETF가 같이 없음"}
     big = trs.groupby("code")["net_assets"].median().sort_values(ascending=False).index[0]
-    a = _per_code(pr, cal)
     b = _per_code(trs[trs["code"] == big], cal)
-    j = pd.concat([a["tr"], b["tr"]], axis=1, keys=["pr", "tr"]).dropna()
-    if len(j) < 250:
-        return {"pass": False, "why": f"겹친 날 {len(j)}"}
-    yrs = len(j) / 252.0
-    ga, gb = (1 + j["pr"]).prod() ** (1 / yrs) - 1, (1 + j["tr"]).prod() ** (1 / yrs) - 1
-    raw_a = (1 + a["close"].pct_change(fill_method=None).reindex(j.index).fillna(0)).prod() ** (1 / yrs) - 1
-    return {"pass": bool(abs(ga - gb) <= XG3_TOL), "ann_diff": float(ga - gb), "ann_diff_without_dist": float(raw_a - gb), "years": round(yrs, 1),
-            "exdiv_found": int(a["exdiv"].sum())}
+    tr_idx = trs[trs["code"] == big].drop_duplicates("date").set_index("date")["index_close"]
+
+    def ann(x: pd.Series, y: pd.Series) -> tuple[float, int]:
+        j = pd.concat([x, y], axis=1).dropna()
+        if len(j) < 250:
+            return float("nan"), len(j)
+        yrs = len(j) / 252.0
+        return float((1 + j.iloc[:, 0]).prod() ** (1 / yrs) - (1 + j.iloc[:, 1]).prod() ** (1 / yrs)), len(j)
+
+    a = _per_code(pr, cal)
+    diff, n = ann(a["tr"], b["tr"])
+    if not np.isfinite(diff):
+        return {"pass": False, "why": f"겹친 날 {n}"}
+    out = {"pass": bool(abs(diff) <= XG3_TOL), "ann_diff": diff, "years": round(n / 252.0, 1), "exdiv_found": int(a["exdiv"].sum())}
+    raw = a["close"] / a["close"].ffill().shift(1) - 1
+    out["ann_diff_without_dist"] = ann(raw, b["tr"])[0]
+    diag = {}
+    for name, gap, ref in (("문턱0.10", -0.001, None), ("문턱0.05", -0.0005, None), ("TR지수·0.30", EX_GAP, tr_idx), ("TR지수·0.10", -0.001, tr_idx),
+                           ("TR지수·0.05", -0.0005, tr_idx)):
+        x = _per_code(pr, cal, gap=gap, ref=ref)
+        navtr = x["nav"] / x["nav"].ffill().shift(1) - 1 + (x["tr"] - (x["close"] / x["close"].ffill().shift(1) - 1)) * x["close"].ffill().shift(1) / x["nav"].ffill().shift(1)
+        bnav = b["nav"] / b["nav"].ffill().shift(1) - 1
+        diag[name] = {"ann_diff": ann(x["tr"], b["tr"])[0], "nav_ann_diff": ann(navtr, bnav)[0], "exdiv": int(x["exdiv"].sum())}
+    out["진단"] = diag
+    return out
 
 
 def xg4(info: dict) -> dict:
@@ -742,15 +777,26 @@ def _shift_day(etf: pd.DataFrame) -> pd.DataFrame:
 
 
 def _holds_until(panels: dict[str, Panel], cal: pd.DatetimeIndex, cell: dict, until: pd.Timestamp) -> dict:
-    res = run_cell(panels, cal, cell)
+    """묶음마다 until까지 날짜별 칸·기준 보유(ETF 이름, 없으면 ''). 아직 안 들어간 묶음도 빈 보유로 넣는다 — 열 번호가 아니라 이름으로 비교."""
+    res = run_cell(panels, cal, cell, sigs=cell_sigs(panels, cell))
     out = {}
-    for k, bk in res["books"].items():
-        if bk is None:
+    for k, p in panels.items():
+        m = p.dates <= until
+        if not m.any():
             continue
-        dates = panels[k].dates
-        m = dates <= until
-        out[k] = (bk.hold_c[m].tolist(), bk.hold_b[m].tolist())
+        bk = res["books"].get(k)
+        if bk is None:
+            hc = hb = [""] * int(m.sum())
+        else:
+            hc = [p.codes[j] if j >= 0 else "" for j in bk.hold_c[m]]
+            hb = [p.codes[j] if j >= 0 else "" for j in bk.hold_b[m]]
+        out[k] = (list(p.dates[m]), hc, hb)
     return out
+
+
+def _sparse(h: dict) -> dict:
+    """(묶음, 날) → (칸, 기준) 보유 — 들고 있는 날만. 아직 안 들어간 묶음·날은 비교에서 같게 본다."""
+    return {(k, d): (c, b) for k, (dates, hc, hb) in h.items() for d, c, b in zip(dates, hc, hb) if c or b}
 
 
 def leak_test(etf: pd.DataFrame, fixed: dict, cs: list[dict], *, n_dates: int = 3, seed: int = 323, keys: list[str] | None = None) -> dict:
@@ -773,16 +819,16 @@ def leak_test(etf: pd.DataFrame, fixed: dict, cs: list[dict], *, n_dates: int = 
         pp, _ = prepare(_perturb(etf, T, rng), fixed=fixed)
         pp = {k: v for k, v in pp.items() if k in base_p}
         for c in rules:
-            a = _holds_until(base_p, cal, c, T)
-            b = _holds_until(pp, cal, c, T)
+            a = _sparse(_holds_until(base_p, cal, c, T))
+            b = _sparse(_holds_until(pp, cal, c, T))
             tot += 1
             same += int(a == b)
     sh, _ = prepare(_shift_day(etf), fixed=fixed)
     sh = {k: v for k, v in sh.items() if k in base_p}
     changed = 0
     for c in rules:
-        a = _holds_until(base_p, cal, c, cal[-1])
-        b = _holds_until(sh, cal, c, cal[-1])
+        a = _sparse(_holds_until(base_p, cal, c, cal[-1]))
+        b = _sparse(_holds_until(sh, cal, c, cal[-1]))
         changed += int(a != b)
     return {"pass": bool(same == tot), "same_share": same / tot if tot else float("nan"), "dates": [str(pd.Timestamp(t).date()) for t in Ts],
             "shift_changed": changed / len(rules) if rules else float("nan")}
