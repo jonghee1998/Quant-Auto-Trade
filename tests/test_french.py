@@ -160,3 +160,9 @@ def test_list_links_other_page():
         return Response(200, html, html.encode())
     csv, txt = F.list_links(fetch, page="Data_Library/int_country_port_formed.html")
     assert csv == ["Japan_Country"] and seen[0].endswith("/ken.french/Data_Library/int_country_port_formed.html")
+
+
+def test_list_links_reports_plain_zip_bundles():
+    html = '<a href="ftp/F-F_International_Countries.zip">x</a><a href="ftp/A_CSV.zip">c</a>'
+    F.list_links(lambda u, p=None, h=None: Response(200, html, html.encode()))
+    assert F.list_links.other == ["F-F_International_Countries"]
