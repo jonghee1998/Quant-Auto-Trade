@@ -105,6 +105,7 @@ def test_distribution_reconstruction(etf, prepared):
     assert k.exdiv[:, j].sum() >= 10                                                  # 해마다 4월 분배락을 찾음
     x = R.xg3(etf[0])
     assert x["pass"] and abs(x["ann_diff"]) < 0.002 and x["ann_diff_without_dist"] < -0.01   # 분배금을 안 넣으면 1.5%쯤 처짐
+    assert set(x["진단"]) == {"문턱0.10", "문턱0.05", "TR지수·0.30", "TR지수·0.10", "TR지수·0.05"} and all(np.isfinite(v["nav_ann_diff"]) for v in x["진단"].values())
 
 
 def _toy(prem_b: dict[int, float], T: int = 120, block: dict | None = None, inelig: dict | None = None) -> R.Panel:
@@ -209,6 +210,19 @@ def test_leak_test_passes_and_has_power(etf, prepared):
     _, info = prepared
     lt = R.leak_test(etf[0], info["_fixed"], R.cells(), n_dates=2)
     assert lt["pass"] and lt["same_share"] == 1.0 and lt["shift_changed"] > 0
+
+
+def test_leak_compare_ignores_groups_not_yet_open(etf, prepared):
+    """T 뒤에 처음 열리는 묶음(합성 코스닥150 두 번째 ETF는 300일째 상장)이 있어도 T까지 보유는 같다고 본다(15차 관문 1회차 XG5 오판 고침)."""
+    _, info = prepared
+    T = pd.Timestamp("2011-01-10")
+    base_p, _ = R.prepare(etf[0], fixed=info["_fixed"])
+    pp, _ = R.prepare(R._perturb(etf[0], T, np.random.default_rng(1)), fixed=info["_fixed"])
+    cal = pd.DatetimeIndex(sorted(set().union(*[set(p.dates) for p in base_p.values()])))
+    c = R.cells()[0]
+    a = R._holds_until(base_p, cal, c, T)
+    assert any(not any(x) for _, (d, x, y) in a.items())                             # 아직 안 들어간 묶음이 있다
+    assert R._sparse(a) == R._sparse(R._holds_until(pp, cal, c, T))
 
 
 def test_s0_and_s2(etf):
