@@ -571,8 +571,9 @@ def vw_section(long: pd.DataFrame, freq: str) -> str | None:
 
 
 def d_frames(raw: dict, end: pd.Timestamp = DISC_END) -> dict:
-    """D 다리·시장. 일: 날짜 × (LEG별), 달: 달 × (D1). 모두 end까지."""
+    """D 다리·시장. 일: 날짜 × (LEG별), 달: 달 × (D1). 모두 end까지(발견은 1999-12-31 — 진단의 끝 민감도만 다른 끝을 넘긴다)."""
     from quant.ingest.french import wide
+    last = end.to_period("M")
     f = wide(raw[KF_D], None, "D")
     f.columns = [str(c).strip() for c in f.columns]
     f = f.loc[:end]
@@ -581,7 +582,8 @@ def d_frames(raw: dict, end: pd.Timestamp = DISC_END) -> dict:
     fm.columns = [str(c).strip() for c in fm.columns]
     mk = fm["Mkt-RF"] + fm["RF"]
     mk.index = _per(mk.index)
-    out["mkt_m"] = mk.loc[:DISC_LAST]
+    out["mkt_m"] = mk.loc[:last]
+    out["last"] = last
     for c in cells():
         if c["family"] != "D":
             continue
@@ -591,11 +593,11 @@ def d_frames(raw: dict, end: pd.Timestamp = DISC_END) -> dict:
         s = w[c["col"]]
         if c["freq"] == "M":
             s.index = _per(s.index)
-            s = s.loc[:DISC_LAST]
+            s = s.loc[:last]
         else:
             s = s.loc[:end].reindex(out["mkt_d"].index)
         out[c["id"]] = s
-    _check_cut(out["mkt_d"], out["mkt_m"], *[out[c["id"]] for c in cells() if c["family"] == "D"])
+    _check_cut(out["mkt_d"], out["mkt_m"], *[out[c["id"]] for c in cells() if c["family"] == "D"], last=last)
     return out
 
 
@@ -622,7 +624,7 @@ def d_book(fr: dict, cid: str, *, mult: float = 1.0, flat: float | None = None, 
         return nav, b
     leg, mk = fr[cid], fr["mkt_m"]
     t0 = D_DEC.to_period("M") + delay
-    months = pd.period_range(t0, DISC_LAST, freq="M")
+    months = pd.period_range(t0, fr.get("last", DISC_LAST), freq="M")
     c = (flat if flat is not None else (D_COST_OLD * mult if t0.to_timestamp() < D_FIXED_END else D_COST_NEW))
     g = (1 + leg.reindex(months).to_numpy(float)) * (1 - D_FEE / 12)
     g[0] = 1.0
@@ -1172,6 +1174,9 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     """lab-kr에서 부른다. R13_GATES: 자료 관문만. R13: 관문 → 점검 → 칸 목록 → 잠금 → 1회 → 판정 → 기록. R13C: 확인(올린 칸이 있을 때만)."""
     from quant.kr import oneshot
     from quant.kr.run import fresh_conn
+    if "R13_DIAG" in ids:
+        from . import round13_diag
+        return round13_diag.run(store, sha=sha, out=out, log=log)
     if "R13C" in ids:
         prom = (store.get_json("lab/r13/promote.json", {}) or {}) if store is not None else {}
         if not prom.get("promote"):
