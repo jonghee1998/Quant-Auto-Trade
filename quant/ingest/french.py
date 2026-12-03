@@ -113,9 +113,10 @@ def list_names(fetch: Fetch, pattern: str = "", sleep=time.sleep) -> list[str]:
     return list_links(fetch, pattern, sleep)[0]
 
 
-def list_links(fetch: Fetch, pattern: str = "", sleep=time.sleep) -> tuple[list[str], list[str]]:
-    """(CSV가 있는 이름, TXT만 있는 이름). 국제 국가 파일처럼 TXT로만 올라온 것을 찾을 때."""
-    html = get_text(fetch, LIBRARY, source="french/library", sleep=sleep)
+def list_links(fetch: Fetch, pattern: str = "", sleep=time.sleep, page: str | None = None) -> tuple[list[str], list[str]]:
+    """(CSV가 있는 이름, TXT만 있는 이름). page를 주면 자료실 아래 다른 쪽(예: Data_Library/int_country_port_formed.html)의 링크."""
+    url_ = LIBRARY if not page else LIBRARY.rsplit("/", 1)[0] + "/" + page.lstrip("/")
+    html = get_text(fetch, url_, source="french/library", sleep=sleep)
     csv = sorted(dict.fromkeys(_LINK.findall(html)))
     low = {n.lower() for n in csv}
     txt = sorted(n for n in dict.fromkeys(_TXT.findall(html)) if n.lower() not in low)
@@ -197,8 +198,14 @@ def main() -> int:
     a = ap.parse_args()
     from .http import requests_fetch
     if a.list is not None:
+        page, pat = None, a.list
+        if pat.startswith("page:"):                                          # 'page:Data_Library/xxx.html[|정규식]'
+            page, _, pat = pat[5:].partition("|")
+            if not re.fullmatch(r"[A-Za-z0-9_./-]+\.html?", page):
+                print("page는 자료실 안 html 경로")
+                return 1
         try:
-            names, txt = list_links(requests_fetch(), a.list)
+            names, txt = list_links(requests_fetch(), pat, page=page)
         except HttpError as e:
             print(f"목록 실패: {e}")
             return 1

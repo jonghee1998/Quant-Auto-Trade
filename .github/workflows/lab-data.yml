@@ -43,7 +43,7 @@ jobs:
           set -o pipefail
           case "$TASK" in
             french-list)
-              [[ -z "$FILES" || "$FILES" =~ ^[A-Za-z0-9_|.-]+$ ]] || { echo "files 는 거를 이름 조각(| 로 여럿)"; exit 1; }
+              [[ -z "$FILES" || "$FILES" =~ ^(page:[A-Za-z0-9_./-]+)?[A-Za-z0-9_|.-]*$ ]] || { echo "files 는 거를 이름 조각(| 로 여럿) 또는 page:<자료실 html>"; exit 1; }
               python -u -m quant.ingest.french --list "$FILES" | tee -a "$GITHUB_STEP_SUMMARY" ;;
             french-probe)
               f="${FILES:-F-F_Research_Data_Factors}"
