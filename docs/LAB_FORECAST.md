@@ -254,5 +254,6 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 - **발견 관문**(모두): ① 이긴 비율 ≥ 55%(같음은 짐, F는 통화별 중앙값도) ② 사슬 > 0, 최고 12개월 블록 빼도 ③ 칸마다 자기 첫 달 기준 앞·뒤 절반 모두 > 0 ④ 비용 2배에도 > 0 ⑤ 가족별 RW FWER 10% + 프로그램 DSR ≥ 0.50 ⑥ F1~F7·ML은 같은 기간 F0보다 사슬이 큼(ML은 앞 단계보다도) + F는 '1990 전 뺀 판' 사슬 > 0(자본 통제·CIP 오차). 보고만: E 팩터(시장·SMB·HML·MOM) 위 남는 이득, F 발견 끝 1998-12.
 - **올리기**: 많아야 4칸(가족마다 2), DSR 순. 확인 R14C(F: 국제 2000~2025 → 원화 2001~2026, E·C: 미국 2000~2025 → 원화)는 올린 칸이 있을 때만.
 - 코드 `quant/forecast/round14.py`, 테스트 `tests/test_round14.py`. 실행 전 기록과 PM 구현 결정은 `docs/LAB_RESULTS.md` 14차.
+- 판정 #318 진단 `quant/forecast/round14_diag.py`(`lab-kr ids=R14_DIAG`, 시도 0, 보고만): F 장부 빈 값 버그 고친 판, `multitest.dsr_cells` 방식 DSR, E2 FF5 + 모멘텀 위 남는 이득(|t| < 2면 닫음).
 - 결과(실행 47035581686): 잰 7칸 후보 0(누적 672). F는 7개 통화(나머지는 Q1·Q2에서 빠짐), E2 퀄리티는 경제 크기는 넘었으나 DSR·RW 미달, C1은 비용 2배에서 무너짐.
 
