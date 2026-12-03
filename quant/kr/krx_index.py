@@ -101,11 +101,16 @@ def weekdays(first: date, last: date) -> list[date]:
     return [first + timedelta(days=i) for i in range(max(n, 0)) if (first + timedelta(days=i)).weekday() < 5]
 
 
-def run(fetch: Fetch, store, key: str, what: str, calls: int, *, last: date | None = None, log=print, sleep=time.sleep) -> dict:
-    """아직 안 받은 평일을 calls번까지 부른다. 해마다 parquet 하나(받은 줄을 덧붙임), manifest는 {날짜: 줄 수}(휴장일 0)."""
+def run(fetch: Fetch, store, key: str, what: str, calls: int, *, last: date | None = None, recheck: int = 0, log=print, sleep=time.sleep) -> dict:
+    """아직 안 받은 평일을 calls번까지 부른다. 해마다 parquet 하나(받은 줄을 덧붙임), manifest는 {날짜: 줄 수}(휴장일 0).
+    recheck: last에서 그 날수 안의 '줄 0'(휴장일로 적힌) 날을 다시 부른다 — 매일 이어 받을 때 아직 안 올라온 날을 휴장일로 굳히지 않으려고."""
     parse, cols = PARSE[what]
     last = last or (date.today() - timedelta(days=1))
     man = store.get_json(f"kr/{what}/manifest.json", {}) or {}
+    if recheck:
+        lo = last - timedelta(days=recheck)
+        for k_ in [k for k, v in man.items() if not v and date.fromisoformat(k) > lo]:
+            man.pop(k_)
     todo = [d for d in weekdays(FIRST, last) if d.isoformat() not in man]
     buf: dict[int, list[dict]] = {}
     n_calls, stopped = 0, None
@@ -193,6 +198,7 @@ def main() -> int:
     ap.add_argument("--calls", type=int, default=4500, help="이번 실행에서 부를 최대 횟수(서비스마다)")
     ap.add_argument("--probe", action="store_true", help="하루만 불러 응답 형식만 확인(저장하지 않음)")
     ap.add_argument("--probe-date", default="2015-06-15")
+    ap.add_argument("--recheck", type=int, default=0, help="최근 며칠 안의 '줄 0' 날을 다시 부른다(매일 이어 받기용)")
     a = ap.parse_args()
     key = os.environ.get("KRX_API_KEY")
     if not key:
@@ -208,7 +214,7 @@ def main() -> int:
         return 0
     store, ok = R2(), True
     for what in (["idx", "etf"] if a.what == "both" else [a.what]):
-        s = run(requests_fetch(), store, key, what, a.calls)
+        s = run(requests_fetch(), store, key, what, a.calls, recheck=a.recheck)
         ok = ok and (s["stopped"] in (None, "calls"))
     return 0 if ok else 1
 
