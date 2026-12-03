@@ -105,3 +105,62 @@ def test_record_waits_when_etf_missing():
     inp.etf = inp.etf[inp.etf["code"] != "TEST08"]
     s = L.record(inp, [NAMES, NAMES], st, log=lambda *_: None)
     assert s["적음"] == 0 and not st.j[f"{L.ROOT}/index.json"]["days"]
+
+
+def _days(a, b):
+    return [d for d in pd.bdate_range(a, b) if (d.month, d.day) not in ((12, 31), (1, 1))]
+
+
+def _k_full(monkeypatch, last):
+    kd = pd.bdate_range("2024-01-01", last)
+    monkeypatch.setattr(R10, "kodex_k", lambda idx, etf: (pd.Series(np.linspace(300, 420, len(kd)), index=kd), {}))
+
+
+def test_record_restores_after_interrupt(monkeypatch):
+    """기록은 적고 index 전에 멈춘 실행 → 다음 실행은 그 기록에서 고른 ETF·상태를 되살려 끊김 없이 이어 적는다."""
+    days = _days("2026-12-03", "2027-01-15")
+    _k_full(monkeypatch, days[-1])
+    clean = St()
+    L.record(_inputs(days), [NAMES, NAMES], clean, log=lambda *_: None)
+
+    class Crash(St):
+        def put_json(self, k, v):
+            if k.endswith("index.json"):
+                raise RuntimeError("index 전에 멈춤")
+            super().put_json(k, v)
+
+    st = Crash()
+    early = _inputs(days)                                                       # 같은 시세, ETF 날만 2027-01-05까지
+    early.etf = early.etf[pd.to_datetime(early.etf["date"]) <= pd.Timestamp("2027-01-05")]   # 12월 말 → 1월 바뀜(C1·B1)까지 적고 멈춤
+    with pytest.raises(RuntimeError):
+        L.record(early, [NAMES, NAMES], st, log=lambda *_: None)
+    assert f"{L.ROOT}/index.json" not in st.j and f"{L.ROOT}/2027-01-05.json" in st.j
+    inp = _inputs(days)
+    inp.etf.loc[inp.etf["code"] == "TEST01", "net_assets"] = 10_000             # 다시 고르면 B_SPX가 바뀔 자료 — 되살리면 안 바뀐다
+    again = St()
+    again.j = dict(st.j)
+    L.record(inp, [NAMES, NAMES], again, log=lambda *_: None)
+    for d in days[days.index(pd.Timestamp("2027-01-06")):]:
+        a, b = again.j[f"{L.ROOT}/{d.date()}.json"], clean.j[f"{L.ROOT}/{d.date()}.json"]
+        assert a["picks"] == b["picks"] and a["rules"] == b["rules"] and a["state_after"] == b["state_after"]
+    assert again.j[f"{L.ROOT}/index.json"]["state"] == clean.j[f"{L.ROOT}/index.json"]["state"]
+    assert again.j[f"{L.ROOT}/2027-01-06.json"]["rules"]["C1_JAN"]["오늘"] == "TEST05"
+
+
+def test_tilt_decision_waits_for_missing_levels(monkeypatch):
+    """B1 달말 결정에 쓸 K·U 달말 값이 없으면 결정을 미루고, 자료가 생기면 다음 기록 날에 늦게 정한다."""
+    days = _days("2026-12-03", "2027-01-08")
+    late_k = pd.bdate_range("2026-06-01", days[-1])                             # 12달 전 달말이 없음
+    monkeypatch.setattr(R10, "kodex_k", lambda idx, etf: (pd.Series(np.linspace(380, 420, len(late_k)), index=late_k), {}))
+    st = St()
+    dec = [d for d in days if d <= pd.Timestamp("2026-12-30")]
+    L.record(_inputs(dec), [NAMES, NAMES], st, log=lambda *_: None)
+    d30 = st.j[f"{L.ROOT}/2026-12-30.json"]["rules"]["B1_TILT"]
+    assert d30["결정 미룸"] and d30["12-1 차이"] is None and not d30["내일 맞춤"] and d30["내일 K 몫"] == 0.5
+    assert st.j[f"{L.ROOT}/index.json"]["state"]["B1_TILT"]["정한 달"] < "2026-12"   # 정한 달이 나아가지 않음
+    _k_full(monkeypatch, days[-1])                                              # 자료가 들어옴
+    L.record(_inputs(days), [NAMES, NAMES], st, log=lambda *_: None)
+    j4 = st.j[f"{L.ROOT}/2027-01-04.json"]["rules"]["B1_TILT"]
+    assert j4["늦게 정함"] and not j4["결정 미룸"] and j4["내일 K 몫"] == 0.8 and j4["내일 맞춤"]
+    assert st.j[f"{L.ROOT}/2027-01-05.json"]["rules"]["B1_TILT"]["오늘 K 몫"] == 0.8
+    assert st.j[f"{L.ROOT}/index.json"]["state"]["B1_TILT"]["정한 달"] == "2026-12"

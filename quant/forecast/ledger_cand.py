@@ -14,6 +14,8 @@ ETF 고르기(돌리기 전에 정함): KRX 목록 두 날(2025-11-28·2026-11-3
 커버드콜·타겟·채권·혼합이 아닌 것, 그중 처음 적는 날 순자산이 가장 큰 것 → index.json에 고정(그 뒤로 안 바꿈). S&P500은 이름이 'S&P500'으로 끝나는 것.
 자료: R2 `kr/etf`(KRX 일별 — 미국 주식 ETF는 2026-12-03부터 모두 남김), K·U는 10차 길(`round10.load_inputs`, K = KODEX 200 NAV + 분배금, U = SPY × 원/달러).
 저장: R2 `ledger/cand/v1/<날>.json`(한 번 적은 날은 덮어쓰지 않음) + `index.json`. 금액·수량 없음. 공개 로그에는 날짜·건수만.
+날마다 기록에 '뒤 상태'(state_after)를 같이 적는다 — 실행이 기록 뒤·index 전에 멈춰도 다음 실행이 그 기록에서 고른 ETF와 상태를 되살린다.
+B1 달말 결정에 쓸 K·U 달말 값이 모자라면 결정을 미루고(정한 달 그대로) 다음 기록 날에 '늦게 정함'으로 다시 정한다.
 """
 from __future__ import annotations
 
@@ -127,7 +129,13 @@ def record(inp: R10.Inputs, names: list[pd.DataFrame] | None, store, *, sha: str
     wrote = 0
     for d in todo_days(cal, done):
         path = f"{ROOT}/{d.date()}.json"
-        if store.get_json(path, None) is not None:
+        old = store.get_json(path, None)
+        if old is not None:                                                  # 지난 실행이 이 날을 적고 index 전에 멈췄다 → 그 기록의 고른 ETF·뒤 상태를 되살린다
+            if not old.get("state_after") or not old.get("picks"):
+                log(f"후보 장부: {d.date()} 기록에 상태가 없음 → 멈춤(덮어쓰지 않음)")
+                break
+            picks = picks or old["picks"]
+            state = old["state_after"]
             done.append(str(d.date()))
             continue
         if not picks:
@@ -140,33 +148,38 @@ def record(inp: R10.Inputs, names: list[pd.DataFrame] | None, store, *, sha: str
         kl, ul = ku_levels(inp, d)
         month = d.to_period("M")
         if "B1_TILT" not in state:                                       # 첫 목표: START 전 마지막 달말에 정한 값(그때까지의 자료만)
-            t0, diff0 = tilt_target(kl, ul, month - 1)
-            state["B1_TILT"] = {"K 몫": t0 if t0 is not None else 0.5, "12-1 차이": diff0}
-            state["B1_TILT"]["정한 달"] = str(month - 1)
+            t0, diff0 = tilt_target(kl, ul, month - 1)                     # 자료가 모자라면 0.5로 두고 그 결정은 미룬 채(정한 달 = 그 전 달) 다음 기록 날에 다시
+            state["B1_TILT"] = {"K 몫": t0 if t0 is not None else 0.5, "12-1 차이": diff0, "정한 달": str(month - 1 if t0 is not None else month - 2)}
         if "C1_JAN" not in state:
             state["C1_JAN"] = small if d.month == 1 and krx_next(d - pd.offsets.BDay(1)).month == 1 else spx
         tilt_today = state["B1_TILT"]["K 몫"]
-        tilt_next, diff, change, late = tilt_today, None, False, False
-        decided = pd.Period(state["B1_TILT"].get("정한 달", str(month - 1)), "M")
+        tilt_next, diff, change, late, pending = tilt_today, None, False, False, False
+        decided = pd.Period(state["B1_TILT"]["정한 달"], "M")
         due = month if krx_next(d).month != d.month else None              # 달 마지막 거래일 종가 뒤 결정
-        if due is None and decided < month - 1:                            # 그 달 마지막 날이 휴장이라 놓쳤으면 다음 기록 날에 늦게
+        if due is None and decided < month - 1:                            # 그 달 마지막 날이 휴장이었거나 자료가 늦었으면 다음 기록 날에 늦게
             due, late = month - 1, True
         if due is not None and decided < due:
             tgt, diff = tilt_target(kl, ul, due)
-            decided = due
-            if tgt is not None and abs(tgt - tilt_today) > 1e-12:
-                tilt_next, change = tgt, True
+            if tgt is None:                                                # 자료가 모자람 → 정한 달을 그대로 두어 다음 기록 날에 다시 정한다
+                pending, late = True, False
+            else:
+                decided = due
+                if abs(tgt - tilt_today) > 1e-12:
+                    tilt_next, change = tgt, True
         jan_today = state["C1_JAN"]
         jan_next = jan_state(d, spx, small)
+        after = {"B1_TILT": {"K 몫": tilt_next, "12-1 차이": diff if diff is not None else state["B1_TILT"].get("12-1 차이"), "정한 달": str(decided)},
+                 "C1_JAN": jan_next}
         rec = {"date": str(d.date()), "version": VERSION, "code": sha, "written_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
                "picks": picks,
                "rules": {"B_SPX": {"오늘": spx, "내일": spx}, "E2_QUAL": {"오늘": picks["E2_QUAL"], "내일": picks["E2_QUAL"]},
                          "D1_HDIV": {"오늘": picks["D1_HDIV"], "내일": picks["D1_HDIV"]}, "D2_NDX": {"오늘": picks["D2_NDX"], "내일": picks["D2_NDX"]},
                          "C1_JAN": {"오늘": jan_today, "내일": jan_next},
-                         "B1_TILT": {"오늘 K 몫": tilt_today, "내일 K 몫": tilt_next, "내일 맞춤": change, "12-1 차이": diff, "늦게 정함": late}}}
+                         "B1_TILT": {"오늘 K 몫": tilt_today, "내일 K 몫": tilt_next, "내일 맞춤": change, "12-1 차이": diff, "늦게 정함": late,
+                                     "결정 미룸": pending}},
+               "state_after": after}                                       # 다음 날을 이어 적는 데 필요한 상태 — index가 늦어도 이것으로 되살린다
         store.put_json(path, rec)
-        state["B1_TILT"] = {"K 몫": tilt_next, "12-1 차이": diff if diff is not None else state["B1_TILT"].get("12-1 차이"), "정한 달": str(decided)}
-        state["C1_JAN"] = jan_next
+        state = after
         done.append(str(d.date()))
         wrote += 1
     index = {"version": VERSION, "start": str(START.date()), "days": sorted(set(done)), "picks": picks, "state": state}
