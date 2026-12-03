@@ -20,7 +20,7 @@ def aux_of(n=120, seed=0, shy=0.0004):
 
 
 def test_plan_and_trial_count():
-    assert PLAN_ISSUE == 300 and R.N_TRIALS9 == 237 and sum(len(s.combos) for s in R.ROUND9) == 22   # 300 = 13차(설계 #300)가 이 계획 번호를 쓴다
+    assert PLAN_ISSUE == 314 and R.N_TRIALS9 == 237 and sum(len(s.combos) for s in R.ROUND9) == 22   # 314 = 14차(설계 #314)가 이 계획 번호를 쓴다
     assert all(c["excess"] and c["mean_pen"] == 5.0 and c["delay"] == 1 and c["ann"] for s in R.ROUND9[1:] for c in s.combos)
     assert "delay" not in R.ROUND9[0].combos[0]                 # P1은 모델을 안 바꾼다(잣대만)
     assert set(R.RULES) == {"R9_S1", "R9_S1a", "R9_S1b", "R9_N1", "R9_N2"}

@@ -29,7 +29,7 @@ class St:
         return self.f.get(k)
 
 
-def fake(missing=("CPALTT01AUM661N",)):
+def fake(missing=("AUSCPALTT01IXNBM", "CPALTT01AUM661S", "CPALTT01AUM661N", "FRACPALTT01IXNBM")):
     def fetch(url, params=None, headers=None):
         s = params["series_id"]
         assert params["api_key"] == "가짜키" and params["observation_start"] == O.START
@@ -44,12 +44,14 @@ def test_run_saves_series_and_skips_missing():
     st = St()
     logs = []
     res = O.run(fake(), st, "가짜키", log=logs.append, sleep=lambda s: None, today="2026-12-03")
-    assert "CPALTT01AUM661N" in res["없음"] and "IR3TIB01AUM156N" in res["받음"] and "DEXJPUS" in res["받음"]
+    assert "CPI_AU" in res["없음"] and "IR3TIB01AUM156N" in res["받음"] and "DEXJPUS" in res["받음"] and "CPI_FR" in res["받음"]
     m = st.j["macro/manifest.json"]
     assert m["IR3TIB01JPM156N"]["kind"] == "oecd" and m["DEXJPUS"]["kind"] == "fx" and m["DEXJPUS"]["rows"] == 2   # '.'(빈 값)은 버림
     df = O.load(st, "IR3TIB01JPM156N")
     assert list(df["value"]) == [7.5, 7.1] and df["date"].iloc[0] == pd.Timestamp("1975-01-01")
     assert "macro/raw/2026-12-03/DEXJPUS.csv" in st.b
+    assert m["CPI_FR"]["series_id"] == "CPALTT01FRM661S" and m["CPI_JP"]["series_id"] == "JPNCPALTT01IXNBM"   # 후보를 차례로
+    assert set(O.load(st, "CPI_FR")["series"]) == {"CPI_FR"}
     assert not any("가짜키" in x for x in logs)                         # 키는 로그에 남기지 않는다
     assert O.load(st, "없는시리즈") is None
 

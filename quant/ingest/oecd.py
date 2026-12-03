@@ -1,6 +1,8 @@
 """14차(설계 #314) 자료: FRED에 올라온 OECD 월 3개월 금리·CPI와 일 환율(DEX) — python -m quant.ingest.oecd [--probe]
 
-- 금리 `IR3TIB01{CC}M156N`(월평균, %), CPI `CPALTT01{CC}M661N`(지수), 환율 `DEX*`(일 — 관문 Q2 맞춰 보기용).
+- 금리 `IR3TIB01{CC}M156N`(월평균, %), 환율 `DEX*`(일 — 관문 Q2 맞춰 보기용).
+- CPI: FRED가 OECD 시리즈 이름을 바꿨다(`CPALTT01{CC}M661N`은 없어짐, 2026-12-03 확인) → 나라마다 후보를 차례로 받아 처음 있는 것을
+  `CPI_{CC}`로 저장한다: `{ISO3}CPALTT01IXNBM`(계절 조정 안 함, 원 기준) → `CPALTT01{CC}M661S`(계절 조정) → `CPALTT01{CC}M661N`. 쓴 이름은 manifest에.
 - 발표 시점 늦춤(금리 t−1달, CPI 2달)은 쓰는 쪽(`quant/forecast/round14.py`)이 한다. 여기서는 기준 달 그대로 둔다.
 - 원자료는 R2에만: `macro/raw/<받은 날>/<시리즈>.csv` + `macro/<oecd|fx>/<시리즈>.parquet`(date, series, value)
   + `macro/manifest.json`(SHA-256·기간). 없는 시리즈(예: 월 CPI가 없는 나라)는 건너뛰고 적는다. 로그에는 건수·기간만.
@@ -20,7 +22,10 @@ from .http import Fetch, HttpError, get_json, redact
 FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
 CCS = ["AU", "AT", "BE", "CA", "DK", "FR", "DE", "IT", "JP", "NL", "NO", "ES", "SE", "CH", "GB", "US", "KR"]
 RATES = [f"IR3TIB01{c}M156N" for c in CCS]
-CPIS = [f"CPALTT01{c}M661N" for c in CCS]
+ISO3 = {"AU": "AUS", "AT": "AUT", "BE": "BEL", "CA": "CAN", "DK": "DNK", "FR": "FRA", "DE": "DEU", "IT": "ITA", "JP": "JPN", "NL": "NLD",
+        "NO": "NOR", "ES": "ESP", "SE": "SWE", "CH": "CHE", "GB": "GBR", "US": "USA", "KR": "KOR"}
+CPIS = [f"CPI_{c}" for c in CCS]                      # 저장 이름(실제 시리즈는 CPI_CANDIDATES 가운데 처음 있는 것)
+CPI_CANDIDATES = {f"CPI_{c}": [f"{ISO3[c]}CPALTT01IXNBM", f"CPALTT01{c}M661S", f"CPALTT01{c}M661N"] for c in CCS}
 FX = ["DEXJPUS", "DEXUSUK", "DEXSZUS", "DEXCAUS", "DEXUSAL", "DEXSDUS", "DEXNOUS", "DEXDNUS", "DEXGEUS", "DEXFRUS", "DEXITUS",
       "DEXSPUS", "DEXBEUS", "DEXNEUS", "DEXUSEU", "DEXKOUS"]
 START = "1955-01-01"
@@ -46,23 +51,29 @@ def run(fetch: Fetch, store, api_key: str, *, log=print, sleep=time.sleep, today
         for s in names:
             if only and s not in only:
                 continue
-            try:
-                df = fred_obs(fetch, s, api_key, sleep)
-            except HttpError as e:
-                bad.append(s)
-                log(f"{s}: 없음({redact(str(e), [api_key])[:100]})")
-                continue
-            if df.empty:
+            df, used = None, None
+            for sid in CPI_CANDIDATES.get(s, [s]):
+                try:
+                    df = fred_obs(fetch, sid, api_key, sleep)
+                except HttpError as e:
+                    log(f"{sid}: 없음({redact(str(e), [api_key])[:80]})")
+                    df = None
+                    continue
+                if df is not None and not df.empty:
+                    used = sid
+                    break
+            if df is None or df.empty:
                 bad.append(s)
                 log(f"{s}: 값 없음")
                 continue
-            log(f"{s}: {len(df):,}줄 · {df['date'].min().date()}~{df['date'].max().date()}")
+            df = df.assign(series=s)
+            log(f"{s}{'' if used == s else f'({used})'}: {len(df):,}줄 · {df['date'].min().date()}~{df['date'].max().date()}")
             if not probe:
                 blob = df.to_csv(index=False).encode()
                 store.put(f"macro/raw/{today}/{s}.csv", blob)
                 store.put_frame(f"macro/{kind}/{s}.parquet", df)
                 man[s] = {"kind": kind, "rows": int(len(df)), "first": str(df["date"].min().date()), "last": str(df["date"].max().date()),
-                          "sha256": hashlib.sha256(blob).hexdigest(), "vintage": today}
+                          "sha256": hashlib.sha256(blob).hexdigest(), "vintage": today, "series_id": used}
                 store.put_json("macro/manifest.json", man)
             got.append(s)
             sleep(0.6)
