@@ -26,22 +26,31 @@ N_TRIALS = 672
 FF5 = "F-F_Research_Data_5_Factors_2x3"
 
 
+FACTORS = ("Mkt-RF", "SMB", "HML", "RMW", "CMA", "MOM")
+
+
 def ff5_alpha(raw: dict, nav: pd.Series, ref: pd.Series) -> dict:
+    """FF5 + 모멘텀 위 남는 이득. 여섯 요인 중 하나라도 없으면 줄인 모형을 같은 이름으로 내지 않고 '잴 수 없음'을 돌려준다(Codex #319)."""
     from quant.ingest.french import wide
+    if raw.get(FF5) is None or raw.get("F-F_Momentum_Factor") is None:
+        return {"unavailable": "FF5 또는 모멘텀 자료 없음"}
     f5 = wide(raw[FF5], None, "M")
     f5.columns = [str(c).strip() for c in f5.columns]
     f5.index = pd.DatetimeIndex(f5.index).to_period("M")
-    X = f5[["Mkt-RF", "SMB", "HML", "RMW", "CMA"]].copy()
-    mom = raw.get("F-F_Momentum_Factor")
-    if mom is not None:
-        m = wide(mom, None, "M")
-        m.index = pd.DatetimeIndex(m.index).to_period("M")
-        X["MOM"] = m.iloc[:, 0]
+    m = wide(raw["F-F_Momentum_Factor"], None, "M")
+    m.index = pd.DatetimeIndex(m.index).to_period("M")
+    if any(c not in f5.columns for c in FACTORS[:5]) or m.shape[1] == 0:
+        return {"unavailable": "요인 열이 모자람"}
+    X = f5[list(FACTORS[:5])].copy()
+    X["MOM"] = m.iloc[:, 0]
     y = R13.monthly_ex(nav, ref)
     j = pd.concat([y.rename("y"), X], axis=1).dropna()
+    if len(j) < 60:
+        return {"unavailable": f"겹치는 달 {len(j)}개(60 미만)"}
     r = ols_hac(j["y"].to_numpy(), j.drop(columns="y").to_numpy(), lags=12)
+    cols = list(j.drop(columns="y").columns)
     return {"alpha_ann": float(r["coef"][0] * 12), "t": float(r["t"][0]), "r2": float(r["r2"]), "months": int(len(j)),
-            "betas": {c: float(b) for c, b in zip(j.drop(columns="y").columns, r["coef"][1:])}}
+            "factors": cols, "betas": {c: float(b) for c, b in zip(cols, r["coef"][1:])}}
 
 
 def run(store, *, sha: str, out, log=print) -> int:
@@ -84,8 +93,12 @@ def run(store, *, sha: str, out, log=print) -> int:
     for k in MEASURED:
         md.append(f"| {k} | {len(ex[k].dropna()) / 12:.0f} | {js['bars'][k]:.2f} | {dsr[k]:.2f} |")
     e2 = rows["E2_QUAL"]["ff5_mom"]
-    md += ["", f"## ⑥ E2 퀄리티 — FF5 + 모멘텀 위 남는 이득: 연 {e2['alpha_ann']:+.2%}(t {e2['t']:.1f}, R² {e2['r2']:.2f}, {e2['months']}달) · RMW 기울기 {e2['betas'].get('RMW', float('nan')):+.2f}",
-           "닫는 규칙(돌리기 전에 정함): |t| < 2면 '알려진 팩터(수익성)'로 닫는다."]
+    if "unavailable" in e2:
+        md += ["", f"## ⑥ E2 퀄리티 — FF5 + 모멘텀 위 남는 이득: **잴 수 없음**({e2['unavailable']}) — 닫는 규칙을 쓰지 않는다."]
+    else:
+        md += ["", f"## ⑥ E2 퀄리티 — FF5 + 모멘텀 위 남는 이득: 연 {e2['alpha_ann']:+.2%}(t {e2['t']:.1f}, R² {e2['r2']:.2f}, {e2['months']}달) · RMW 기울기 {e2['betas'].get('RMW', float('nan')):+.2f}",
+               f"쓴 요인: {'·'.join(e2['factors'])} · 기울기: " + ", ".join(f"{k} {v:+.2f}" for k, v in e2["betas"].items()),
+               "닫는 규칙(돌리기 전에 정함): |t| < 2면 '알려진 팩터(수익성)'로 닫는다."]
     md = "\n".join(md) + "\n"
     (out / "r14_diag.md").write_text(md)
     (out / "r14_diag.json").write_text(json.dumps(js, ensure_ascii=False, indent=1))

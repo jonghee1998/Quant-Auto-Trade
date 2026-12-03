@@ -379,3 +379,15 @@ def test_diag_runs_report_only(raw, monkeypatch, tmp_path):
     assert "MOM" in js["rows"]["E2_QUAL"]["ff5_mom"]["betas"] and "RMW" in js["rows"]["E2_QUAL"]["ff5_mom"]["betas"]
     assert "보고만" in (tmp_path / "r14_diag.md").read_text()
 
+
+
+def test_ff5_mom_requires_momentum(raw):
+    """모멘텀이 없으면 줄인 모형을 'FF5 + 모멘텀'으로 내지 않는다(Codex #319)."""
+    from quant.forecast import round14_diag as D
+    days = pd.bdate_range("1963-07-01", "1999-12-31")
+    nav = pd.Series(np.cumprod(1 + np.random.default_rng(3).normal(0.0004, 0.01, len(days))), index=days)
+    ref = pd.Series(np.cumprod(1 + np.random.default_rng(4).normal(0.0004, 0.01, len(days))), index=days)
+    ok = D.ff5_alpha(raw, nav, ref)
+    assert ok["factors"] == list(D.FACTORS) and ok["months"] > 400
+    no_mom = {k: v for k, v in raw.items() if k != "F-F_Momentum_Factor"}
+    assert "unavailable" in D.ff5_alpha(no_mom, nav, ref)
