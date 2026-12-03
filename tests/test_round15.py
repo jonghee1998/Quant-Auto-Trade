@@ -105,7 +105,8 @@ def test_distribution_reconstruction(etf, prepared):
     assert k.exdiv[:, j].sum() >= 10                                                  # 해마다 4월 분배락을 찾음
     x = R.xg3(etf[0])
     assert x["pass"] and abs(x["ann_diff"]) < 0.002 and x["ann_diff_without_dist"] < -0.01   # 분배금을 안 넣으면 1.5%쯤 처짐
-    assert set(x["진단"]) == {"문턱0.10", "문턱0.05", "TR지수·0.30", "TR지수·0.10", "TR지수·0.05"} and all(np.isfinite(v["nav_ann_diff"]) for v in x["진단"].values())
+    assert set(x["진단"]) == {"설계 문턱0.30", "문턱0.10", "문턱0.05", "TR지수·0.30", "TR지수·0.10", "TR지수·0.05"} and all(np.isfinite(v["nav_ann_diff"]) for v in x["진단"].values())
+    assert R.EX_GAP == -0.001 and R.EX_GAP_DESIGN == -0.003                          # 관문 2회차: 미리 정한 대응 ②(자기 지수 0.10%p)
 
 
 def _toy(prem_b: dict[int, float], T: int = 120, block: dict | None = None, inelig: dict | None = None) -> R.Panel:
