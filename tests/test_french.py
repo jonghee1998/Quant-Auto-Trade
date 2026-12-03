@@ -149,3 +149,14 @@ def test_list_links_reports_txt_only():
     html = ('<a href="ftp/A_CSV.zip">c</a><a href="ftp/A_TXT.zip">t</a><a href="ftp/Japan_Country_TXT.zip">t</a>')
     csv, txt = F.list_links(lambda u, p=None, h=None: Response(200, html, html.encode()))
     assert csv == ["A"] and txt == ["Japan_Country"]
+
+
+def test_list_links_other_page():
+    seen = []
+    html = '<a href="../ftp/Japan_Country_CSV.zip">c</a>'
+
+    def fetch(u, p=None, h=None):
+        seen.append(u)
+        return Response(200, html, html.encode())
+    csv, txt = F.list_links(fetch, page="Data_Library/int_country_port_formed.html")
+    assert csv == ["Japan_Country"] and seen[0].endswith("/ken.french/Data_Library/int_country_port_formed.html")
