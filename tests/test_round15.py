@@ -148,6 +148,18 @@ def test_book_block_and_ineligible():
     assert bk.hold_b[11] == 1 and bk.base_moves == 1 and bk.hold_c[11] == 1          # 든 A가 자격을 잃으면 둘 다 옮김
 
 
+def test_blocked_on_fill_day_cancels_order():
+    """신호 다음 날(체결 날) 사는 쪽이나 파는 쪽이 분배락으로 막히면 그 주문은 지우고 지금 보유를 이어 간다(Codex #325)."""
+    p = _toy({5: -0.005}, block={(6, 1): True})                                       # B가 체결 날 막힘
+    bk = R.book_group(p, R.signal(p, "rp"), 0.001)
+    assert bk.hold_c[6] == 0 and bk.hold_c[7] == 0 and bk.cancels == 1 and bk.cell[6] == pytest.approx(0.001)
+    q = _toy({5: -0.005}, block={(6, 0): True})                                       # 파는 A가 체결 날 막힘
+    assert R.book_group(q, R.signal(q, "rp"), 0.001).hold_c[6] == 0
+    r = _toy({}, block={(1, 0): True})                                                # 처음 들어가는 날 A가 막힘 → 그날 다시 정해 다음 날 B로
+    bk = R.book_group(r, R.signal(r, "rp"), 0.001)
+    assert bk.start == 2 and bk.hold_c[1] == -1 and bk.hold_c[2] == bk.hold_b[2] == 1 and bk.cell[2] == pytest.approx(-R.COST)
+
+
 def test_dv_uses_only_past():
     p = _toy({t: -0.004 for t in range(0, 120)})                                      # B가 늘 싸면 dv는 0 근처 → 안 옮김
     s = R.signal(p, "dv", 60)

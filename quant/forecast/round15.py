@@ -334,6 +334,7 @@ class GroupBook:
     switches: int
     base_moves: int
     start: int              # 첫 체결 날(장부에 들어오는 날)
+    cancels: int = 0        # 체결 날 막혀 지운 주문 수
 
 
 def _largest(p: Panel, t: int, ok: np.ndarray) -> int:
@@ -344,91 +345,114 @@ def _largest(p: Panel, t: int, ok: np.ndarray) -> int:
 
 def book_group(p: Panel, sig: np.ndarray | None, theta: float, *, cost: float = COST, delay: int = 1, pred: np.ndarray | None = None) -> GroupBook | None:
     """d 종가 신호 → d+delay 종가 체결. 칸·기준 모두 묶음이 처음 열린 날 순자산 최대 ETF로 시작(편도 비용).
-    칸: 든 ETF가 묶음에서 가장 싼 것보다 θ 넘게 비싸면(pred가 있으면 예측 상대수익이 θ 넘게 낮으면) 그쪽으로. 분배락 막힌 ETF는 사고팔지 않는다.
-    든 ETF가 자격을 잃으면 칸은 가장 싼 것(없으면 순자산 최대), 기준은 순자산 최대로 옮긴다."""
+    칸: 든 ETF가 묶음에서 가장 싼 것보다 θ 넘게 비싸면(pred가 있으면 예측 상대수익이 θ 넘게 낮으면) 그쪽으로.
+    든 ETF가 자격을 잃으면 칸은 가장 싼 것(없으면 순자산 최대), 기준은 순자산 최대로 옮긴다.
+    분배락 막힌 ETF는 사고팔지 않는다 — 결정할 때와 체결하는 날 모두 본다. 체결 날 파는 쪽·사는 쪽이 막혔거나 값이 없으면 그 주문과
+    뒤 주문을 지우고 목표를 지금 보유로 되돌린다(그날 다시 결정, Codex #325)."""
     T, M = p.elig.shape
     n_el = p.elig.sum(axis=1)
     opens = np.flatnonzero(n_el >= 2)
     if not len(opens):
         return None
     d0 = int(opens[0])
-    e0 = _largest(p, d0, p.elig[d0])
-    if e0 < 0 or d0 + delay >= T:
-        return None
-    start = d0 + delay
     cell = np.full(T, np.nan)
     base = np.full(T, np.nan)
     hc = np.full(T, -1, dtype=int)
     hb = np.full(T, -1, dtype=int)
-    q_c: dict[int, int] = {start: e0}
-    q_b: dict[int, int] = {start: e0}
-    cur = {"c": -1, "b": -1}
-    tgt_c = tgt_b = e0
-    sw = bm = 0
     tr = np.nan_to_num(p.tr, nan=0.0)
+    arr = {"c": cell, "b": base}
+    holds = {"c": hc, "b": hb}
+    cur = {"c": -1, "b": -1}
+    tgt = {"c": -1, "b": -1}
+    q: dict[str, dict[int, int]] = {"c": {}, "b": {}}
+    cnt = {"sw": 0, "bm": 0, "cancel": 0}
+    start = -1
 
-    def trade(side: str, t: int, j: int, arr: np.ndarray, holds: np.ndarray) -> None:
+    def trade(side: str, t: int, j: int) -> None:
         """t 종가에 side를 j로 바꾼다(그날 수익은 옛 보유가 번 뒤): 처음이면 편도 1번, 아니면 파는 쪽·사는 쪽 2번."""
         k = 2 if cur[side] >= 0 else 1
-        arr[t] = (1 + (0.0 if np.isnan(arr[t]) else arr[t])) * (1 - cost * k) - 1
+        a = arr[side]
+        a[t] = (1 + (0.0 if np.isnan(a[t]) else a[t])) * (1 - cost * k) - 1
         cur[side] = j
-        holds[t] = j
+        holds[side][t] = j
+
+    def can_fill(t: int, old: int, new: int) -> bool:
+        return not (old >= 0 and p.block[t, old]) and not p.block[t, new] and bool(np.isfinite(p.close[t, new]))
+
+    def order(side: str, t: int, j: int) -> None:
+        tgt[side] = j
+        if delay == 0:                                                     # 보고 전용: 신호를 만든 종가에 바로
+            trade(side, t, j)
+        else:
+            q[side][t + delay] = j
 
     for t in range(d0, T):
-        cell[t] = tr[t, cur["c"]] if cur["c"] >= 0 else 0.0
-        base[t] = tr[t, cur["b"]] if cur["b"] >= 0 else 0.0
-        hc[t], hb[t] = cur["c"], cur["b"]
-        if t in q_c:
-            trade("c", t, q_c.pop(t), cell, hc)
-        if t in q_b:
-            trade("b", t, q_b.pop(t), base, hb)
-        if t == d0 or t + delay >= T:
+        for side in ("c", "b"):
+            arr[side][t] = tr[t, cur[side]] if cur[side] >= 0 else 0.0
+            holds[side][t] = cur[side]
+        for side in ("c", "b"):
+            if t in q[side]:
+                new = q[side].pop(t)
+                if can_fill(t, cur[side], new):
+                    trade(side, t, new)
+                    if start < 0 and side == "c":
+                        start = t
+                else:
+                    q[side].clear()
+                    tgt[side] = cur[side]
+                    cnt["cancel"] += 1
+        if t + delay >= T:
             continue
         el, bl = p.elig[t], p.block[t]
         okbuy = el & ~bl
-        nb = nc = None
-        if not bl[tgt_b] and not el[tgt_b]:                                # 기준: 든 것이 자격을 잃으면 순자산 최대로
+        if n_el[t] >= 2 and tgt["c"] < 0 and tgt["b"] < 0 and cur["c"] < 0 and cur["b"] < 0:
+            e0 = _largest(p, t, okbuy)                                     # 처음 들어가기(취소됐으면 다시): 칸·기준 같은 ETF
+            if e0 >= 0:
+                order("c", t, e0)
+                order("b", t, e0)
+                if delay == 0 and start < 0:
+                    start = t
+            continue
+        if tgt["b"] >= 0 and not bl[tgt["b"]] and not el[tgt["b"]]:      # 기준: 든 것이 자격을 잃으면 순자산 최대로
             j = _largest(p, t, okbuy)
-            if j >= 0 and j != tgt_b:
-                nb, tgt_b, bm = j, j, bm + 1
-        if not bl[tgt_c]:                                                  # 칸(분배락 막힌 ETF는 팔지 않음)
-            score = pred[t] if pred is not None else sig[t]
-            cand = okbuy & ~np.isnan(score)
-            cand[tgt_c] = False
-            j = -1
-            if not el[tgt_c]:
-                if cand.any():
-                    j = int(np.argmax(np.where(cand, score, -np.inf))) if pred is not None else int(np.argmin(np.where(cand, score, np.inf)))
-                else:
-                    j = _largest(p, t, okbuy)
-            elif n_el[t] >= 2 and cand.any() and not np.isnan(score[tgt_c]):
-                if pred is not None:
-                    jj = int(np.argmax(np.where(cand, score, -np.inf)))
-                    gap = score[jj] - score[tgt_c]
-                else:
-                    jj = int(np.argmin(np.where(cand, score, np.inf)))
-                    gap = score[tgt_c] - score[jj]
-                if gap > theta:
-                    j = jj
-            if j >= 0 and j != tgt_c:
-                nc, tgt_c, sw = j, j, sw + 1
-        if delay == 0:                                                     # 보고 전용: 신호를 만든 종가에 바로 체결
-            if nc is not None:
-                trade("c", t, nc, cell, hc)
-            if nb is not None:
-                trade("b", t, nb, base, hb)
-        else:
-            if nc is not None:
-                q_c[t + delay] = nc
-            if nb is not None:
-                q_b[t + delay] = nb
+            if j >= 0 and j != tgt["b"]:
+                order("b", t, j)
+                cnt["bm"] += 1
+        h = tgt["c"]
+        if h < 0 or bl[h]:                                                 # 칸(분배락 막힌 ETF는 팔지 않음)
+            continue
+        score = pred[t] if pred is not None else sig[t]
+        cand = okbuy & ~np.isnan(score)
+        cand[h] = False
+        j = -1
+        if not el[h]:
+            if cand.any():
+                j = int(np.argmax(np.where(cand, score, -np.inf))) if pred is not None else int(np.argmin(np.where(cand, score, np.inf)))
+            else:
+                j = _largest(p, t, okbuy)
+        elif n_el[t] >= 2 and cand.any() and not np.isnan(score[h]):
+            if pred is not None:
+                jj = int(np.argmax(np.where(cand, score, -np.inf)))
+                gap = score[jj] - score[h]
+            else:
+                jj = int(np.argmin(np.where(cand, score, np.inf)))
+                gap = score[h] - score[jj]
+            if gap > theta:
+                j = jj
+        if j >= 0 and j != h:
+            order("c", t, j)
+            cnt["sw"] += 1
+    if start < 0:
+        return None
     cell[:start] = np.nan
     base[:start] = np.nan
     alive = np.isfinite(p.tr).any(axis=1) | np.isfinite(p.close).any(axis=1)
     last = int(np.flatnonzero(alive)[-1]) if alive.any() else T - 1
     cell[last + 1:] = np.nan
     base[last + 1:] = np.nan
-    return GroupBook(cell, base, hc, hb, sw, bm, start)
+    bk = GroupBook(cell, base, hc, hb, cnt["sw"], cnt["bm"], start)
+    bk.cancels = cnt["cancel"]
+    return bk
 
 
 # ---------------------------------------------------------------- 모은 장부
