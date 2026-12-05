@@ -865,7 +865,8 @@ def s2_sectors(kr: pd.DataFrame) -> dict:
     df = kr.assign(date=pd.to_datetime(kr["date"]))
     df = df[df["date"] <= LAST]
     first_seen = df.groupby("code")["date"].min()
-    days = pd.DatetimeIndex(sorted(df["date"].unique()))[-S2_WIN:]
+    cal = R10.etf_trading_days(df) if (df["code"] == "069500").any() else pd.DatetimeIndex(sorted(df["date"].unique()))   # 휴장일 되풀이 줄 빼기
+    days = pd.DatetimeIndex(sorted(set(cal)))[-S2_WIN:]
     recent = df[df["date"].isin(days)]
     up = recent.drop_duplicates("code", keep="last").set_index("code")
     names = up["name"].map(_norm)
@@ -1345,14 +1346,15 @@ def run_confirm(conn, store, *, sha: str, out, log=print, meta: dict) -> int:
         print("17차 확인: 올린 F·M 칸 없음 → 돌리지 않는다(확인 구간은 열지 않음)")
         return 0
     key = KEY + "C"
-    if oneshot.taken(conn, key) and not os.environ.get("R17_RERUN"):
+    reason = os.environ.get("R17_RERUN") or None
+    if oneshot.taken(conn, key) and not reason:
         raise SystemExit(f"{key}: 이미 잠겨 있다 — 확인은 한 번만")
     cell = prom["fm"]["cell"] | {"name": prom["fm"]["name"]}
     names = prom.get("names") or []
     raw = load_raw(conn, store)
     d = build(raw)
     conn = fresh_conn(conn)
-    oneshot.acquire(conn, key, plan=PLAN_ISSUE, period="valid", sha=sha, data_version=f"cell:{cell['name']}:{cell['hash']}")
+    oneshot.acquire(conn, key, plan=PLAN_ISSUE, period="valid", sha=sha, data_version=f"cell:{cell['name']}:{cell['hash']}", reason=reason)
     preds = None
     if cell["kind"] == "ml":
         panel = ml_panel(d, [t for t in E.SSGA if t != REF])

@@ -270,3 +270,26 @@ def test_split_ratio_uses_expected_return_for_leveraged():
     assert inf["fixed"] == [(str(days[20].date()), 5)]
     _, inf2 = R.fix_splits(df)                                    # 기대 수익이 없으면 √(NAV 비율 ÷ 좌수 비율)
     assert inf2["fixed"] == [(str(days[20].date()), 5)]
+
+
+def test_confirm_passes_rerun_reason_and_runs_once(tmp_path, monkeypatch):
+    from quant.kr import oneshot
+    raw = synth_raw(start="2005-01-03", end="2021-12-31", seed=7)
+    monkeypatch.setattr(R, "load_raw", lambda conn, store: raw)
+    got = {}
+    monkeypatch.setattr(oneshot, "taken", lambda conn, key: [key + "_LOCK"])
+    monkeypatch.setattr(oneshot, "acquire", lambda conn, key, **kw: got.update({"key": key, **kw}))
+    st = MemStore()
+    c = R.cells()[0]
+    st.put_json("lab/r17/promote.json", {"fm": {"name": c["name"], "cell": c}, "names": SECS9, "t1": False})
+    monkeypatch.delenv("R17_RERUN", raising=False)
+    with pytest.raises(SystemExit):                                   # 이미 잠김 + 이유 없음 → 멈춤
+        R.run(None, st, ids={"R17C"}, sha="test", out=tmp_path, log=lambda *_: None)
+    monkeypatch.setenv("R17_RERUN", "측정 코드 오류 고침(가짜 이유)")
+    assert R.run(None, st, ids={"R17C"}, sha="test", out=tmp_path, log=lambda *_: None) == 0
+    assert got["key"] == "R17C" and got["reason"] == "측정 코드 오류 고침(가짜 이유)"
+    assert st.get_json("lab/r17/confirm.json")["name"] == c["name"]
+
+
+def test_confirm_skips_without_promoted_cell(tmp_path):
+    assert R.run(None, MemStore(), ids={"R17C"}, sha="test", out=tmp_path, log=lambda *_: None) == 0
