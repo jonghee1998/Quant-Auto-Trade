@@ -278,8 +278,9 @@ def test_gates_and_promote_rule():
     rows = {"S1_HALF": _row(), "M1_RIDGE": _row(vs_s1=0.005, chain=0.125), "M2_HGB": _row(vs_s1=0.02, chain=0.14)}
     g = R.gate_cells(rows, cs)
     assert g["cells"]["M1_RIDGE"]["n_dsr"] == 28 and g["cells"]["S1_HALF"]["n_dsr"] == 4
-    assert R.promote(g, rows) == "M2_HGB"                                        # 1%p 넘게 높은 M만 S1 대신
-    rows["M2_HGB"]["chain"] = 0.128
+    assert R.promote(g, rows) == "M2_HGB"                                        # 같은 구간에서 1%p 넘게 높은 M만 S1 대신
+    rows["M2_HGB"]["vs_s1"] = 0.008
+    rows["M2_HGB"]["chain"] = 0.20                                               # 자기 구간 사슬이 높아도 같은 구간 차이가 1%p 이하면 S1
     assert R.promote(R.gate_cells(rows, cs), rows) == "S1_HALF"
     rows = {"S1_HALF": _row(vs_fake=-0.001)}
     assert not R.gate_cells(rows, cs)["cells"]["S1_HALF"]["pass"] and R.promote(R.gate_cells(rows, cs), rows) is None
@@ -289,6 +290,7 @@ def test_s0_formula():
     a = R.s0(0.07, 53, 0.0065, 4)
     assert a["bar"] == 0.25 and a["mu_star"] == pytest.approx(0.25 * 0.07 + 0.0065) and a["cap"] == pytest.approx(0.028) and a["pass"]
     assert not R.s0(0.07, 4.25, 0.005, 5)["pass"]
+    assert R.ir_cap(7) == R.ir_cap(6) == 0.40 and R.ir_cap(5) == 0.30 and R.s0(0.07, 53, 0.0065, 4, R.ir_cap(5))["cap"] == pytest.approx(0.021)
 
 
 def test_measure_and_tax_book(data):

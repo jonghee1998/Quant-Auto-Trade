@@ -60,6 +60,7 @@ SHIFTS = (1, 2, 3, 4, 5)                     # 보고: 반기 경계를 1~5달 �
 WIN_BAR, CONF_WIN_BAR, DSR_BAR = 0.55, 0.50, 0.50
 ROUND_CELLS = 3                              # S0의 '이번 라운드 칸 수'(S1·M1·M2)
 S0_FLOOR, S0_CAP, IR_CAP = 0.25, 0.04, 0.40  # 우연 문턱 바닥 · c 상한 4% · 정보비율 상한(그릇 6개 이상에서 고르기)
+IR_CAP_FEW = 0.30                            # S2 뒤 그릇이 5개면(설계 표에 없는 경우) 한 단계 낮은 상한(PM 읽기, 보수적)
 S2_MIN_BOWLS = 5
 ML_MIN_ROWS = 550
 PROMOTE_MARGIN = 0.01                        # M은 S1보다 사슬이 1%p 넘게 높을 때만 S1 대신 올린다
@@ -503,12 +504,16 @@ def ann_cost(info: dict, fee: float = FEE) -> float:
     return float(t) * COST + fee if t is not None and t == t else float("nan")
 
 
-def s0(te: float, years: float, cost_ann: float, n: int) -> dict:
+def ir_cap(n_bowls: int) -> float:
+    return IR_CAP if n_bowls >= 6 else IR_CAP_FEW
+
+
+def s0(te: float, years: float, cost_ann: float, n: int, ir: float = IR_CAP) -> dict:
     bar = max(S0_FLOOR, MT.expected_max_sr(n, years))
     mu = bar * te + cost_ann
-    cap = min(S0_CAP, IR_CAP * te)
+    cap = min(S0_CAP, ir * te)
     return {"n": n, "te": te, "years": years, "bar": bar, "bar_raw": MT.expected_max_sr(n, years), "cost": cost_ann, "mu_star": mu,
-            "cap": cap, "pass": bool(mu <= cap)}
+            "cap": cap, "ir_cap": ir, "pass": bool(mu <= cap)}
 
 
 def precheck(d: Data, cell: dict, cols: list[str], dec: dict) -> dict:
@@ -519,7 +524,7 @@ def precheck(d: Data, cell: dict, cols: list[str], dec: dict) -> dict:
         return {"measure": False, "why": "장부가 1년 미만"}
     ex = R13.monthly_ex(live, level(d.mkt).reindex(live.index))
     yrs = W.years_between(live.index[0], live.index[-1])
-    a = s0(R17.ann_te(ex), yrs, ann_cost(info), ROUND_CELLS + cell["prev"])
+    a = s0(R17.ann_te(ex), yrs, ann_cost(info), ROUND_CELLS + cell["prev"], ir_cap(len(cols)))
     why = "잰다" if a["pass"] else f"S0 μ* {a['mu_star']:.2%} > c {a['cap']:.2%}"
     return {"measure": a["pass"], "s0": a, "why": why, "start": str(live.index[0].date()), "turnover_per_year": info.get("turnover_per_year")}
 
@@ -620,13 +625,12 @@ def gate_cells(rows: dict, cs: list[dict]) -> dict:
 
 
 def promote(gate: dict, rows: dict) -> str | None:
-    """1칸만 R19C로. 우선 S1. M은 관문을 모두 넘고 사슬이 S1보다 1%p 넘게 높을 때만 S1 대신(둘 다면 높은 쪽)."""
+    """1칸만 R19C로. 우선 S1. M은 관문을 모두 넘고 사슬이 S1보다 1%p 넘게 높을 때만 S1 대신(둘 다면 S1 대비가 큰 쪽).
+    'S1보다'는 같은 시작일 구간끼리(`vs_s1` — M 장부가 열린 뒤 구간만, 관문 7·M2 여는 조건과 같은 잣대)."""
     ok = [k for k, v in gate["cells"].items() if v.get("pass")]
-    s1 = rows.get("S1_HALF", {})
-    base = s1.get("chain", float("nan")) if "error" not in s1 else float("nan")
-    ms = [k for k in ok if k != "S1_HALF" and base == base and rows[k]["chain"] > base + PROMOTE_MARGIN]
+    ms = [k for k in ok if k != "S1_HALF" and rows[k].get("vs_s1", float("nan")) > PROMOTE_MARGIN]
     if ms:
-        return max(ms, key=lambda k: rows[k]["chain"])
+        return max(ms, key=lambda k: rows[k]["vs_s1"])
     return "S1_HALF" if "S1_HALF" in ok else None
 
 
