@@ -212,7 +212,7 @@ def probe(fetch: Fetch, d: date, key: str, log=print) -> dict:
     return out
 
 
-US_WORDS = ("미국", "나스닥", "NASDAQ", "S&P", "다우존스")
+US_WORDS = ("미국", "나스닥", "NASDAQ", "S&P", "다우존스", "DOWJONES", "RUSSELL", "러셀", "PHLX", "필라델피아")   # 18차 K1 실시간 줄 그릇과 같게(2026-12-05)
 
 
 def us_like(name: str | None, index_name: str | None) -> bool:
