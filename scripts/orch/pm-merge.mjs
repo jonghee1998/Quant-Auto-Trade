@@ -19,6 +19,10 @@ const SELF_CHECKS = ["advance", "work", "publish", "pm-merge"];
 export const HUMAN_ONLY_RE = /(^|\/)(db\/migrations|supabase\/migrations)\/|(^|\/)(kis|orders?|trading|broker)[^/]*\.(py|ts|tsx|mjs|js)$|(^|\/)quant\/(trade|order|kis)\//i;
 const MARK = "<!-- orch-pm-merge:v1 -->";
 const REQ_RE = /<!-- orch-pm-review-req:v1 ([a-f0-9]{40}) -->/;
+const CODEX_REQ_RE = /<!-- orch-pm-codex-req:v1 ([a-f0-9]{40}) -->/;
+/** Codex는 PR을 열 때만 스스로 검수한다 → 새 커밋은 '@codex review'로 부르고, 이만큼 답이 없으면 Claude 대체 검수. */
+export const CODEX_WAIT_MS = 30 * 60_000;
+const reqTimes = (comments, re, sha) => (comments ?? []).filter((c) => re.exec(c.body ?? "")?.[1] === sha).map((c) => Date.parse(c.created_at ?? "")).filter(Number.isFinite);
 
 /**
  * @returns {{action: "merge"|"wait"|"skip", reason: string}}
@@ -39,7 +43,13 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (ci.result === "none") return { action: "wait", reason: "CI 기록 없음" };
   if (ci.result === "pending") return { action: "wait", reason: "CI 대기" };
   if (ci.result === "failure") return { action: "wait", reason: `CI 실패: ${ci.failed.map((f) => f.name).join(", ")}` };
-  const cx = codexOn ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
+  let cx = codexOn ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
+  if (cx.result === "none") {
+    const asked = reqTimes(comments, CODEX_REQ_RE, pr.head.sha);
+    if (!asked.length) return { action: "ask-codex", reason: "이 커밋에 Codex 검수 없음 → @codex review 요청" };
+    if (nowMs - Math.max(...asked) < CODEX_WAIT_MS) return { action: "wait", reason: "Codex 검수 대기" };
+    cx = { result: "error", status: "no_response" };   // 30분 무응답 → Claude 대체 검수
+  }
   if (cx.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
   if (cx.result === "fail") {
     // Codex 지적 → Claude(Opus) 재판정. 지적보다 뒤에 나온 판정만 믿는다(지적을 보고 내린 판정).
@@ -63,7 +73,7 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
 
 /** 이 커밋에 sinceMs 뒤 요청이 있으면 대기, 90분이 지나도 판정이 없으면(실행 실패·취소) 다시 요청한다. */
 function requestReview(comments, pr, nowMs, sinceMs, reason) {
-  const asked = (comments ?? []).filter((c) => REQ_RE.exec(c.body ?? "")?.[1] === pr.head.sha).map((c) => Date.parse(c.created_at ?? "")).filter((t) => Number.isFinite(t) && t >= sinceMs);
+  const asked = reqTimes(comments, REQ_RE, pr.head.sha).filter((t) => t >= sinceMs);
   if (asked.length && nowMs - Math.max(...asked) < REVIEW_RETRY_MS) return { action: "wait", reason: "Claude 검수 진행 중" };
   return { action: "review", reason: `${reason}${asked.length ? " (다시)" : ""}` };
 }
@@ -145,6 +155,11 @@ async function run() {
         continue;
       }
       await rw.post(`/issues/${pr.number}/comments`, { body: `<!-- orch-pm-review-req:v1 ${pr.head.sha} -->\n${C.LOG_MARK}\n🔁 ${d.reason} (커밋 \`${pr.head.sha.slice(0, 7)}\`).` });
+      continue;
+    }
+    if (d.action === "ask-codex" && rw && !paused) {
+      // 소유자 토큰으로 불러야 Codex가 응한다. 표시(커밋 sha)로 커밋당 한 번만.
+      await rw.post(`/issues/${pr.number}/comments`, { body: `@codex review\n\n<!-- orch-pm-codex-req:v1 ${pr.head.sha} -->` });
       continue;
     }
     if (d.action === "skip" && d.reason.startsWith("사람 반영") && rw && !comments.some((c) => (c.body ?? "").includes(MARK))) {
