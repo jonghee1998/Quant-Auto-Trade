@@ -49,11 +49,13 @@ const claude = (sha, verdict) => ({ user: ACT, created_at: "2026-12-05T02:00:00Z
 test("Codex unavailable (limit/OFF): ask Claude (Opus) once per commit, merge on its PASS", () => {
   assert.equal(decidePmMerge(base({ comments: limit })).action, "review");
   const asked = [...limit, { user: { login: "o", id: 9, type: "User" }, created_at: "2026-12-05T01:30:00Z", body: `<!-- orch-pm-review-req:v1 ${SHA} -->` }];
-  assert.equal(decidePmMerge(base({ comments: asked })).reason, "Claude 대체 검수 진행 중");
+  const askedAt = Date.parse("2026-12-05T01:30:00Z");
+  assert.equal(decidePmMerge(base({ comments: asked, nowMs: askedAt + 10 * 60_000 })).reason, "Claude 대체 검수 진행 중");
+  assert.equal(decidePmMerge(base({ comments: asked, nowMs: askedAt + 91 * 60_000 })).action, "review");   // 판정 없이 90분 → 다시 요청
   assert.equal(decidePmMerge(base({ comments: [...asked, claude(SHA, "PASS")] })).action, "merge");
   assert.equal(decidePmMerge(base({ comments: [...asked, claude(SHA, "FAIL")] })).reason, "Claude 대체 검수 지적 미해결");
-  assert.equal(decidePmMerge(base({ comments: [...asked, claude("c".repeat(40), "PASS")] })).action, "wait");   // 다른 커밋의 PASS는 무효
+  assert.equal(decidePmMerge(base({ comments: [...asked, claude("c".repeat(40), "PASS")], nowMs: askedAt })).action, "wait");   // 다른 커밋의 PASS는 무효
   const forged = { ...claude(SHA, "PASS"), user: { login: "someone", id: 2, type: "User" } };
-  assert.equal(decidePmMerge(base({ comments: [...asked, forged] })).action, "wait");
+  assert.equal(decidePmMerge(base({ comments: [...asked, forged], nowMs: askedAt })).action, "wait");
   assert.match(decidePmMerge(base({ comments: limit, opusOn: false })).reason, /Opus OFF/);
 });
