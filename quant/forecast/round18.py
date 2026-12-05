@@ -925,6 +925,70 @@ def t1_mix(d: R17.Data, cell: dict) -> dict:
             "t1_chain_diff": base}
 
 
+def _mix_path(U: pd.Series, C: pd.Series, idx: pd.DatetimeIndex, w_c: float, cost: float) -> pd.Series:
+    """현금 비중 w_c로 고정해 달 첫날마다 맞춘 섞기(옮긴 비중 × 편도 × 2)."""
+    rU = U.pct_change().reindex(idx).fillna(0.0).to_numpy()
+    rC = C.pct_change().reindex(idx).fillna(0.0).to_numpy()
+    m = idx.to_period("M")
+    v, wc, out, prev_m = 1.0, w_c, [], None
+    for t in range(len(idx)):
+        if t > 0:
+            gu, gc = (1 - wc) * (1 + rU[t]), wc * (1 + rC[t])
+            v *= gu + gc
+            wc = gc / (gu + gc)
+        if m[t] != prev_m:
+            if prev_m is not None:
+                v *= 1 - cost * abs(wc - w_c) * 2
+            wc, prev_m = w_c, m[t]
+        out.append(v)
+    return pd.Series(out, index=idx)
+
+
+def t1_views(d: R17.Data, cell: dict) -> dict:
+    """판정 #343 ②(시도 0): D1·D2를 전체·2008-09~2009-03 뺀 판·2020-01~2025-06만으로. 섞기의 현금 비중은 그 판에서 T1이 현금이던 날 비율.
+    미리 정한 읽기: 위기 뺀 판이나 2020 뒤에서 D1 ≤ 0이거나 D2가 상위 20% 밖이면 '레버리지 쏠림 → 현금' 가족을 닫는다."""
+    nav, U, st = R17.run_T1(d, cell)
+    live = nav.dropna()
+    hold = st["_hold"].loc[live.index]
+    _, C, _, _ = R17.t1_levels(d)
+    states = st["_states"]
+    keys = sorted(states)
+    seq = [states[x] for x in keys]
+    rots = []
+    for s_ in range(1, len(seq)):
+        n2, _ = R17.t1_book(U, C, dict(zip(keys, seq[s_:] + seq[:s_])), cost=cell["cost"])
+        rots.append(n2.reindex(live.index))
+    crisis = (live.index >= R17.CRISIS[0]) & (live.index <= R17.CRISIS[1])
+    views = {"전체": (None, np.ones(len(live), bool)), "위기 뺌": ("neutral", ~crisis), "2020 뒤": ("slice", live.index >= R17.POST_FIRST)}
+    out = {}
+    for name, (how, mask) in views.items():
+        w_c = float((hold[mask] == "C").mean())
+        mix = _mix_path(U, C, live.index, w_c, cell["cost"])
+
+        def tf(x: pd.Series) -> pd.Series:
+            x = x.reindex(live.index).ffill()
+            if how == "neutral":
+                return R17.neutralize(x, *R17.CRISIS)
+            if how == "slice":
+                y = x.loc[R17.POST_FIRST:]
+                return y / y.iloc[0]
+            return x
+        t1v, mixv, uv = tf(live), tf(mix), tf(U)
+        wr, _ = R17.pair(t1v, uv, cell["cost"])
+        wm, _ = R17.pair(mixv, uv, cell["cost"])
+        both = wr.index.intersection(wm.index)
+        d1 = W.chain_mean(wr.loc[both]) - W.chain_mean(wm.loc[both]) if len(both) else float("nan")
+        base = R17.chain_diff(t1v, uv, cell["cost"])
+        rr = np.array([R17.chain_diff(tf(r), uv, cell["cost"]) for r in rots])
+        rr = rr[np.isfinite(rr)]
+        share = float(np.mean(rr >= base)) if len(rr) else float("nan")
+        out[name] = {"cash_weight": round(w_c, 3), "t1_vs_u": base, "D1_t1_minus_mix": d1, "D2_share_ge_t1": share}
+    keep = all(out[v]["D1_t1_minus_mix"] > 0 and out[v]["D2_share_ge_t1"] <= 0.20 for v in ("위기 뺌", "2020 뒤"))
+    out["읽기"] = ("위기 뺀 판·2020 뒤에서도 남음 → 과거로 다시 재지 않고 약한 판만 실시간 줄 후보(사람 결정)" if keep
+                 else "위기 뺀 판이나 2020 뒤에서 남지 않음 → '레버리지 쏠림 → 현금' 가족을 닫는다")
+    return out
+
+
 def t1_tax(d: R17.Data, cell: dict) -> dict:
     """D4(보고만): T1 일반 계좌 판 — 갈아탈 때 판 쪽 이익의 15.4%(손실 상계 없음), 기준 U는 1년 구간 끝에 한 번."""
     nav, U, st = R17.run_T1(d, cell)
@@ -1169,7 +1233,7 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     if "R18_DIAG" in ids:
         d = R17.build(raw)
         t1 = [c for c in R17.cells() if c["name"] == "T1_SSI"][0]
-        diag = {"D1·D2 T1": t1_mix(d, t1), "D4 T1 세금 판": t1_tax(d, t1)}
+        diag = {"D1·D2 T1": t1_mix(d, t1), "D4 T1 세금 판": t1_tax(d, t1), "D1·D2 판별(판정 #343 ②)": t1_views(d, t1)}
         _write(out, "r18-diag", table(meta | {"note": "진단만(시도 0)"}, {}, diag=diag), {"meta": meta, "diag": diag})
         return 0
     reason = os.environ.get("R18_RERUN") or None

@@ -297,3 +297,18 @@ def test_split_with_trading_halt_and_stale_close(kdata):
     a = (1 + k.ret["TEST00"].iloc[p:p + 4].fillna(0)).prod()
     b = (1 + k2.ret["TEST00"].iloc[p:p + 4].fillna(0)).prod()
     assert b == pytest.approx(a, rel=0.01) and k2.ret["TEST00"].iloc[p:p + 3].isna().all()        # 정지 날은 수익 없음, 다시 거래한 날에 이어서
+
+
+def test_t1_views_reports_three_views():
+    import sys
+    sys.path.insert(0, "tests")
+    import test_round17 as T17
+    raw = T17.synth_raw(start="2005-01-03", end="2022-12-30", seed=12)
+    d = R17.build(raw)
+    t1 = [c for c in R17.cells() if c["name"] == "T1_SSI"][0]
+    out = R.t1_views(d, t1)
+    assert set(out) == {"전체", "위기 뺌", "2020 뒤", "읽기"}
+    for v in ("전체", "위기 뺌", "2020 뒤"):
+        assert 0 <= out[v]["cash_weight"] <= 1 and 0 <= out[v]["D2_share_ge_t1"] <= 1
+    full = R.t1_mix(d, t1)
+    assert out["전체"]["D1_t1_minus_mix"] == pytest.approx(full["D1_t1_minus_mix"]) and out["전체"]["D2_share_ge_t1"] == pytest.approx(full["D2_share_ge_t1"])
