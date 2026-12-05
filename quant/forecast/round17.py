@@ -1113,9 +1113,9 @@ def leak_test(d: Data, cs: list[dict], names: list[str], *, panel: list[str] | N
     rng = np.random.default_rng(seed)
     base = _decisions(d, cs, names, panel=panel)
     ends = month_end_pos(d.days)
-    firsts = [d.sh[c].first_valid_index() for c in d.sh.columns if d.sh[c].notna().any()]
-    start = (min(firsts) + pd.DateOffset(months=13)) if firsts else d.days[0]      # 결정이 있는 달에서 고른다(좌수가 시작한 뒤 13개월)
-    ends = np.array([i for i in ends if d.days[i] >= start])
+    firsts = [min(v) for k, v in base.items() if k != "_ml" and len(v)]
+    start = max(firsts) if firsts else len(d.days)                    # 모든 F·T1 칸의 첫 결정 뒤 달에서만 고른다(빈 비교로 넘지 않게)
+    ends = np.array([i for i in ends if i >= start])
     pool = ends[len(ends) // 4: -2] if len(ends) > 12 else ends[1:-1]
     picks = sorted(rng.choice(pool, size=min(n_dates, len(pool)), replace=False).tolist()) if len(pool) else []
     same = []

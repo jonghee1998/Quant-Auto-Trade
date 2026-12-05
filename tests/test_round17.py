@@ -429,6 +429,10 @@ def test_leak_test_with_late_share_start_and_empty_ml_rows():
     cs = [c for c in R.cells() if c["kind"] in ("low", "avoid", "abn", "ssi")]
     out = R.leak_test(d, cs, [], panel=list(R.SECTORS)[:12], n_dates=3)
     assert out["pass"] and all(x >= "2007-07" for x in out["dates"])                  # 결정이 있는 달에서 고름
+    raw["shares"]["XBI"] = raw["shares"]["XLK"].assign(date=pd.bdate_range("2000-01-03", periods=len(raw["shares"]["XLK"])))
+    d2 = R.build(raw).cut(R.DISC_END)                                                  # 패널 ETF 하나가 2000년부터여도
+    out2 = R.leak_test(d2, cs, [], panel=["XBI"] + list(R.SECTORS)[:11], n_dates=3)
+    assert out2["pass"] and all(x >= "2007-07" for x in out2["dates"])                # F·T1 첫 결정 뒤에서만 고름
 
 
 def test_s2_t1_needs_no_nav_gap_and_reports_tallies():
