@@ -388,3 +388,34 @@ def test_paired_split_ratio_from_nav_row_and_lagged_aum_flow():
     _, df2 = _split_df(nav2, sh2, na=na2)
     fx2, inf2 = R.fix_splits(df2)
     assert inf2["share_jumps"] and not inf2["units"] and fx2["shares"].iloc[29] == 1e6 and inf2["left"] == 0
+
+
+def test_split_classification_never_uses_rows_after_feature_date():
+    """T−2 날 좌수가 뛰고 NAV는 다음 줄에 뜀(짝 분할): 그날 판정은 뒤 줄을 봐야 하므로 그 설정은 비운다 → 자료를 T−2에서 자른 판과 결정이 같다."""
+    raw = synth_raw(start="2005-01-03", end="2010-12-31", seed=9)
+    d0 = R.build(raw)
+    ends = R.month_end_pos(d0.days)
+    T = ends[40]
+    f = T - R.SH_LAG
+    fday, nday = d0.days[f], d0.days[f + 1]
+    g = raw["shares"]["SDS"].copy()
+    g.loc[g["date"] >= fday, "shares"] /= 4                        # 좌수는 f에 1:4
+    g.loc[g["date"] >= nday, "nav"] *= 4                           # NAV는 다음 줄에
+    g["net_assets"] = g["shares"] * g["nav"]                       # 운용사 순자산도 같은 날 어긋남
+    full = dict(raw, shares={**raw["shares"], "SDS": g})
+    cut = dict(raw, shares={k: (v[v["date"] <= fday] if k in R.LONG2 + R.INV2 else v) for k, v in full["shares"].items()})
+    a, b = R.build(full), R.build(cut)
+    sa, sb = R.ssi(a), R.ssi(b)
+    assert np.isnan(sa[T]) and np.isnan(sb[T])                     # 판정이 안 끝난 날 → 그 달 신호 없음(두 판 같음)
+    assert sa.loc[:ends[39]].equals(sb.loc[:ends[39]])
+    fl = R.flow_frame(a.sh[["SDS"]], a.bad[["SDS"]], 21, a.unsure[["SDS"]])["SDS"]
+    assert abs(fl.iloc[f + 25]) < 0.2                              # 판정이 끝난 뒤에는 고친 값(가짜 설정 없음)
+
+
+def test_build_skips_all_zero_share_ticker():
+    raw = synth_raw(start="2005-01-03", end="2007-12-31", seed=10)
+    g = raw["shares"]["XLB"].copy()
+    g["shares"] = 0.0
+    raw["shares"]["XLB"] = g
+    d = R.build(raw)
+    assert "XLB" not in d.sh

@@ -136,6 +136,7 @@ class Data:
     nav_raw: pd.DataFrame                      # 고치기 전 NAV(종가 ÷ NAV — 같은 날 단위끼리)
     na: pd.DataFrame
     bad: pd.DataFrame                          # 못 고친 분할 날(그날을 지나는 설정은 비움)
+    unsure: pd.DataFrame                       # 큰 변화 판정이 아직 안 끝난 날(그날 끝나는 설정은 비움 — 미래 줄로 판정하지 않게)
     fx: pd.Series                              # 원/달러(미국 날짜, 앞 값)
     rate_kr: pd.Series                         # 한국 3개월 금리(월, 처음 발표 값)
     tbill: pd.Series                           # 미국 3개월 국채(일, %)
@@ -146,7 +147,7 @@ class Data:
         days = self.days[keep]
         f = lambda x: x.loc[x.index <= end]  # noqa: E731
         return replace(self, days=days, px=f(self.px), close=f(self.close), vol=f(self.vol), sh=f(self.sh), sh_raw=f(self.sh_raw),
-                       nav=f(self.nav), nav_raw=f(self.nav_raw), na=f(self.na), bad=f(self.bad), fx=self.fx.loc[:end], tbill=self.tbill.loc[:end],
+                       nav=f(self.nav), nav_raw=f(self.nav_raw), na=f(self.na), bad=f(self.bad), unsure=f(self.unsure), fx=self.fx.loc[:end], tbill=self.tbill.loc[:end],
                        rate_kr=self.rate_kr.loc[:end])
 
 
@@ -163,7 +164,8 @@ def fix_splits(df: pd.DataFrame, expected: pd.Series | None = None) -> tuple[pd.
     - NAV와 좌수가 2줄 안에서 따로 뜀(운용사가 한쪽을 하루 늦게 고침) → 짝을 지어 분할로 고침.
     - 좌수만 뛰고 운용사가 적은 순자산은 이어짐 → 좌수 단위만 바뀜(units)으로 고침. 순자산도 같이 움직이면 진짜 설정·환매(share_jumps, 보고).
     - 흔한 비율(2~25와 역수)에서 15% 넘게 벗어나거나 판단할 재료가 없으면 못 고침(bad) → 그 날을 지나는 설정은 비운다.
-    NAV가 빈 줄은 건너뛰고 마지막 값과 비교한다. 미래 분할이 과거 '수준'을 바꾸지만 설정(두 날의 비율)은 그대로다."""
+    NAV가 빈 줄은 건너뛰고 마지막 값과 비교한다. 미래 분할이 과거 '수준'을 바꾸지만 설정(두 날의 비율)은 그대로다.
+    큰 변화가 있는 줄 e의 판정은 e+2 줄까지 보므로, e ≤ 설정 끝 날 < (e+2 줄 날)인 설정은 그때 알 수 없었다 → `unsure`로 돌려 비운다."""
     d = df.dropna(subset=["shares"]).sort_values("date").drop_duplicates("date", keep="last")
     zero = int((d["shares"] <= 0).sum())
     d = d[d["shares"] > 0].reset_index(drop=True).copy()               # 좌수 0 이하 줄은 오류 → 빈 날로(앞 값)
@@ -247,8 +249,9 @@ def fix_splits(df: pd.DataFrame, expected: pd.Series | None = None) -> tuple[pd.
         else:
             flows.append(str(days.iloc[ev[1]].date()))
     d["shares"], d["nav"] = sh, nav
+    unsure = [(str(days.iloc[e].date()), str(days.iloc[e + 2].date()) if e + 2 < n else None) for e in sorted(set(nj) | set(sj))]
     info = {"fixed": sorted(fixed), "units": sorted(units), "nav_only": sorted(nav_only), "bad": sorted(str(x.date()) for x in set(bad)),
-            "share_jumps": sorted(flows), "zero_rows": zero}
+            "share_jumps": sorted(flows), "zero_rows": zero, "unsure": unsure}
     info["left"] = _split_left(d, info)
     return d, info
 
@@ -294,7 +297,7 @@ def build(raw: dict, *, end: pd.Timestamp = LAST) -> Data:
     days = pd.DatetimeIndex(adj[REF].dropna().index)
     px = adj.reindex(days).ffill()
     close, vol = close.reindex(days), vol.reindex(days)
-    sh, shr, nav, navr, na, bad, info = {}, {}, {}, {}, {}, {}, {}
+    sh, shr, nav, navr, na, bad, uns, info = {}, {}, {}, {}, {}, {}, {}, {}
     rets = adj.pct_change(fill_method=None)
     for t, df in (raw.get("shares") or {}).items():
         g = df.copy()
@@ -305,6 +308,8 @@ def build(raw: dict, *, end: pd.Timestamp = LAST) -> Data:
         lev = LEV.get(t)
         expected = lev[0] * rets[lev[1]] if (lev and lev[1] in rets) else None
         fx_, inf = fix_splits(g, expected)
+        if fx_.empty:                                                # 좌수가 모두 0 이하
+            continue
         first = fx_["date"].iloc[0]
         on_days = fx_.set_index("date")
         present = on_days.index.intersection(days)
@@ -321,6 +326,13 @@ def build(raw: dict, *, end: pd.Timestamp = LAST) -> Data:
             if pos < len(days):
                 b.iloc[pos] = True
         bad[t] = b
+        u = pd.Series(False, index=days)
+        for a_, b_ in inf["unsure"]:
+            m = days >= pd.Timestamp(a_)
+            if b_ is not None:
+                m &= days < pd.Timestamp(b_)
+            u[m] = True
+        uns[t] = u
         info[t] = {"first": str(first.date()), "last": str(on_days.index.max().date()), "rows": int(len(on_days)),
                    "missing": float(1 - len(present.intersection(span)) / len(span)) if len(span) else float("nan"), **inf}
     mk = lambda m: pd.DataFrame(m, index=days)  # noqa: E731
@@ -331,7 +343,8 @@ def build(raw: dict, *, end: pd.Timestamp = LAST) -> Data:
     tb = tb[tb.index <= end] if len(tb) else tb
     rate = raw.get("rate_kr", pd.Series(dtype=float))
     rate = rate[rate.index <= end] if len(rate) else rate
-    return Data(days, px, close, vol, mk(sh), mk(shr), mk(nav), mk(navr), mk(na), mk(bad).fillna(False).astype(bool), fx_on, rate, tb,
+    return Data(days, px, close, vol, mk(sh), mk(shr), mk(nav), mk(navr), mk(na), mk(bad).fillna(False).astype(bool),
+                mk(uns).fillna(False).astype(bool), fx_on, rate, tb,
                 {"shares": info, "end": str(end.date())})
 
 
@@ -342,13 +355,16 @@ def month_end_pos(days: pd.DatetimeIndex) -> np.ndarray:
     return s.groupby(days.to_period("M")).max().to_numpy()
 
 
-def flow_frame(sh: pd.DataFrame, bad: pd.DataFrame, L: int) -> pd.DataFrame:
-    """설정 = ln(좌수 t ÷ 좌수 t−L). (t−L, t]에 못 고친 분할 날이 있으면 비움."""
+def flow_frame(sh: pd.DataFrame, bad: pd.DataFrame, L: int, unsure: pd.DataFrame | None = None) -> pd.DataFrame:
+    """설정 = ln(좌수 t ÷ 좌수 t−L). (t−L, t]에 못 고친 분할 날이 있거나, t가 큰 변화 판정이 아직 안 끝난 날이면 비움."""
     with np.errstate(divide="ignore", invalid="ignore"):
         f = np.log(sh / sh.shift(L))
     f = f.where(np.isfinite(f))
     hit = bad.reindex_like(sh).fillna(False).astype(int).rolling(L, min_periods=1).sum() > 0
-    return f.mask(hit)
+    f = f.mask(hit)
+    if unsure is not None:
+        f = f.mask(unsure.reindex_like(sh).fillna(False).astype(bool))
+    return f
 
 
 def eligible(d: Data, names: list[str], i: int) -> list[str]:
@@ -367,7 +383,7 @@ def eligible(d: Data, names: list[str], i: int) -> list[str]:
 def signals(d: Data, cell: dict, names: list[str], *, lag: int = SH_LAG) -> dict[int, pd.Series]:
     """결정일(달 마지막 거래일) 위치 → 업종별 신호(낮을수록 고름; avoid는 높을수록 뺌). T−lag 좌수까지만."""
     cols = [k for k in names if k in d.sh]
-    fl = flow_frame(d.sh[cols], d.bad[cols], cell["L"]).reindex(columns=names)
+    fl = flow_frame(d.sh[cols], d.bad[cols], cell["L"], d.unsure[cols]).reindex(columns=names)
     ends = [i for i in month_end_pos(d.days) if i - lag >= 0]
     vals = {i: fl.iloc[i - lag] for i in ends}
     if cell["kind"] != "abn":
@@ -639,7 +655,7 @@ def measure_F(d: Data, cell: dict, names: list[str], *, preds: dict | None = Non
 def ssi(d: Data, *, lag: int = SH_LAG, L: int = 21) -> pd.Series:
     """결정일 위치 → SSI = 2배 3개 1개월 설정 평균 − 인버스 2배 3개 평균(T−lag 좌수). 하나라도 비면 빈 값(그 달 신호 없음)."""
     cols = [k for k in LONG2 + INV2 if k in d.sh]
-    fl = flow_frame(d.sh[cols], d.bad[cols], L).reindex(columns=list(LONG2 + INV2))
+    fl = flow_frame(d.sh[cols], d.bad[cols], L, d.unsure[cols]).reindex(columns=list(LONG2 + INV2))
     out = {}
     for i in month_end_pos(d.days):
         if i - lag < 0:
@@ -748,7 +764,8 @@ def ml_frames(d: Data, panel: list[str]) -> dict[str, pd.DataFrame]:
     ls = np.log(d.px[REF])
     sh = d.sh.reindex(columns=panel)
     bad = d.bad.reindex(columns=panel).fillna(False)
-    fr = {f"fl{L}": flow_frame(sh, bad, L) for L in (5, 21, 63, 126)}
+    uns = d.unsure.reindex(columns=panel).fillna(False)
+    fr = {f"fl{L}": flow_frame(sh, bad, L, uns) for L in (5, 21, 63, 126)}
     f21 = fr["fl21"]
     fr["abn"] = f21 - sum(f21.shift(21 * k) for k in range(1, 13)) / 12
     na = d.na.reindex(columns=panel)
