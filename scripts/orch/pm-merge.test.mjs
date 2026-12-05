@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { decidePmMerge, HUMAN_ONLY_RE } from "./pm-merge.mjs";
+import * as C from "./core.mjs";
 import { CODEX_BOT } from "./core.mjs";
 
 const SHA = "b".repeat(40);
@@ -20,7 +21,7 @@ test("waits for CI, Codex, findings, conflicts; Codex OFF needs CI only", () => 
   assert.equal(decidePmMerge(base({ comments: codex("c".repeat(40), false) })).reason, "Codex 검수 대기");   // review of an older head does not count
   assert.equal(decidePmMerge(base({ comments: codex(SHA, false, "running") })).action, "wait");
   assert.equal(decidePmMerge(base({ pr: pr({ mergeable: false }) })).action, "wait");
-  assert.equal(decidePmMerge(base({ comments: [], codexOn: false })).action, "merge");
+  assert.equal(decidePmMerge(base({ comments: [], codexOn: false })).action, "review");   // Codex OFF → Claude 대체 검수
   assert.equal(decidePmMerge(base({ checks: [] })).reason, "CI 기록 없음");
 });
 
@@ -40,4 +41,19 @@ test("human-only changes (production DB migrations, order/trading code) are skip
   const d = decidePmMerge(base({ files: ["docs/a.md", "quant/kis_client.py"] }));
   assert.equal(d.action, "skip");
   assert.match(d.reason, /사람 반영 대상/);
+});
+
+const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+const limit = [{ user: CODEX_BOT, created_at: "2026-12-05T01:00:00Z", body: "You have reached your Codex usage limits for code reviews." }];
+const claude = (sha, verdict) => ({ user: ACT, created_at: "2026-12-05T02:00:00Z", body: C.claudeReviewComment({ sha, verdict, summary: "s", findings: verdict === "FAIL" ? [{ path: "a", line: 1, body: "b" }] : [], runUrl: "u" }) });
+test("Codex unavailable (limit/OFF): ask Claude (Opus) once per commit, merge on its PASS", () => {
+  assert.equal(decidePmMerge(base({ comments: limit })).action, "review");
+  const asked = [...limit, { user: { login: "o", id: 9, type: "User" }, created_at: "2026-12-05T01:30:00Z", body: `<!-- orch-pm-review-req:v1 ${SHA} -->` }];
+  assert.equal(decidePmMerge(base({ comments: asked })).reason, "Claude 대체 검수 진행 중");
+  assert.equal(decidePmMerge(base({ comments: [...asked, claude(SHA, "PASS")] })).action, "merge");
+  assert.equal(decidePmMerge(base({ comments: [...asked, claude(SHA, "FAIL")] })).reason, "Claude 대체 검수 지적 미해결");
+  assert.equal(decidePmMerge(base({ comments: [...asked, claude("c".repeat(40), "PASS")] })).action, "wait");   // 다른 커밋의 PASS는 무효
+  const forged = { ...claude(SHA, "PASS"), user: { login: "someone", id: 2, type: "User" } };
+  assert.equal(decidePmMerge(base({ comments: [...asked, forged] })).action, "wait");
+  assert.match(decidePmMerge(base({ comments: limit, opusOn: false })).reason, /Opus OFF/);
 });
