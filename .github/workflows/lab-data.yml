@@ -3,6 +3,7 @@ name: lab-data
 # task=french-list(자료실 파일 이름 목록, files=정규식 거르기) · french-probe(파일 하나 형식 확인, 저장 안 함) → task=french(켄 프렌치 자료실 전부, 없는 파일은 건너뜀)
 # task=shiller(-probe)(실러 ie_data.xls 1871~) · fred-long(FRED 월 시장 금리 AAA·BAA 1919~, TB3MS, GS10 — 12차 발견용) · jst(-probe)(JST Macrohistory 연 1870~, 13차)
 # task=oecd(-probe)(FRED의 OECD 월 3개월 금리·CPI 17개국 + 일 환율 DEX — 14차 설계 #314)
+# task=etf-shares(-probe)(미국 ETF 좌수 이력: SSGA 엑셀·ProShares CSV, 키 없음 — 17차 설계 #335. probe는 files에 쉼표 티커, 저장 안 함)
 # 필요한 Secrets: R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET, fred-long·oecd는 FRED_API_KEY
 run-name: "lab-data ${{ inputs.task }}"
 on:
@@ -12,7 +13,7 @@ on:
         description: '할 일'
         type: choice
         default: french-probe
-        options: [french-list, french-probe, french-bundle-probe, french-bundles, french, shiller-probe, shiller, fred-long, jst-probe, jst, oecd-probe, oecd]
+        options: [french-list, french-probe, french-bundle-probe, french-bundles, french, shiller-probe, shiller, fred-long, jst-probe, jst, oecd-probe, oecd, etf-shares-probe, etf-shares]
       files: { description: 'french: 파일 고르기(쉼표, 빈칸=전부) · french-probe: 파일 하나', default: '' }
 permissions:
   contents: read
@@ -68,5 +69,13 @@ jobs:
             oecd) python -u -m quant.ingest.oecd | tee -a "$GITHUB_STEP_SUMMARY" ;;
             jst-probe) python -u -m quant.ingest.longrun --what jst --probe | tee -a "$GITHUB_STEP_SUMMARY" ;;
             jst) python -u -m quant.ingest.longrun --what jst | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            etf-shares-probe)
+              t="${FILES:-XLK,SPY,XLRE,XBI,SSO,SDS}"
+              [[ "$t" =~ ^[A-Za-z,]+$ ]] || { echo "files 는 쉼표로 나눈 티커"; exit 1; }
+              python -u -m quant.ingest.etf_shares --probe "$t" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            etf-shares)
+              if [[ -z "$FILES" ]]; then python -u -m quant.ingest.etf_shares --all | tee -a "$GITHUB_STEP_SUMMARY"
+              else [[ "$FILES" =~ ^[A-Za-z,]+$ ]] || { echo "files 는 쉼표로 나눈 티커"; exit 1; }
+                python -u -m quant.ingest.etf_shares --tickers "$FILES" | tee -a "$GITHUB_STEP_SUMMARY"; fi ;;
             *) echo "모르는 task: $TASK"; exit 1 ;;
           esac
