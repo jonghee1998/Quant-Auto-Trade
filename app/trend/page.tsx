@@ -26,7 +26,7 @@ export default async function Trend({ searchParams }: { searchParams: Promise<{ 
       {query && (
         <section className="card">
           <h2>‘{q}’ 찾기 결과 {found.length + foundQ.length}개</h2>
-          {found.length + foundQ.length === 0 && <div className="sub" style={{ marginTop: 6 }}>목록에 없어요. 한국은 거래대금 상위, 미국은 대표 종목만 있어요.</div>}
+          {found.length + foundQ.length === 0 && <div className="sub" style={{ marginTop: 6 }}>목록에 없어요. 한국은 거래대금 상위, 미국은 대표 종목만 있고, 지표는 시장 화면에 있는 것만 찾아요.</div>}
           {foundQ.map((x) => (
             <Link key={'Q:' + x.id} href={`/indicator/${x.id}`} className="row">
               <span style={{ fontSize: 14 }}>{x.name} <span className="sub">지표</span></span>
