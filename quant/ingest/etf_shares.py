@@ -5,14 +5,18 @@
 - 주소는 운용사마다 후보 몇 개를 차례로 시도한다(`--probe`로 먼저 어느 것이 되는지·열 이름·기간을 확인). 키 없음.
 - 원본은 R2 `us/etf_shares/raw/<운용사>/<티커>.<확장자>`(SHA-256을 manifest에), 정리본은 `us/etf_shares/<운용사>/<티커>.parquet`
   (date·nav·shares·net_assets). 로그에는 티커·줄 수·기간만(값 없음).
+- `--px`: 17차 M 학습 패널 가운데 DB 수집 목록(`universe.py`)에 없는 SSGA ETF의 일별 가격(종가·배당 포함 수정 종가·거래량)을 Tiingo로
+  한 번 받아 `us/etf_shares/px/<티커>.parquet`에 둔다(`TIINGO_TOKEN`, 시간당 50건 한도 안).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import io
+import os
 import re
 import time
+from datetime import date
 
 import pandas as pd
 
@@ -32,6 +36,16 @@ URLS = {
 HEADERS = {"User-Agent": "Mozilla/5.0 (research; quant-auto-trade)"}
 COLS = ["date", "nav", "shares", "net_assets"]
 ROOT = "us/etf_shares"
+PX_ROOT = f"{ROOT}/px"
+PX_START = date(1998, 1, 1)
+
+
+def px_extra() -> list[str]:
+    """M 학습 패널 가운데 DB 가격 수집 목록에 없는 SSGA ETF."""
+    from .universe import SECTORS as U_SECTORS
+    from .universe import US_ETFS
+    have = set(US_ETFS) | set(U_SECTORS)
+    return [t for t in SSGA if t not in have]
 
 
 def source_of(ticker: str) -> str:
@@ -148,6 +162,35 @@ def run(fetch: Fetch, store, tickers: list[str], *, log=print, sleep=time.sleep)
     return s
 
 
+def run_px(fetch: Fetch, store, tickers: list[str], token: str, *, end: date | None = None, log=print, sleep=time.sleep) -> dict:
+    """Tiingo 일별 가격 → `us/etf_shares/px/<티커>.parquet`(date·close·adj_close·volume). 빈 응답은 실패로 세고 이전 저장본을 덮지 않는다."""
+    from .sources import tiingo_daily
+    man = store.get_json(f"{PX_ROOT}/manifest.json", {}) or {}
+    ok, bad = 0, []
+    for t in tickers:
+        try:
+            rows = tiingo_daily(fetch, t, PX_START, end or date.today(), token)
+            if not rows:
+                raise ValueError("빈 응답")
+            df = pd.DataFrame(rows)
+            out = pd.DataFrame({"date": pd.to_datetime(df["date"]), "close": df["close"].astype(float),
+                                "adj_close": (df["close"] * df["adj_factor"]).astype(float), "volume": pd.to_numeric(df["volume"], errors="coerce")})
+            out = out.drop_duplicates("date", keep="last").sort_values("date").reset_index(drop=True)
+        except Exception as e:  # noqa: BLE001 — 하나가 실패해도 나머지는 받는다
+            bad.append(t)
+            log(f"{t}: 가격 실패 {type(e).__name__}")
+            continue
+        store.put_frame(f"{PX_ROOT}/{t}.parquet", out)
+        man[t] = {"rows": int(len(out)), "first": str(out["date"].min().date()), "last": str(out["date"].max().date()),
+                  "fetched_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")}
+        ok += 1
+        sleep(1.0)
+    store.put_json(f"{PX_ROOT}/manifest.json", man)
+    s = {"받음": ok, "실패": bad, "전체": len(man)}
+    log(f"etf_shares 가격 요약: {s}")
+    return s
+
+
 def load(store, ticker: str) -> pd.DataFrame | None:
     df = store.get_frame(f"{ROOT}/{source_of(ticker)}/{ticker}.parquet")
     if df is not None and not df.empty:
@@ -160,6 +203,7 @@ def main() -> int:
     ap.add_argument("--probe", default="", help="쉼표로 나눈 티커 — 받아서 형식·기간만 출력(저장 안 함)")
     ap.add_argument("--all", action="store_true", help="SSGA·ProShares 목록 전부 받기")
     ap.add_argument("--tickers", default="", help="쉼표로 나눈 티커만 받기")
+    ap.add_argument("--px", default="", help="Tiingo 가격: 'extra'(DB 목록에 없는 SSGA 전부) 또는 쉼표 티커")
     a = ap.parse_args()
     from .http import requests_fetch
     if a.probe:
@@ -170,6 +214,14 @@ def main() -> int:
     if not configured():
         print("R2 키 없음 → 건너뜀")
         return 0
+    if a.px:
+        token = os.environ.get("TIINGO_TOKEN", "")
+        if not token:
+            print("TIINGO_TOKEN 없음 → 건너뜀")
+            return 1
+        tickers = px_extra() if a.px == "extra" else [x.strip().upper() for x in a.px.split(",") if re.fullmatch(r"[A-Za-z]{2,6}", x.strip())]
+        s = run_px(requests_fetch(), R2(), tickers, token)
+        return 0 if s["받음"] else 1
     tickers = SSGA + PROSHARES if a.all else [x.strip().upper() for x in a.tickers.split(",") if re.fullmatch(r"[A-Za-z]{2,6}", x.strip())]
     s = run(requests_fetch(), R2(), tickers)
     return 0 if s["받음"] else 1

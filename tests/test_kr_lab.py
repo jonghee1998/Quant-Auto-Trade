@@ -212,7 +212,7 @@ def test_round_cuts_prices_after_period_and_reports_without_codes():
 
 def test_experiment_table_matches_plan():
     assert len(E.EXPS) == 15 and sum(len(v) for v in E.ABLATE.values()) == 12
-    assert E.PLAN_ISSUE == 331            # lab-kr 워크플로가 여기서 읽는 '지금 도는 라운드'의 설계 Issue (16차: 실시간 장부 P2·P3·P4)
+    assert E.PLAN_ISSUE == 335            # lab-kr 워크플로가 여기서 읽는 '지금 도는 라운드'의 설계 Issue (17차: ETF 좌수)
     assert E.N_TRIALS == 232 and (E.TOP, E.KEEP, E.GONE) == (30, 60, 0.5)
     assert E.BY_ID["K1_H3"]["horizon"] == 3 and E.BY_ID["K1_H3"]["third"] and E.BY_ID["K1_B2"]["sector"]
     assert (L.FEE, L.SLIP, L.SELL_TAX) == (0.00015, 0.0015, 0.0020)

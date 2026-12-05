@@ -99,3 +99,22 @@ def test_empty_history_is_failure_and_keeps_previous():
     assert s["받음"] == 0 and s["실패"] == ["SSO"]
     pd.testing.assert_frame_equal(st.f[f"{E.ROOT}/proshares/SSO.parquet"], before)              # 이전 이력 그대로
     assert st.get_json(f"{E.ROOT}/manifest.json")["SSO"]["rows"] == 2
+
+
+def test_px_extra_and_tiingo_prices_stored():
+    assert "XLK" not in E.px_extra() and "XBI" in E.px_extra()                                   # DB 목록에 있는 것은 안 받음
+    body = json.dumps([{"date": "2026-12-01T00:00:00.000Z", "close": 10.0, "adjClose": 9.0, "open": 10, "high": 10, "low": 10, "volume": 100},
+                       {"date": "2026-12-02T00:00:00.000Z", "close": 11.0, "adjClose": 9.9, "open": 11, "high": 11, "low": 11, "volume": 200}])
+    calls = []
+
+    def fetch(url, params=None, headers=None):
+        calls.append((url, headers))
+        if "/test02/" in url:
+            return Response(200, "[]", b"[]")
+        return Response(200, body, body.encode())
+    st = MemStore()
+    s = E.run_px(fetch, st, ["TEST01", "TEST02"], "가짜토큰", log=lambda *_: None, sleep=lambda *_: None)
+    assert s["받음"] == 1 and s["실패"] == ["TEST02"]                                            # 빈 응답은 실패, 저장 안 함
+    df = st.f[f"{E.PX_ROOT}/TEST01.parquet"]
+    assert list(df.columns) == ["date", "close", "adj_close", "volume"] and df["adj_close"].iloc[-1] == pytest.approx(9.9)
+    assert f"{E.PX_ROOT}/TEST02.parquet" not in st.f and calls[0][1]["Authorization"].startswith("Token ")
