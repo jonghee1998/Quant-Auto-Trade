@@ -22,7 +22,9 @@ const REQ_RE = /<!-- orch-pm-review-req:v1 ([a-f0-9]{40}) -->/;
 /**
  * @returns {{action: "merge"|"wait"|"skip", reason: string}}
  */
-export function decidePmMerge({ pr, owner, labels, files, checks, comments, codexOn = true, opusOn = true }) {
+export const REVIEW_RETRY_MS = 90 * 60_000;
+
+export function decidePmMerge({ pr, owner, labels, files, checks, comments, codexOn = true, opusOn = true, nowMs = Date.now() }) {
   if (!labels.includes(PM_LABEL)) return { action: "skip", reason: "orch:pm 라벨 없음" };
   if (pr.state !== "open" || pr.merged) return { action: "skip", reason: "열린 PR 아님" };
   if (pr.draft) return { action: "skip", reason: "초안" };
@@ -46,8 +48,10 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (cl.result === "fail") return { action: "wait", reason: "Claude 대체 검수 지적 미해결" };
   if (cl.result === "error") return { action: "wait", reason: "Claude 대체 검수 실패 — PM 확인 필요" };
   if (!opusOn) return { action: "wait", reason: `Codex 검수 불가(${cx.status}), Opus OFF` };
-  const asked = (comments ?? []).some((c) => REQ_RE.exec(c.body ?? "")?.[1] === pr.head.sha);
-  return asked ? { action: "wait", reason: "Claude 대체 검수 진행 중" } : { action: "review", reason: `Codex 검수 불가(${cx.status}) → Claude 대체 검수 요청` };
+  // 요청 뒤 90분이 지나도 판정이 없으면(실행 실패·취소) 다시 요청한다.
+  const asked = (comments ?? []).filter((c) => REQ_RE.exec(c.body ?? "")?.[1] === pr.head.sha).map((c) => Date.parse(c.created_at ?? "")).filter(Number.isFinite);
+  if (asked.length && nowMs - Math.max(...asked) < REVIEW_RETRY_MS) return { action: "wait", reason: "Claude 대체 검수 진행 중" };
+  return { action: "review", reason: `Codex 검수 불가(${cx.status}) → Claude 대체 검수 요청${asked.length ? " (다시)" : ""}` };
 }
 
 /** Read-only review of a PM PR (no plan): the diff against main. Same verdict file as the engine's claude-review. */
@@ -96,7 +100,7 @@ async function run() {
   const env = process.env;
   const repo = env.GITHUB_REPOSITORY;
   const owner = repo.split("/")[0];
-  const ro = client(env.READ_TOKEN || env.BOT_PAT, repo);
+  const ro = client(env.READ_TOKEN || env.BOT_PAT, repo);   // 워크플로 토큰: 읽기 + review 잡 디스패치(actions: write)
   const rw = env.BOT_PAT ? client(env.BOT_PAT, repo) : null;
   const sw = C.readSwitches(env);
   const paused = C.gateReason(sw);
@@ -109,9 +113,14 @@ async function run() {
     const d = decidePmMerge({ pr, owner, labels: (pr.labels ?? []).map((l) => l.name), files, checks, comments, codexOn: sw.codex, opusOn: sw.opus });
     console.log(`[pm-merge] #${pr.number} ${d.action}: ${d.reason}`);
     if (d.action === "review" && rw && !paused) {
-      // 커밋당 한 번: 요청 표시를 먼저 남기고 review 잡을 부른다(이 저장소 GITHUB_TOKEN 댓글만 판정으로 믿는다).
+      // review 잡을 먼저 부르고(워크플로 토큰 — BOT_PAT에는 Actions 권한이 없음), 성공했을 때만 요청 표시를 남긴다.
+      try {
+        await ro.post(`/actions/workflows/pm-merge.yml/dispatches`, { ref: "main", inputs: { review_pr: String(pr.number), sha: pr.head.sha } });
+      } catch (e) {
+        console.log(`[pm-merge] #${pr.number} review dispatch failed: ${e.status ?? e.message}`);
+        continue;
+      }
       await rw.post(`/issues/${pr.number}/comments`, { body: `<!-- orch-pm-review-req:v1 ${pr.head.sha} -->\n${C.LOG_MARK}\n🔁 ${d.reason} (커밋 \`${pr.head.sha.slice(0, 7)}\`).` });
-      await rw.post(`/actions/workflows/pm-merge.yml/dispatches`, { ref: "main", inputs: { review_pr: String(pr.number), sha: pr.head.sha } });
       continue;
     }
     if (d.action === "skip" && d.reason.startsWith("사람 반영") && rw && !comments.some((c) => (c.body ?? "").includes(MARK))) {
