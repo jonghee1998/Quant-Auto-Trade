@@ -36,6 +36,7 @@ jobs:
       contents: read
       pull-requests: read
       checks: read
+      actions: write      # Codex 불가 시 review 잡 디스패치(BOT_PAT에는 Actions 권한 없음)
     steps:
       - uses: actions/checkout@v4
         with:

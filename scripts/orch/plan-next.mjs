@@ -4,7 +4,8 @@
 //                                 or records "nothing to do" and the human to-do list in the orch:human Issue.
 // Flow inside plan-next.yml: Codex (read-only) writes a fact sheet about the current phase's remaining work and the
 // code it touches → Claude (Opus) picks the next piece of work and writes the plan, using the fact sheet.
-// Guards: auto mode only; nothing open ([plan] Issue or orch:run); not after a blocked/cancelled run; a daily cap;
+// Guards: auto mode only; nothing open ([plan] Issue or orch:run); a blocked run holds planning only while Codex PM may
+// still resume it (C.PARK_AFTER_MIN) — after that it waits for a person and the next plan avoids its area; a daily cap;
 // after "nothing to do" it does not run again until main changes.
 import fs from "node:fs";
 import path from "node:path";
@@ -29,19 +30,38 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   const real = issues.filter((i) => !i.pull_request);
   const labels = (i) => (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
-  const openPlan = real.find((i) => i.state === "open" && String(i.title ?? "").startsWith("[plan]"));
-  if (openPlan) return { skip: true, reason: `열린 계획이 있음 (#${openPlan.number})` };
-  const running = real.find((i) => i.state === "open" && labels(i).includes(C.LABELS.run));
+  const open = real.filter((i) => i.state === "open");
+  const parked = open.filter((i) => C.isParked(i, nowMs));   // 사람 판단 대기 run([plan] Issue 자체)은 막지 않는다
+  const openPlan = open.find((i) => String(i.title ?? "").startsWith("[plan]") && !parked.includes(i));
+  if (openPlan && !labels(openPlan).some((l) => l === C.LABELS.run || l === C.LABELS.blocked)) return { skip: true, reason: `열린 계획이 있음 (#${openPlan.number})` };
+  const blocked = open.find((i) => labels(i).includes(C.LABELS.blocked) && !parked.includes(i));
+  if (blocked) return { skip: true, reason: `중단된 run 이 있음 (#${blocked.number}) — 자동 재개 시도 중(${C.PARK_AFTER_MIN}분)` };
+  const running = open.find((i) => labels(i).includes(C.LABELS.run) && !parked.includes(i));
   if (running) return { skip: true, reason: `진행 중인 run 이 있음 (#${running.number})` };
-  const blocked = real.find((i) => i.state === "open" && labels(i).includes(C.LABELS.blocked));
-  if (blocked) return { skip: true, reason: `중단된 run 이 있음 (#${blocked.number}) — 사람 판단 대기` };
   const today = kstDay(nowMs);
   const made = real.filter((i) => (i.body ?? "").includes(PLAN_MARK) && i.created_at && kstDay(Date.parse(i.created_at)) === today).length;
   if (made >= dailyCap) return { skip: true, reason: `오늘 자동 계획 ${made}개로 하루 상한(${dailyCap})에 닿음` };
   const st = readNextState(human?.body);
   if (st?.none && st.mainSha === mainSha) return { skip: true, reason: "지난번에 할 일 없음으로 끝났고 그 뒤 main 이 바뀌지 않음" };
   if (st?.failAt && nowMs - Date.parse(st.failAt) < 60 * 60 * 1000) return { skip: true, reason: "1시간 안에 계획 작성이 실패함 — 잠시 뒤 다시" };
-  return { skip: false };
+  return { skip: false, parked: parked.map(parkedInfo) };
+}
+
+/** 사람 판단을 기다리는 run 요약(다음 계획이 겹치지 않게). */
+export function parkedInfo(issue) {
+  const st = C.readState(issue.body) ?? {};
+  const p = C.parsePlan(issue.body);
+  return { number: issue.number, title: String(issue.title ?? "").slice(0, 120), step: st.step ?? null, reason: String(st.reason ?? "").slice(0, 300), goal: p.ok ? String(p.plan.goal ?? "").slice(0, 300) : "" };
+}
+
+export function parkedSection(parked) {
+  if (!parked?.length) return "";
+  return [
+    "## 사람 판단을 기다리는 run (건드리지 않는다)",
+    ...parked.map((r) => `- #${r.number} ${r.title} — Step ${r.step ?? "-"} 중단: ${r.reason}${r.goal ? ` (목표: ${r.goal})` : ""}`),
+    "- 위 run 이 고치던 일·파일·기능과 겹치지 않고, 그 결과에 의존하지 않는 일을 고른다. 그 run 의 문제를 대신 풀거나 같은 파일을 바꾸지 않는다.",
+    "- 겹치지 않는 일이 없으면 계획을 쓰지 않는다(.orch/NEXT_NONE.md 에 '사람 판단 대기 run 과 겹침'이라고 쓴다).",
+  ].join("\n");
 }
 
 export function readNextState(body) {
@@ -65,12 +85,13 @@ export function codexPrompt({ repo }) {
   ].join("\n\n");
 }
 
-export function claudePrompt({ repo, facts }) {
+export function claudePrompt({ repo, facts, parked = [] }) {
   return [
     `너는 ${repo} 의 PM(Claude)이다. 자동 모드라 사람 없이 다음 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
     `## 읽을 것\n${CONTEXT_FILES}. 아래 Codex 사전 분석을 참고하되, 계획에 쓰는 파일·함수·줄 번호는 직접 열어 확인한다.`,
     "## Codex 사전 분석",
     facts?.trim() ? facts.trim().slice(0, 12000) : "(없음 — Codex 를 쓰지 못함. 직접 분석한다)",
+    ...(parked.length ? [parkedSection(parked)] : []),
     "## 고르는 규칙",
     "- roadmap.json 에서 done 이 아닌 첫 단계를 이어 간다. PM_HANDOFF.md 의 결정(예: 미룬 일)을 따른다.",
     "- Codex 통합 검수에 빠진 것·어긋난 것이 있으면 단계를 넘기기 전에 그것부터 계획한다.",
@@ -146,13 +167,17 @@ async function prepare() {
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo }));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
+  if (g.parked?.length) console.log(`[plan-next] 사람 판단 대기 run 을 피해 계획: ${g.parked.map((r) => `#${r.number}`).join(", ")}`);
   setOutput("skip", "false");
 }
 
 async function claude() {
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const facts = read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md"));
-  const prompt = claudePrompt({ repo: env.GITHUB_REPOSITORY, facts });
+  let parked = [];
+  try { parked = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json")) || "[]"); } catch { /* none */ }
+  const prompt = claudePrompt({ repo: env.GITHUB_REPOSITORY, facts, parked });
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), prompt);   // Codex fallback uses the same prompt
   setOutput("prompt", prompt);
 }
