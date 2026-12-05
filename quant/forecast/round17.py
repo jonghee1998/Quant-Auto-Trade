@@ -978,6 +978,14 @@ def s2_sectors(kr: pd.DataFrame) -> dict:
         return {"old": bool(old), "value": float(val) if val == val else 0.0, "gap": float(gap) if gap == gap else 1.0,
                 "ok": bool(old and val >= S2_VALUE and gap <= S2_GAP)}
 
+    def tally(oks: list[dict]) -> dict:
+        """후보별 조건 통과 수(진단 — 수만, 이름·코드·값 없음)와 괴리 중앙값 구간별 수."""
+        g = [o["gap"] for o in oks]
+        return {"후보": len(oks), "자격": sum(o["ok"] for o in oks), "상장1년": sum(o["old"] for o in oks),
+                "거래대금": sum(o["value"] >= S2_VALUE for o in oks), "괴리0.3%": sum(o["gap"] <= S2_GAP for o in oks),
+                "괴리구간": {"≤0.3%": sum(x <= 0.003 for x in g), "≤0.5%": sum(0.003 < x <= 0.005 for x in g),
+                          "≤1%": sum(0.005 < x <= 0.01 for x in g), ">1%": sum(x > 0.01 for x in g)}}
+
     per, cnt = {}, {}
     for t, words in SECTOR_WORDS.items():
         hits = []
@@ -989,15 +997,16 @@ def s2_sectors(kr: pd.DataFrame) -> dict:
             if any((re.search(r"(?<![A-Z])IT(?![A-Z])", nm) if w == "IT" else (w in nm)) for w in words):
                 hits.append(c)
         oks = [ok_code(c) for c in hits]
-        cnt[t] = {"후보": len(hits), "자격": sum(o["ok"] for o in oks)}
+        cnt[t] = tally(oks)
         per[t] = any(o["ok"] for o in oks)
     secs = [t for t in SECTORS if per.get(t)]
     sp = [c for c, nm in names.items() if re.search(r"미국S&P500(TR)?(\(합성\))?$", nm) and not any(x in nm for x in S2_EXCLUDE)]
     park = [c for c, nm in names.items() if any(w in nm for w in PARKING_WORDS) and "레버리지" not in nm and "인버스" not in nm]
-    sp_ok = sum(ok_code(c)["ok"] for c in sp)
+    sp_o = [ok_code(c) for c in sp]
+    sp_ok = sum(1 for o in sp_o if o["old"] and o["value"] >= S2_VALUE)    # T1(설계): S&P500 ETF와 금리형 ETF가 있나 — 괴리 조건은 F·M 업종 그릇에만
     park_ok = sum(1 for c in park if ok_code(c)["old"] and ok_code(c)["value"] >= S2_VALUE)
     return {"pass": len(secs) >= S2_MIN, "sectors": secs, "counts": cnt, "n": len(secs), "days": [str(days[0].date()), str(days[-1].date())] if len(days) else None,
-            "t1": {"pass": bool(sp_ok >= 1 and park_ok >= 1), "sp500_ok": int(sp_ok), "parking_ok": int(park_ok)}}
+            "t1": {"pass": bool(sp_ok >= 1 and park_ok >= 1), "sp500_ok": int(sp_ok), "parking_ok": int(park_ok), "sp500_tally": tally(sp_o)}}
 
 
 def fg0(man: dict, d: Data, need: list[str], panel_all: list[str], px_extra: set) -> dict:
@@ -1057,7 +1066,10 @@ def fg3(d: Data, tickers: list[str]) -> dict:
     진짜 설정 날 말고) 분할 모양이 남지 않았는지 스스로 확인한다(`_split_left` — 앞 값으로 메운 줄이 아니라 운용사 줄 그대로)."""
     inf = d.info["shares"]
     rows = {t: {"고침": len(inf[t]["fixed"]), "단위만": len(inf[t]["units"]), "NAV만": len(inf[t]["nav_only"]), "못 고침": len(inf[t]["bad"]),
-                "좌수만 큰 변화": len(inf[t]["share_jumps"]), "좌수 0 줄": inf[t].get("zero_rows", 0)} for t in tickers if t in inf}
+                "좌수만 큰 변화": len(inf[t]["share_jumps"]), "좌수 0 줄": inf[t].get("zero_rows", 0),
+                "날": sorted({x[0] for x in inf[t]["fixed"] + inf[t]["units"]} | set(inf[t]["nav_only"]) | set(inf[t]["bad"]) | set(inf[t]["share_jumps"]))}
+            for t in tickers if t in inf}
+    rows = {t: (v if v["날"] else {k: x for k, x in v.items() if k != "날"}) for t, v in rows.items()}
     left = {t: inf[t].get("left", 0) for t in tickers if t in inf}
     return {"pass": all(v == 0 for v in left.values()), "per": rows, "split_like_left": {k: v for k, v in left.items() if v}}
 
@@ -1101,6 +1113,9 @@ def leak_test(d: Data, cs: list[dict], names: list[str], *, panel: list[str] | N
     rng = np.random.default_rng(seed)
     base = _decisions(d, cs, names, panel=panel)
     ends = month_end_pos(d.days)
+    firsts = [min(v) for k, v in base.items() if k != "_ml" and len(v)]
+    start = max(firsts) if firsts else len(d.days)                    # 모든 F·T1 칸의 첫 결정 뒤 달에서만 고른다(빈 비교로 넘지 않게)
+    ends = np.array([i for i in ends if i >= start])
     pool = ends[len(ends) // 4: -2] if len(ends) > 12 else ends[1:-1]
     picks = sorted(rng.choice(pool, size=min(n_dates, len(pool)), replace=False).tolist()) if len(pool) else []
     same = []
@@ -1110,7 +1125,7 @@ def leak_test(d: Data, cs: list[dict], names: list[str], *, panel: list[str] | N
             if k == "_ml":
                 a = v[v.index.get_level_values("pos") <= i] if len(v) else v
                 b = alt[k][alt[k].index.get_level_values("pos") <= i] if len(alt[k]) else alt[k]
-                same.append(bool(a.equals(b)))
+                same.append(bool((len(a) == 0 and len(b) == 0) or a.equals(b)))   # 빈 표끼리는 같음(색인 종류만 다를 수 있음)
             else:
                 same.append({p: s for p, s in v.items() if p <= i} == {p: s for p, s in alt[k].items() if p <= i})
     shifted = _decisions(d, cs, names, lag=0)

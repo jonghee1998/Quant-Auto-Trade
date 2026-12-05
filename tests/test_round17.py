@@ -419,3 +419,27 @@ def test_build_skips_all_zero_share_ticker():
     raw["shares"]["XLB"] = g
     d = R.build(raw)
     assert "XLB" not in d.sh
+
+
+def test_leak_test_with_late_share_start_and_empty_ml_rows():
+    raw = synth_raw(start="1999-01-04", end="2012-12-31", seed=11)
+    for t, g in raw["shares"].items():
+        raw["shares"][t] = g[g["date"] >= pd.Timestamp("2006-06-01")]      # 가격은 1999부터, 좌수는 2006 중반부터(실제 SSGA처럼)
+    d = R.build(raw).cut(R.DISC_END)
+    cs = [c for c in R.cells() if c["kind"] in ("low", "avoid", "abn", "ssi")]
+    out = R.leak_test(d, cs, [], panel=list(R.SECTORS)[:12], n_dates=3)
+    assert out["pass"] and all(x >= "2007-07" for x in out["dates"])                  # 결정이 있는 달에서 고름
+    raw["shares"]["XBI"] = raw["shares"]["XLK"].assign(date=pd.bdate_range("2000-01-03", periods=len(raw["shares"]["XLK"])))
+    d2 = R.build(raw).cut(R.DISC_END)                                                  # 패널 ETF 하나가 2000년부터여도
+    out2 = R.leak_test(d2, cs, [], panel=["XBI"] + list(R.SECTORS)[:11], n_dates=3)
+    assert out2["pass"] and all(x >= "2007-07" for x in out2["dates"])                # F·T1 첫 결정 뒤에서만 고름
+
+
+def test_s2_t1_needs_no_nav_gap_and_reports_tallies():
+    days = pd.bdate_range("2025-03-01", "2025-06-30")
+    rows = []
+    for code, name, close in (("TEST04", "가짜 미국S&P500", 101.0), ("TEST05", "가짜 CD금리액티브(합성)", 100.0)):
+        for d_ in [pd.Timestamp("2020-01-02")] + list(days):
+            rows.append({"date": d_, "code": code, "name": name, "close": close, "nav": 100.0, "value": 1e9, "index_name": None})
+    out = R.s2_sectors(pd.DataFrame(rows))
+    assert out["t1"]["pass"] and out["t1"]["sp500_tally"]["괴리0.3%"] == 0             # 괴리 1%여도 T1 실행 점검은 넘음(설계: 괴리 조건은 F·M 그릇에만)
