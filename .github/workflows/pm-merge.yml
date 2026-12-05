@@ -1,0 +1,48 @@
+# PM PR 자동 반영 (엔진 공통): 라벨 `orch:pm`이 붙은 소유자 PR을 CI 통과 + Codex 검수 지적 없음이면 squash 반영한다.
+# PM 대화 세션은 반영 권한이 막힐 수 있어 엔진이 대신한다. 운영 DB 마이그레이션·주문 코드는 건너뛰고 사람 반영으로 남긴다.
+name: pm-merge
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  issue_comment:
+    types: [created, edited]       # Codex 검수 요약 댓글이 갱신될 때
+  pull_request_target:
+    types: [labeled]
+  schedule:
+    - cron: "37 * * * *"           # 이벤트를 놓쳤을 때 대비
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pm-merge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    # 댓글 이벤트는 PR 댓글이고 Codex 봇이 쓴 것만(그 밖의 댓글로 매번 돌지 않게).
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts/orch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/orch/pm-merge.mjs
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          READ_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
