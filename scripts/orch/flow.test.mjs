@@ -11,7 +11,7 @@ const CODEX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
 const sha = (c) => c.repeat(40);
 
 function fakeGitHub() {
-  const db = { seq: 0, issues: {}, comments: {}, labels: new Set(), refs: { main: sha("0") }, dispatches: [], checks: {}, notifications: [], merges: [], reviews: [], compareFiles: ["src/text.mjs", "test/text.test.mjs"], pkg: {} };
+  const db = { seq: 0, issues: {}, comments: {}, labels: new Set(), refs: { main: sha("0") }, dispatches: [], checks: {}, merges: [], reviews: [], compareFiles: ["src/text.mjs", "test/text.test.mjs"], pkg: {} };
   let clock = Date.parse("2026-11-20T00:00:00Z");
   const ts = () => new Date((clock += 1000)).toISOString();
   const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), {
@@ -34,7 +34,6 @@ function fakeGitHub() {
     const u = new URL(url);
     const method = init.method ?? "GET";
     const body = init.body ? JSON.parse(init.body) : undefined;
-    if (u.hostname === "ntfy.sh") { db.notifications.push(body); return json(200, {}); }
     const p = u.pathname.replace(/^\/repos\/o\/r/, "");
     const page = Number(u.searchParams.get("page") ?? 1);
     const paged = (arr) => json(200, page > 1 ? [] : arr);
@@ -131,7 +130,7 @@ function fakeGitHub() {
 const { db, handler } = fakeGitHub();
 globalThis.fetch = handler;
 Object.assign(process.env, {
-  GITHUB_REPOSITORY: "o/r", BOT_PAT: "pat", READ_TOKEN: "ro", NTFY_TOPIC: "t", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
+  GITHUB_REPOSITORY: "o/r", BOT_PAT: "pat", READ_TOKEN: "ro", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
 });
 delete process.env.GITHUB_OUTPUT;
 process.env.GITHUB_REPOSITORY = "o/r";
@@ -245,7 +244,6 @@ test("happy path with one fix round: start -> PR -> FAIL -> fix -> PASS -> next 
   assert.equal(state(n).status, "done");
   assert.equal(db.issues[n].state, "closed");
   assert.deepEqual(labels(n), ["orch:done"]);
-  assert.match(db.notifications.at(-1).title, /자동 반영/);
 });
 
 test("high risk (new dependency + auth file) -> awaiting owner with report; owner merge -> done", async () => {
@@ -265,7 +263,6 @@ test("high risk (new dependency + auth file) -> awaiting owner with report; owne
   assert.match(final.body, /확인 필요/);
   assert.match(final.body, /로그인·결제·권한 관련 코드\*\*: src\/auth\/login\.mjs/);
   assert.match(final.body, /외부 패키지 추가·변경\*\*: 추가 bcrypt@\^6\.0\.0/);
-  assert.match(db.notifications.at(-1).title, /승인 필요/);
   assert.equal(final.merged_at, undefined, "never auto-merged");
 
   final.merged_at = "2026-11-21T01:00:00Z"; final.state = "closed";
@@ -360,7 +357,6 @@ test("retry limit -> blocked with notification; resume restarts the step on a ne
   assert.equal(state(n).status, "blocked");
   assert.match(state(n).reason, /2회 연속 실패.*CI 실패: test/);
   assert.ok(labels(n).includes("orch:blocked"));
-  assert.match(db.notifications.at(-1).title, /중단/);
 
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
   assert.equal(state(n).status, "implementing");
@@ -664,6 +660,129 @@ test("blocked on a final conflict, low risk: orch:go after the conflict is gone 
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
   assert.equal(state(n).status, "done", "auto path resumed and merged");
   assert.ok(final.merged_at);
+});
+
+test("auto mode: a final conflict final-sync could not fix goes to Claude once (merge main), then back to the final path", async () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("7");
+    await publish(n, "implement", 1);
+    ciPass(sha("7"));
+    await codexSays(state(n).pr, sha("7"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    const before = db.dispatches.length;
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: ["scripts/screens/run.mjs"] }), ACT);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "fixing", "handed to Claude instead of blocking");
+    assert.equal(state(n).mergeMain, true);
+    assert.equal(state(n).pr, final.number);
+    assert.deepEqual(db.dispatches.at(-1), { issue: String(n), mode: "fix", step: "1" });
+    assert.equal(db.dispatches.length, before + 1);
+    assert.ok(db.comments[n].some((c) => /충돌\(scripts\/screens\/run\.mjs\)을 Claude에게/.test(c.body)));
+    await publish(n, "fix", 1);
+    assert.equal(state(n).status, "finalizing", "back to the final path after the merge push");
+    assert.equal(state(n).mergeMain, null);
+    // same head conflicts again → no second hand-off; blocks as before
+    final.mergeable = false;
+    await ciDone(final.number);
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: ["scripts/screens/run.mjs"] }), ACT);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "blocked");
+  });
+});
+
+test("auto mode: a failed conflict resolution keeps the final PR and blocks as 'final' (orch:go does not redo the step)", async () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("6");
+    await publish(n, "implement", 1);
+    ciPass(sha("6"));
+    await codexSays(state(n).pr, sha("6"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: ["docs/a.md"] }), ACT);
+    await ciDone(final.number);
+    assert.equal(state(n).mergeMain, true);
+    await publish(n, "fix", 1, { BLOCKED: "충돌 표시가 남음", CHANGED: "false" });
+    assert.equal(state(n).status, "blocked");
+    assert.equal(state(n).blockKind, "final");
+    assert.equal(state(n).mergeMain, null);
+    assert.equal(state(n).pr, final.number);
+    assert.equal(final.state, "open", "final PR kept");
+  });
+});
+
+test("auto mode: package.json conflicts are not handed to Claude (install would fail first)", async () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("5");
+    await publish(n, "implement", 1);
+    ciPass(sha("5"));
+    await codexSays(state(n).pr, sha("5"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: ["package.json", "src/a.ts"] }), ACT);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "blocked");
+  });
+});
+
+test("auto mode: protected-path conflicts are never handed to Claude", async () => {
+  const ACT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const issue = db.newIssue(plan(1));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("8");
+    await publish(n, "implement", 1);
+    ciPass(sha("8"));
+    await codexSays(state(n).pr, sha("8"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: [".github/workflows/ci.yml"] }), ACT);
+    await ciDone(final.number);
+    assert.equal(state(n).status, "blocked");
+  });
+});
+
+test("auto mode: orch:go on a blocked final conflict returns to the automatic path even if not low risk", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const issue = db.newIssue(plan(1, { auto_merge: false }));
+    const n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("9");
+    await publish(n, "implement", 1);
+    ciPass(sha("9"));
+    await codexSays(state(n).pr, sha("9"), "completed", false);
+    const final = db.issues[state(n).finalPr];
+    final.mergeable = false;
+    ciPass(final.head.sha);
+    await ciDone(final.number);
+    db.addComment(final.number, C.finalSyncMarker({ head: final.head.sha, ok: false, files: [".github/x.yml"] }), { login: "github-actions[bot]", id: 41898282, type: "Bot" });
+    await ciDone(final.number);
+    assert.equal(state(n).status, "blocked");
+    final.mergeable = true;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.notEqual(state(n).status, "awaiting_merge", "auto mode does not wait for the owner");
+  });
 });
 
 test("usage limit: failed work with a reset time waits (no block) and resumes only after the reset", async () => {

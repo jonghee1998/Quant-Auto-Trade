@@ -11,6 +11,7 @@ on:
       mode: { required: true, type: choice, options: [implement, fix] }
       step: { required: true, type: string }
       impl: { required: false, type: string, default: claude }   # codex: Codex develops while Claude is usage-limited
+      diag: { required: false, type: string, default: 'false' }  # 'true': fix with Codex root-cause diagnosis (needs the orch-usage slot)
 
 permissions: {}
 
@@ -18,9 +19,11 @@ jobs:
   work:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Codex shares one encrypted login cache with plan-review/usage/plan-next: serialize with them.
+    # Codex shares one encrypted login cache with plan-review/usage/plan-next: serialize with them — but only runs that
+    # actually touch Codex (Codex implementer, or a fix with Codex diagnosis). Plain Claude fixes no longer wait in (and get
+    # cancelled from) the single orch-usage pending slot (hub #411/#412).
     concurrency:
-      group: ${{ (inputs.impl == 'codex' || inputs.mode == 'fix') && 'orch-usage' || format('work-{0}', github.run_id) }}
+      group: ${{ (inputs.impl == 'codex' || inputs.diag == 'true') && 'orch-usage' || format('work-{0}', github.run_id) }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -81,7 +84,7 @@ jobs:
         run: python -m pip install -r requirements.txt
       # ---- Same step failed review twice: Codex (read-only) diagnoses the root cause first.
       - name: Restore encrypted Codex login (diagnosis)
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
         uses: actions/cache/restore@v4
         with:
           path: ~/.orch/codex-auth.enc
@@ -89,7 +92,7 @@ jobs:
           restore-keys: codex-auth-
       - name: Codex root-cause analysis
         id: diag
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.diagnose == 'true' && inputs.diag == 'true' && steps.prep.outputs.impl != 'codex' && vars.ORCH_CODEX != 'off'
         continue-on-error: true
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
@@ -222,7 +225,6 @@ jobs:
       - run: node scripts/orch/main.mjs publish
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           ISSUE: ${{ inputs.issue }}
           MODE: ${{ inputs.mode }}
           STEP: ${{ inputs.step }}

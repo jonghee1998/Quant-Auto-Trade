@@ -34,7 +34,6 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | 이름 | 종류 · 설정 위치 | 쓰는 곳 | 없거나 틀리면 |
 | --- | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN`·`BOT_PAT`·`CODEX_AUTH_KEY` | Secret · 이 저장소 | 엔진, `brief`·`lab-fable`·`lab-idea` | 허브 8장 |
-| `NTFY_TOPIC` | Secret · 선택(쓰지 않음) | 엔진 알림 | 알림 생략 |
 | `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_DAILY_PLANS` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`) | 허브 4장 기본값 |
 | `LAB_AUTO` | Variable · 선택 | `lab-idea` 주간 자동 아이디어(`on`일 때만) | 자동 아이디어 없음 |
 | `LAB_MONTHLY_PLANS` | Variable · 선택 | `lab-idea` 월 실험 계획 상한(기본 10) | 기본값 |

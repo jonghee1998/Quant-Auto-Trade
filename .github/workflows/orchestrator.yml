@@ -72,7 +72,6 @@ jobs:
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           READ_TOKEN: ${{ github.token }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           INPUT_PR: ${{ inputs.pr }}
           # ON/OFF switches (repository variables; unset = default)
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}

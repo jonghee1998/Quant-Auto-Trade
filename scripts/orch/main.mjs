@@ -40,21 +40,11 @@ function setOutput(key, value) {
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
-
-// ---------------------------------------------------------------- notifications
-
-async function notify(title, message, url) {
-  if (!env.NTFY_TOPIC) return;
-  try {
-    await fetch("https://ntfy.sh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ topic: env.NTFY_TOPIC, title, message: C.oneLine(message, 900), click: url }),
-    });
-  } catch (e) {
-    log("notify failed", e.message);
-  }
+/** Same as git() but a non-zero exit (e.g. `git grep` with no match) returns "" instead of throwing. */
+function gitOk(...args) {
+  try { return git(...args); } catch (e) { return String(e.stdout ?? "").trim(); }
 }
+
 
 // ---------------------------------------------------------------- run I/O
 
@@ -150,7 +140,12 @@ async function dispatchWork(run, mode) {
   await releaseHold(run);
   await ro().post("/actions/workflows/claude-work.yml/dispatches", {
     ref: "main",
-    inputs: { issue: String(run.n), mode, step: String(run.state.step), ...(impl === "codex" ? { impl } : {}) },
+    inputs: {
+      issue: String(run.n), mode, step: String(run.state.step),
+      ...(impl === "codex" ? { impl } : {}),
+      // Same rule as prepare's `diagnose`: only these fixes use Codex and need the serialized orch-usage slot.
+      ...(impl !== "codex" && mode === "fix" && (run.state.retries ?? 0) >= 2 ? { diag: "true" } : {}),
+    },
   });
   return true;
 }
@@ -168,7 +163,6 @@ async function block(run, reason, url, kind = "work") {
       "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
   );
   await setLabels(run.n, [C.LABELS.blocked], []);
-  await notify(`⛔ Run #${run.n} 중단`, `${run.plan?.goal ?? ""} — ${reason}`, run.issue.html_url);
   // Auto mode: Codex PM looks at it right away (pm-unblock.yml), instead of waiting for the hourly Claude PM check.
   const sw = SW();
   if (sw.auto && sw.codex && kind !== "final") {
@@ -203,7 +197,8 @@ async function start(run, sender) {
   // Resume from blocked
   if (st?.status === "blocked" && st.blockKind === "final") {
     // A low-risk run that only stopped on a main conflict goes back to the automatic path once the conflict is gone.
-    const auto = st.risk === "low" && run.plan.auto_merge !== false && /충돌/.test(st.reason ?? "");
+    // 자동 모드(ORCH_AUTO)면 위험도와 상관없이 자동 반영 경로로(소유자가 최종 승인을 맡김, 2026-11-24·12-03 결정).
+    const auto = /충돌/.test(st.reason ?? "") && (SW().auto || (st.risk === "low" && run.plan.auto_merge !== false));
     await save(run, { status: auto ? "finalizing" : "awaiting_merge", reason: null },
       auto ? `▶️ 충돌이 풀려 자동 반영 경로로 돌아갑니다. 최종 PR #${st.finalPr}의 CI가 통과하면 반영합니다.`
         : `▶️ 자동 반영을 멈추고 사용자 반영 대기로 바꿨습니다. 최종 PR #${st.finalPr}을 확인해 주세요.`);
@@ -436,7 +431,6 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
   const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : "auto_merge: false";
   await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level },
     `🟡 전체 ${plan.steps.length}개 스텝 통과. **확인 필요** (${why}) → 최종 PR #${final.number}의 완공 보고서를 보고 반영해 주세요 (PR의 Merge 버튼).`);
-  await notify(`🟡 Run #${run.n} 승인 필요`, `${plan.goal} — ${why}. 최종 PR #${final.number}`, final.html_url);
 }
 
 /**
@@ -504,7 +498,17 @@ async function handleFinalConflict(run, pr) {
   const comments = await ro().all(`/issues/${pr.number}/comments?per_page=100`);
   const failed = C.finalSyncResult(comments, head);
   if (failed?.ok === false || minutesSince(st.syncAt) > 15) {
-    const files = failed?.files?.length ? ` (${failed.files.join(", ")})` : "";
+    const fileList = failed?.files ?? [];
+    // 자동 모드: 한 head에 한 번, 보호 경로가 아닌 충돌이면 Claude가 main을 합쳐 직접 푼다(그 뒤 CI가 다시 판정).
+    // package.json·lock 충돌은 claude-work의 의존성 설치가 Claude보다 먼저 깨지므로 넘기지 않는다.
+    const manifest = fileList.some((f) => /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json)$/.test(f));
+    if (SW().auto && fileList.length && !manifest && !C.touchesProtected(fileList).length && st.mergeFor !== head) {
+      await save(run, { status: "fixing", pr: fresh.number, mergeMain: true, mergeFor: head, mergeFrom: st.status, mergeFiles: fileList.slice(0, 30) },
+        `🤝 최종 PR #${fresh.number}의 main 충돌(${fileList.join(", ")})을 Claude에게 맡겼습니다. 양쪽 변경을 살려 합친 뒤 CI가 통과하면 반영합니다.`);
+      await dispatchWork(await loadRun(run.n), "fix");
+      return true;
+    }
+    const files = fileList.length ? ` (${fileList.join(", ")})` : "";
     await block(run, `최종 PR이 main과 충돌해 자동 정리하지 못했습니다${files}. 충돌을 풀고 orch:go를 다시 붙여 주세요.`, fresh.html_url, "final");
   }
   return true;
@@ -536,7 +540,6 @@ async function evaluateFinal(pr, n, opts = {}) {
   }
   const how = st.risk && st.risk !== "low" ? "자동 모드, CI 통과" : "위험 낮음, CI 통과";
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
-  await notify(`✅ Run #${run.n} 완료 (자동 반영)`, `${run.plan.goal}`, pr.html_url);
 }
 
 async function finishRun(run, line) {
@@ -759,6 +762,23 @@ async function prepare() {
     git("fetch", "origin", C.runBranch(n));
     git("checkout", "-B", branch, `origin/${C.runBranch(n)}`);
     prompt = C.implementPrompt(run.plan, step);
+  } else if (st.mergeMain) {
+    // 최종 PR 충돌 해결: run 브랜치에 main을 합쳐 두고(충돌 표시 남김) Claude가 푼다. 패치노트 충돌은 기존 규칙으로 먼저 정리.
+    const pr = await gh().get(`/pulls/${st.pr}`);
+    branch = pr.head.ref;
+    git("fetch", "origin", branch, "main");
+    git("checkout", "-B", branch, `origin/${branch}`);
+    setOutput("start_sha", git("rev-parse", "HEAD"));
+    try { git("merge", "--no-ff", "--no-commit", "origin/main"); } catch { /* conflicts are expected */ }
+    let conflicted = git("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
+    for (const f of conflicted.filter((x) => C.AUTO_RESOLVE_FILES.includes(x))) {
+      const fixed = C.resolvePatchNotes(fs.readFileSync(f, "utf8"));
+      if (fixed !== null) { fs.writeFileSync(f, fixed); git("add", f); }
+    }
+    conflicted = git("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
+    // 충돌 파일 목록: 커밋 전에 이 파일들에만 충돌 표시가 남았는지 본다(테스트 픽스처의 표시 문자열은 건드리지 않게).
+    fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), conflicted.join("\n"));
+    prompt = C.mergePrompt(run.plan, step, conflicted.length ? conflicted : st.mergeFiles);
   } else {
     const pr = await gh().get(`/pulls/${st.pr}`);
     branch = pr.head.ref;
@@ -784,12 +804,12 @@ async function prepare() {
 
   setOutput("skip", "false");
   setOutput("branch", branch);
-  setOutput("start_sha", git("rev-parse", "HEAD"));
+  if (!st.mergeMain) setOutput("start_sha", git("rev-parse", "HEAD"));
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
   // Same step failed review twice: Codex (read-only) diagnoses the root cause before the next fix.
-  const diagnose = mode === "fix" && (st.retries ?? 0) >= 2;
+  const diagnose = mode === "fix" && !st.mergeMain && (st.retries ?? 0) >= 2;
   setOutput("diagnose", diagnose ? "true" : "false");
   if (diagnose) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "diag-prompt.md"), C.diagnosePrompt(prompt));
   if (impl === "codex") {
@@ -831,16 +851,29 @@ async function commitAndPush() {
     return;
   }
 
+  const merging = fs.existsSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"));
+  if (merging) {
+    // 충돌 표시가 하나라도 남았으면 커밋하지 않는다.
+    const files = fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), "utf8").split("\n").filter((f) => f && fs.existsSync(f));
+    const left = files.length ? gitOk("grep", "-n", "-I", "--no-index", "-E", "^(<<<<<<<|>>>>>>>)( |$)", "--", ...files) : "";
+    if (left) {
+      setOutput("blocked", `충돌 표시가 남아 병합하지 않았습니다: ${left.split("\n").slice(0, 5).join(" / ").slice(0, 400)}`);
+      setOutput("changed", "false");
+      return;
+    }
+  }
   git("add", "-A");
   const staged = git("diff", "--cached", "--name-only");
   const claudeCommitted = git("rev-parse", "HEAD") !== startSha;
   // The summary also goes into the commit message, so a recovery path can rebuild the PR body.
-  const message = `Run #${n} step ${step}: ${env.MODE === "fix" ? "address review findings" : "implement"}${summary ? `\n\n${summary}` : ""}`;
-  if (staged) git("commit", "-m", message);
+  const message = `Run #${n} step ${step}: ${merging ? "merge main (resolve conflicts)" : env.MODE === "fix" ? "address review findings" : "implement"}${summary ? `\n\n${summary}` : ""}`;
+  if (merging && fs.existsSync(".git/MERGE_HEAD")) git("commit", "-m", message);
+  else if (staged) git("commit", "-m", message);
   else if (claudeCommitted && summary) git("commit", "--allow-empty", "-m", message);
 
   const changedFiles = git("diff", "--name-only", `${startSha}..HEAD`).split("\n").filter(Boolean);
-  const prot = C.touchesProtected(changedFiles);
+  // 병합이면 main에서 들어온 보호 경로 변경은 정상: main과 달라진 파일만 본다(구현 AI가 보호 경로를 바꿨는지).
+  const prot = C.touchesProtected(merging ? git("diff", "--name-only", "origin/main", "HEAD").split("\n").filter(Boolean) : changedFiles);
   if (prot.length) {
     setOutput("blocked", `보호 경로를 수정해 푸시하지 않았습니다: ${prot.join(", ")}`);
     setOutput("changed", "false");
@@ -920,6 +953,13 @@ async function publish() {
   if (!run?.plan || !st || st.status !== expectedStatus(mode) || st.step !== step) {
     return log(`state moved on (${st?.status}); not publishing`);
   }
+  // 최종 PR 충돌 해결이 실패하면 최종 PR을 살린 채 'final' 중단으로 둔다(재개 시 스텝을 다시 하지 않고 충돌 처리로 돌아감).
+  if (st.mergeMain && (env.WORK_RESULT !== "success" || env.BLOCKED || env.CHANGED !== "true")) {
+    const until = env.WORK_RESULT !== "success" ? env.LIMIT_UNTIL : null;
+    const why = until && Date.parse(until) > Date.now() ? "Claude 사용량 한도" : env.BLOCKED ? `Claude 보고: ${C.oneLine(env.BLOCKED, 300)}` : env.WORK_RESULT !== "success" ? `작업 실행 ${env.WORK_RESULT}` : "새 커밋 없음";
+    await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, mergeFiles: null, pr: st.finalPr ?? st.pr });
+    return block(await loadRun(n), `최종 PR이 main과 충돌해 자동 정리하지 못했습니다 (Claude 충돌 해결 실패 — ${why}). 충돌을 풀고 orch:go를 다시 붙여 주세요.`, RUN_URL, "final");
+  }
   if (env.WORK_RESULT !== "success") {
     const until = env.LIMIT_UNTIL;
     if (until && Date.parse(until) > Date.now()) return holdUntilLimit(run, mode, until);
@@ -932,6 +972,13 @@ async function publish() {
 
   if (env.IMPL) await save(run, { impl: env.IMPL });   // who wrote this step (review goes to the other AI when possible)
   if (mode === "implement") return openStepPR(run, env.BRANCH, env.SUMMARY);
+
+  if (st.mergeMain) {
+    if (env.SUMMARY || env.MODEL) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**main 충돌 해결 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${env.SUMMARY ?? ""}` });
+    await save(run, { status: st.mergeFrom ?? "finalizing", mergeMain: null, syncFor: null, mergeFiles: null },
+      `🤝 Claude가 main 충돌을 풀어 최종 PR #${st.pr}에 푸시했습니다. CI가 통과하면 반영합니다.`);
+    return;
+  }
 
   if (st.recheck?.length) {
     if (env.SUMMARY || env.MODEL) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**재검수 수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${env.SUMMARY ?? ""}` });
@@ -991,7 +1038,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   commands[cmd]().catch(async (e) => {
     console.error(e);
-    await notify("⚠️ orchestrator 오류", `${cmd}: ${e.message}`, RUN_URL);
     process.exit(1);
   });
 }

@@ -104,6 +104,8 @@ const HEAVY_TEXT_RE = /(migration|schema|\bsql\b|database|\bdb\b|auth|login|sess
 /**
  * Model for a step's implement/fix run.
  * Priority: step.model > plan.model > auto (risky text → opus, else sonnet).
+ * plan.model (a whole-plan default) does not apply to the first fix rounds (retries 1..ESCALATE_AFTER-1): review fixes
+ * are usually small, so they go to the auto pick (주간 회고 2026-12-05: Opus 36/41 fixes came from plan-level "opus").
  * A light model is escalated to opus once the step has failed review ESCALATE_AFTER times.
  * @returns {{model: string, why: string}}
  */
@@ -111,7 +113,7 @@ export function pickModel(plan, stepId, retries = 0) {
   const step = plan.steps.find((s) => s.id === stepId) ?? {};
   let model, why;
   if (step.model) [model, why] = [step.model, "스텝 지정"];
-  else if (plan.model) [model, why] = [plan.model, "계획 지정"];
+  else if (plan.model && !(retries > 0 && retries < ESCALATE_AFTER)) [model, why] = [plan.model, "계획 지정"];
   else if (HEAVY_TEXT_RE.test(`${step.title ?? ""}\n${step.task ?? ""}`)) [model, why] = [MODEL_HEAVY, "자동(위험 작업)"];
   else [model, why] = [MODEL_LIGHT, "자동(일반 작업)"];
   if (retries >= ESCALATE_AFTER && /sonnet|haiku/i.test(model)) [model, why] = [MODEL_HEAVY, `검수 ${retries}회 실패로 상향`];
@@ -416,9 +418,14 @@ const BLOCKED_CMD_RE = /(?:^|[\s`'"(])((?:[A-Z][A-Z0-9_]*=\S*\s+)+(?:npm|npx|nod
  * 계획에서 구현 AI 권한으로 실행할 수 없는 명령을 찾는다(#379 재발 방지).
  * @returns {{step:number, severity:"medium", body:string}[]}
  */
+/** Step text that points at the plan Issue body, which the implementer never receives (only goal + its own step). */
+const PLAN_BODY_REF_RE = /(이|위|아래|본|해당)\s*계획(의)?\s*(본문|설명)|계획\s*본문|확정\s*(구성|본보기)|Issue\s*본문/;
+
 export function lintPlan(plan) {
   const out = [];
   for (const s of plan?.steps ?? []) {
+    const ref = PLAN_BODY_REF_RE.exec(String(s.task ?? ""));
+    if (ref) out.push({ step: s.id, severity: "medium", body: `[자동 검사] task가 '${ref[0]}'을(를) 참조한다. 구현 AI는 전체 목표와 자기 스텝 지시만 받고 계획 Issue 본문은 받지 않는다. 필요한 내용(확정안·본보기·수치)을 이 스텝 task에 직접 적어라.` });
     for (const [field, text] of [["task", s.task], ...(s.done_when ?? []).map((x) => ["done_when", x])]) {
       const m = BLOCKED_CMD_RE.exec(String(text ?? ""));
       if (m) out.push({ step: s.id, severity: "medium", body: `[자동 검사] ${field}의 \`${m[1].trim().slice(0, 80)}\`는 구현 AI 권한상 실행이 거부된다(허용: npm·npx·node·python3·ls·cat·mkdir·git 일부, 환경변수 앞붙임·env·bash -c 불가). package.json scripts에 넣고 \`npm run <이름>\`으로 바꿔라.` });
@@ -478,6 +485,24 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     !f.length && !r.length && !ci.length ? "## 지적 내용\n자동 수집된 지적이 없다. 완료 기준을 다시 점검하고 누락된 부분을 보완한다." : "",
     ...RULES(step),
   ].filter(Boolean).join("\n\n");
+}
+
+/** Final PR conflicts with main: main is already merged into the run branch with conflict markers left in `files`. */
+export function mergePrompt(plan, stepId, files) {
+  const step = plan.steps.find((s) => s.id === stepId) ?? plan.steps.at(-1);
+  return [
+    "너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했지만, 그사이 다른 작업이 main에 먼저 반영되어 최종 PR이 main과 충돌한다.",
+    "오케스트레이터가 이미 `origin/main`을 run 브랜치에 병합해 두었고, 아래 파일에 충돌 표시(`<<<<<<<`, `=======`, `>>>>>>>`)가 남아 있다.",
+    `## 전체 목표\n${plan.goal}`,
+    `## 충돌 파일\n${(files ?? []).map((f) => `- \`${f}\``).join("\n") || "- (git status로 확인)"}`,
+    "## 할 일",
+    "- `git diff`와 `git log origin/main`으로 양쪽이 무엇을 바꿨는지 읽는다.",
+    "- 충돌 표시를 모두 없애고 **양쪽 변경을 다 살린다**. 같은 줄을 서로 다르게 바꿨으면 main의 최신 결정(문구·일정·구조)을 따르되 이 run의 목표가 빠지지 않게 합친다. 검사 목록·테스트·문서 표처럼 양쪽이 항목을 더한 곳은 둘 다 남긴다.",
+    "- 한쪽이 바꾼 동작 때문에 다른 쪽 테스트·검사 기대값이 어긋나면, 지금 코드의 실제 동작에 맞게 기대값을 고친다(검사를 약하게 만들지 않는다).",
+    "- 테스트(`npm test` 등 이 저장소의 검사)를 실행해 통과시킨다.",
+    "- 병합 커밋은 오케스트레이터가 만든다. `git merge`·`git commit --amend`·`git reset`을 하지 않는다.",
+    "## 작업 규칙", ...RULES(step).slice(2),
+  ].join("\n\n");
 }
 
 export function prBody(n, plan, stepId, summary, tools = "", model = "") {

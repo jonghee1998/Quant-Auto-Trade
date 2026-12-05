@@ -328,3 +328,28 @@ test("lintPlan: 구현 AI가 실행할 수 없는 명령(환경변수 앞붙임�
   assert.equal(C.lintPlan(plan("ORCH_FABLE=off 이면 Opus", "PATCH 값이 'on'")).length, 0, "설명 속 변수=값은 명령이 아니다");
   assert.match(C.lintPlan(plan("x", "SCREENS_SWITCH=partial npm run screens"))[0].body, /npm run/);
 });
+
+test("pickModel: plan-level model skips the first fix rounds (auto pick), step model always wins", () => {
+  const plan = { model: "opus", steps: [{ id: 1, title: "문구 정리", task: "x" }, { id: 2, title: "t", task: "x", model: "claude-fable-x" }] };
+  assert.equal(C.pickModel(plan, 1, 0).model, "opus");                 // implement: plan model
+  assert.equal(C.pickModel(plan, 1, 1).model, C.MODEL_LIGHT);           // 1st fix: auto (light)
+  assert.equal(C.pickModel(plan, 1, C.ESCALATE_AFTER).model, "opus");   // later fixes: plan model again
+  assert.equal(C.pickModel(plan, 2, 1).model, "claude-fable-x");
+  assert.equal(C.pickModel({ model: "opus", steps: [{ id: 1, title: "DB 스키마", task: "migration" }] }, 1, 1).model, C.MODEL_HEAVY);
+});
+
+test("lintPlan: a step that points at the plan Issue body is flagged (the implementer never sees it)", () => {
+  const f = C.lintPlan({ steps: [{ id: 1, task: "이 계획 본문의 '확정 구성'대로 만든다" }, { id: 2, task: "레슨 1장을 해요체로 고친다" }] });
+  assert.equal(f.length, 1);
+  assert.equal(f[0].step, 1);
+  assert.match(f[0].body, /자기 스텝 지시만/);
+});
+
+test("mergePrompt: lists conflicted files, keeps both sides, forbids merge/commit commands", () => {
+  const p = C.mergePrompt({ goal: "목표", steps: [{ id: 1, title: "t", task: "x" }] }, 1, ["scripts/screens/run.mjs", "docs/architecture.json"]);
+  assert.match(p, /scripts\/screens\/run\.mjs/);
+  assert.match(p, /양쪽 변경을 다 살린다/);
+  assert.match(p, /git merge.*하지 않는다/);
+  assert.match(p, /\.github\/.*수정하지 않는다/);
+  assert.doesNotMatch(p, /Step 1만 구현한다/);
+});

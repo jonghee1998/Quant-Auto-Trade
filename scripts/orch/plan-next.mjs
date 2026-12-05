@@ -195,16 +195,7 @@ async function publish() {
   }
   // Schedules are unreliable (GitHub drops them for hours): wake the watchdog ourselves when the cool-down ends.
   if (state.failAt) setOutput("retry_until", retryAt(now));
-  if (state.none || todos.length) await notify(next.ok ? `🟡 사람 할 일 ${todos.length}개 추가` : "🟡 자동 모드: 다음 계획 없음", next.ok ? title : state.reason);
   console.log(`[plan-next] ${note}`);
-}
-
-async function notify(title, message) {
-  if (!env.NTFY_TOPIC) return;
-  try {
-    await fetch("https://ntfy.sh", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ topic: env.NTFY_TOPIC, title, message: C.oneLine(message, 900) }) });
-  } catch { /* best effort */ }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
