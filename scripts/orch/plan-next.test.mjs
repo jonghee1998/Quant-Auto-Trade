@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { retryAt, gate, parseNextPlan, humanBody, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP } from "./plan-next.mjs";
+import * as C from "./core.mjs";
+import { retryAt, gate, parkedSection, parseNextPlan, humanBody, readNextState, codexPrompt, claudePrompt, PLAN_MARK, DEFAULT_DAILY_CAP } from "./plan-next.mjs";
 
 const NOW = Date.parse("2026-11-25T03:00:00Z");   // 12:00 KST
 const iss = (n, o = {}) => ({ number: n, state: "open", title: "x", labels: [], body: "", created_at: "2026-11-20T00:00:00Z", ...o });
@@ -16,6 +17,17 @@ test("gate: only in auto mode, with nothing open, below the daily cap", () => {
   assert.equal(gate({ ...base, issues: [iss(1, { title: "[plan] 끝", state: "closed" })] }).skip, false, "closed plan is fine");
   assert.match(gate({ ...base, issues: [iss(2, { labels: lab("orch:run") })] }).reason, /진행 중/);
   assert.match(gate({ ...base, issues: [iss(3, { labels: lab("orch:blocked") })] }).reason, /중단된 run/);
+  // 중단 직후(자동 재개 시도 중)는 대기, PARK_AFTER_MIN이 지나 사람 판단 대기면 다른 일을 계획(그 run 정보를 넘김)
+  const blockedRun = (min) => iss(5, { title: "[plan] 막힌 일", labels: lab("orch:run", "orch:blocked"),
+    body: `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", step: 2, reason: "사람 확인 필요", updatedAt: new Date(NOW - min * 60_000).toISOString() })} -->` });
+  assert.equal(C.readState(blockedRun(1).body)?.status, "blocked", "test fixture uses the engine's state marker");
+  assert.match(gate({ ...base, issues: [blockedRun(5)] }).reason, /자동 재개 시도 중/);
+  const g = gate({ ...base, issues: [blockedRun(C.PARK_AFTER_MIN + 1)] });
+  assert.equal(g.skip, false);
+  assert.deepEqual(g.parked.map((r) => [r.number, r.step, r.reason]), [[5, 2, "사람 확인 필요"]]);
+  assert.match(gate({ ...base, issues: [blockedRun(C.PARK_AFTER_MIN + 1), iss(6, { labels: lab("orch:run") })] }).reason, /진행 중인 run 이 있음 \(#6\)/);
+  assert.match(parkedSection(g.parked), /#5 .*겹치지 않/s);
+  assert.equal(parkedSection([]), "");
   assert.equal(gate({ ...base, issues: [iss(4, { pull_request: {}, labels: lab("orch:run") })] }).skip, false, "PRs ignored");
   const today = Array.from({ length: DEFAULT_DAILY_CAP }, (_, i) => iss(10 + i, { state: "closed", body: `${PLAN_MARK}\n…`, created_at: "2026-11-25T01:00:00Z" }));
   assert.match(gate({ ...base, issues: today }).reason, /하루 상한/);

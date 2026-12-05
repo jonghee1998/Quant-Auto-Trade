@@ -583,9 +583,10 @@ async function watchdog() {
     }
   }
   // Auto mode fallback: nothing running and no plan waiting → let plan-next decide (missed dispatch, cool-down over).
-  if (SW().auto && !issues.some((i) => !i.pull_request)) {
+  // 사람 판단을 기다리는 run(isParked)은 '진행 중'으로 치지 않는다 — 겹치지 않는 다른 일을 먼저 한다.
+  if (SW().auto && !issues.some((i) => !i.pull_request && !C.isParked(i))) {
     const open = await gh().all("/issues?state=open");
-    if (!open.some((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]"))) await dispatchNextPlan("순찰");
+    if (!open.some((i) => !i.pull_request && String(i.title ?? "").startsWith("[plan]") && !C.isParked(i))) await dispatchNextPlan("순찰");
   }
 }
 

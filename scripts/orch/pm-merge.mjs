@@ -2,6 +2,7 @@
 // 엔진이 소유자 토큰(BOT_PAT)으로 squash 반영한다. 대화 세션은 반영 권한이 막혀 있을 수 있어서(2026-12-05) 엔진이 대신한다.
 // 사람이 반영하는 예외(PM_HANDOFF '반영 권한'): 실전 매매·주문 코드, 운영 DB 적용(마이그레이션) → 이 스크립트는 건너뛰고 이유를 남긴다.
 // Codex를 못 쓰면(한도·오류·OFF) Claude(Opus)가 같은 엔진 규칙으로 대체 검수한다(pm-merge.yml review 잡, 커밋당 한 번 요청).
+// Codex가 지적을 남기면 Claude(Opus)가 지적마다 실제 문제인지 재판정한다: 모두 오탐(PASS)이면 반영, 하나라도 맞으면(FAIL) 대기.
 //   node scripts/orch/pm-merge.mjs [run]            (env: GITHUB_REPOSITORY, BOT_PAT, READ_TOKEN, ORCH_CODEX, ORCH_OPUS)
 //   node scripts/orch/pm-merge.mjs review-prepare   (env: PR, SHA) → $GITHUB_OUTPUT prompt
 //   node scripts/orch/pm-merge.mjs review-publish   (env: PR, SHA, RUN_URL) → 판정 댓글(github-actions[bot])
@@ -40,7 +41,16 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (ci.result === "failure") return { action: "wait", reason: `CI 실패: ${ci.failed.map((f) => f.name).join(", ")}` };
   const cx = codexOn ? C.codexVerdict(comments, pr.head.sha) : { result: "error", status: "off" };
   if (cx.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적 없음" };
-  if (cx.result === "fail") return { action: "wait", reason: "Codex 지적 미해결" };
+  if (cx.result === "fail") {
+    // Codex 지적 → Claude(Opus) 재판정. 지적보다 뒤에 나온 판정만 믿는다(지적을 보고 내린 판정).
+    const cl = C.claudeReviewVerdict(comments, pr.head.sha);
+    const after = cl.result !== "none" && (cl.at ?? "") > (cx.at ?? "");
+    if (after && cl.result === "pass") return { action: "merge", reason: "CI 통과 + Codex 지적을 Claude(Opus)가 재판정: 오탐" };
+    if (after && cl.result === "fail") return { action: "wait", reason: "Codex 지적 유효(Claude 재판정) — 수정 필요" };
+    if (after) return { action: "wait", reason: "Claude 재판정 실패 — PM 확인 필요" };
+    if (!opusOn) return { action: "wait", reason: "Codex 지적 미해결, Opus OFF" };
+    return requestReview(comments, pr, nowMs, Date.parse(cx.at ?? "") || 0, "Codex 지적 → Claude 재판정 요청");
+  }
   if (cx.result !== "error") return { action: "wait", reason: "Codex 검수 대기" };
   // Codex 불가(한도·오류·OFF) → Claude(Opus) 대체 검수
   const cl = C.claudeReviewVerdict(comments, pr.head.sha);
@@ -48,17 +58,27 @@ export function decidePmMerge({ pr, owner, labels, files, checks, comments, code
   if (cl.result === "fail") return { action: "wait", reason: "Claude 대체 검수 지적 미해결" };
   if (cl.result === "error") return { action: "wait", reason: "Claude 대체 검수 실패 — PM 확인 필요" };
   if (!opusOn) return { action: "wait", reason: `Codex 검수 불가(${cx.status}), Opus OFF` };
-  // 요청 뒤 90분이 지나도 판정이 없으면(실행 실패·취소) 다시 요청한다.
-  const asked = (comments ?? []).filter((c) => REQ_RE.exec(c.body ?? "")?.[1] === pr.head.sha).map((c) => Date.parse(c.created_at ?? "")).filter(Number.isFinite);
-  if (asked.length && nowMs - Math.max(...asked) < REVIEW_RETRY_MS) return { action: "wait", reason: "Claude 대체 검수 진행 중" };
-  return { action: "review", reason: `Codex 검수 불가(${cx.status}) → Claude 대체 검수 요청${asked.length ? " (다시)" : ""}` };
+  return requestReview(comments, pr, nowMs, 0, `Codex 검수 불가(${cx.status}) → Claude 대체 검수 요청`);
+}
+
+/** 이 커밋에 sinceMs 뒤 요청이 있으면 대기, 90분이 지나도 판정이 없으면(실행 실패·취소) 다시 요청한다. */
+function requestReview(comments, pr, nowMs, sinceMs, reason) {
+  const asked = (comments ?? []).filter((c) => REQ_RE.exec(c.body ?? "")?.[1] === pr.head.sha).map((c) => Date.parse(c.created_at ?? "")).filter((t) => Number.isFinite(t) && t >= sinceMs);
+  if (asked.length && nowMs - Math.max(...asked) < REVIEW_RETRY_MS) return { action: "wait", reason: "Claude 검수 진행 중" };
+  return { action: "review", reason: `${reason}${asked.length ? " (다시)" : ""}` };
 }
 
 /** Read-only review of a PM PR (no plan): the diff against main. Same verdict file as the engine's claude-review. */
-export function pmReviewPrompt(pr) {
+export function pmReviewPrompt(pr, codexFindings = []) {
   return [
     "너는 이 저장소의 독립 검수자다. PM이 올린 PR을 반영해도 되는지 검증한다. 코드는 수정하지 않고 판정 파일 하나만 쓴다.",
     `## PR\n#${pr.number} ${pr.title}\n\n${String(pr.body ?? "").slice(0, 4000)}`,
+    ...(codexFindings.length ? [[
+      "## Codex 지적 (재판정 대상)",
+      ...codexFindings.slice(0, 15).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${String(f.body).slice(0, 1500)}`),
+      "- 지적마다 실제 코드·커밋 메시지·CI 결과·저장소 규칙으로 맞는지 직접 확인한다(예: 'CI가 실패한다'는 지적은 이 커밋의 실제 체크 결과로 확인).",
+      "- 하나라도 실제 문제이면 FAIL, 그 지적을 findings에 넣는다. 모든 지적이 근거로 확인된 오탐일 때만 PASS하고, summary에 지적별 판정 근거를 쓴다. 확인할 수 없으면 FAIL.",
+    ].join("\n")] : []),
     "## 할 일",
     "- `git diff origin/main...HEAD`와 `git log origin/main..HEAD`로 바뀐 내용을 모두 읽는다.",
     "- 버그·회귀·보안(비밀값·권한·외부 입력)·테스트 누락·문서와 코드 불일치를 찾는다. 이 저장소의 `CLAUDE.md` 규칙(보호 경로, 실데이터 금지 등)을 기준으로 본다.",
@@ -83,7 +103,11 @@ async function reviewPrepare() {
   const pr = await ro.get(`/pulls/${env.PR}`);
   if (pr.state !== "open" || pr.head.sha !== env.SHA) { setOutput("skip", "true"); return; }
   setOutput("skip", "false");
-  setOutput("prompt", pmReviewPrompt(pr));
+  // Codex가 이 커밋에 남긴 지적(인라인 리뷰 댓글)을 재판정 대상으로 넘긴다.
+  const codex = (await ro.all(`/pulls/${env.PR}/comments`))
+    .filter((c) => C.isTrustedCodex(c.user) && !c.in_reply_to_id && (c.commit_id === env.SHA || c.original_commit_id === env.SHA))
+    .map((c) => ({ path: c.path, line: c.line ?? c.original_line ?? null, body: c.body ?? "" }));
+  setOutput("prompt", pmReviewPrompt(pr, codex));
 }
 
 async function reviewPublish() {

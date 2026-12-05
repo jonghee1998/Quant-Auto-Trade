@@ -235,6 +235,19 @@ export function reviewRoute(sw, codexUnavailable) {
 const STATE_RE = /<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g;
 const BOARD_RE = /\n*<!-- orch-board:start -->[\s\S]*?<!-- orch-board:end -->\n*/;
 
+/** 사람 판단을 기다리는 run이 다른 일을 막지 않게 되기까지의 시간(그동안 Codex PM 자동 재개를 시도한다). */
+export const PARK_AFTER_MIN = 30;
+
+/** 중단(blocked)된 뒤 PARK_AFTER_MIN이 지난 run: 사람 판단 대기 — 다음 계획·순찰은 이 run과 겹치지 않는 일을 이어 간다. */
+export function isParked(issue, nowMs = Date.now()) {
+  const names = (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+  if (!names.includes(LABELS.blocked)) return false;
+  const st = readState(issue.body);
+  if (!st || st.status !== "blocked") return false;
+  const at = Date.parse(st.updatedAt ?? "");
+  return Number.isFinite(at) && nowMs - at >= PARK_AFTER_MIN * 60_000;
+}
+
 export function readState(body) {
   let found = null;
   for (const m of (body ?? "").matchAll(STATE_RE)) {
@@ -366,7 +379,7 @@ export function codexVerdict(comments, headSha) {
   // A limit notice newer than any review of the current head means Codex cannot review it.
   if (limit && (!best || best.sha !== headSha || limit.at > best.at)) return { result: "error", status: "usage_limit", url: limit.url };
   if (!best || best.sha !== headSha) return { result: "none" };
-  if (best.status === "completed") return { result: best.unresolved ? "fail" : "pass", status: best.status, url: best.url };
+  if (best.status === "completed") return { result: best.unresolved ? "fail" : "pass", status: best.status, url: best.url, at: best.at };
   if (best.status === "failed") return { result: "error", status: best.status, url: best.url };
   return { result: "pending", status: best.status, url: best.url };
 }
@@ -697,7 +710,7 @@ export function claudeReviewVerdict(comments, headSha) {
   }
   if (!best) return { result: "none", source: "claude" };
   const result = best.verdict === "PASS" ? "pass" : best.verdict === "FAIL" ? "fail" : "error";
-  return { result, findings: best.findings, summary: best.summary, url: best.url, status: `claude:${best.verdict}`, source: "claude" };
+  return { result, findings: best.findings, summary: best.summary, url: best.url, status: `claude:${best.verdict}`, source: "claude", at: best.at };
 }
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
