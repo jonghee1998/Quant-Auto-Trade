@@ -356,3 +356,35 @@ def test_unit_change_vs_real_flow_and_nan_nav():
 def test_hgb_fixed_trees_no_early_stopping():
     m = R._model("hgb", 1)
     assert m.max_iter == 300 and m.early_stopping is False and m.max_depth == 3 and m.min_samples_leaf == 50
+
+
+def test_fg3_self_check_ignores_real_flow_and_zero_rows():
+    nav = np.full(60, 20.0)
+    sh = np.full(60, 1e6)
+    sh[30:] *= 2.4                                                # 진짜 설정 ×2.4(흔한 비율 아님), 그 줄 순자산은 빈 칸
+    na = nav * sh
+    na[30] = np.nan
+    sh[45] = 0.0                                                  # 좌수 0 줄(오류)
+    _, df = _split_df(nav, sh, na=na)
+    _, inf = R.fix_splits(df)
+    assert inf["left"] == 0 and inf["zero_rows"] == 1 and inf["share_jumps"]
+
+
+def test_paired_split_ratio_from_nav_row_and_lagged_aum_flow():
+    nav = np.full(50, 20.0)
+    sh = np.full(50, 1e6)
+    nav[20:] *= 4.0
+    sh[21:] = sh[21:] / 4.0 * 1.4                                 # 다음 줄 좌수 1:4 + 그날 40% 설정
+    days, df = _split_df(nav, sh, na=np.full(50, 2e7))
+    fx, inf = R.fix_splits(df)
+    assert inf["fixed"] == [(str(days[21].date()), 4)]
+    s = fx["shares"].to_numpy()
+    assert math.log(s[21] / s[20]) == pytest.approx(math.log(1.4))   # 설정만 남음
+    nav2 = np.full(50, 20.0)
+    sh2 = np.full(50, 1e6)
+    sh2[30:] *= 2.0                                               # 진짜 2배 설정인데 운용사가 순자산을 하루 늦게 적음
+    na2 = nav2 * sh2
+    na2[30] = na2[29]
+    _, df2 = _split_df(nav2, sh2, na=na2)
+    fx2, inf2 = R.fix_splits(df2)
+    assert inf2["share_jumps"] and not inf2["units"] and fx2["shares"].iloc[29] == 1e6 and inf2["left"] == 0
