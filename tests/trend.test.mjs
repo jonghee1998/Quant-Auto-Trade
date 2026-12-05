@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankItems, barSpan } from '../lib/trend.ts';
+import { rankItems, barSpan, findQuotes } from '../lib/trend.ts';
 
 // 고정 가짜 값 (테스트 전용)
 const it = (code, kind, market, r) => ({ code, name: code, kind, market, r });
@@ -23,4 +23,12 @@ test('막대 위치', () => {
   assert.deepEqual(barSpan(10, 10), { left: 50, width: 48 });
   assert.deepEqual(barSpan(-5, 10), { left: 26, width: 24 });
   assert.deepEqual(barSpan(1, 0), { left: 50, width: 48 });
+});
+
+test('검색에서 시장 지표도 찾음', () => {
+  const Q = [{ id: 'usdkrw', name: '원/달러 환율' }, { id: 'vix', name: '미국 불안 지수 VIX' }, { id: 'korea', name: '한국 코스피' }];
+  assert.deepEqual(findQuotes(Q, '환율').map((x) => x.id), ['usdkrw']);
+  assert.deepEqual(findQuotes(Q, 'VIX').map((x) => x.id), ['vix']);
+  assert.deepEqual(findQuotes(Q, ' 코스피 ').map((x) => x.id), ['korea']);
+  assert.deepEqual(findQuotes(Q, ''), []);
 });
