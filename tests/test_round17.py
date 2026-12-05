@@ -253,8 +253,20 @@ def test_run_measure_refuses_without_lock(tmp_path, monkeypatch):
     raw = synth_raw(start="2005-01-03", end="2019-12-31", seed=6)
     raw["kr"] = synth_kr()
     monkeypatch.setattr(R, "load_raw", lambda conn, store: raw)
+    monkeypatch.setattr(R, "precheck_T1", lambda d, c: {"measure": True, "why": "잰다(가짜)"})
     with pytest.raises(SystemExit):                                   # DB 없으면 잠글 수 없다 → 재지 않는다
         R.run(None, MemStore(), ids={"R17"}, sha="test", out=tmp_path, log=lambda *_: None)
+
+
+def test_run_without_measurable_cells_does_not_lock(tmp_path, monkeypatch):
+    raw = synth_raw(start="2005-01-03", end="2019-12-31", seed=6)
+    raw["kr"] = synth_kr()
+    monkeypatch.setattr(R, "load_raw", lambda conn, store: raw)
+    monkeypatch.setattr(R, "precheck_T1", lambda d, c: {"measure": False, "why": "S0(가짜)"})
+    monkeypatch.setattr(R, "precheck_F", lambda d, c, names, preds=None: {"measure": False, "why": "S0(가짜)"})
+    assert R.run(None, MemStore(), ids={"R17"}, sha="test", out=tmp_path, log=lambda *_: None) == 0   # 잠금을 시도하지 않음(conn 없어도 멈추지 않음)
+    js = __import__("json").loads((tmp_path / "r17.json").read_text())
+    assert "잠그지 않고" in js["meta"]["note"] and js["meta"]["n_trials"] == R.PREV_TRIALS
 
 
 def test_split_ratio_uses_expected_return_for_leveraged():
@@ -301,3 +313,46 @@ def test_stale_share_file_counts_trailing_missing_days():
     raw["shares"]["XLK"] = g[g["date"] <= pd.Timestamp("2009-12-31")]          # 좌수 파일이 1년 일찍 끝남
     d = R.build(raw)
     assert d.info["shares"]["XLK"]["missing"] > 0.15 and R.fg1(d)["fm"] == "×"
+
+
+def _split_df(nav, sh, na=None):
+    days = pd.bdate_range("2010-01-04", periods=len(nav))
+    na = np.asarray(nav) * np.asarray(sh) if na is None else na
+    return days, pd.DataFrame({"date": days, "nav": nav, "shares": sh, "net_assets": na})
+
+
+def test_split_offset_by_one_row_is_paired():
+    nav = np.full(50, 20.0)
+    sh = np.full(50, 1e6)
+    nav[20:] *= 4.0                                               # NAV는 20번째 줄, 좌수는 21번째 줄에 1:4
+    sh[21:] /= 4.0
+    days, df = _split_df(nav, sh, na=np.full(50, 2e7))
+    fx, inf = R.fix_splits(df)
+    assert inf["fixed"] == [(str(days[21].date()), 4)] and not inf["bad"] and not inf["share_jumps"]
+    s = fx["shares"].to_numpy()
+    assert np.allclose(s, s[-1])                                  # 설정 0이 그대로
+
+
+def test_unit_change_vs_real_flow_and_nan_nav():
+    nav = np.full(50, 20.0)
+    sh = np.full(50, 1e6)
+    sh[25:] *= 3.0                                                # 좌수만 3배
+    _, df = _split_df(nav, sh, na=np.full(50, 2e7))               # 순자산은 그대로 → 단위만 바뀜
+    fx, inf = R.fix_splits(df)
+    assert [k for _, k in inf["units"]] == [pytest.approx(1 / 3)] and np.allclose(fx["shares"], fx["shares"].iloc[-1])
+    _, df2 = _split_df(nav, sh)                                   # 순자산도 3배 → 진짜 설정
+    fx2, inf2 = R.fix_splits(df2)
+    assert inf2["share_jumps"] and not inf2["units"] and fx2["shares"].iloc[24] == 1e6
+    nav3 = np.full(50, 20.0)
+    sh3 = np.full(50, 1e6)
+    nav3[30:] *= 5.0
+    sh3[30:] /= 5.0
+    nav3[29] = np.nan                                             # 앞 줄 NAV가 비어도 마지막 값과 비교
+    _, df3 = _split_df(nav3, sh3, na=np.full(50, 2e7))
+    _, inf3 = R.fix_splits(df3)
+    assert [k for _, k in inf3["fixed"]] == [5]
+
+
+def test_hgb_fixed_trees_no_early_stopping():
+    m = R._model("hgb", 1)
+    assert m.max_iter == 300 and m.early_stopping is False and m.max_depth == 3 and m.min_samples_leaf == 50

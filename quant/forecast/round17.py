@@ -150,46 +150,98 @@ class Data:
                        rate_kr=self.rate_kr.loc[:end])
 
 
+def _nearest_ratio(est: float) -> float:
+    cand = SPLIT_RATIOS if est > 1 else tuple(1 / x for x in SPLIT_RATIOS)
+    return min(cand, key=lambda c: abs(math.log(est / c)))
+
+
 def fix_splits(df: pd.DataFrame, expected: pd.Series | None = None) -> tuple[pd.DataFrame, dict]:
-    """운용사 줄(날짜 순)에서 분할·병합을 찾아 앞쪽 좌수·NAV를 뒤 단위로 맞춘다. 반환: 고친 표, {fixed, nav_only, bad, share_jumps}.
-    분할 비율 추정: 그날 기대 NAV 수익(레버리지 × 기초 ETF 수익, `expected`)이 있으면 NAV 비율 ÷ (1 + 기대 수익), 없으면 √(NAV 비율 ÷ 좌수 비율)
-    — 2배 ETF는 하루 ±20%도 움직여 NAV 비율만으로는 4와 5를 헷갈린다.
-    미래 분할이 과거 '수준'을 바꾸지만 설정(두 날의 비율)은 그대로다 — 두 날이 모두 분할 앞이면 같은 수로 나뉜다."""
+    """운용사 줄(날짜 순)에서 분할·병합을 찾아 앞쪽 좌수·NAV를 뒤 단위로 맞춘다. 반환: 고친 표, {fixed, units, nav_only, bad, share_jumps}.
+
+    - 같은 날 NAV가 1.8배 이상(1/1.8 이하) 뛰고 좌수가 반대로 움직임 → 분할. 비율 추정: 기대 NAV 수익(레버리지 × 기초 ETF, `expected`)이 있으면
+      NAV 비율 ÷ (1 + 기대 수익), 없으면 √(NAV 비율 ÷ 좌수 비율) — 2배 ETF는 하루 ±20%도 움직여 NAV 비율만으로는 4와 5를 헷갈린다.
+    - NAV와 좌수가 2줄 안에서 따로 뜀(운용사가 한쪽을 하루 늦게 고침) → 짝을 지어 분할로 고침.
+    - 좌수만 뛰고 운용사가 적은 순자산은 이어짐 → 좌수 단위만 바뀜(units)으로 고침. 순자산도 같이 움직이면 진짜 설정·환매(share_jumps, 보고).
+    - 흔한 비율(2~25와 역수)에서 15% 넘게 벗어나거나 판단할 재료가 없으면 못 고침(bad) → 그 날을 지나는 설정은 비운다.
+    NAV가 빈 줄은 건너뛰고 마지막 값과 비교한다. 미래 분할이 과거 '수준'을 바꾸지만 설정(두 날의 비율)은 그대로다."""
     d = df.dropna(subset=["shares"]).sort_values("date").drop_duplicates("date", keep="last").reset_index(drop=True).copy()
+    n = len(d)
     sh = d["shares"].to_numpy(float).copy()
-    nav = d["nav"].to_numpy(float).copy() if "nav" in d else np.full(len(d), np.nan)
-    fixed, nav_only, bad, jumps = [], [], [], []
-    for i in range(1, len(d)):
-        a, b = nav[i - 1], nav[i]
-        q = sh[i] / sh[i - 1] if sh[i - 1] > 0 else float("nan")
-        if not (a > 0 and b > 0):
+    nav = d["nav"].to_numpy(float).copy() if "nav" in d else np.full(n, np.nan)
+    na = d["net_assets"].to_numpy(float) if "net_assets" in d else np.full(n, np.nan)
+    days = d["date"]
+    r, q, ra = np.full(n, np.nan), np.full(n, np.nan), np.full(n, np.nan)
+    last = 0 if (n and nav[0] > 0) else None
+    for i in range(1, n):
+        if sh[i - 1] > 0 and sh[i] > 0:
+            q[i] = sh[i] / sh[i - 1]
+        if na[i - 1] > 0 and na[i] > 0:
+            ra[i] = na[i] / na[i - 1]
+        if nav[i] > 0:
+            if last is not None:
+                r[i] = nav[i] / nav[last]
+            last = i
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lr, lq = np.log(r), np.log(q)
+    big = math.log(SPLIT_JUMP)
+    nj = [i for i in range(1, n) if abs(lr[i]) >= big]
+    sj = [i for i in range(1, n) if abs(lq[i]) >= big]
+    exp = lambda i: (expected.get(days.iloc[i], float("nan")) if expected is not None else float("nan"))  # noqa: E731
+    events, used = [], set()
+    for i in nj:
+        e = exp(i)
+        if i in sj:                                                    # 같은 날 NAV·좌수
+            est = r[i] / (1 + e) if (e == e and 1 + e > 0) else math.sqrt(r[i] / q[i])
+            k = _nearest_ratio(est)
+            used.add(i)
+            ok = abs(math.log(est / k)) <= SPLIT_TOL and abs(math.log(q[i] * k)) <= FLOW_TOL
+            events.append(("split", i, i, k) if ok else ("bad", i))
             continue
-        r = b / a
-        if 1 / SPLIT_JUMP < r < SPLIT_JUMP:
-            if q == q and q > 0 and abs(math.log(q)) >= math.log(SPLIT_JUMP):
-                jumps.append(str(d["date"].iloc[i].date()))           # 좌수만 크게 뜀(보고 — 큰 설정일 수도)
-            continue
-        day = d["date"].iloc[i]
-        if not (q == q and q > 0):
-            bad.append(day)
-            continue
-        e = expected.get(day, float("nan")) if expected is not None else float("nan")
-        est = r / (1 + e) if (e == e and 1 + e > 0) else math.sqrt(r / q)
-        cand = SPLIT_RATIOS if r > 1 else tuple(1 / x for x in SPLIT_RATIOS)
-        k = min(cand, key=lambda c: abs(math.log(est / c)))
-        if abs(math.log(est / k)) > SPLIT_TOL:
-            bad.append(day)
-            continue
-        if abs(math.log(q * k)) <= FLOW_TOL:
-            sh[:i] = sh[:i] / k
-            nav[:i] = nav[:i] * k
-            fixed.append((str(day.date()), k))
-        elif abs(math.log(q)) <= FLOW_TOL:
-            nav_only.append(str(day.date()))                           # 좌수는 이미 이어져 있음(NAV만 뜀)
+        near = [j for j in sj if j not in used and j not in nj and 0 < abs(j - i) <= 2 and abs(lr[i] + lq[j]) <= SPLIT_TOL + FLOW_TOL]
+        if near:                                                       # 2줄 안의 짝
+            j = min(near, key=lambda x: abs(lr[i] + lq[x]))
+            used.add(j)
+            est = r[i] / (1 + e) if (e == e and 1 + e > 0) else math.sqrt(r[i] / q[j])
+            k = _nearest_ratio(est)
+            if abs(math.log(est / k)) <= SPLIT_TOL:
+                events.append(("split", i, j, k))
+            else:
+                events += [("bad", i), ("bad", j)]
+        elif q[i] == q[i] and abs(lq[i]) <= FLOW_TOL:
+            events.append(("nav_only", i))                            # 좌수는 이어짐(NAV만 뜀)
         else:
-            bad.append(day)
+            events.append(("bad", i))
+    for j in sj:
+        if j in used:
+            continue
+        k = _nearest_ratio(1 / q[j])
+        near_ratio = abs(math.log((1 / q[j]) / k)) <= SPLIT_TOL
+        if ra[j] == ra[j] and abs(math.log(ra[j])) < FLOW_TOL:      # 순자산은 이어짐 → 좌수 단위만 바뀜
+            events.append(("unit", j, k) if near_ratio else ("bad", j))
+        elif ra[j] == ra[j]:
+            events.append(("flow", j))                                # 순자산도 같이 → 진짜 설정·환매
+        else:
+            events.append(("bad", j) if near_ratio else ("flow", j))
+    fixed, units, nav_only, bad, flows = [], [], [], [], []
+    for ev in events:
+        if ev[0] == "split":
+            _, a, b, k = ev
+            nav[:a] = nav[:a] * k
+            sh[:b] = sh[:b] / k
+            fixed.append((str(days.iloc[max(a, b)].date()), k))
+        elif ev[0] == "unit":
+            _, b, k = ev
+            sh[:b] = sh[:b] / k
+            units.append((str(days.iloc[b].date()), k))
+        elif ev[0] == "nav_only":
+            nav_only.append(str(days.iloc[ev[1]].date()))
+        elif ev[0] == "bad":
+            bad.append(days.iloc[ev[1]])
+        else:
+            flows.append(str(days.iloc[ev[1]].date()))
     d["shares"], d["nav"] = sh, nav
-    return d, {"fixed": fixed, "nav_only": nav_only, "bad": [str(x.date()) for x in bad], "share_jumps": jumps}
+    return d, {"fixed": sorted(fixed), "units": sorted(units), "nav_only": sorted(nav_only),
+               "bad": sorted(str(x.date()) for x in set(bad)), "share_jumps": sorted(flows)}
 
 
 def _align(s: pd.Series, days: pd.DatetimeIndex, first: pd.Timestamp | None) -> pd.Series:
@@ -737,7 +789,7 @@ def _model(name: str, seed: int):
         return Ridge(alpha=10.0)
     if name == "hgb":
         return HistGradientBoostingRegressor(max_depth=3, learning_rate=0.05, max_iter=300, min_samples_leaf=50, l2_regularization=1.0,
-                                             random_state=seed)
+                                             early_stopping=False, random_state=seed)   # 설계 300그루 고정(기본 'auto'는 1만 줄 넘으면 일찍 멈춤)
     if name == "mlp":
         return MLPRegressor(hidden_layer_sizes=(32, 16), alpha=0.01, early_stopping=True, max_iter=300, random_state=seed)
     raise ValueError(name)
@@ -955,11 +1007,11 @@ def fg2(raw_shares: dict, tickers: list[str]) -> dict:
 
 
 def fg3(d: Data, tickers: list[str]) -> dict:
-    """분할 고침: 고친·NAV만 뛴·못 고친(그 달 신호 비움) 날 수를 적고, 고친 뒤에도 'NAV와 좌수가 같은 날 반대로 1.8배 넘게' 움직인 날이
-    (못 고친 날 말고) 남아 있지 않은지 스스로 확인한다."""
+    """분할 고침: 고친·단위만 바뀐·NAV만 뛴·못 고친(그 달 신호 비움)·진짜 큰 설정 날 수를 적고, 고친 뒤에도 (못 고친 날 말고)
+    'NAV와 좌수가 같은 날 반대로 1.8배 넘게' 또는 '좌수가 1.8배 넘게 뛰었는데 순자산은 이어진' 날이 남지 않았는지 스스로 확인한다."""
     inf = d.info["shares"]
-    rows = {t: {"고침": len(inf[t]["fixed"]), "NAV만": len(inf[t]["nav_only"]), "못 고침": len(inf[t]["bad"]), "좌수만 큰 변화": len(inf[t]["share_jumps"])}
-            for t in tickers if t in inf}
+    rows = {t: {"고침": len(inf[t]["fixed"]), "단위만": len(inf[t]["units"]), "NAV만": len(inf[t]["nav_only"]), "못 고침": len(inf[t]["bad"]),
+                "좌수만 큰 변화": len(inf[t]["share_jumps"])} for t in tickers if t in inf}
     left = {}
     big = math.log(SPLIT_JUMP)
     for t in tickers:
@@ -968,8 +1020,10 @@ def fg3(d: Data, tickers: list[str]) -> dict:
         with np.errstate(divide="ignore", invalid="ignore"):
             rn = np.log(d.nav[t] / d.nav[t].shift(1))
             rs = np.log(d.sh[t] / d.sh[t].shift(1))
+            ra = np.log(d.na[t] / d.na[t].shift(1))
         split_like = (rn.abs() >= big) & (rs.abs() >= big) & (np.sign(rn) != np.sign(rs))
-        left[t] = int((split_like & ~d.bad[t]).sum())
+        unit_like = (rs.abs() >= big) & (ra.abs() < FLOW_TOL)
+        left[t] = int(((split_like | unit_like) & ~d.bad[t]).sum())
     return {"pass": all(v == 0 for v in left.values()), "per": rows, "split_like_left": {k: v for k, v in left.items() if v}}
 
 
@@ -1273,6 +1327,10 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
         return 0 if (g["pass"] or "R17" not in ids) else 1
     measured = [n for n, p in pre.items() if p.get("measure")]
     excluded = [n for n, p in pre.items() if not p.get("measure") and not p.get("conditional")]
+    if not measured:                                                # 잴 칸이 없으면 잠그지 않는다(조건부 M은 잰 F가 있어야 열림)
+        meta["note"] = "S0·S1·S2를 넘은 칸 없음 → 잠그지 않고 끝(시도 0)"
+        _write(out, "r17", table(meta, g, pre), {"meta": meta, "gates": g, "pre": pre, "families": fam})
+        return 0
     ex_hash = hashlib.sha256(",".join(excluded).encode()).hexdigest()[:8]
     if store is not None:
         store.put_json("lab/r17/cells.json", {"hash": meta["cells_hash"], "plan": PLAN_ISSUE, "cells": cs, "pre": plain(pre), "excluded": excluded,
