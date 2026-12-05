@@ -1,16 +1,118 @@
 {
   "version": 1,
   "envDoc": "docs/ORCH_MANUAL.md",
-  "codeDirs": ["app", "lib", "components", "quant"],
-  "envExternal": ["NTFY_TOPIC"],
+  "codeDirs": [
+    "app",
+    "lib",
+    "components",
+    "quant"
+  ],
+  "envExternal": [],
   "rules": [
-    { "id": "엔진 버전", "when": ["scripts/orch/**"], "except": ["scripts/orch/*.test.mjs"], "must": ["scripts/orch/VERSION"], "why": "허브 엔진과 같은 버전으로만 바뀜(sync-engine)" },
-    { "id": "워크플로·운영", "when": [".github/workflows/**"], "must": ["docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md", "docs/DATA_SOURCES.md"], "why": "설정표·인수인계·수집 일정" },
-    { "id": "DB 구조", "when": ["db/migrations/**"], "must": ["docs/architecture.json", "docs/PM_HANDOFF.md"], "why": "구조 탭·인수인계" },
-    { "id": "배포 설정", "when": ["wrangler.jsonc", "open-next.config.ts", "next.config.ts"], "must": ["docs/ORCH_MANUAL.md", "docs/architecture.json", "docs/roadmap.json"], "why": "배포 대상(Cloudflare Workers)·로드맵 0.13" },
-    { "id": "수집 소스", "when": ["quant/ingest/**", "quant/kr/**"], "except": ["**/test_*.py"], "must": ["docs/DATA_SOURCES.md"], "why": "데이터 출처·키 이름" },
-    { "id": "실험실 규칙", "when": ["quant/lab/**", "quant/forecast/**"], "except": ["**/test_*.py"], "must": ["docs/LAB.md", "docs/LAB_FORECAST.md", "docs/LAB_RESULTS.md", "docs/PM_HANDOFF.md"], "why": "실험 설계·결과 해석" },
-    { "id": "브리프", "when": ["quant/brief/**"], "except": ["**/test_*.py"], "must": ["docs/BRIEF.md"], "why": "AI 브리프 규칙" },
-    { "id": "디자인 토큰", "when": ["app/globals.css"], "must": ["DESIGN.md", "docs/PM_HANDOFF.md"], "why": "디자인 규격 문서" }
+    {
+      "id": "엔진 버전",
+      "when": [
+        "scripts/orch/**"
+      ],
+      "except": [
+        "scripts/orch/*.test.mjs"
+      ],
+      "must": [
+        "scripts/orch/VERSION"
+      ],
+      "why": "허브 엔진과 같은 버전으로만 바뀜(sync-engine)"
+    },
+    {
+      "id": "워크플로·운영",
+      "when": [
+        ".github/workflows/**"
+      ],
+      "must": [
+        "docs/ORCH_MANUAL.md",
+        "docs/PM_HANDOFF.md",
+        "docs/DATA_SOURCES.md"
+      ],
+      "why": "설정표·인수인계·수집 일정"
+    },
+    {
+      "id": "DB 구조",
+      "when": [
+        "db/migrations/**"
+      ],
+      "must": [
+        "docs/architecture.json",
+        "docs/PM_HANDOFF.md"
+      ],
+      "why": "구조 탭·인수인계"
+    },
+    {
+      "id": "배포 설정",
+      "when": [
+        "wrangler.jsonc",
+        "open-next.config.ts",
+        "next.config.ts"
+      ],
+      "must": [
+        "docs/ORCH_MANUAL.md",
+        "docs/architecture.json",
+        "docs/roadmap.json"
+      ],
+      "why": "배포 대상(Cloudflare Workers)·로드맵 0.13"
+    },
+    {
+      "id": "수집 소스",
+      "when": [
+        "quant/ingest/**",
+        "quant/kr/**"
+      ],
+      "except": [
+        "**/test_*.py"
+      ],
+      "must": [
+        "docs/DATA_SOURCES.md"
+      ],
+      "why": "데이터 출처·키 이름"
+    },
+    {
+      "id": "실험실 규칙",
+      "when": [
+        "quant/lab/**",
+        "quant/forecast/**"
+      ],
+      "except": [
+        "**/test_*.py"
+      ],
+      "must": [
+        "docs/LAB.md",
+        "docs/LAB_FORECAST.md",
+        "docs/LAB_RESULTS.md",
+        "docs/PM_HANDOFF.md"
+      ],
+      "why": "실험 설계·결과 해석"
+    },
+    {
+      "id": "브리프",
+      "when": [
+        "quant/brief/**"
+      ],
+      "except": [
+        "**/test_*.py"
+      ],
+      "must": [
+        "docs/BRIEF.md"
+      ],
+      "why": "AI 브리프 규칙"
+    },
+    {
+      "id": "디자인 토큰",
+      "when": [
+        "app/globals.css"
+      ],
+      "must": [
+        "DESIGN.md",
+        "docs/PM_HANDOFF.md"
+      ],
+      "why": "디자인 규격 문서"
+    }
   ]
 }

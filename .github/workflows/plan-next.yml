@@ -131,7 +131,6 @@ jobs:
         run: node "$RUNNER_TEMP/orch/plan-next.mjs" publish
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           ORCH_AUTO: ${{ vars.ORCH_AUTO }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
       - name: Writing failed → wake the watchdog when the 1h cool-down ends (schedules are unreliable)
