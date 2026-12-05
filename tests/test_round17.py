@@ -293,3 +293,11 @@ def test_confirm_passes_rerun_reason_and_runs_once(tmp_path, monkeypatch):
 
 def test_confirm_skips_without_promoted_cell(tmp_path):
     assert R.run(None, MemStore(), ids={"R17C"}, sha="test", out=tmp_path, log=lambda *_: None) == 0
+
+
+def test_stale_share_file_counts_trailing_missing_days():
+    raw = synth_raw(start="2005-01-03", end="2010-12-31", seed=8)
+    g = raw["shares"]["XLK"]
+    raw["shares"]["XLK"] = g[g["date"] <= pd.Timestamp("2009-12-31")]          # 좌수 파일이 1년 일찍 끝남
+    d = R.build(raw)
+    assert d.info["shares"]["XLK"]["missing"] > 0.15 and R.fg1(d)["fm"] == "×"

@@ -227,7 +227,7 @@ def build(raw: dict, *, end: pd.Timestamp = LAST) -> Data:
         first = fx_["date"].iloc[0]
         on_days = fx_.set_index("date")
         present = on_days.index.intersection(days)
-        span = days[(days >= first) & (days <= min(end, on_days.index.max()))]
+        span = days[days >= first]                                   # 평가 끝(가격 마지막 날)까지 — 일찍 끝난 파일은 뒤쪽이 빈 날로 잡힌다
         raw_g = g.dropna(subset=["shares"]).drop_duplicates("date", keep="last").set_index("date")
         sh[t] = _align(on_days["shares"], days, first)
         shr[t] = _align(raw_g["shares"], days, first)
