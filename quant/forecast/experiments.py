@@ -17,8 +17,9 @@ from .strategy import ForecastRanker, MarketTimer
 # 1차(30개)는 Fable 설계 없이 만들어졌다(실수). 2차 #59, 3차 #66, 4차 #73, 5차 #79(가계 모형 — quant/forecast/round5.py), 6차 #85(round6.py),
 # 7차 #93(여러 자산 ETF 추세추종 — round7.py, 누적 시도 82 + 10), 8차 #109(변동성·분위수 예측과 비중 직접 학습 — round8.py, 누적 183).
 # 16차 #331(과거 자료 칸 0, 실시간 장부 P2·P3·P4 — ledger16.py·ml16.py).
-# 지금 번호 335 = 17차(ETF 좌수 설정·환매 — round17.py, etf_shares.py).
-PLAN_ISSUE: int | None = 335
+# 17차 #335(ETF 좌수 설정·환매 — round17.py, etf_shares.py).
+# 지금 번호 341 = 18차(국내 6개 업종 F·국내 ETF 좌수 K — round18.py).
+PLAN_ISSUE: int | None = 341
 
 UNIVERSE = ["SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU", "XLB", "XLRE", "XLC",
             "SOXX", "EFA", "EEM", "EWJ", "VGK", "EWY", "EWT", "EWZ", "MCHI", "INDA", "TLT", "IEF", "GLD", "VNQ"]
