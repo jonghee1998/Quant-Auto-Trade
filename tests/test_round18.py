@@ -278,3 +278,22 @@ def test_k_flows_split_safe(kdata):
     later = f2.loc[p + 30:p + 200, "S&P500"].dropna()
     assert len(later) and np.allclose(later, f1.loc[later.index, "S&P500"])                         # 분할을 지나도 가짜 설정 없음
     assert k2.ret["TEST00"].iloc[p] == pytest.approx(k.ret["TEST00"].iloc[p], abs=1e-6)            # 분할 날 종가 수익도 같은 단위로 고침
+
+
+def test_split_with_trading_halt_and_stale_close(kdata):
+    kr, days, us, k = kdata
+    kr2 = kr.copy()
+    d0 = pd.Timestamp("2020-06-15")
+    m = (kr2["code"] == "TEST00") & (pd.to_datetime(kr2["date"]) >= d0)
+    kr2.loc[m, "shares"] *= 10                                        # 10:1 분할
+    kr2.loc[m, "nav"] /= 10
+    kr2.loc[m, "close"] /= 10
+    halt = (kr2["code"] == "TEST00") & (pd.to_datetime(kr2["date"]).isin(pd.bdate_range(d0, periods=3)))
+    prev_close = kr2.loc[(kr2["code"] == "TEST00") & (pd.to_datetime(kr2["date"]) < d0), "close"].iloc[-1]
+    kr2.loc[halt, "close"] = prev_close                               # 거래정지: 앞 종가 되풀이, 거래대금 0
+    kr2.loc[halt, "value"] = 0.0
+    k2 = R.build_k(kr2, days, us)
+    p = k.days.searchsorted(d0)
+    a = (1 + k.ret["TEST00"].iloc[p:p + 4].fillna(0)).prod()
+    b = (1 + k2.ret["TEST00"].iloc[p:p + 4].fillna(0)).prod()
+    assert b == pytest.approx(a, rel=0.01) and k2.ret["TEST00"].iloc[p:p + 3].isna().all()        # 정지 날은 수익 없음, 다시 거래한 날에 이어서

@@ -453,25 +453,40 @@ def build_k(etf: pd.DataFrame, kr_days: pd.DatetimeIndex, us_px: dict[str, tuple
     cols = list(close.columns)
     mk = lambda d_: pd.DataFrame(d_, index=days).reindex(columns=cols)  # noqa: E731
     first_pos = pd.Series({c: int(days.searchsorted(first_all[c])) for c in cols})
-    # 하루 총수익 = 종가 수익 + 대리 분배(TR형·대리 없는 묶음은 0)
-    last_name = df.groupby("code").last()
+    # 하루 총수익 = 종가 수익 + 대리 분배(그날 이름·묶음으로 TR형·대리를 정함 — TR형·대리 없는 묶음은 0)
     divs = {t: dist_on_kr(us_dividend(*us_px[t]), days) for t in us_px}
+    names_p = df.pivot(index="date", columns="code", values="name").reindex(days).ffill()
+    idxn_p = df.pivot(index="date", columns="code", values="index_name").reindex(days).ffill()
     dist = pd.DataFrame(0.0, index=days, columns=cols)
+    trc: dict = {}
     for c in cols:
-        if is_tr(last_name.at[c, "name"], last_name.at[c, "index_name"]):
-            continue
-        kc = key[c].dropna()
-        t = proxy_of(kc.iloc[-1]) if len(kc) else None
-        if t in divs:
-            dist[c] = divs[t] * DIST_WHT
-    r = close.ffill().pct_change(fill_method=None)
+        kk = key[c].to_numpy(object)
+        nn, ii = names_p[c].to_numpy(object), idxn_p[c].to_numpy(object)
+        col_d = np.zeros(len(days))
+        for t_ in {proxy_of(x) for x in kk if isinstance(x, str)} - {None}:
+            if t_ not in divs:
+                continue
+            m = np.array([isinstance(x, str) and proxy_of(x) == t_ for x in kk])
+            for j in np.nonzero(m)[0]:
+                pair_ = (nn[j], ii[j])
+                if pair_ not in trc:
+                    trc[pair_] = is_tr(*pair_)
+                if not trc[pair_]:
+                    col_d[j] = divs[t_].iloc[j] * DIST_WHT
+        dist[c] = col_d
+    # 거래가 없는 날(거래대금 0)의 종가는 앞 값 되풀이 → 빈 값. 분할 단위: 고친 NAV와 원래 NAV의 비(앞 값으로 이어 붙임)로 종가를 같은 단위로
+    traded = close.where(value.fillna(0) > 0)
     nf = mk(navf)
     with np.errstate(divide="ignore", invalid="ignore"):
-        fac = (nav.ffill() / nav.ffill().shift(1)) / (nf.ffill() / nf.ffill().shift(1))   # 분할 날 NAV 단위 바뀜(그 밖엔 1)
-    fac = fac.where(np.isfinite(fac) & (fac > 0) & ((fac - 1).abs() > 1e-9), 1.0).reindex(columns=cols).fillna(1.0)
-    r = (1 + r) / fac - 1                                              # 국내 ETF 분할 날 종가 수익을 같은 단위로
-    r = r.where(close.notna())                                         # 그날 종가가 없으면 수익 없음(빈 값 → 장부에서 0)
-    ret = r + dist.where(close.notna(), 0.0)
+        unit = (nav / nf).where(lambda x: np.isfinite(x) & (x > 0))
+    unit = unit.reindex(columns=cols).ffill().bfill().fillna(1.0)
+    adj = traded / unit
+    r = adj.ffill().pct_change(fill_method=None)
+    r = r.where(traded.notna())                                        # 그날 거래가 없으면 수익 없음(빈 값 → 장부에서 0, 다음 거래 날에 몰아서)
+    dc = dist.cumsum()
+    dct = dc.where(traded.notna()).ffill().fillna(0.0)
+    dist_t = dct.diff().fillna(dct)                                    # 거래 없는 날의 분배는 다음 거래 날에 몰아서
+    ret = r + dist_t.where(traded.notna(), 0.0)
     prox: dict[str, int] = {}
     for c in cols:
         if dist[c].sum() > 0:
@@ -641,7 +656,7 @@ def measure_k(k: KData, cell: dict) -> dict:
         d2, _ = k_decisions(kk, cell, fl)
         loo[g] = R17.chain_diff(run_k(kk, cell, dec=d2)[0], ref, cell["cost"]) if d2 else float("nan")
     out["loo"] = loo
-    out["loo_min"] = min((x for x in loo.values() if x == x), default=float("nan"))
+    out["loo_min"] = float("nan") if any(x != x for x in loo.values()) else min(loo.values(), default=float("nan"))   # 결정이 없는 판도 미달(F와 같게)
     live = nav.dropna()
     out["no_2022"] = R17.chain_diff(R17.neutralize(live, *CRISIS_K), R17.neutralize(ref.reindex(live.index).ffill(), *CRISIS_K), cell["cost"])
     out["groups_avg"] = float(np.mean([v for v in meta["G"].values()])) if meta["G"] else float("nan")
