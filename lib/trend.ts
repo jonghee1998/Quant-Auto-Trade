@@ -20,3 +20,9 @@ export function barSpan(v: number, maxAbs: number): { left: number; width: numbe
   const a = pos(0), b = pos(v);
   return { left: Math.min(a, b), width: Math.abs(b - a) };
 }
+
+/** 트렌드 검색에서 시장 지표(시장 화면 목록)도 찾는다: 이름이나 id에 검색어(소문자)가 들어 있으면. */
+export function findQuotes<T extends { id: string; name: string }>(quotes: T[], query: string): T[] {
+  const q = query.trim().toLowerCase();
+  return q ? quotes.filter((x) => x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q)) : [];
+}
