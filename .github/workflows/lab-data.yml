@@ -4,7 +4,8 @@ name: lab-data
 # task=shiller(-probe)(실러 ie_data.xls 1871~) · fred-long(FRED 월 시장 금리 AAA·BAA 1919~, TB3MS, GS10 — 12차 발견용) · jst(-probe)(JST Macrohistory 연 1870~, 13차)
 # task=oecd(-probe)(FRED의 OECD 월 3개월 금리·CPI 17개국 + 일 환율 DEX — 14차 설계 #314)
 # task=etf-shares(-probe)(미국 ETF 좌수 이력: SSGA 엑셀·ProShares CSV, 키 없음 — 17차 설계 #335. probe는 files에 쉼표 티커, 저장 안 함)
-# 필요한 Secrets: R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET, fred-long·oecd는 FRED_API_KEY
+# task=etf-px(17차 M 학습 패널: DB 목록에 없는 SSGA ETF 일별 가격을 Tiingo로 한 번 — files 빈칸 = 전부, TIINGO_TOKEN)
+# 필요한 Secrets: R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET, fred-long·oecd는 FRED_API_KEY, etf-px는 TIINGO_TOKEN
 run-name: "lab-data ${{ inputs.task }}"
 on:
   workflow_dispatch:
@@ -13,7 +14,7 @@ on:
         description: '할 일'
         type: choice
         default: french-probe
-        options: [french-list, french-probe, french-bundle-probe, french-bundles, french, shiller-probe, shiller, fred-long, jst-probe, jst, oecd-probe, oecd, etf-shares-probe, etf-shares]
+        options: [french-list, french-probe, french-bundle-probe, french-bundles, french, shiller-probe, shiller, fred-long, jst-probe, jst, oecd-probe, oecd, etf-shares-probe, etf-shares, etf-px]
       files: { description: 'french: 파일 고르기(쉼표, 빈칸=전부) · french-probe: 파일 하나', default: '' }
 permissions:
   contents: read
@@ -39,6 +40,7 @@ jobs:
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           FRED_API_KEY: ${{ (inputs.task == 'fred-long' || inputs.task == 'oecd' || inputs.task == 'oecd-probe') && secrets.FRED_API_KEY || '' }}
+          TIINGO_TOKEN: ${{ inputs.task == 'etf-px' && secrets.TIINGO_TOKEN || '' }}
           TASK: ${{ inputs.task }}
           FILES: ${{ inputs.files }}
         run: |
@@ -77,5 +79,9 @@ jobs:
               if [[ -z "$FILES" ]]; then python -u -m quant.ingest.etf_shares --all | tee -a "$GITHUB_STEP_SUMMARY"
               else [[ "$FILES" =~ ^[A-Za-z,]+$ ]] || { echo "files 는 쉼표로 나눈 티커"; exit 1; }
                 python -u -m quant.ingest.etf_shares --tickers "$FILES" | tee -a "$GITHUB_STEP_SUMMARY"; fi ;;
+            etf-px)
+              t="${FILES:-extra}"
+              [[ "$t" =~ ^[A-Za-z,]+$ ]] || { echo "files 는 쉼표로 나눈 티커(빈칸 = extra)"; exit 1; }
+              python -u -m quant.ingest.etf_shares --px "$t" | tee -a "$GITHUB_STEP_SUMMARY" ;;
             *) echo "모르는 task: $TASK"; exit 1 ;;
           esac

@@ -139,6 +139,15 @@ def main() -> int:
         from quant.forecast import ml16 as ML16
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         return ML16.run(R2(), sha=sha, out=out, log=lambda s: print(s, flush=True))
+    if a.mode == "run" and any(s.strip().startswith("R17") for s in a.ids.split(",")):   # 17차(설계 #335): ETF 좌수(R2) + 가격·환율·금리·잠금·장부(DB)
+        from quant.forecast import round17 as R17
+        if not os.environ.get("DATABASE_URL"):
+            print("DATABASE_URL 없음 → 실행 안 함(17차는 가격·금리·잠금·장부가 DB에 있다)")
+            return 1
+        import psycopg
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        ids17 = {s.strip() for s in a.ids.split(",") if s.strip()}
+        return R17.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids17, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R15") for s in a.ids.split(",")):   # 15차(설계 #323): KRX 전체 ETF·지수 날(R2) + 잠금·장부(DB)
         from quant.forecast import round15 as R15
         if not os.environ.get("DATABASE_URL"):
