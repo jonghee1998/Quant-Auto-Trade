@@ -129,6 +129,8 @@ def run(fetch: Fetch, store, tickers: list[str], *, log=print, sleep=time.sleep)
         try:
             b, kind, i = fetch_one(fetch, t, sleep=sleep)
             df = parse(b, kind)
+            if df.empty or not df["shares"].notna().any():
+                raise ValueError("쓸 수 있는 좌수 줄 없음")  # 빈 응답이 이전 이력을 덮지 않게
         except Exception as e:  # noqa: BLE001 — 하나가 실패해도 나머지는 받는다
             bad.append(t)
             log(f"{t}: 실패 {type(e).__name__}")

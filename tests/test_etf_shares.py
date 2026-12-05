@@ -85,3 +85,17 @@ def test_missing_columns_fail_loudly():
     bad = "Date,Price\n12/02/2026,1\n".encode()
     with pytest.raises(ValueError):
         E.parse(bad, "csv")
+
+
+def test_empty_history_is_failure_and_keeps_previous():
+    st = MemStore()
+    E.run(fake_fetch(), st, ["SSO"], log=lambda *_: None, sleep=lambda *_: None)
+    before = st.f[f"{E.ROOT}/proshares/SSO.parquet"].copy()
+    header_only = "Date,ProShares Name,Ticker,NAV,Prior NAV,NAV Change (%),Shares Outstanding (000),Assets Under Management\n"
+
+    def empty_fetch(url, params=None, headers=None):
+        return Response(200, header_only, header_only.encode())
+    s = E.run(empty_fetch, st, ["SSO"], log=lambda *_: None, sleep=lambda *_: None)
+    assert s["받음"] == 0 and s["실패"] == ["SSO"]
+    pd.testing.assert_frame_equal(st.f[f"{E.ROOT}/proshares/SSO.parquet"], before)              # 이전 이력 그대로
+    assert st.get_json(f"{E.ROOT}/manifest.json")["SSO"]["rows"] == 2
