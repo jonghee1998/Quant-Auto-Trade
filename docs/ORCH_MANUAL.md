@@ -44,7 +44,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | `R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`·`R2_ENDPOINT`·`R2_BUCKET` | Secret · 이 저장소 (Cloudflare R2) | 실험실·한국 자료 파일 보관, `ledger`의 주문 없는 장부(`ledger/r10/v1/`·`ledger/cand/v1/`·`ledger/r16/v1/`, 16차 얼린 모델 `ledger/r16/models/`) | 해당 작업 실패 |
 | `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID` | Secret · 이 저장소 | `deploy-cf`(화면 → Cloudflare Workers) | 배포 실패 |
 | `K5_RERUN`·`K6_RERUN`·`K7_RERUN`·`K8_RERUN`·`K9_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 5~9차 실험 잠금 해제(`quant/kr/experiments5.py`~`experiments9.py`) | 잠금 유지(정상) |
-| `R10_RERUN`·`R11_RERUN`·`R12_RERUN`·`R13_RERUN`·`R14_RERUN`·`R15_RERUN`·`R17_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 10~15·17차 측정 잠금 해제(`quant/forecast/round10.py`~`round15.py`, `round17.py` — 17차 확인 R17C 포함) — 사람이 이유를 적을 때만, 다시 재면 누적 시도가 는다 | 잠금 유지(정상) |
+| `R10_RERUN`·`R11_RERUN`·`R12_RERUN`·`R13_RERUN`·`R14_RERUN`·`R15_RERUN`·`R17_RERUN`·`R18_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 10~15·17·18차 측정 잠금 해제(`quant/forecast/round10.py`~`round15.py`, `round17.py`·`round18.py` — 확인 R17C·R18C 포함) — 사람이 이유를 적을 때만, 다시 재면 누적 시도가 는다 | 잠금 유지(정상) |
 
 연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
 

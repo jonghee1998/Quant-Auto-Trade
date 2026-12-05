@@ -827,12 +827,12 @@ def week_end_pos(days: pd.DatetimeIndex) -> list[int]:
     return sorted(s.groupby([iso.year.to_numpy(), iso.week.to_numpy()]).max().tolist())
 
 
-def _model(name: str, seed: int):
+def _model(name: str, seed: int, alpha: float = 10.0):
     from sklearn.ensemble import HistGradientBoostingRegressor
     from sklearn.linear_model import Ridge
     from sklearn.neural_network import MLPRegressor
     if name == "ridge":
-        return Ridge(alpha=10.0)
+        return Ridge(alpha=alpha)                                     # 17차 α 10, 18차 α 1.0(설계 #341)
     if name == "hgb":
         return HistGradientBoostingRegressor(max_depth=3, learning_rate=0.05, max_iter=300, min_samples_leaf=50, l2_regularization=1.0,
                                              early_stopping=False, random_state=seed)   # 설계 300그루 고정(기본 'auto'는 1만 줄 넘으면 일찍 멈춤)
@@ -847,7 +847,8 @@ def year_cutoff(days: pd.DatetimeIndex, year: int) -> pd.Timestamp | None:
     return days[k] if k >= 0 else None
 
 
-def ml_predict(d: Data, panel: list[str], tradable: list[str], model: str, *, seeds: int = 5, frames: dict | None = None) -> tuple[dict[int, pd.Series], dict]:
+def ml_predict(d: Data, panel: list[str], tradable: list[str], model: str, *, seeds: int = 5, frames: dict | None = None,
+               alpha: float = 10.0) -> tuple[dict[int, pd.Series], dict]:
     """결정일 → 거래 업종 점수. 해마다 1월 다시 학습(확장 창). 표본 = 주 마지막 거래일, 라벨 = 다음 21거래일 SPY 대비 수익 순위."""
     fr = frames if frames is not None else ml_frames(d, panel)
     wk = week_end_pos(d.days)
@@ -871,7 +872,7 @@ def ml_predict(d: Data, panel: list[str], tradable: list[str], model: str, *, se
             else:
                 ms = []
                 for s in range(1 if model == "ridge" else seeds):
-                    m = _model(model, SEED + s)
+                    m = _model(model, SEED + s, alpha)
                     m.fit(tr[ML_FEATS].to_numpy(float), tr["y"].to_numpy(float))
                     ms.append(m)
                 fitted[Y] = ms
