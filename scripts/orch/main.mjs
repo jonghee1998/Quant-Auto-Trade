@@ -165,7 +165,7 @@ async function block(run, reason, url, kind = "work") {
   await setLabels(run.n, [C.LABELS.blocked], []);
   // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.13.0).
   const sw = SW();
-  if (sw.auto && (sw.codex || sw.opus) && kind !== "final") {
+  if (sw.auto && (sw.codex || sw.opus) && kind !== "final" && !C.gateReason(sw)) {
     await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(run.n) } })
       .catch((e) => log(`pm-unblock dispatch failed: ${e.message}`));
   }
