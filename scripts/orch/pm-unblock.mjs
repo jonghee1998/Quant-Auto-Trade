@@ -1,6 +1,6 @@
 // Auto mode: when a run stops (status blocked), Codex acts as PM right away instead of waiting for the hourly
 // Claude PM check (which cannot run while Claude is usage-limited). When Codex is OFF, limited or writes no decision,
-// Claude (Opus) takes the same PM seat in the same workflow (2.13.0) — before, a Codex usage limit meant every stop
+// Claude (Opus) takes the same PM seat in the same workflow (2.14.0) — before, a Codex usage limit meant every stop
 // waited for a person.
 //   node pm-unblock.mjs prepare  → outputs: skip, reason; writes $RUNNER_TEMP/pm-unblock-prompt.md (context + task)
 //   node pm-unblock.mjs publish  → reads .orch/PM_DECISION.json and either appends "[PM 지시]" notes to the plan's

@@ -38,7 +38,7 @@ export function client(token, repo) {
       }
       // Retry idempotent calls (GET·PATCH·PUT·DELETE) on transient errors. POST (comments, dispatches) is never
       // retried blindly — a duplicate comment or run is worse than a stop. A one-off 500 on PATCH /issues once left
-      // a run stuck for days with its step PR merged (Quant-Auto-Trade #213), hence writes are retried too (2.13.0).
+      // a run stuck for days with its step PR merged (Quant-Auto-Trade #213), hence writes are retried too (2.14.0).
       if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length && (res.status >= 500 || res.status === 429)) {
         await sleep(RETRY_WAITS[attempt]);
         continue;

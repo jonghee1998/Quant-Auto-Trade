@@ -1,7 +1,7 @@
 # Auto mode: a run stopped (blocked). Codex acts as PM right away: reads the stop reason, run log and review
 # findings, then either appends a "[PM 지시]" note to the plan's step and resumes (orch:go via owner PAT), or leaves
 # a "사람 판단 필요" comment. Dispatched by the orchestrator's block(). Never edits code.
-# 2.13.0: Codex OFF / usage-limited / no decision file → Claude (Opus) takes the same PM seat (read-only tools + one
+# 2.14.0: Codex OFF / usage-limited / no decision file → Claude (Opus) takes the same PM seat (read-only tools + one
 # decision file), so a Codex limit no longer leaves every stop waiting for a person.
 # Shares the orch-usage concurrency group (one encrypted Codex login cache).
 name: pm-unblock

@@ -479,7 +479,7 @@ test("step PR already merged by a concurrent run is not reported as a failure", 
   assert.equal(state(n).step, 2);
 });
 
-test("GitHub 500 on saving the state: retried inline; if it keeps failing, the watchdog finishes the merged step (2.13.0)", async () => {
+test("GitHub 500 on saving the state: retried inline; if it keeps failing, the watchdog finishes the merged step (2.14.0)", async () => {
   // one-off 500: the retry saves the state and the run moves on at once
   const a = db.newIssue(plan(2));
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
@@ -1019,4 +1019,42 @@ test("Codex built + Codex reviewed while Claude limited → provisional; Claude 
   assert.ok(final.merged_at, "merged after Claude re-check");
   assert.equal(state(n).status, "done");
   delete process.env.IMPL;
+});
+
+// ---- 2.13.0: plan.after — 선행 계획이 끝날 때까지 orch:wait, 끝나면 자동 시작
+test("after: 선행 계획 진행 중이면 기다리고, 취소·완료되면 자동 시작, 자기 번호는 거부", async () => {
+  const a = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+  assert.equal(state(a.number).status, "implementing");
+  const c = db.newIssue(plan(1));                       // 두 번째 선행 계획(아직 시작 안 함 = 열려 있음)
+
+  const b = db.newIssue(plan(1, { after: [a.number, c.number] }));
+  const before = db.dispatches.length;
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+  assert.equal(state(b.number), null, "대기 중에는 run 상태를 만들지 않음");
+  assert.deepEqual(labels(b.number), ["orch:wait"]);
+  assert.equal(db.dispatches.length, before, "대기 중에는 구현을 부르지 않음");
+  assert.match(db.comments[b.number].at(-1).body, /기다립니다/);
+
+  // 선행 둘 중 하나(a)만 끝나면 계속 대기
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+  assert.equal(state(a.number).status, "cancelled");
+  assert.equal(state(b.number), null);
+  assert.deepEqual(labels(b.number), ["orch:wait"]);
+
+  // 나머지(c)가 닫혀 끝나고, 그 계획이 완료·취소 경로를 밟으면 b가 시작
+  db.issues[c.number].state = "closed";
+  const d = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: d });
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[d.number] });
+  assert.equal(state(b.number).status, "implementing", "선행이 모두 끝나 자동 시작");
+  assert.deepEqual(labels(b.number), ["orch:run"]);
+  assert.deepEqual(db.dispatches.at(-1), { issue: String(b.number), mode: "implement", step: "1" });
+
+  // 자기 번호를 after에 넣으면 거부
+  const self = db.newIssue("");
+  db.issues[self.number].body = plan(1, { after: [self.number] });
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[self.number] });
+  assert.equal(state(self.number), null);
+  assert.match(db.comments[self.number].at(-1).body, /자기 자신/);
 });
