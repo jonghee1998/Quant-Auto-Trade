@@ -76,8 +76,20 @@ test('라운드 번호 연속·내림차순, exp id 중복 없음, measured 규�
     if (r.measured !== undefined) assert.ok(r.measured >= r.exps.length, `${r.round} measured`);
   }
   assert.equal(ROUNDS.find((r) => r.planIssue === 259).measured, 12);
-  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259]);
-  assert.equal(ROUNDS[0].planIssue, 259);
+  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259, 274, 290, 300, 314, 323, 331, 335, 341]);
+  assert.equal(ROUNDS[0].round, 26);
+  assert.equal(ROUNDS[0].planIssue, 341);
+});
+
+test('11~18차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => {
+  const table = { 274: 266, 290: 16, 300: 8, 314: 7, 323: 0, 331: 0, 335: 1, 341: 0 };
+  for (const [plan, n] of Object.entries(table)) {
+    const r = ROUNDS.find((x) => x.planIssue === Number(plan));
+    assert.ok(r, `planIssue ${plan} 라운드 없음`);
+    assert.equal(Math.max(r.measured ?? 0, r.exps.length), n, `planIssue ${plan} 잰 칸 수`);
+  }
+  for (const r of ROUNDS.filter((x) => x.planIssue !== null && x.planIssue >= 274))
+    for (const e of r.exps) assert.equal(e.v, '탈락', `${e.id} 판정`);
 });
 
 test('labTally가 measured를 반영한다', async () => {
