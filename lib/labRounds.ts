@@ -3,8 +3,8 @@
  *  새 라운드가 끝나면 맨 앞에 한 칸 추가한다. 비율은 % 숫자(10.3 = +10.3%). */
 export type Verdict = '후보' | '보류' | '탈락';
 export type Result = { ret: number; bench: number; mdd: number; benchMdd: number };
-export type LabExp = { id: string; name: string; approach: string; v: Verdict; dev: Result; valid?: Result; note: string };
-export type Round = { round: number; title: string; conclusion: string; basis: string; planIssue: number | null; judgeIssue: number; exps: LabExp[] };  // judgeIssue 0 = 판정 요청 중(링크 없음)
+export type LabExp = { id: string; name: string; approach: string; v: Verdict; dev?: Result; valid?: Result; note: string };
+export type Round = { round: number; doc: string; measured?: number; title: string; conclusion: string; basis: string; planIssue: number | null; judgeIssue: number; exps: LabExp[] };  // judgeIssue 0 = 판정 요청 중(링크 없음). doc = docs/LAB_RESULTS.md 절 제목 앞부분, measured = 실제로 잰 칸 수(적어 둔 exps보다 많을 때만)
 
 const r = (ret: number, bench: number, mdd: number, benchMdd: number): Result => ({ ret, bench, mdd, benchMdd });
 const D2 = (ret: number, mdd: number) => r(ret, 10.3, mdd, -19); // 2차 개발: S&P 청산 세후 +10.3%, 최악 −19%
@@ -24,9 +24,79 @@ const K = (ret: number, mdd: number, bench = 19.4) => r(ret, bench, mdd, -14); /
 
 const K5 = (ret: number, mdd: number) => r(ret, 11.5, mdd, -13); // 한국 5차 밖 표본 2011-01~2019-11: S&P 500 원화 **세후** +11.5%, 월말 기준 최악 −13%
 
+const K6 = (ret: number, mdd: number) => r(ret, 12.7, mdd, -13); // 한국 6차 구간 B 같은 91달: S&P 원화 세후 연 +12.7%, 최악 −13%(판정 #216 뒤 보고 손질)
+
 export const ROUNDS: Round[] = [
   {
-    round: 12, title: '한국 종목 순위 5차: 2010~2019 밖 표본 1회 측정', planIssue: 159, judgeIssue: 170,
+    round: 18, doc: '10차', title: '10차: 국장·미장·현금 갈아타기 1회 측정', planIssue: 259, judgeIssue: 270, measured: 12,
+    conclusion: '후보 없음. 12줄 모두 탈락 — 국장·미장·현금 갈아타기는 S&P 원화 보유를 이기지 못했다. 기본값은 S&P 보유 + 자동 적립. 손절은 덜 잃지도 못했다(최대 낙폭 −26~−28% 대 S&P −30%, 최악 1년은 더 나쁨). 상대 모멘텀 C1의 이득은 2025~26 코스피 급등 한 번에서 나왔고, 본 측정이 봉인 2025-07~을 썼으므로 이 가족에는 깨끗한 홀드아웃이 남지 않았다. 남은 시험은 2026-12-02 이후 실시간 장부뿐.',
+    basis: '코스피200(K)·S&P500 원화(U)·현금 중 매일 하나를 고르는 규칙 · 국내 상장 ETF · 세금 0 계좌 · 매달 시작 1년 구간 179개(독립 약 14개) · 기준선 B_SPX 사슬 연복리 15.7%(최대 낙폭 −30%, 최악 1년 −14%) · 15줄(기준선 3 + 시도 12) · 누적 시도 363 → 375',
+    exps: [
+      { id: 'R10_C1', name: '상대 모멘텀(늘 주식)', approach: '코스피200과 S&P 원화 중 더 강한 쪽을 늘 들기', v: '탈락', note: 'S&P 보유보다 사슬 +2.58%p·이긴 비율 54%·DSR 0.01(12줄만 셈 0.14). 최대 12개 구간을 빼면 −1.92%p → 한 번 덕. 2011~2019 시작은 S&P에 졌고 2020~2025-06 시작은 +4.95%p, 봉인 구간에서 코스피가 1년 +111%p 오른 것이 이득 전부. 최대 낙폭 −51%' },
+      { id: 'R10_W1', name: 'W1', approach: '국장·미장·현금 갈아타기 규칙 한 줄', v: '탈락', note: 'S&P 보유보다 +0.88%p지만 이긴 비율 36%, 부트스트랩 P(사슬 차이 > 0) 45%. 최대 낙폭 −51%' },
+      { id: 'R10_C2', name: 'C2', approach: '갈아타기 규칙 한 줄', v: '탈락', note: 'S&P 보유보다 −0.6~−4.1%p 안의 한 줄. 최대 낙폭 −51%' },
+      { id: 'R10_C3', name: 'C3', approach: '갈아타기 규칙 한 줄', v: '탈락', note: 'S&P 보유보다 −0.6~−4.1%p 안의 한 줄' },
+      { id: 'R10_C4', name: 'C4', approach: '갈아타기 규칙 한 줄', v: '탈락', note: 'S&P 보유보다 −0.6~−4.1%p 안의 한 줄. 판정 #270이 닫음(다시 안 돌림)' },
+      { id: 'R10_C5', name: 'C5', approach: '갈아타기 규칙 한 줄', v: '탈락', note: 'S&P 보유보다 −0.6~−4.1%p 안의 한 줄' },
+    ],
+  },
+  {
+    round: 17, doc: '골든크로스 판단', title: '골든크로스 판단: 돌리지 않고 진단만', planIssue: 247, judgeIssue: 252,
+    conclusion: '후보 없음. 골든크로스는 200일선 규칙과 같은 가족이고 더 느려서(미국 SPY 2004~2017 피함 시작이 9거래일 늦음, 2020년 급락은 바닥 뒤에야 신호) 미국은 닫았고, 한국 지수도 박스권에서 더 자주 헛돌아 돌리지 않는다. 한국 몫 0 권고(사람 결정) — 80/20이 S&P 혼자보다 구간 A 연 11.7% 대 9.7%, 구간 B 11.8% 대 10.2%로 낮았고 최악 손실 개선은 0.1~0.6%p. 실돈 기본값은 S&P 원화 그냥 보유 그대로.',
+    basis: '진단만(시도 0, 수익 계산 없음) · 미국 SPY 2004~2017·VFINX 1980~2003, 한국 K200P 2010~2019 · 기준선 KB_MIX 구간 A 2012~2016·B 2010~2019-11 · 누적 시도 363 그대로',
+    exps: [],
+  },
+  {
+    round: 16, doc: '한국 9차', title: '한국 9차: 잠정실적 반응 흐름', planIssue: 235, judgeIssue: 246,
+    conclusion: '후보 없음. 잠정실적 공시일에 같은 칸 맞수보다 +3% 넘게 반응한 종목을 사서 20일 드는 K9_UP은 칸 대비 +1.16%(t 2.7)였지만 시장(cap) 대비 +0.59%(t 0.8)로 왕복 비용 0.63%에 못 미치고 문턱(g* 3.29%)에도 닿지 못했다. 한국 사건형은 과거 자료로 더 재지 않고, 새 사건형 가설도 2012~2016에서 더 돌리지 않는다(판정 #243). 잠정 숫자는 받지 않는다.',
+    basis: '개발 2012~2016 · 잠정실적 사건 UP 926건·20시즌 · 맞수 규칙 ①(제외 3일) · 장부 세후 연 +1.8% 대 그냥 들고 있기 eq +3.2%·cap +2.2% · 첫 실행들은 잠금 전 멈춤 · 사람 승인으로 K9_UP 한 줄만 다시 돌아 누적 시도 363',
+    exps: [
+      { id: 'K9_UP', name: '잠정실적 반응 따라 사기(20일)', approach: '잠정실적 공시일 f에 칸 맞수보다 +3% 넘게 반응한 종목을 f+2 종가에 사서 20일 보유', v: '탈락', note: '칸 대비 시즌 평균 +1.16%(t 2.7)이나 시장 대비 +0.59%(t 0.8), 문턱 g* 3.29% 미달(D1). 공시 전 20일은 −1.37%(t −2.9). 나쁜 사건 빼기 XCAP·XEQ·XPRE도 닫음. DSR 0.00' },
+    ],
+  },
+  {
+    round: 15, doc: '한국 8차', title: '한국 8차: 사건 흐름 vs 싼 소형주', planIssue: 229, judgeIssue: 233,
+    conclusion: '후보 없음. K8_CELL은 판정 불가(검정력 부족)였고 실질 탈락 — 비용 뒤 그냥 들고 있기 cap 대비 월 +0.06%p(t 0.4), eq 대비 −0.27%p. 7차 장부의 초과는 "싼 소형주 성질"로 설명되지 않았지만(칸 대비 +0.40%p, t 2.2) 사건 하나하나는 맞수를 못 이겼고, 같은 비용을 낸 기준선 대비라 비용이 지워진 숫자다(절대 연 +2.0% 대 그냥 들고 있기 +5.1%). 정기보고서 사건 흐름은 과거 자료로 더 재지 않는다.',
+    basis: '개발 2012~2016(7차가 쓴 표본) · 59달 · K = 150 · 관문 전부 통과 · K8_CELL 장부 세후 연 +2.2% 대 cap +1.5%·eq +5.1% · S&P 80% + K8_CELL 20% 세후 연 9.2% 대 S&P 혼자 10.8% · 누적 시도 362',
+    exps: [
+      { id: 'K8_CELL', name: '사건 흐름을 같은 칸 맞수와 비교', approach: '좋은 사건을 같은 크기·이익수익률 칸의 맞수와 비교해 남는지 확인', v: '탈락', note: '검정력 부족으로 판정 불가, 실질 탈락. cap 대비 월 +0.06%p(t 0.4), 장부 세후 연 +2.2%(슬리피지 2배 +1.4%)' },
+      { id: 'K8_MOM3', name: 'K8_MOM3', approach: '8차 가설 줄(설계 #229의 4줄 중 하나)', v: '탈락', note: '결과 줄이 따로 적혀 있지 않다. 이 라운드에서 올린 줄 없음' },
+      { id: 'K8_DOSE', name: '서프라이즈 단계성', approach: '서프라이즈가 클수록 칸 대비 초과가 커지는지 다섯 칸으로 확인', v: '탈락', note: '다섯 칸 [−1.16%, −1.01%, −0.18%, −0.10%, −0.17%], 5−1 +0.87%(t 0.9) — 틀림. 정보는 나쁜 서프라이즈 쪽에만 보임' },
+      { id: 'K8_LAG6C', name: '6번째 날 매수 비교', approach: '신호+6에 사는 것과 신호+1에 사는 것을 칸 대비로 비교', v: '탈락', note: '신호+6 −0.27% 대 신호+1 −0.17% — 틀림' },
+    ],
+  },
+  {
+    round: 14, doc: '한국 7차', title: '한국 7차: 정기보고서 공시 직후 흐름', planIssue: 221, judgeIssue: 227, measured: 16,
+    conclusion: '후보 없음, 검증으로 올린 줄 없음. K7_D20은 기준 7개 중 크기(+0.37 < +0.40%p)·위기 하나 빼기(−0.08%p)·못 산 좋은 사건 비율(63%) 셋에서 떨어졌다. 변형·모양 줄도 모두 올리지 않았다. 같은 시점 기준선이 같은 비용을 내서 표의 초과에서 비용이 지워진 점이 측정의 빈칸으로 남았다. 첫 실행은 비교 코드 오류로 관문에서 멈췄고(잠그지 않음), 다시 돌기는 숫자를 바꾸지 않았다.',
+    basis: '개발 2012~2016 · 월 단위 60달(무작위 칸 대조 기준 최소 검출 효과 월 0.41%p) · 사건 보고서 기준 · 다시 돌기(사람 승인)로 시도 +8 · S&P 80% + D20 20% 세후 연 9.3% 대 S&P 혼자 10.8%(같은 59달) · 누적 시도 342 → 358',
+    exps: [
+      { id: 'K7_D20', name: '정기보고서 공시 직후 20일', approach: '정기보고서 서프라이즈가 좋은 사건을 사서 20일 보유', v: '탈락', note: '월 +0.37%p(t 2.1, 문턱 +0.40%p 미달) · 위기 하나 빼면 −0.08%p · 슬리피지 2배 +0.37%p · 최악 −12%(기준 −23%) · 못 산 좋은 사건 63% · DSR 0.19' },
+      { id: 'K7_REV', name: 'REV 변형', approach: 'K7_D20의 변형 줄', v: '탈락', note: '월 +0.38%p(t 2.2). 주 실험 탈락이라 올리지 않음' },
+      { id: 'K7_REACT', name: 'REACT 변형', approach: 'K7_D20의 변형 줄', v: '탈락', note: '월 +0.42%p(t 2.5, 못 산 36%). 주 실험 탈락이라 올리지 않음' },
+      { id: 'K7_NOPRE', name: 'NOPRE 변형', approach: 'K7_D20의 변형 줄', v: '탈락', note: '월 +0.30%p(t 1.9). 주 실험 탈락이라 올리지 않음' },
+      { id: 'K7_D5', name: '5일 보유 모양', approach: '보유를 5일로 줄여 이익이 공시 직후에 몰리는지 확인', v: '탈락', note: '+0.09%p, 모양 맞음(t 0.9)' },
+      { id: 'K7_D60', name: '60일 보유 모양', approach: '보유를 60일로 늘려 확인', v: '탈락', note: '사건당 +2.28% 대 20일 +0.81%로 모양은 맞음. 달별 t는 음수이고 올리지 않음' },
+      { id: 'K7_CAP', name: '시총 가중 기준선과 비교', approach: 'K7_D20 장부를 시총 가중 기준선과 비교', v: '탈락', note: '월 +0.28%p(t 0.9)' },
+      { id: 'K7_LAG5', name: '6번째 날 매수 모양', approach: '신호 뒤 6번째 날에 사는 모양 확인', v: '탈락', note: '틀림 — 6번째 날 매수가 사건당 +1.09%로 더 큼, 이익이 공시 직후에 몰려 있지 않다' },
+      { id: 'K7_NEG', name: '나쁜 사건 모양', approach: '서프라이즈가 나쁜 사건 쪽 모양 확인', v: '탈락', note: '맞음(−1.00%)' },
+      { id: 'K7_MIX', name: 'S&P 원화 80% + D20 20%', approach: '목표(S&P 80% + 한국 20%)에 견줘 섞은 장부 확인', v: '탈락', note: '세후 연 9.3% 대 S&P 혼자 10.8%(같은 59달) — 목표 미달' },
+    ],
+  },
+  {
+    round: 13, doc: '한국 6차', title: '한국 6차: 2012~2019 금융업 제외 1회 측정', planIssue: 188, judgeIssue: 216,
+    conclusion: '애매 — 모의투자 후보 없음, 주문 없는 장부 평가(2030-01)만 남는다. 월 초과 +0.47%p는 문턱(+0.40%p)을 넘었으나 t 1.6 < 2.0이고, 여러 시도를 감안하면 우연을 배제하지 못한다(DSR 0.08). 읽을 점(새 주장 아님): 실적 칸은 t 2.5로 컸고 가치 칸은 거의 0. 과거 자료로 더 재지 않는다. 같은 91달 S&P 원화 세후 연 +12.7%에 K6_MIX(+11.4%)는 1.3%p 낮아 목표 미달. 앞으로 장부 평가의 기대 크기는 +1%p가 아니라 +0.5%p 안팎.',
+    basis: '구간 B 2012-05~2019-11(91달) · 금융업 제외 한국 후보 1,751곳 · 관문 G0~G3 통과(보유율 중앙값 89.6%, 생존 편향 차이 5.6%p) · 최소 검출 효과 월 +0.85%p · 봉인(신호 2025-07~)은 열지 않음 · 누적 시도 336 → 342',
+    exps: [
+      { id: 'K6_C1', name: '실적 반 + 가치 반(순이익 없이)', approach: '실적 칸과 가치 칸을 반반 섞은 한국 종목 바구니', v: '보류', note: '월 초과 +0.47%p(t 1.6) · 최악 −31%(기준 −34%) · 위기 빼면 +0.71%p · 시총 가중 대비 +0.25%p · DSR 0.08. 판정 애매' },
+      { id: 'K6_R6', name: '실적 칸', approach: '실적 쪽만 든 칸', v: '탈락', note: '월 +0.89%p(t 2.5) · 최악 −36%(기준 −34%) · 위기 빼면 +1.30%p · 시총 가중 대비 +0.68%p · DSR 0.32. 올리지 않음' },
+      { id: 'K6_R4', name: '가치 칸', approach: '가치 쪽만 든 칸', v: '탈락', note: '월 +0.04%p(t 0.1) · 최악 −29%(기준 −34%) · 시총 가중 대비 −0.17%p · DSR 0.00' },
+      { id: 'K6_CAP', name: 'C1 대 시총 가중', approach: 'C1 장부를 시총 가중 기준선과 비교', v: '탈락', note: '월 +0.25%p(t 0.6) · 최악 −31%(기준 −23%)' },
+      { id: 'K6_MIX', name: 'S&P 80% + C1 20%', approach: 'S&P 원화 80%에 C1 20%를 섞기', v: '탈락', dev: K6(11.4, -15), note: '세후 연 +11.4%, 최악 −15%. S&P 혼자(같은 91달 +12.7%)보다 1.3%p 낮음 — 목표 미달' },
+      { id: 'K6_MIXCAP', name: 'S&P 80% + 시총 가중 20%', approach: 'S&P 원화 80%에 시총 가중 20%를 섞기', v: '탈락', dev: K6(11.0, -13), note: '세후 연 +11.0%, 최악 −13%' },
+    ],
+  },
+  {
+    round: 12, doc: '한국 종목 순위 5차', title: '한국 종목 순위 5차: 2010~2019 밖 표본 1회 측정', planIssue: 159, judgeIssue: 170,
     conclusion: '후보 없음. "위험한 하위 20% 거르기"를 닫았다 — 한 번도 본 적 없는 2011~19에서 덜 빠지는 성질은 다시 나왔지만(내린 달 +0.46%p, 최악 −29% 대 −34%) 크기가 3분의 1로 줄어 문턱을 못 넘었고 지수(시총 가중)를 이기지 못했다. 실제로 살 수 있는 모양(업종별 100종목·씨앗 200개)도 차이 중앙값 +0.16%p로 문턱 +0.20%p 미달. 실적·가치 바구니 4개는 분기 재무가 2016년부터라 쓸 수 있는 구간이 31달(필요 36달)뿐이어서 돌리지 않았다 — 실패가 아니라 쉼이다.',
     basis: '밖 표본 2011-01~2019-11(107달) · 한국 보통주 후보 중앙값 743개 · 규칙·조절값은 1~4차 그대로, 한 번만 실행 · 거래세 0.30% · 비교는 S&P 500 원화(세후) · 관문 5개 통과(옛 숫자 재현, 시세 출처 이음새, 정정공시 0.43%(사라진 회사 포함)) · 누적 시도 336',
     exps: [
@@ -37,7 +107,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 11, title: '8차 후속: 고친 잣대로 다시 재기', planIssue: 116, judgeIssue: 149,
+    round: 11, doc: '9차', title: '8차 후속: 고친 잣대로 다시 재기', planIssue: 116, judgeIssue: 149,
     conclusion: '후보 없음, 검증은 열지 않았다. 신경망은 잣대를 고치자 "그냥 S&P 보유"에 붙어 움직이지 않았고, 변동성 규칙의 이득은 전부 2008년 한 번에서 나왔다. 미국 지수 비중 조절은 이 구간에서 더 돌리지 않는다.',
     basis: '개발 2004~17 · 1억 원·그날 다 팔고 세금 낸 뒤(원화) · 조합 22개·시드 5개 · 누적 시도 237',
     exps: [
@@ -53,7 +123,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 10, title: '한국 종목 순위 2~4차: 나쁜 종목 거르기와 그 검산', planIssue: 130, judgeIssue: 140,
+    round: 10, doc: '한국 종목 순위 2차', title: '한국 종목 순위 2~4차: 나쁜 종목 거르기와 그 검산', planIssue: 130, judgeIssue: 140,
     conclusion: '후보 없음. "많이 출렁이는 하위 20% 거르기"는 검증까지 통과했지만, 3·4차 검산에서 지수·그냥 보유·같은 조건 짝과 비교하니 우연과 구별되지 않았다. 덜 빠지는 성질일 뿐 더 버는 힘이 아니다. 한국 바구니는 어느 것도 S&P를 넘지 못했다.',
     basis: '개발 2021-01~2024-06(42달) · 한국 보통주 약 1,100개(시총 1000억·거래대금 5억 이상) · 월 1회·다음 거래일 체결·비용과 거래세 포함 · 비교는 S&P 500 원화(세전) · 한국 후보 평균은 연 −5.2% · 누적 시도 295 · 설계 #130·#134·#138, 판정 #133·#136·#140',
     exps: [
@@ -75,7 +145,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 9, title: '한국 종목 순위 1차: 규칙 8개와 모델 7개', planIssue: 123, judgeIssue: 129,
+    round: 9, doc: '한국 종목 순위 1차', title: '한국 종목 순위 1차: 규칙 8개와 모델 7개', planIssue: 123, judgeIssue: 129,
     conclusion: '후보 없음. 실적 개선·가치 규칙은 한국 종목 평균을 이겼지만 S&P에는 크게 졌고, 검증에서 낙폭이 깊어 탈락했다. 모델(릿지·부스팅·MLP)은 순위는 잘 맞히는데 전부 "망할 종목"을 맞히는 힘이라 좋은 종목을 고르지 못했다.',
     basis: '개발 2021-01~2024-06(42달, 모델은 2022-03부터 28달) · 한국 보통주 약 1,100개 · 상위 30종목 같은 비중·월 1회·다음 거래일 체결·비용과 거래세 포함 · 비교는 S&P 500 원화(세전) · 한국 후보 평균은 연 −4.9% · 누적 시도 232',
     exps: [
@@ -97,7 +167,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 8, title: '머신러닝·딥러닝: 변동성 예측과 비중 직접 학습', planIssue: 109, judgeIssue: 114,
+    round: 8, doc: '8차', title: '머신러닝·딥러닝: 변동성 예측과 비중 직접 학습', planIssue: 109, judgeIssue: 114,
     conclusion: '후보 없음, 검증은 열지 않았다. 변동성을 더 정확히 맞혀도 수익은 늘지 않았다. 비중 직접 학습은 손실 함수 흠 때문에 한 번 다시 잰다.',
     basis: '개발 2004~17 · 1억 원·그날 다 팔고 세금 낸 뒤(원화) · 조합 68개·시드 5개 · 누적 시도 205',
     exps: [
@@ -118,7 +188,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 7, title: '여러 자산 ETF 추세추종·수익 겹치기', planIssue: 93, judgeIssue: 96,
+    round: 7, doc: '7차', title: '여러 자산 ETF 추세추종·수익 겹치기', planIssue: 93, judgeIssue: 96,
     conclusion: '후보 없음, 검증은 열지 않았다. 추세를 따라 갈아탄 쪽이 그냥 섞어 든 쪽보다 낮았다. 세금이 거의 없어도 져서, 지는 이유는 세금보다 뒷북이다.',
     basis: '개발 2004~17 · 1억 원·그날 다 팔고 세금 낸 뒤(원화) · 긴 과거 관문 1987~2003',
     exps: [
@@ -134,7 +204,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 6, title: '나눠 파는 결말·계좌 순서·계좌 안 줄이기', planIssue: 85, judgeIssue: 89,
+    round: 6, doc: '6차', title: '나눠 파는 결말·계좌 순서·계좌 안 줄이기', planIssue: 85, judgeIssue: 89,
     conclusion: '후보 없음. 절세 매도는 검증에서 탈락(쌓인 이익이 작으면 수수료만 나감). 200일선·실업률 규칙은 1980~2022 긴 과거 관문에서 탈락해 완전히 닫음.',
     basis: '개발 2004~17 · 10년 나눠 파는 결말 기준 세후 내부수익률 · 세법 확인 필요',
     exps: [
@@ -147,7 +217,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 5, title: '적립식·ISA·연금(세금 구조)', planIssue: 79, judgeIssue: 82,
+    round: 5, doc: '5차', title: '적립식·ISA·연금(세금 구조)', planIssue: 79, judgeIssue: 82,
     conclusion: '후보 없음. 세금 구조로 남는 건 연 0.1~0.2%p. 가장 큰 확실한 이득은 매매가 아니라 연금 세액공제(사람의 가계 결정).',
     basis: '개발 2004~17 · 세후 내부수익률(다 팔고 세금 낸 뒤) · 5차 엔진(배당 원가 반영)',
     exps: [
@@ -164,7 +234,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 4, title: '세금·계좌 구조·환헤지', planIssue: 73, judgeIssue: 77,
+    round: 4, doc: '4차', title: '세금·계좌 구조·환헤지', planIssue: 73, judgeIssue: 77,
     conclusion: '후보 없음. 맞혀서 버는 전략은 없었다. 남은 건 절세 매도(기능)와 절세계좌(계좌 선택) — 측정을 고친 뒤 다시 본다.',
     basis: '개발 2004~17(환헤지는 1999~) · 1억 원·그날 다 팔고 세금 낸 뒤',
     exps: [
@@ -183,7 +253,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 3, title: '절세 매도·일부만 줄이기', planIssue: 66, judgeIssue: 71,
+    round: 3, doc: '3차', title: '절세 매도·일부만 줄이기', planIssue: 66, judgeIssue: 71,
     conclusion: '후보 없음. 개발(2004~17)에서 좋아 보인 G02·D03을 검증에 올렸지만 둘 다 S&P보다 덜 벌었다. 좋은 숫자는 2008년 한 번에서 나왔다.',
     basis: '개발 2004~17 · 1억 원·그날 다 팔고 세금 낸 뒤',
     exps: [
@@ -200,7 +270,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 2, title: '위험 조절 규칙·업종', planIssue: 59, judgeIssue: 62,
+    round: 2, doc: '2차', title: '위험 조절 규칙·업종', planIssue: 59, judgeIssue: 62,
     conclusion: '후보 없음. 11개 모두 S&P 그냥 보유보다 못해 검증에 올린 것이 없다.',
     basis: '개발 2010~17 · 1억 원·마지막 날 다 팔고 세금 낸 뒤 연수익',
     exps: [
@@ -218,7 +288,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 1, title: '예측 기반 30개', planIssue: null, judgeIssue: 57,
+    round: 1, doc: '1차', title: '예측 기반 30개', planIssue: null, judgeIssue: 57,
     conclusion: '후보 없음. 가장 나은 타이밍(T04·T05)도 S&P와 사실상 구별 안 됨.',
     basis: '개발 2010~17 · 1천만 원·세금 전 연수익(연말 실현 세금은 반영)',
     exps: [
@@ -257,12 +327,14 @@ export const ROUNDS: Round[] = [
 ];
 
 /** 성적판용 집계: 판정별 개수와, 오래된 라운드부터 늘어놓은 판정 목록(라운드 사이는 null). */
-export function labTally(rounds: Round[] = ROUNDS): { total: number; count: Record<Verdict, number>; cells: (Verdict | null)[] } {
+export function labTally(rounds: Pick<Round, 'round' | 'measured' | 'exps'>[] = ROUNDS): { total: number; count: Record<Verdict, number>; cells: (Verdict | null)[] } {
   const count: Record<Verdict, number> = { 후보: 0, 보류: 0, 탈락: 0 };
   const cells: (Verdict | null)[] = [];
   for (const r of [...rounds].sort((a, b) => a.round - b.round)) {
     if (cells.length) cells.push(null);
     for (const e of r.exps) { count[e.v] += 1; cells.push(e.v); }
+    // 적지 않은 칸은 그 라운드 후보 0·보류 0일 때만 measured로 센다(모두 탈락 칸).
+    for (let i = r.exps.length; i < (r.measured ?? 0); i += 1) { count.탈락 += 1; cells.push('탈락'); }
   }
   return { total: count.후보 + count.보류 + count.탈락, count, cells };
 }
