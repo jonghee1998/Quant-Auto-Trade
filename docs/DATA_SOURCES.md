@@ -38,7 +38,7 @@
 
 `OPENDART_KEY`는 재무 수집(`quant/kr/fund_backfill.py`)과 정정공시 대조(`quant/kr/revisions.py`)가 같이 쓴다.
 
-대상 목록: `quant/ingest/universe.py`. 품질 점검(중복·고가<저가·하루 ±50% 급변·미국 시세의 NYSE 휴장일 행·관측 구간 안의 빠진 거래일)은 `ingest_runs`에 `partial`로 남긴다.
+대상 목록: `quant/ingest/universe.py`. 품질 점검(중복·고가<저가·하루 ±50% 급변·미국 시세의 NYSE 휴장일 행·관측 구간 안의 빠진 거래일·한국 시세의 KRX 휴장일 행(날짜별 묶음)·관측 구간 안의 빠진 거래일(2024~2026, quant/kr_calendar.py))은 `ingest_runs`에 `partial`로 남긴다. 전 종목 일별 수집은 토·일을 요청하지 않음(휴장 평일은 요청하고 빈 응답으로 판단).
 
 ## 화면 배포 (Cloudflare Workers, 무료)
 `deploy-cf.yml`이 main의 화면 변경마다 배포한다. Secrets: `CLOUDFLARE_API_TOKEN`(템플릿 "Edit Cloudflare Workers"), `CLOUDFLARE_ACCOUNT_ID`. 주소는 `https://quant-auto-trade.<계정 하위도메인>.workers.dev`. `DATABASE_URL`이 있으면 Worker 비밀값으로 넣어 실데이터를 보여 준다(가짜 값 없이 "데이터 연결 중"과 이유를 보여 준다: DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두: quotes가 배열이 아니거나 summary가 문자열이 아님) · DB 읽기 오류 → DB 연결 실패).

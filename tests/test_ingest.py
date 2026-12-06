@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -138,8 +138,9 @@ def test_calendar_ignores_nonstandard_iso_strings():
     assert o == ["결측 TEST01 2일(첫 2024-01-03)"]
 
 
-def test_calendar_skips_kr_and_duplicates():
-    assert check_prices(_us("2024-01-02", "2024-01-05", "2024-01-06", market="KR")) == []
+def test_calendar_kr_holiday_row_and_gap_and_us_duplicates():
+    assert check_prices(_us("2024-01-02", "2024-01-05", "2024-01-06", market="KR")) == [
+        "휴장일 행 KR 2024-01-06 1종목", "결측 TEST01 2일(첫 2024-01-03)"]
     o = check_prices(_us("2024-01-02", "2024-01-02", "2024-01-03"))
     assert o == ["중복 US:TEST01 2024-01-02"]
 
@@ -246,7 +247,7 @@ def test_plan_skips_kr_dates_already_stored():
     env = {"DATA_GO_KR_KEY": "FAKE"}
     def daily(have):
         return [d for s, d, _, _ in plan(env, date(2024, 1, 10), 7, have) if s == "data.go.kr" and not d.startswith("index:")]
-    assert daily(set())[-2:] == ["stock:2024-01-03", "etf:2024-01-03"] and len(daily(set())) == 14
+    assert daily(set())[-2:] == ["stock:2024-01-03", "etf:2024-01-03"] and len(daily(set())) == 10
     have = {("stock", "2024-01-03"), ("etf", "2024-01-04"), ("stock", "2024-01-08")}  # 1/8은 최근 5일 → 그래도 받음
     got = daily(have)
     assert "stock:2024-01-03" not in got and "etf:2024-01-04" not in got and "stock:2024-01-08" in got
@@ -352,7 +353,8 @@ def test_kr_daily_jobs_capped_even_with_huge_days():
     from quant.ingest.run import KR_DAILY_MAX_DAYS, plan
     jobs = [d for s, d, _, _ in plan({"DATA_GO_KR_KEY": "FAKE"}, date(2024, 1, 5), 7700) if s == "data.go.kr"]
     daily = [d for d in jobs if not d.startswith(("index:", "etf_hist:"))]
-    assert len(daily) == 2 * KR_DAILY_MAX_DAYS and any(d.startswith("index:") for d in jobs)
+    weekdays = sum(1 for k in range(1, KR_DAILY_MAX_DAYS + 1) if (date(2024, 1, 5) - timedelta(days=k)).weekday() < 5)
+    assert len(daily) == 2 * weekdays and any(d.startswith("index:") for d in jobs)
     assert [d for d in jobs if d.startswith("etf_hist:")] == [f"etf_hist:{y}" for y in range(2019, 2025)]
 
 
@@ -423,3 +425,34 @@ def test_plan_fetches_history_funds_only_on_long_backfill_and_first():
     assert not set(U.US_HISTORY) & set(daily) and len(daily) <= 50          # 매일 수집은 시간당 한도(50건) 안
     long = [d for s, d, _, _ in plan({"TIINGO_TOKEN": "FAKE"}, date(2024, 1, 5), 400) if s == "tiingo"]
     assert long[:len(U.US_HISTORY)] == U.US_HISTORY
+
+
+def _kr(code, *dates):
+    return [{"market": "KR", "code": code, "date": d, "close": 10.0} for d in dates]
+
+
+def test_kr_holiday_rows_grouped_by_date():
+    rows = [r for c in ("TEST01", "TEST02", "가짜종목A") for r in _kr(c, "2024-09-17")]
+    assert check_prices(rows) == ["휴장일 행 KR 2024-09-17 3종목"]
+
+
+def test_kr_holiday_and_gap_order():
+    rows = _kr("TEST01", "2024-01-02", "2024-01-05", "2024-01-06") + _kr("TEST02", "2024-01-06")
+    assert check_prices(rows) == ["휴장일 행 KR 2024-01-06 2종목", "결측 TEST01 2일(첫 2024-01-03)"]
+
+
+def test_kr_calendar_out_of_range_and_bad_dates_no_error():
+    assert check_prices(_kr("TEST01", "2023-12-29", "2027-01-04", "2024-13-45", "2024-1-2")) == []
+
+
+def test_kr_index_range_skips_chuseok():
+    assert check_prices(_kr("TEST01", "2024-09-13", "2024-09-19")) == []
+
+
+def test_plan_skips_weekends_but_requests_weekday_holiday():
+    from quant.ingest.run import plan
+    env = {"DATA_GO_KR_KEY": "FAKE"}
+    d = [x for s, x, _, _ in plan(env, date(2024, 1, 10), 7) if s == "data.go.kr" and x.startswith(("stock:", "etf:"))]
+    assert not any("2024-01-06" in x or "2024-01-07" in x for x in d)
+    h = [x for s, x, _, _ in plan(env, date(2024, 9, 20), 3) if s == "data.go.kr" and x.startswith(("stock:", "etf:"))]
+    assert "stock:2024-09-17" in h and "etf:2024-09-17" in h
