@@ -1,6 +1,6 @@
 """한국(KRX) 정규장 휴장일 달력. 인터넷·외부 패키지 없이 고정 휴일과 작은 특별 휴장 표로 계산한다.
 
-- 지원 연도 2024~2026(KR_MIN_YEAR~KR_MAX_YEAR). 범위 밖은 ValueError.
+- 지원 연도 2024~2027(KR_MIN_YEAR~KR_MAX_YEAR). 범위 밖은 ValueError.
 - 고정 날짜 휴장: 신정(1/1), 삼일절(3/1), 근로자의날(5/1), 어린이날(5/5), 현충일(6/6),
   광복절(8/15), 개천절(10/3), 한글날(10/9), 성탄절(12/25), 연말 휴장(12/31). 평일일 때만 의미가 있다.
 - 음력 명절·선거일·대체공휴일·임시공휴일은 규칙으로 계산하지 않고 KR_SPECIAL_CLOSURES 표에만 둔다.
@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 KR_MIN_YEAR = 2024
-KR_MAX_YEAR = 2026
+KR_MAX_YEAR = 2027
 
 # 매년 같은 날짜의 휴장일 (월, 일) -> 이름.
 _FIXED_CLOSURES: dict[tuple[int, int], str] = {
@@ -30,7 +30,8 @@ _FIXED_CLOSURES: dict[tuple[int, int], str] = {
 
 # 출처: KRX 연간 휴장일 공지·관공서 공휴일 규정(계획 작성 2026-12-06 기준, 인터넷 재확인 못함).
 # 2026년 중 새로 정해진 공휴일·임시공휴일(예: 제헌절 7/17 재지정 여부)은 반영 안 됐을 수 있음
-# — 확인되면 이 표에만 더한다. 2027년은 공지 확인 뒤 추가, 조기·지연 개장은 반영 안 함.
+# — 확인되면 이 표에만 더한다. 2027은 규정으로 계산, KRX 공지(보통 12월 말) 확인 전,
+# 제헌절 등 새 공휴일·임시공휴일 미반영. 조기·지연 개장은 반영 안 함.
 KR_SPECIAL_CLOSURES: dict[date, str] = {
     # 2024
     date(2024, 2, 9): "설날",
@@ -64,6 +65,17 @@ KR_SPECIAL_CLOSURES: dict[date, str] = {
     date(2026, 9, 24): "추석",
     date(2026, 9, 25): "추석",
     date(2026, 10, 5): "개천절 대체공휴일",
+    # 2027 (관공서 공휴일 규정으로 계산)
+    date(2027, 2, 8): "설날",
+    date(2027, 2, 9): "설날 대체공휴일",
+    date(2027, 5, 13): "부처님오신날",
+    date(2027, 8, 16): "광복절 대체공휴일",
+    date(2027, 9, 14): "추석",
+    date(2027, 9, 15): "추석",
+    date(2027, 9, 16): "추석",
+    date(2027, 10, 4): "개천절 대체공휴일",
+    date(2027, 10, 11): "한글날 대체공휴일",
+    date(2027, 12, 27): "성탄절 대체공휴일",
 }
 
 
@@ -99,6 +111,14 @@ def is_kr_session(d: date) -> bool:
     if is_kr_weekend(d):
         return False
     return d not in kr_holidays(d.year)
+
+
+def next_kr_session(d: date) -> date:
+    """d가 거래일이면 d, 아니면 그다음 첫 거래일. 지원 범위를 넘으면 ValueError."""
+    _check_year(d.year)
+    while not is_kr_session(d):  # 범위를 넘어가면 is_kr_session이 ValueError
+        d += timedelta(days=1)
+    return d
 
 
 def kr_sessions(start: date, end: date) -> list[date]:
