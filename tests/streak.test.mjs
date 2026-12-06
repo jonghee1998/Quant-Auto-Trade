@@ -103,7 +103,7 @@ test('streakLabel', () => {
   assert.equal(streakLabel(null, false), '연속 확인 못 함');
 });
 
-const row = (source, day, ok, extra = {}) => ({ source, day, ok, jobs: 2, failed: ok ? 0 : 1, n: '10', at: '01/20 09:00', err: ok ? null : 'TEST01: 가짜 오류', ...extra });
+const row = (source, day, ok, extra = {}) => ({ source, day, ok, jobs: 2, failed: ok ? 0 : 1, n: '10', at: '01/20 09:00', err: ok ? null : 'TEST01: 가짜 오류', warned: 0, warn: null, ...extra });
 
 test('buildSources: 7일 날짜·목록·빈 상태·연속', () => {
   const runs = [
@@ -131,6 +131,34 @@ test('buildSources: 7일 날짜·목록·빈 상태·연속', () => {
   assert.equal(nul[0].streakCapped, false);
 });
 
+test('buildSources: 점검(partial) 개수·마지막 점검 문구', () => {
+  const msg = 'TEST01: 결측 TEST01 2일(첫 2030-01-15)';
+  const runs = [
+    row('FAKE_SRC_A', '2030-01-20', true, { warned: 2, warn: msg }),
+    row('FAKE_SRC_A', '2030-01-19', true, { warned: 1, warn: 'TEST02: 이전 날' }),
+    row('FAKE_SRC_B', '2030-01-20', true, { warned: 1, warn: 'X'.repeat(200) }),
+  ];
+  const [a, b] = buildSources(runs, null, TODAY);
+  assert.equal(a.warnedLast, 2);
+  assert.equal(a.lastWarning, msg);
+  // partial만 있는 날도 성공으로 본다(실패 수 기준)
+  assert.equal(a.lastStatus, 'ok');
+  assert.equal(a.failedLast, 0);
+  assert.equal(a.lastError, null);
+  assert.deepEqual(a.days.slice(-2).map((d) => d.ok), [true, true]);
+  assert.equal(b.lastWarning.length, 160);
+  assert.equal(b.lastWarning, 'X'.repeat(160));
+  // 필드가 없는 옛 행
+  const { warned, warn, ...old } = row('FAKE_SRC_C', '2030-01-20', true);
+  const [c] = buildSources([old], null, TODAY);
+  assert.equal(c.warnedLast, 0);
+  assert.equal(c.lastWarning, null);
+  // 점검이 없는 날
+  const [d] = buildSources([row('FAKE_SRC_D', '2030-01-20', true)], null, TODAY);
+  assert.equal(d.warnedLast, 0);
+  assert.equal(d.lastWarning, null);
+});
+
 test('judgePhase1', () => {
   const ok14 = range('2030-01-07', TODAY, true);
   const ok13 = range('2030-01-08', TODAY, true);
@@ -156,6 +184,23 @@ test('SQL 한 벌: tests/db 복사본이 상수 문장 전체와 같다', () => 
   assert.ok(STREAK_DAYS_SQL.includes('$1') && STREAK_DAYS_SQL.includes('$2'));
 });
 
+/** status.ts의 7일 조회 문장(with r as ( ~ order by source, day desc)에서 '--' 주석 줄을 빼고 공백을 줄인다 */
+function recentRunsSql(text) {
+  const start = text.indexOf('with r as (');
+  const endMark = 'order by source, day desc';
+  const end = text.indexOf(endMark, start);
+  assert.ok(start >= 0 && end > start, '7일 조회 문장을 찾지 못했다');
+  const body = text.slice(start, end + endMark.length);
+  return squash(body.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n'));
+}
+
+test('SQL 한 벌: tests/db/60_recent_runs 복사본이 status.ts 7일 조회와 같다', () => {
+  const q = recentRunsSql(read('../lib/status.ts'));
+  const db = squash(read('./db/60_recent_runs.test.sql').split('\n').filter((l) => !l.trim().startsWith('--')).join('\n'));
+  assert.ok(q.length > 300 && q.includes("filter (where status = 'partial')"));
+  assert.ok(db.includes(q), '7일 조회 복사본이 다르다');
+});
+
 test('lib/status.ts: 상수를 그대로 실행하고 날짜별 캐시 키를 쓴다', () => {
   const src = read('../lib/status.ts');
   const flat = squash(src);
@@ -166,8 +211,17 @@ test('lib/status.ts: 상수를 그대로 실행하고 날짜별 캐시 키를 �
   assert.ok(src.includes('statusCacheKey('));
   assert.ok(!src.includes("memo('status',"));
   assert.ok(src.includes("interval '7 days'") && src.includes("bool_and(status <> 'failed')"));
+  assert.ok(src.includes("filter (where status = 'partial')"));
   const read7 = src.slice(src.indexOf('async function readStatus'));
   assert.ok(!read7.includes('Date.now'), 'readStatus 안에서 Date.now를 부르면 안 된다');
+});
+
+test('app/data/page.tsx: 점검 개수·문구', () => {
+  const page = read('../app/data/page.tsx');
+  for (const w of ['x.warnedLast > 0', '점검 ${x.warnedLast}개', 'x.lastWarning', '점검: {x.lastWarning}']) assert.ok(page.includes(w), w);
+  const line = page.split('\n').find((l) => l.includes('점검: {x.lastWarning}'));
+  assert.ok(!line.includes('var(--up)'), '점검 줄은 실패 색을 쓰지 않는다');
+  assert.ok(page.includes('확인할 것: {x.lastError}'));
 });
 
 test('lib/streak.ts: 순수 모듈', () => {

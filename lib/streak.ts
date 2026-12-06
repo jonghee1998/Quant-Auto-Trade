@@ -10,11 +10,16 @@ export type Day = { day: string; ok: boolean | null };
 export type SourceStatus = {
   source: string; lastAt: string; lastStatus: string; lastRows: number; jobsLast: number; failedLast: number;
   days: Day[]; lastError: string | null;
+  /** 마지막 날 점검(partial)으로 끝난 데이터 수와 가장 최근 점검 문구(160자까지) */
+  warnedLast: number; lastWarning: string | null;
   streak: number | null; streakCapped: boolean;
 };
 export type Phase1 = { done: boolean; required: number; behind: string[] };
-/** lib/status.ts 7일 조회의 결과 행(날짜 내림차순) */
-export type RunRow = { source: string; day: string; ok: boolean; jobs: number; failed: number; n: string | number; at: string; err: string | null };
+/** lib/status.ts 7일 조회의 결과 행(날짜 내림차순). warned·warn = 그날 dataset별 최신 실행 중 partial 수·가장 최근 partial 문구 */
+export type RunRow = {
+  source: string; day: string; ok: boolean; jobs: number; failed: number; n: string | number; at: string; err: string | null;
+  warned: number; warn: string | null;
+};
 
 /** 그 시각의 KST 날짜 'YYYY-MM-DD' */
 export const kstToday = (nowMs: number): string => new Date(nowMs + 9 * 3600e3).toISOString().slice(0, 10);
@@ -97,6 +102,8 @@ export function buildSources(runs: RunRow[], streakDays: Map<string, Day[]> | nu
       lastRows: Number(last.n), jobsLast: last.jobs, failedLast: last.failed,
       days: days.map((day) => { const x = rs.find((r) => r.day === day); return { day, ok: x ? x.ok : null }; }),
       lastError: last.err?.slice(0, 160) ?? null,
+      // 이 필드가 없는 옛 행(undefined)은 0·null
+      warnedLast: Number(last.warned ?? 0), lastWarning: last.warn?.slice(0, 160) ?? null,
       streak: st ? st.n : null, streakCapped: st ? st.capped : false,
     };
   });

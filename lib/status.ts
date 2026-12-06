@@ -14,7 +14,7 @@ const NAMES: Record<string, string> = {
 };
 export const sourceName = (s: string) => NAMES[s] ?? s;
 
-/** 수집 기록(ingest_runs) 최근 7일: 소스별 날마다 성공했나, 마지막 실행의 건수·실패. 오류 문구는 수집 때 이미 비밀값을 가렸다. */
+/** 수집 기록(ingest_runs) 최근 7일: 소스별 날마다 성공했나, 마지막 실행의 건수·실패·점검(partial).오류 문구는 수집 때 이미 비밀값을 가렸다. */
 // 오늘(KST)은 캐시를 보기 전에 한 번만 정한다: 키가 날짜별이라 자정을 넘기면 전날 기준 값이 남지 않는다.
 export function getStatus(): Promise<DataStatus | null> {
   const today = kstToday(Date.now());
@@ -38,7 +38,9 @@ async function readStatus(today: string): Promise<DataStatus | null> {
       select source, day::text as day, bool_and(status <> 'failed') as ok, count(*)::int as jobs,
              (count(*) filter (where status = 'failed'))::int as failed, sum(n)::bigint as n,
              to_char(max(started_at) at time zone 'Asia/Seoul', 'MM/DD HH24:MI') as at,
-             (array_agg(dataset || ': ' || error order by started_at desc) filter (where status = 'failed'))[1] as err
+             (array_agg(dataset || ': ' || error order by started_at desc) filter (where status = 'failed'))[1] as err,
+             (count(*) filter (where status = 'partial'))::int as warned,
+             (array_agg(dataset || ': ' || error order by started_at desc) filter (where status = 'partial'))[1] as warn
       from l group by source, day order by source, day desc`) as RunRow[];
     // 각 값은 따로 읽는다: 하나가 느리거나 실패해도 수집 기록은 보이게
     const one = async <T,>(q: Promise<unknown>, pick: (r: Record<string, unknown>) => T): Promise<T | null> => {

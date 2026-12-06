@@ -39,9 +39,10 @@ export default async function DataPage() {
                 </span>
               </div>
               <div className="sub" style={{ marginTop: 3 }}>
-                마지막 {x.lastAt} · {x.lastStatus === 'ok' ? '성공' : x.lastStatus === 'failed' ? '실패' : `${x.failedLast}개 실패`} · {x.lastRows.toLocaleString()}건 · 데이터 {x.jobsLast}개 · {streakLabel(x.streak, x.streakCapped)}
+                마지막 {x.lastAt} · {x.lastStatus === 'ok' ? '성공' : x.lastStatus === 'failed' ? '실패' : `${x.failedLast}개 실패`} · {x.lastRows.toLocaleString()}건 · 데이터 {x.jobsLast}개 · {streakLabel(x.streak, x.streakCapped)}{x.warnedLast > 0 ? ` · 점검 ${x.warnedLast}개` : ''}
               </div>
               {x.lastError && <div className="sub" style={{ marginTop: 3, color: 'var(--up)', wordBreak: 'break-all' }}>확인할 것: {x.lastError}</div>}
+              {x.lastWarning && <div className="sub" style={{ marginTop: 3, wordBreak: 'break-all' }}>점검: {x.lastWarning}</div>}
             </div>
           ))}
           {s.sources.length === 0 && <div className="sub" style={{ marginTop: 6 }}>최근 7일 수집 기록이 없어요.</div>}
