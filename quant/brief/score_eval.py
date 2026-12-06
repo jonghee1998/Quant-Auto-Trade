@@ -705,3 +705,82 @@ def _ns2(g, sig, dist, mde, t_min, aux) -> dict:
                       "평균": _f(_mean([e["y"] for (mm, _), e in ents.items() if mm == m]))} for m in MARKETS}
     return {"관문": "열기", "이유": [], "일수": len(ys), "평균": _f(mean), "t": _f(t), "p": _f(p), "적중률": _f(hit),
             "앞절반": _f(halves[0]), "뒤절반": _f(halves[1]), "최소 효과": _f(mde), "제외": sig["excluded"], "판정": v}
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 창 계획: 이번 실행에서 항목(NS1·NS2)마다 무엇을 재는가(문서 '관문'·'판정과 그다음')
+# ═══════════════════════════════════════════════════════════════════════
+WINDOWS = (("2027-06-15", "2706", "2027-05-31"), ("2027-09-15", "2709", "2027-08-31"), ("2027-12-15", "2712", "2027-11-30"))
+LAST_WINDOW = "2712"
+ITEMS = ("NS1", "NS2")
+MODE_FIRST, MODE_DELAYED, MODE_CONFIRM, MODE_REMEASURE = "첫 평가", "미룬 평가", "확인", "재측정"
+DEFER, SHORT = "미룸", "판정 불가 — 자료 부족"
+
+
+def _parse_result_key(strategy: str):
+    """'NSE2706_NS1_RESULT' → ('2706', 'NS1'). 다른 줄은 None."""
+    p = str(strategy).split("_")
+    if len(p) == 3 and p[0].startswith("NSE") and len(p[0]) == 7 and p[1] in ITEMS and p[2] == "RESULT":
+        return p[0][3:], p[1]
+    return None
+
+
+def plan_window(today, prior: list[dict]) -> dict | None:
+    """today 이하의 가장 늦은 창(없으면 None)과 항목마다 할 일.
+
+    prior: 앞 결과 줄 [{'strategy': 'NSE2706_NS1_RESULT', 'metrics': {'mode', 'verdict', ...}}, ...].
+    반환 {'window', 'date', 'data_end', 'items': {항목: {item, window, mode, start, end, t_min, on_short} 또는 {item, window, skip: 이유}}}.
+    on_short = 건수·최소 효과 관문 미달일 때 남길 판정(마지막 창이면 '판정 불가 — 자료 부족', 아니면 '미룸').
+    """
+    t = _d(today)
+    win = None
+    for w in WINDOWS:
+        if _d(w[0]) <= t:
+            win = w
+    if win is None:
+        return None
+    day, key, data_end = win
+    order = [w[1] for w in WINDOWS]
+    past: dict = {}
+    for row in prior or []:
+        k = _parse_result_key(row.get("strategy", ""))
+        if k is None or k[0] not in order:
+            continue
+        m = row.get("metrics") or {}
+        if isinstance(m, str):
+            m = json.loads(m)
+        past.setdefault(k[1], []).append((k[0], m))
+    last_win = key == LAST_WINDOW
+    items = {}
+    for it in ITEMS:
+        rows = sorted(past.get(it, []), key=lambda p: order.index(p[0]))
+        base = {"item": it, "window": key}
+        if any(w == key for w, _ in rows):
+            items[it] = {**base, "skip": "이번 창에 이미 결과 있음"}
+            continue
+        rows = [p for p in rows if order.index(p[0]) < order.index(key)]
+        todo = {**base, "on_short": SHORT if last_win else DEFER}
+        if not rows:
+            items[it] = {**todo, "mode": MODE_FIRST if key == order[0] else MODE_DELAYED, "start": START, "end": data_end, "t_min": T_PASS}
+            continue
+        m = rows[-1][1]
+        mode, v = m.get("mode"), m.get("verdict")
+        if mode in (MODE_CONFIRM, MODE_REMEASURE):
+            items[it] = {**base, "skip": f"닫힘 — {mode}까지 마침({v})"}
+        elif v == DEFER:
+            items[it] = {**todo, "mode": MODE_DELAYED, "start": START, "end": data_end, "t_min": T_PASS}
+        elif v == "통과":
+            items[it] = ({**todo, "mode": MODE_CONFIRM, "start": CONFIRM_START, "end": CONFIRM_END, "t_min": T_PASS} if last_win
+                         else {**base, "skip": f"통과 — 확인은 {CONFIRM_FROM} 이후 한 번"})
+        elif v == "판정 불가":
+            items[it] = ({**todo, "mode": MODE_REMEASURE, "start": REMEASURE_START, "end": REMEASURE_END, "t_min": T_REMEASURE} if last_win
+                         else {**base, "skip": f"판정 불가 — 12개월 재측정은 {REMEASURE_FROM} 이후 한 번"})
+        else:   # 미달 · 판정 불가 — 자료 부족 · 알 수 없는 값 → 닫힘
+            items[it] = {**base, "skip": f"닫힘 — {v}"}
+    return {"window": key, "date": day, "data_end": data_end, "items": items}
+
+
+def next_window_date(key: str) -> str | None:
+    keys = [w[1] for w in WINDOWS]
+    i = keys.index(key)
+    return WINDOWS[i + 1][0] if i + 1 < len(WINDOWS) else None
