@@ -511,3 +511,240 @@ def test_evaluate_result_has_no_keys_and_writes_json(tmp_path):
 def test_evaluate_rejects_unknown_item():
     with pytest.raises(ValueError):
         E.evaluate([], {}, {}, TD, items=("NS9",))
+
+
+# ══ Step 3: 창 계획 · score-eval 명령 ══════════════════════════════════
+def _res(win, item, verdict, mode="첫 평가"):
+    return {"strategy": f"NSE{win}_{item}_RESULT", "metrics": {"mode": mode, "verdict": verdict}}
+
+
+def test_plan_window_before_first_is_none_and_first_eval():
+    assert E.plan_window("2027-06-14", []) is None
+    p = E.plan_window("2027-06-15", [])
+    assert p["window"] == "2706"
+    for it in ("NS1", "NS2"):
+        got = {k: p["items"][it][k] for k in ("mode", "start", "end", "t_min", "on_short")}
+        assert got == {"mode": "첫 평가", "start": "2026-11-29", "end": "2027-05-31", "t_min": 2.0, "on_short": "미룸"}
+
+
+def test_plan_window_2709_redoes_only_deferred_item():
+    p = E.plan_window("2027-09-15", [_res("2706", "NS1", "통과"), _res("2706", "NS2", "미룸")])
+    assert p["window"] == "2709"
+    assert "skip" in p["items"]["NS1"]
+    ns2 = p["items"]["NS2"]
+    assert (ns2["mode"], ns2["start"], ns2["end"], ns2["t_min"], ns2["on_short"]) == ("미룬 평가", "2026-11-29", "2027-08-31", 2.0, "미룸")
+
+
+def test_plan_window_2712_confirm_after_pass():
+    p = E.plan_window("2027-12-16", [_res("2706", "NS1", "통과"), _res("2706", "NS2", "미달")])
+    ns1 = p["items"]["NS1"]
+    assert (ns1["mode"], ns1["start"], ns1["end"], ns1["t_min"]) == ("확인", "2027-06-01", "2027-11-30", 2.0)
+    assert "skip" in p["items"]["NS2"]
+
+
+def test_plan_window_2712_remeasure_after_undecided():
+    p = E.plan_window("2027-12-16", [_res("2706", "NS1", "판정 불가"), _res("2709", "NS2", "통과", "미룬 평가")])
+    ns1 = p["items"]["NS1"]
+    assert (ns1["mode"], ns1["start"], ns1["end"], ns1["t_min"]) == ("재측정", "2026-11-29", "2027-11-30", 2.2)
+    assert p["items"]["NS2"]["mode"] == "확인"
+
+
+def test_plan_window_2712_short_closes_and_closed_items_skip():
+    p = E.plan_window("2027-12-16", [_res("2706", "NS1", "미룸"), _res("2709", "NS1", "미룸", "미룬 평가"),
+                                     _res("2706", "NS2", "판정 불가"), _res("2712", "NS2", "통과", "재측정")])
+    ns1 = p["items"]["NS1"]
+    assert (ns1["mode"], ns1["end"], ns1["on_short"]) == ("미룬 평가", "2027-11-30", "판정 불가 — 자료 부족")
+    assert "이미 결과" in p["items"]["NS2"]["skip"]
+    p = E.plan_window("2028-03-01", [_res("2712", "NS1", "판정 불가 — 자료 부족", "미룬 평가"), _res("2712", "NS2", "통과", "확인")])
+    assert all("skip" in v for v in p["items"].values())
+
+
+def test_plan_window_passed_or_undecided_wait_until_2712_and_fail_closes():
+    p = E.plan_window("2027-09-15", [_res("2706", "NS1", "판정 불가"), _res("2706", "NS2", "통과")])
+    assert all("skip" in v for v in p["items"].values())
+    p = E.plan_window("2027-12-16", [_res("2706", "NS1", "미달"), _res("2709", "NS2", "판정 불가 — 자료 부족", "미룬 평가")])
+    assert all("skip" in v for v in p["items"].values())
+
+
+# ── 명령: 가짜 conn · 가짜 로더 두 개 ─────────────────────────────────
+from quant.brief import run as R  # noqa: E402
+
+
+class _Cur:
+    def __init__(self, conn):
+        self.c, self.res = conn, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        c = self.c
+        s = " ".join(sql.split())
+        if "from brief_scores" in s:
+            c.log.append("ledger")
+            self.res = [tuple(r.get(k) for k in R.LEDGER_COLS) for r in c.ledger]
+        elif "strategy like 'NSE%!_RESULT'" in s:
+            c.log.append("prior")
+            self.res = [(e["strategy"], e["metrics"]) for e in c.exp if e["strategy"].endswith("_RESULT")]
+        elif s.startswith("select distinct strategy from experiments"):
+            pre = params[0].replace("!_", "_")[:-1]
+            self.res = [(e["strategy"],) for e in c.exp if e["strategy"].startswith(pre)]
+        elif s.startswith("select count(*) from experiments"):
+            self.res = [(sum(1 for e in c.exp if not e["final"] and not e["strategy"].endswith("_LOCK")) + c.base_trials,)]
+        elif s.startswith("select strategy, hypothesis"):
+            self.res = [(e["strategy"], "", {}, "oos", "", "", e["metrics"], e["final"], 1, None) for e in c.exp]
+        elif s.startswith("insert into experiments"):
+            st = params[0]
+            c.log.append(("lock" if st.endswith("_LOCK") else "result", st))
+            c.exp.append({"strategy": st, "metrics": json.loads(params[6]), "final": params[7], "period": params[3]})
+        else:
+            raise AssertionError(s)
+
+    def fetchall(self):
+        return self.res
+
+    def fetchone(self):
+        return self.res[0] if self.res else None
+
+
+class FakeConn:
+    def __init__(self, ledger, exp=(), base_trials=362):
+        self.ledger, self.exp, self.log, self.base_trials = ledger, list(exp), [], base_trials
+
+    def cursor(self):
+        return _Cur(self)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+
+def _ledger_rows(n_days=105):
+    """평가 기간 안의 합성 장부(_synth와 같은 기록, 종목 키는 TEST 가짜 키, generated_at은 ISO 문자열)."""
+    recs, prices, index = _synth("effect")
+    rows = []
+    for i, r in enumerate(recs):
+        if r["brief_date"] > BRIEF_DAYS[n_days - 1]:
+            continue
+        rows.append({**{k: r.get(k) for k in R.LEDGER_COLS}, "id": i + 1, "generated_at": r["T"].isoformat()})
+    return rows, prices, index
+
+
+def _loaders(log, prices, index):
+    def load_days(conn):
+        log.append("load_days")
+        return {"SPY": ALL_DAYS, "KOSPI": ALL_DAYS, "069500": ALL_DAYS}
+
+    def load_prices(conn, keys, kr):
+        log.append("load_prices")
+        return prices, index
+    return load_days, load_prices
+
+
+def test_score_eval_before_2027_06_15_touches_nothing():
+    conn = FakeConn(_ledger_rows()[0])
+    lines = []
+    ld, lp = _loaders(conn.log, {}, {})
+    code = R.score_eval(conn, today="2027-06-14", load_days=ld, load_prices=lp, out=lines.append)
+    assert code != 0
+    assert conn.log == [] and conn.exp == []        # 장부 조회·load_days·load_prices 모두 0회
+    assert "score-counts" in lines[-1] and "평가 전" in lines[-1]
+
+
+def test_score_eval_2027_06_15_gate_short_no_prices_no_lock():
+    rows, prices, index = _ledger_rows(n_days=40)        # 점수 있는 날 40 < 100
+    conn = FakeConn(rows)
+    lines = []
+    ld, lp = _loaders(conn.log, prices, index)
+    assert R.score_eval(conn, today="2027-06-15", load_days=ld, load_prices=lp, out=lines.append) == 0
+    assert "load_days" in conn.log and conn.log.count("load_prices") == 0
+    assert not any(e["strategy"].endswith("_LOCK") for e in conn.exp)
+    res = {e["strategy"]: e["metrics"] for e in conn.exp}
+    assert set(res) == {"NSE2706_NS1_RESULT", "NSE2706_NS2_RESULT"}
+    assert all(m["verdict"] == "미룸" and m["mode"] == "첫 평가" and "평균" not in m["result"] for m in res.values())
+    assert all(m["누적 시도(문서 기준)"] == 335 for m in res.values())
+    assert [m["장부 기준 시도 수"] for m in res.values()] == [363, 364]
+    assert all(e["final"] is False and e["period"] == "oos" for e in conn.exp)
+    assert any("다음 날짜 2027-09-15" in x for x in lines)
+    assert not any("TEST0" in x for x in lines)
+
+
+def test_score_eval_2027_09_15_reruns_only_deferred():
+    rows, prices, index = _ledger_rows(n_days=40)
+    conn = FakeConn(rows, [{"strategy": "NSE2706_NS1_RESULT", "metrics": {"mode": "첫 평가", "verdict": "통과"}, "final": False},
+                           {"strategy": "NSE2706_NS2_RESULT", "metrics": {"mode": "첫 평가", "verdict": "미룸"}, "final": False}])
+    ld, lp = _loaders(conn.log, prices, index)
+    R.score_eval(conn, today="2027-09-15", load_days=ld, load_prices=lp, out=lambda s: None)
+    new = [e for e in conn.exp if e["strategy"].startswith("NSE2709")]
+    assert [e["strategy"] for e in new] == ["NSE2709_NS2_RESULT"] and new[0]["metrics"]["end"] == "2027-08-31"
+
+
+def test_score_eval_2027_12_16_gate_short_closes_as_insufficient():
+    rows, prices, index = _ledger_rows(n_days=40)
+    conn = FakeConn(rows, [{"strategy": f"NSE{w}_{i}_RESULT", "metrics": {"mode": "첫 평가", "verdict": "미룸"}, "final": False}
+                           for w in ("2706", "2709") for i in ("NS1", "NS2")])
+    ld, lp = _loaders(conn.log, prices, index)
+    lines = []
+    R.score_eval(conn, today="2027-12-16", load_days=ld, load_prices=lp, out=lines.append)
+    new = [e for e in conn.exp if e["strategy"].startswith("NSE2712")]
+    assert len(new) == 2 and {e["metrics"]["verdict"] for e in new} == {"판정 불가 — 자료 부족"}
+    assert conn.log.count("load_prices") == 0 and any("닫음" in x for x in lines)
+
+
+def test_score_eval_lock_before_prices_and_min_effect_before_mean(monkeypatch):
+    rows, prices, index = _ledger_rows()
+    conn = FakeConn(rows, [{"strategy": "NSE2706_NS2_RESULT", "metrics": {"mode": "첫 평가", "verdict": "미달"}, "final": False}])
+    real_me, real_p = E.min_effect, E.p_value
+    monkeypatch.setattr(E, "min_effect", lambda d: (conn.log.append("min_effect"), real_me(d))[1])
+    monkeypatch.setattr(E, "p_value", lambda d, a: (conn.log.append("actual"), real_p(d, a))[1])
+    lines = []
+    ld, lp = _loaders(conn.log, prices, index)
+    assert R.score_eval(conn, today="2027-06-15", load_days=ld, load_prices=lp, out=lines.append, n_shuffle=50) == 0
+    seq = [x if isinstance(x, str) else x[0] + ":" + x[1] for x in conn.log]
+    i_lock, i_px = seq.index("lock:NSE2706_NS1_LOCK"), seq.index("load_prices")
+    assert seq.index("ledger") < seq.index("load_days") < i_lock < i_px < seq.index("min_effect") < seq.index("actual")
+    assert seq[-1] == "result:NSE2706_NS1_RESULT"
+    m = conn.exp[-1]["metrics"]
+    assert m["verdict"] in E.VERDICTS and m["mode"] == "첫 평가" and m["t_min"] == 2.0
+    assert m["누적 시도(문서 기준)"] == 335 and m["장부 기준 시도 수"] == 364
+    assert "TEST0" not in json.dumps(m, ensure_ascii=False)
+    text = "\n".join(lines)
+    assert "TEST01" not in text and "TEST0" not in text and "NS1 결과" in text
+
+
+def test_score_eval_existing_lock_stops_without_reason():
+    rows, prices, index = _ledger_rows()
+    lock = {"strategy": "NSE2706_NS1_LOCK", "metrics": {"locked": True}, "final": False}
+    done = {"strategy": "NSE2706_NS2_RESULT", "metrics": {"mode": "첫 평가", "verdict": "미달"}, "final": False}
+    conn = FakeConn(rows, [lock, done])
+    ld, lp = _loaders(conn.log, prices, index)
+    with pytest.raises(SystemExit):
+        R.score_eval(conn, today="2027-06-15", load_days=ld, load_prices=lp, out=lambda s: None, n_shuffle=20)
+    assert conn.log.count("load_prices") == 0
+    conn = FakeConn(rows, [lock, done])
+    ld, lp = _loaders(conn.log, prices, index)
+    assert R.score_eval(conn, today="2027-06-15", load_days=ld, load_prices=lp, reason="측정 코드 오류 수정", out=lambda s: None, n_shuffle=20) == 0
+    assert conn.log.count("load_prices") == 1
+
+
+def test_score_eval_without_price_loader_stops_before_lock():
+    rows, prices, index = _ledger_rows()
+    conn = FakeConn(rows)
+    ld, _ = _loaders(conn.log, prices, index)
+    assert R.score_eval(conn, today="2027-06-15", load_days=ld, load_prices=None, out=lambda s: None) == 4
+    assert not any(e["strategy"].endswith("_LOCK") for e in conn.exp)
+
+
+def test_score_eval_rules_change_stops_with_counts_only():
+    rows, prices, index = _ledger_rows()
+    rows[-1] = {**rows[-1], "rules_version": "ver-b"}
+    conn = FakeConn(rows)
+    lines = []
+    ld, lp = _loaders(conn.log, prices, index)
+    assert R.score_eval(conn, today="2027-06-15", load_days=ld, load_prices=lp, out=lines.append) == 3
+    assert "load_days" not in conn.log and conn.exp == [] and "바뀜" in lines[-1]
