@@ -353,3 +353,31 @@ test("mergePrompt: lists conflicted files, keeps both sides, forbids merge/commi
   assert.match(p, /\.github\/.*수정하지 않는다/);
   assert.doesNotMatch(p, /Step 1만 구현한다/);
 });
+
+// ---- 2.13.0: plan.after, SUMMARY 자리표시자·커밋 안내 (ai-teaching 2026-12-06 지연 원인)
+test("validatePlan: after는 Issue 번호 배열(중복 제거), 잘못된 값은 거부", () => {
+  const base = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] };
+  assert.deepEqual(C.validatePlan({ ...base, after: [181, 181, 5] }).plan.after, [181, 5]);
+  assert.equal("after" in C.validatePlan(base).plan, false, "after 없으면 키도 없음(계획 해시 유지)");
+  assert.equal(C.validatePlan({ ...base, after: ["181"] }).ok, false);
+  assert.equal(C.validatePlan({ ...base, after: [0] }).ok, false);
+});
+
+test("구현 지시: SUMMARY는 자리표시자 금지·실행 불가 검사는 사실대로·SUMMARY만 고쳐도 됨", () => {
+  const plan = C.validatePlan({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }).plan;
+  for (const p of [C.implementPrompt(plan, 1), C.fixPrompt(plan, 1, { round: 1, maxRetries: 3 })]) {
+    assert.match(p, /자리표시자를 남기지 않는다/);
+    assert.match(p, /이 환경에서 실행 불가 — PR의 CI 결과로 확인/);
+    assert.match(p, /SUMMARY만 고쳐도 된다/);
+  }
+});
+
+test("검수 지시: SUMMARY 파일이 없다는 이유로 FAIL하지 않고 커밋 메시지로 본다", () => {
+  const plan = C.validatePlan({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }).plan;
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.match(p, /git log -1 --format=%B/);
+    assert.match(p, /파일이 없다는 이유로 FAIL하지 않는다/);
+  }
+});
+
+test("LABELS: orch:wait", () => assert.equal(C.LABELS.wait, "orch:wait"));

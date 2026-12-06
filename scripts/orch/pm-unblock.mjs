@@ -1,6 +1,6 @@
 // Auto mode: when a run stops (status blocked), Codex acts as PM right away instead of waiting for the hourly
 // Claude PM check (which cannot run while Claude is usage-limited). When Codex is OFF, limited or writes no decision,
-// Claude (Opus) takes the same PM seat in the same workflow (2.13.0) — before, a Codex usage limit meant every stop
+// Claude (Opus) takes the same PM seat in the same workflow (2.14.0) — before, a Codex usage limit meant every stop
 // waited for a person.
 //   node pm-unblock.mjs prepare  → outputs: skip, reason; writes $RUNNER_TEMP/pm-unblock-prompt.md (context + task)
 //   node pm-unblock.mjs publish  → reads .orch/PM_DECISION.json and either appends "[PM 지시]" notes to the plan's
@@ -18,8 +18,10 @@ export const HUMAN_MARK = "<!-- orch:pm -->";
 export const MAX_AUTO_RESUMES = 3;
 
 /** Should Codex try to unblock this run now? */
-export function decideUnblock({ issue, comments, auto, codex, opus = false }) {
+export function decideUnblock({ issue, comments, auto, codex, opus = false, gate = null }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
+  // 상황판 관문(전체 일시정지·작업 시간대)은 엔진의 다른 AI 호출과 똑같이 PM 진단에도 적용 — 닫혀 있으면 사람 몫.
+  if (gate) return { skip: true, reason: `관문 닫힘: ${gate}` };
   if (!codex && !opus) return { skip: true, reason: "Codex·Opus 모두 꺼짐" };
   const st = C.readState(issue.body);
   if (!st || st.status !== "blocked") return { skip: true, reason: `중단 상태가 아님 (${st?.status ?? "-"})` };
@@ -98,7 +100,7 @@ async function load() {
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
   const sw = C.readSwitches(env);
-  return { gh, n, issue, comments, d: decideUnblock({ issue, comments, auto: sw.auto, codex: sw.codex, opus: sw.opus }) };
+  return { gh, n, issue, comments, d: decideUnblock({ issue, comments, auto: sw.auto, codex: sw.codex, opus: sw.opus, gate: C.gateReason(sw) }) };
 }
 
 async function prepare() {
