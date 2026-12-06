@@ -23,6 +23,7 @@ const ro = () => client(env.READ_TOKEN || env.BOT_PAT, REPO);
 const NUDGE_AFTER_MIN = 15;          // no Codex verdict for the head after this -> "@codex review" once
 const WORK_IDLE_MIN = 75;            // implementing/fixing without result
 const REVIEW_IDLE_MIN = 120;         // reviewing without verdict even after nudge
+const RECOVER_AFTER_MIN = 10;        // merged step PR still 'reviewing' this long -> the save was lost, finish the pass
 const SELF_CHECKS = ["advance", "work", "publish"];
 
 const now = () => new Date().toISOString();
@@ -328,6 +329,8 @@ async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
  * A step PR that is no longer open while the run still waits on it (2.13.0). Seen when the merge landed but saving the
  * next state failed (GitHub 500 on PATCH /issues — Quant-Auto-Trade #213 sat for 5 days). Merged → finish the pass
  * (onPass tolerates the already-merged PR); closed without merge → block so a person or the PM sees it.
+ * Only after RECOVER_AFTER_MIN: a normal onPass merges and then saves within seconds, and the watchdog runs in its own
+ * concurrency group — acting on a fresh merge would pass the step twice and dispatch the next step twice (2.13.2).
  */
 async function recoverClosedStepPR(pr) {
   const link = C.parsePrMarker(pr.body);
@@ -336,6 +339,7 @@ async function recoverClosedStepPR(pr) {
   const st = run?.state;
   if (!run?.plan || !st || st.status !== "reviewing" || st.pr !== pr.number || st.step !== link.step) return;
   if (pr.merged_at) {
+    if (minutesSince(pr.merged_at) < RECOVER_AFTER_MIN) return log(`PR #${pr.number} merged just now; leaving it to the event run`);
     log(`PR #${pr.number} already merged but run #${run.n} still reviewing it -> finishing the pass`);
     return onPass(run, pr, st.claudeReviewFor === pr.head.sha ? "claude" : "codex");
   }

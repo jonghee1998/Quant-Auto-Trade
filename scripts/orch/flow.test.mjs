@@ -503,6 +503,13 @@ test("GitHub 500 on saving the state: retried inline; if it keeps failing, the w
   assert.ok(db.issues[pr].merged_at, "step PR merged");
   assert.equal(state(b.number).status, "reviewing", "state was not saved");
   const merges = db.merges.length;
+  // just merged (an event run may still be saving): the watchdog leaves it alone
+  const mergedAt = db.issues[pr].merged_at;
+  db.issues[pr].merged_at = new Date().toISOString();
+  await fire("schedule", {});
+  assert.equal(state(b.number).status, "reviewing", "fresh merge is not touched");
+  assert.equal(state(b.number).step, 1);
+  db.issues[pr].merged_at = mergedAt;
   await fire("schedule", {});
   assert.equal(state(b.number).step, 2, "watchdog finished the pass");
   assert.equal(state(b.number).status, "implementing");
