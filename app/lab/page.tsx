@@ -40,7 +40,7 @@ function Exp({ e }: { e: LabExp }) {
         <span className={`tag ${TAG[e.v]}`} style={{ flex: 'none', marginTop: 2 }}>{e.v}</span>
       </div>
       <p className="sub" style={{ marginTop: 6, lineHeight: 1.55 }}>{e.approach}</p>
-      <Res x={e.dev} label={e.valid ? '개발' : undefined} />
+      {e.dev && <Res x={e.dev} label={e.valid ? '개발' : undefined} />}
       {e.valid && <Res x={e.valid} label="검증" />}
       <p style={{ marginTop: 8, fontSize: 13, lineHeight: 1.55 }}>{e.note}</p>
     </div>
