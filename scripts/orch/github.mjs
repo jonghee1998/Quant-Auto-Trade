@@ -2,6 +2,10 @@
 
 const API = "https://api.github.com";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Methods that are safe to repeat (same result if the first call actually landed). */
+export const RETRYABLE = new Set(["GET", "PATCH", "PUT", "DELETE"]);
+/** Waits before each retry on 5xx·429·network errors (env ORCH_RETRY_WAITS_MS="0,0,0" in tests). */
+export const RETRY_WAITS = (process.env.ORCH_RETRY_WAITS_MS ?? "2000,5000,10000").split(",").map(Number);
 
 export function client(token, repo) {
   if (!token) throw new Error("GitHub token is missing");
@@ -9,25 +13,34 @@ export function client(token, repo) {
   async function req(method, path, body, { allow404 = false } = {}) {
     const url = path.startsWith("http") ? path : path.startsWith("/repos/") || path === "/graphql" ? `${API}${path}` : `${API}/repos/${repo}${path}`;
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(url, {
-        method,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-          ...(body ? { "Content-Type": "application/json" } : {}),
-        },
-        body: body ? JSON.stringify(body) : undefined,
-      });
+      let res;
+      try {
+        res = await fetch(url, {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            ...(body ? { "Content-Type": "application/json" } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+      } catch (e) {
+        // Network error (reset, DNS, timeout): same retry rule as a 5xx.
+        if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length) { await sleep(RETRY_WAITS[attempt]); continue; }
+        throw e;
+      }
       if (res.status === 404 && allow404) return null;
       if (res.ok) {
         if (res.status === 204) return null;
         const ct = res.headers.get("content-type") ?? "";
         return ct.includes("json") ? res.json() : res.text();
       }
-      // Retry only idempotent reads on transient errors. Writes are never retried blindly.
-      if (method === "GET" && attempt < 2 && (res.status >= 500 || res.status === 429)) {
-        await sleep(1500 * (attempt + 1));
+      // Retry idempotent calls (GET·PATCH·PUT·DELETE) on transient errors. POST (comments, dispatches) is never
+      // retried blindly — a duplicate comment or run is worse than a stop. A one-off 500 on PATCH /issues once left
+      // a run stuck for days with its step PR merged (Quant-Auto-Trade #213), hence writes are retried too (2.13.0).
+      if (RETRYABLE.has(method) && attempt < RETRY_WAITS.length && (res.status >= 500 || res.status === 429)) {
+        await sleep(RETRY_WAITS[attempt]);
         continue;
       }
       const text = await res.text();

@@ -11,6 +11,11 @@ test("decideUnblock: only blocked runs in auto mode, not final, not twice for th
   assert.equal(decideUnblock({ issue, comments: [], auto: false, codex: true }).skip, true);
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false }).skip, true);
   assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: true }).skip, false);
+  // 2.13.0: Codex OFF/limited but Opus ON → Claude takes the PM seat
+  assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false, opus: true }).skip, false);
+  assert.equal(decideUnblock({ issue, comments: [], auto: true, codex: false, opus: false }).skip, true);
+  const claudeThree = Array.from({ length: 3 }, () => ({ body: RESUME_MARK + "\n### 🤖 Claude(Opus) PM 자동 재개" }));
+  assert.equal(decideUnblock({ issue, comments: claudeThree, auto: true, codex: true }).skip, true);
   assert.equal(decideUnblock({ issue: { body: body({ status: "implementing", step: 1 }) }, comments: [], auto: true, codex: true }).skip, true);
   assert.equal(decideUnblock({ issue: { body: body({ status: "blocked", blockKind: "final", step: 1 }) }, comments: [], auto: true, codex: true }).skip, true);
   assert.equal(decideUnblock({ issue, comments: [{ body: "x <!-- pm-unblock:T1 -->" }], auto: true, codex: true }).skip, true);

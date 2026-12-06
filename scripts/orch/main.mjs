@@ -163,9 +163,9 @@ async function block(run, reason, url, kind = "work") {
       "원인을 해결한 뒤 `orch:go` 라벨을 다시 붙이면 재개합니다. 취소하려면 `orch:cancel` 라벨을 붙이세요.",
   );
   await setLabels(run.n, [C.LABELS.blocked], []);
-  // Auto mode: Codex PM looks at it right away (pm-unblock.yml), instead of waiting for the hourly Claude PM check.
+  // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.13.0).
   const sw = SW();
-  if (sw.auto && sw.codex && kind !== "final") {
+  if (sw.auto && (sw.codex || sw.opus) && kind !== "final") {
     await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(run.n) } })
       .catch((e) => log(`pm-unblock dispatch failed: ${e.message}`));
   }
@@ -257,7 +257,8 @@ async function cancel(run, sender, why) {
 
 async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
   const pr = await gh().get(`/pulls/${prNumber}`, { allow404: true });
-  if (!pr || pr.state !== "open" || pr.user.login !== OWNER) return;
+  if (!pr || pr.user.login !== OWNER) return;
+  if (pr.state !== "open") return recoverClosedStepPR(pr);
   const link = C.parsePrMarker(pr.body);
   if (!link) {
     const finalOf = C.parseFinalMarker(pr.body);
@@ -323,6 +324,24 @@ async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
   return onFail(run, pr, d.reason);
 }
 
+/**
+ * A step PR that is no longer open while the run still waits on it (2.13.0). Seen when the merge landed but saving the
+ * next state failed (GitHub 500 on PATCH /issues — Quant-Auto-Trade #213 sat for 5 days). Merged → finish the pass
+ * (onPass tolerates the already-merged PR); closed without merge → block so a person or the PM sees it.
+ */
+async function recoverClosedStepPR(pr) {
+  const link = C.parsePrMarker(pr.body);
+  if (!link) return;
+  const run = await loadRun(link.issue);
+  const st = run?.state;
+  if (!run?.plan || !st || st.status !== "reviewing" || st.pr !== pr.number || st.step !== link.step) return;
+  if (pr.merged_at) {
+    log(`PR #${pr.number} already merged but run #${run.n} still reviewing it -> finishing the pass`);
+    return onPass(run, pr, st.claudeReviewFor === pr.head.sha ? "claude" : "codex");
+  }
+  return block(run, `검수 중인 스텝 PR #${pr.number}이 합쳐지지 않고 닫혔습니다.`, pr.html_url, "review");
+}
+
 const REVIEWER_TEXT = { codex: "Codex 지적 없음", claude: "Claude(Opus) 대체 검수 PASS" };
 const REVIEWER_SHORT = { codex: "Codex", claude: "Claude Opus (대체)" };
 const reviewerCell = (info) => (info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");
@@ -331,7 +350,8 @@ async function onPass(run, pr, reviewer = "codex") {
   const reviewNote = REVIEWER_TEXT[reviewer];
   const st = run.state;
   const step = run.plan.steps.find((s) => s.id === st.step);
-  try {
+  if (pr.merged_at) log(`PR #${pr.number} was already merged; recording the pass`);
+  else try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "squash",
       sha: pr.head.sha, // refuse if the head moved since we judged it
@@ -598,7 +618,16 @@ async function watchOne(n) {
   if (st.status === "reviewing" && st.pr) {
     const r = await evaluatePR(st.pr);          // re-evaluate in case an event was missed
     run = await loadRun(n);
-    if (run.state.status !== "reviewing" || !r || r.held) return;
+    if (run.state.status !== "reviewing") return;
+    // Nothing could judge the PR (gone, not the active review…) and the run has not moved: stop loudly instead of
+    // sitting in 'reviewing' forever (2.13.0 — a silent stall is worse than a stop the PM AI can pick up).
+    if (!r) {
+      if (minutesSince(run.state.updatedAt) > REVIEW_IDLE_MIN) {
+        await block(run, `${REVIEW_IDLE_MIN}분 동안 검수 중인 PR #${st.pr}을 판정할 수 없습니다.`, null, "review");
+      }
+      return;
+    }
+    if (r.held) return;
     const head = r.pr.head.sha;
     const nudged = run.state.nudged ?? [];
     if (!r.fallback && r.codex.result === "none" && minutesSince(run.state.reviewRequestedAt) > NUDGE_AFTER_MIN && !nudged.includes(head)) {

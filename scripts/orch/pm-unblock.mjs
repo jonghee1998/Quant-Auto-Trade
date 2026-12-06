@@ -1,5 +1,7 @@
 // Auto mode: when a run stops (status blocked), Codex acts as PM right away instead of waiting for the hourly
-// Claude PM check (which cannot run while Claude is usage-limited).
+// Claude PM check (which cannot run while Claude is usage-limited). When Codex is OFF, limited or writes no decision,
+// Claude (Opus) takes the same PM seat in the same workflow (2.13.0) — before, a Codex usage limit meant every stop
+// waited for a person.
 //   node pm-unblock.mjs prepare  → outputs: skip, reason; writes $RUNNER_TEMP/pm-unblock-prompt.md (context + task)
 //   node pm-unblock.mjs publish  → reads .orch/PM_DECISION.json and either appends "[PM 지시]" notes to the plan's
 //                                  steps and resumes (orch:go, owner PAT), or leaves a "사람 판단 필요" comment.
@@ -16,16 +18,16 @@ export const HUMAN_MARK = "<!-- orch:pm -->";
 export const MAX_AUTO_RESUMES = 3;
 
 /** Should Codex try to unblock this run now? */
-export function decideUnblock({ issue, comments, auto, codex }) {
+export function decideUnblock({ issue, comments, auto, codex, opus = false }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
-  if (!codex) return { skip: true, reason: "Codex 꺼짐" };
+  if (!codex && !opus) return { skip: true, reason: "Codex·Opus 모두 꺼짐" };
   const st = C.readState(issue.body);
   if (!st || st.status !== "blocked") return { skip: true, reason: `중단 상태가 아님 (${st?.status ?? "-"})` };
   if (st.blockKind === "final") return { skip: true, reason: "최종 PR 문제는 사람이 판단" };
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
-  const autoResumes = comments.filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && (c.body ?? "").includes("Codex PM 자동 재개")).length;
-  if (autoResumes >= MAX_AUTO_RESUMES) return { skip: true, reason: `Codex PM 이 이 run 을 이미 ${autoResumes}번 재개함 — 사람 판단` };
+  const autoResumes = comments.filter((c) => (c.body ?? "").startsWith(RESUME_MARK) && /PM 자동 재개/.test(c.body ?? "")).length;
+  if (autoResumes >= MAX_AUTO_RESUMES) return { skip: true, reason: `PM AI 가 이 run 을 이미 ${autoResumes}번 재개함 — 사람 판단` };
   const blockedAt = st.updatedAt ?? "";
   if (comments.some((c) => (c.body ?? "").includes(`pm-unblock:${blockedAt}`))) return { skip: true, reason: "이번 중단은 이미 처리함" };
   return { skip: false, state: st, plan: parsed.plan, blockedAt };
@@ -96,7 +98,7 @@ async function load() {
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
   const sw = C.readSwitches(env);
-  return { gh, n, issue, comments, d: decideUnblock({ issue, comments, auto: sw.auto, codex: sw.codex }) };
+  return { gh, n, issue, comments, d: decideUnblock({ issue, comments, auto: sw.auto, codex: sw.codex, opus: sw.opus }) };
 }
 
 async function prepare() {
@@ -111,7 +113,11 @@ async function prepare() {
     review = [...inline.map((c) => `- ${c.path}:${c.line ?? c.original_line ?? ""} ${C.oneLine(c.body, 700)}`),
       ...issueComments.filter((c) => /claude-review|REVIEW|FAIL/.test(c.body ?? "")).map((c) => `- ${C.oneLine(c.body, 700)}`)].slice(-10).join("\n");
   }
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "pm-unblock-prompt.md"), unblockPrompt({ repo: env.GITHUB_REPOSITORY, plan: d.plan, state: d.state, logs, review }));
+  const prompt = unblockPrompt({ repo: env.GITHUB_REPOSITORY, plan: d.plan, state: d.state, logs, review });
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "pm-unblock-prompt.md"), prompt);
+  // Claude fallback reads the same task from the workspace (its Read tool stays inside the checkout).
+  fs.mkdirSync(".orch", { recursive: true });
+  fs.writeFileSync(path.join(".orch", "pm-unblock-prompt.md"), prompt);
   setOutput("skip", "false");
 }
 
@@ -120,17 +126,18 @@ async function publish() {
   if (d.skip) return console.log(`[pm-unblock] skip #${n} at publish: ${d.reason}`);
   let raw = "";
   try { raw = fs.readFileSync(".orch/PM_DECISION.json", "utf8"); } catch { /* none */ }
-  const r = raw ? applyDecision(d.plan, raw) : { ok: false, error: "Codex 가 결정 파일을 쓰지 못함(한도·오류)" };
+  const who = env.PM_BY === "claude" ? "Claude(Opus)" : "Codex";
+  const r = raw ? applyDecision(d.plan, raw) : { ok: false, error: "Codex·Claude 모두 결정 파일을 쓰지 못함(한도·오류)" };
   const tag = `<!-- pm-unblock:${d.blockedAt} -->`;
   if (r.ok && r.action === "resume") {
     const body = replacePlan(issue.body, r.plan);
     if (body) await gh.patch(`/issues/${n}`, { body });
-    await gh.post(`/issues/${n}/comments`, { body: `${RESUME_MARK}\n${tag}\n### 🤖 Codex PM 자동 재개\n${r.cause}\n\n계획에 [PM 지시] ${r.applied}건을 붙이고 재개합니다.` });
+    await gh.post(`/issues/${n}/comments`, { body: `${RESUME_MARK}\n${tag}\n### 🤖 ${who} PM 자동 재개\n${r.cause}\n\n계획에 [PM 지시] ${r.applied}건을 붙이고 재개합니다.` });
     await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });
     return console.log(`[pm-unblock] #${n} resumed with ${r.applied} note(s)`);
   }
   const why = r.ok ? r.cause : `자동으로 풀지 못함: ${r.error}`;
-  await gh.post(`/issues/${n}/comments`, { body: `${HUMAN_MARK}\n${tag}\n### 🤖 Codex PM 점검 — 사람 판단 필요\n${why}` });
+  await gh.post(`/issues/${n}/comments`, { body: `${HUMAN_MARK}\n${tag}\n### 🤖 ${who} PM 점검 — 사람 판단 필요\n${why}` });
   console.log(`[pm-unblock] #${n} needs a person: ${why}`);
 }
 

@@ -60,6 +60,7 @@ function fakeGitHub() {
     if ((m = /^\/issues\/(\d+)$/.exec(p))) {
       const it = db.issues[m[1]];
       if (!it) return json(404, {});
+      if (method === "PATCH" && db.failIssuePatch > 0) { db.failIssuePatch--; return json(500, { message: "Server Error" }); }
       if (method === "PATCH") Object.assign(it, body);
       return json(200, it);
     }
@@ -131,6 +132,7 @@ const { db, handler } = fakeGitHub();
 globalThis.fetch = handler;
 Object.assign(process.env, {
   GITHUB_REPOSITORY: "o/r", BOT_PAT: "pat", READ_TOKEN: "ro", GITHUB_RUN_ID: "9", GITHUB_SERVER_URL: "https://gh",
+  ORCH_RETRY_WAITS_MS: "0,0,0",
 });
 delete process.env.GITHUB_OUTPUT;
 process.env.GITHUB_REPOSITORY = "o/r";
@@ -475,6 +477,36 @@ test("step PR already merged by a concurrent run is not reported as a failure", 
   await codexSays(pr, sha("1"), "completed", false);
   assert.equal(state(n).status, "implementing");
   assert.equal(state(n).step, 2);
+});
+
+test("GitHub 500 on saving the state: retried inline; if it keeps failing, the watchdog finishes the merged step (2.13.0)", async () => {
+  // one-off 500: the retry saves the state and the run moves on at once
+  const a = db.newIssue(plan(2));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+  db.refs[C.stepBranch(a.number, 1)] = sha("a");
+  await publish(a.number, "implement", 1);
+  ciPass(sha("a"));
+  db.failIssuePatch = 1;
+  await codexSays(state(a.number).pr, sha("a"), "completed", false);
+  assert.equal(state(a.number).step, 2);
+  assert.equal(state(a.number).status, "implementing");
+
+  // 500 that outlasts the retries: the step PR is merged but the state still says reviewing
+  const b = db.newIssue(plan(2));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+  db.refs[C.stepBranch(b.number, 1)] = sha("b");
+  await publish(b.number, "implement", 1);
+  const pr = state(b.number).pr;
+  ciPass(sha("b"));
+  db.failIssuePatch = 4;
+  await codexSays(pr, sha("b"), "completed", false).catch(() => {});
+  assert.ok(db.issues[pr].merged_at, "step PR merged");
+  assert.equal(state(b.number).status, "reviewing", "state was not saved");
+  const merges = db.merges.length;
+  await fire("schedule", {});
+  assert.equal(state(b.number).step, 2, "watchdog finished the pass");
+  assert.equal(state(b.number).status, "implementing");
+  assert.equal(db.merges.length, merges, "no second merge");
 });
 
 test("Claude BLOCKED / no change / work failure -> blocked; untrusted triggers ignored", async () => {
