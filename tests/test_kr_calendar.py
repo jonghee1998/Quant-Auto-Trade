@@ -10,11 +10,12 @@ from quant.kr_calendar import (
     is_kr_weekend,
     kr_holidays,
     kr_sessions,
+    next_kr_session,
 )
 
 
 def test_supported_range():
-    assert (KR_MIN_YEAR, KR_MAX_YEAR) == (2024, 2026)
+    assert (KR_MIN_YEAR, KR_MAX_YEAR) == (2024, 2027)
 
 
 def test_2024_weekday_holidays_exact():
@@ -34,7 +35,7 @@ def test_2024_weekday_holidays_exact():
     assert all(isinstance(n, str) and n for n in got.values())
 
 
-@pytest.mark.parametrize("year,count", [(2024, 244), (2025, 242), (2026, 245)])
+@pytest.mark.parametrize("year,count", [(2024, 244), (2025, 242), (2026, 245), (2027, 247)])
 def test_session_counts(year, count):
     assert len(kr_sessions(date(year, 1, 1), date(year, 12, 31))) == count
 
@@ -63,9 +64,9 @@ def test_weekend_is_not_session():
     assert is_kr_session(date(2025, 12, 28)) is False  # 일
 
 
-@pytest.mark.parametrize("d", [date(2023, 12, 29), date(2027, 1, 4)])
+@pytest.mark.parametrize("d", [date(2023, 12, 29), date(2028, 1, 3)])
 def test_out_of_range_raises(d):
-    with pytest.raises(ValueError, match="2024~2026"):
+    with pytest.raises(ValueError, match="2024~2027"):
         is_kr_session(d)
     with pytest.raises(ValueError):
         kr_holidays(d.year)
@@ -75,7 +76,7 @@ def test_out_of_range_raises(d):
 
 def test_kr_sessions_spanning_out_of_range_raises():
     with pytest.raises(ValueError):
-        kr_sessions(date(2026, 12, 1), date(2027, 1, 10))
+        kr_sessions(date(2027, 12, 1), date(2028, 1, 10))
 
 
 def test_kr_sessions_empty_and_inclusive():
@@ -103,5 +104,45 @@ def test_is_kr_weekend_no_year_limit():
 
 
 def test_special_table_size():
-    # 2024년 9일 + 2025년 10일 + 2026년 10일
-    assert len(KR_SPECIAL_CLOSURES) == 29
+    # 2024년 9일 + 2025년 10일 + 2026년 10일 + 2027년 10일
+    assert len(KR_SPECIAL_CLOSURES) == 39
+
+
+def test_2027_weekday_holidays_exact():
+    expected = {
+        # 고정 4일 (5/1 토, 6/6 일, 8/15 일, 10/3 일, 10/9 토, 12/25 토는 빠짐)
+        date(2027, 1, 1), date(2027, 3, 1), date(2027, 5, 5), date(2027, 12, 31),
+        # 표 10일 (규정으로 계산한 대체공휴일 포함)
+        date(2027, 2, 8), date(2027, 2, 9), date(2027, 5, 13), date(2027, 8, 16),
+        date(2027, 9, 14), date(2027, 9, 15), date(2027, 9, 16), date(2027, 10, 4),
+        date(2027, 10, 11), date(2027, 12, 27),
+    }
+    assert set(kr_holidays(2027)) == expected
+
+
+@pytest.mark.parametrize("d", [date(2027, 2, 9), date(2027, 12, 27)])
+def test_2027_representative_closures(d):
+    assert is_kr_session(d) is False
+
+
+def test_2027_representative_session():
+    assert is_kr_session(date(2027, 2, 10)) is True
+
+
+def test_next_kr_session():
+    # 토(2/6) → 일(2/7) → 설날(2/8) → 대체공휴일(2/9) → 2/10(수)
+    assert next_kr_session(date(2027, 2, 6)) == date(2027, 2, 10)
+    # 거래일은 그대로
+    assert next_kr_session(date(2027, 2, 10)) == date(2027, 2, 10)
+    assert next_kr_session(date(2025, 12, 30)) == date(2025, 12, 30)
+    # 연말 휴장 → 다음 해 첫 거래일
+    assert next_kr_session(date(2024, 12, 31)) == date(2025, 1, 2)
+
+
+def test_next_kr_session_out_of_range_raises():
+    with pytest.raises(ValueError):
+        next_kr_session(date(2027, 12, 31))  # 다음 거래일이 2028년
+    with pytest.raises(ValueError):
+        next_kr_session(date(2023, 12, 29))
+    with pytest.raises(ValueError):
+        next_kr_session(date(2028, 1, 3))
