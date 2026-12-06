@@ -15,6 +15,8 @@ from typing import Callable
 
 from . import dart, sec, sources as S, store, universe as U
 from .http import Fetch, redact, requests_fetch
+from quant.kr_calendar import is_kr_weekend
+
 from .quality import check_prices
 
 ENV = {"tiingo": ["TIINGO_TOKEN"], "fred": ["FRED_API_KEY"], "kr": ["DATA_GO_KR_KEY"],
@@ -45,8 +47,10 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
                 s0, s1 = max(date(y, 1, 1), today - timedelta(days=days)), min(date(y, 12, 31), today)
                 jobs.append(("data.go.kr", f"etf_hist:{y}", lambda f, s0=s0, s1=s1: S.kr_etf_history(f, s0, s1, env["DATA_GO_KR_KEY"]), "prices"))
         # 전 종목 일별은 하루 4천 행: days를 크게 줘도(지수·미국 백필용) 최근 KR_DAILY_MAX_DAYS까지만 → DB 용량 보호
-        for k in range(1, min(days, KR_DAILY_MAX_DAYS) + 1):  # 영업일 여부는 응답으로 판단(빈 응답이면 0건)
+        for k in range(1, min(days, KR_DAILY_MAX_DAYS) + 1):  # 토·일은 요청 안 함, 휴장 평일은 응답으로 판단(빈 응답이면 0건; 휴장일 표가 틀려 자료를 잃지 않게)
             d = today - timedelta(days=k)
+            if is_kr_weekend(d):
+                continue
             for kind in ("stock", "etf"):
                 if k > 5 and (kind, str(d)) in kr_have:  # 최근 5일은 늘 다시 받는다(정정 반영, 상장주식수 기록)
                     continue

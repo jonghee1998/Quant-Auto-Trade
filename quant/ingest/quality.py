@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, timedelta
 
+from quant.kr_calendar import KR_MAX_YEAR, KR_MIN_YEAR, is_kr_session, kr_sessions
 from quant.market_calendar import MAX_YEAR, MIN_YEAR, is_us_session, us_sessions
 
 
@@ -29,10 +30,11 @@ def check_prices(rows: list[dict], max_jump: float = 0.5) -> list[str]:
     for (market, code), rs in by_code.items():
         if market == "US":
             issues.extend(_us_calendar_issues(code, rs))
+    issues.extend(_kr_calendar_issues(by_code))
     return issues
 
 
-def _calendar_date(raw) -> date | None:
+def _calendar_date(raw, min_year: int = MIN_YEAR, max_year: int = MAX_YEAR) -> date | None:
     """달력 점검에 쓸 수 있는 날짜만 돌려준다: 표준 YYYY-MM-DD이고 달력 지원 연도 안."""
     if not isinstance(raw, str):
         return None
@@ -40,7 +42,7 @@ def _calendar_date(raw) -> date | None:
         d = date.fromisoformat(raw)
     except ValueError:
         return None
-    if d.isoformat() != raw or not MIN_YEAR <= d.year <= MAX_YEAR:
+    if d.isoformat() != raw or not min_year <= d.year <= max_year:
         return None
     return d
 
@@ -64,3 +66,29 @@ def _us_calendar_issues(code: str, rows: list[dict]) -> list[str]:
     except ValueError:
         pass
     return issues
+
+
+def _kr_calendar_issues(by_code: dict) -> list[str]:
+    """한국 시세: 휴장일 행(날짜별 묶음)과 코드별 관측 구간 안의 빠진 거래일. 예외를 밖으로 내지 않는다."""
+    holiday_codes: dict[str, set] = defaultdict(set)
+    missing_lines: list[str] = []
+    for (market, code), rs in by_code.items():
+        if market != "KR":
+            continue
+        try:
+            raws = sorted({r["date"] for r in rs if isinstance(r["date"], str)})
+            parsed = [_calendar_date(raw, KR_MIN_YEAR, KR_MAX_YEAR) for raw in raws]
+            for raw, d in zip(raws, parsed):
+                if d is not None and not is_kr_session(d):
+                    holiday_codes[raw].add(code)
+            missing: list[date] = []
+            for a, b in zip(parsed, parsed[1:]):
+                if a is None or b is None:
+                    continue
+                missing.extend(kr_sessions(a + timedelta(days=1), b - timedelta(days=1)))
+            if missing:
+                missing_lines.append(f"결측 {code} {len(missing)}일(첫 {missing[0].isoformat()})")
+        except ValueError:
+            continue
+    out = [f"휴장일 행 KR {raw} {len(c)}종목" for raw, c in sorted(holiday_codes.items())]
+    return out + missing_lines
