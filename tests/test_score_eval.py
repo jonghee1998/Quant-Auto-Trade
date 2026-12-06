@@ -238,3 +238,276 @@ def test_constants_match_preregistration():
     assert E.GATE_STOCK_MDE == pytest.approx(0.006) and E.GATE_MKT_MDE == pytest.approx(0.01)
     assert (E.T_PASS, E.T_REMEASURE, E.N_SHUFFLE, E.SEED, E.MDE_MULT) == (2.0, 2.2, 2000, 20261129, 2.8)
     assert E.TRIALS_BEFORE + E.TRIALS_ADDED == 335 and E.KOSPI_GAP_MAX == 0.05
+
+
+# ══ Step 2: 통계·판정 ═══════════════════════════════════════════════════
+import json
+import random
+
+import numpy as np
+
+ALL_DAYS = _weekdays("2026-08-03", "2027-07-30")
+BRIEF_DAYS = _weekdays("2026-12-01", "2027-05-05")[:105]
+TD = {"한국": ALL_DAYS, "미국": ALL_DAYS}
+FLAT = {d: (100.0, 1000) for d in ALL_DAYS}
+
+
+def _kst(d):
+    return datetime(d.year, d.month, d.day, 10, 0, tzinfo=KST)
+
+
+def _synth(mode="effect", seed=7, with_news=False):
+    """합성 장부 + 시세. 기록마다 종목 키가 하나씩이고 시세는 필요한 날만 둔다. 지수는 평평(수익 0)."""
+    rnd = random.Random(seed)
+    recs, series = [], {}
+    n = 0
+    for bd in BRIEF_DAYS:
+        for m in ("한국", "미국"):
+            T = _kst(bd)
+            c0 = E.start_close(T, m, ALL_DAYS)
+            i = ALL_DAYS.index(c0)
+            for j in range(12):
+                n += 1
+                key = f"TEST{n:05d}"
+                sc = (1, -1, 0)[j % 3]
+                past = rnd.uniform(-0.2, 0.2)
+                if mode == "momentum":
+                    past = (0.2 if sc > 0 else -0.2) if sc else rnd.choice((0.2, -0.2))
+                    r = 0.01 * (1 if past > 0 else -1) + rnd.gauss(0, 0.02)
+                elif mode == "effect":
+                    r = 0.01 * sc + rnd.gauss(0, 0.02)
+                else:
+                    sc = rnd.choice((1, -1, 0))
+                    r = rnd.gauss(0, 0.02)
+                k = i - 1
+                series[key] = {ALL_DAYS[k - 63]: (100.0, 1000), ALL_DAYS[k]: (100.0 * (1 + past), 1000), c0: (100.0, 1000),
+                               ALL_DAYS[i + 5]: (100.0 * (1 + r), 1000)}
+                recs.append({**_row(bd.isoformat(), key=key, score=sc, market=m, confidence=("높음", "보통", "낮음")[j % 3]), "T": _kst(bd), "brief_date": bd})
+            if with_news:
+                recs.append({**_row(bd.isoformat(), kind="뉴스", key=f"N:{m}", score=rnd.choice((1, -1)), market=m), "T": _kst(bd), "brief_date": bd})
+    return recs, (lambda k: series[k]), (lambda m: FLAT)
+
+
+# ── t값 ───────────────────────────────────────────────────────────────
+def test_nw_t_hand_calculated_lag1():
+    # x=[1,2,3,4], lags=1 → 평균 2.5, S = 1.25 + 2*0.5*0.3125 = 1.5625, se = sqrt(S/4) = 0.625 → t = 4
+    assert E.nw_t([1, 2, 3, 4], lags=1) == pytest.approx(4.0)
+
+
+def test_nw_t_lag0_is_plain_population_t():
+    x = [0.0, 1.0, 0.0, 1.0, 1.0, 0.0]
+    e = np.array(x) - 0.5
+    assert E.nw_t(x, lags=0) == pytest.approx(0.5 / np.sqrt((e @ e / 6) / 6))
+
+
+def test_nw_t_too_few_or_constant_is_nan():
+    assert np.isnan(E.nw_t([1, 2, 3], lags=5))
+    assert np.isnan(E.nw_t([0.01] * 20))
+
+
+def test_weekly_t_keeps_first_day_of_each_iso_week():
+    dates = ["2026-12-01", "2026-12-02", "2026-12-08", "2026-12-09", "2026-12-15", "2026-12-16", "2026-12-22"]
+    x = [1.0, 99.0, 2.0, 99.0, 3.0, 99.0, 4.0]   # 주 첫 값만: 1,2,3,4 → 평균 2.5, sd 1.2910, t 3.873
+    assert E.weekly_t(dates, x) == pytest.approx(2.5 / (np.std([1, 2, 3, 4], ddof=1) / 2))
+
+
+def test_weekly_t_and_t_stat_nan_when_short():
+    assert np.isnan(E.weekly_t(["2026-12-01", "2026-12-02"], [1.0, 2.0]))
+    assert np.isnan(E.t_stat(["2026-12-01", "2026-12-02"], [1.0, 2.0]))
+
+
+def test_t_stat_is_min_of_two():
+    dates = [d.isoformat() for d in _weekdays("2026-12-01", "2027-02-26")]
+    rnd = random.Random(3)
+    x = [0.002 + rnd.gauss(0, 0.01) for _ in dates]
+    assert E.t_stat(dates, x) == min(E.nw_t(x), E.weekly_t(dates, x))
+
+
+# ── 무작위 비교 ───────────────────────────────────────────────────────
+def _perm_rows(seed=1):
+    rnd = random.Random(seed)
+    return [{"c0": d, "market": m, "score": rnd.choice((1, -1, 0)), "ex": rnd.gauss(0, 0.02)}
+            for d in KR_DAYS[:30] for m in ("한국", "미국") for _ in range(8)]
+
+
+def test_perm_stock_same_seed_same_result_20261129():
+    rows = _perm_rows()
+    a, b = E.perm_stock(rows, n=50, seed=20261129), E.perm_stock(rows, n=50, seed=20261129)
+    assert np.array_equal(a, b) and len(a) == 50
+    assert not np.array_equal(a, E.perm_stock(rows, n=50, seed=1))
+
+
+def test_perm_stock_defaults_are_2000_and_20261129():
+    import inspect
+    sig = inspect.signature(E.perm_stock)
+    assert sig.parameters["n"].default == 2000 and sig.parameters["seed"].default == 20261129
+    assert len(E.perm_stock(_perm_rows())) == 2000
+
+
+def test_perm_stock_shuffles_only_within_day_and_market():
+    # 묶음 안 ex가 모두 같으면 평균을 빼면 0 → 어떻게 섞어도 y는 0
+    rows = [{"c0": KR_DAYS[0], "market": "한국", "score": s, "ex": 0.01} for s in (1, -1, 1, 0)]
+    assert np.allclose(E.perm_stock(rows, n=20), 0.0)
+
+
+def test_perm_market_excludes_small_shifts_and_is_circular():
+    S = [1] + [0] * 16 + [-1]
+    y = [float(i) for i in range(len(S))]
+    d = E.perm_market(S, y)
+    assert len(d) == len(S) - 2 * E.SHIFT_EXCLUDE - 1   # k = 6 .. L−6
+    assert d[0] == pytest.approx(0.5)   # k=6: +1은 6번, −1은 5번 자리 → (y6 − y5)/2
+
+
+def test_perm_market_pools_markets_and_empty_when_short():
+    assert len(E.perm_market([1, -1, 1], [0.1, 0.2, 0.3])) == 0
+    S = {"한국": [1, 0] * 10, "미국": [0, -1] * 10}
+    y = {"한국": [0.01] * 20, "미국": [0.02] * 20}
+    assert len(E.perm_market(S, y)) > 0
+
+
+def test_min_effect_and_p_value_are_separate():
+    dist = np.array([-2.0, -1.0, 0.0, 1.0, 2.0])
+    assert E.min_effect(dist) == pytest.approx(np.std(dist, ddof=1) * 2.8)
+    assert E.p_value(dist, 1.0) == pytest.approx(0.4) and E.p_value(dist, 5.0) == 0.0
+    assert np.isnan(E.min_effect([1.0])) and np.isnan(E.p_value([], 1.0))
+
+
+# ── 관문 ──────────────────────────────────────────────────────────────
+def _counts(**kw):
+    c = {"점수 있는 날": 120, "종목": {"0 아닌 점수": 2000, "+1": 1000, "−1": 1000, "+1·−1 같은 날": 100},
+         "시장": {m: {"신호 날": 80, "+날": 40, "−날": 40} for m in E.MARKETS}}
+    c.update(kw)
+    return c
+
+
+def test_gate_open_when_counts_ok_and_no_mde_checked():
+    g = E.gate(_counts())
+    assert g["NS1"]["결정"] == "열기" and g["NS2"]["결정"] == "열기"
+
+
+def test_gate_defers_on_each_count_with_reason():
+    c = _counts(종목={"0 아닌 점수": 1499, "+1": 299, "−1": 1000, "+1·−1 같은 날": 79})
+    g = E.gate(c)
+    assert g["NS1"]["결정"] == "미룸" and len(g["NS1"]["이유"]) == 3 and g["NS2"]["결정"] == "열기"
+    assert E.gate(_counts(**{"점수 있는 날": 99}))["NS1"]["결정"] == "미룸"
+    c = _counts()
+    c["시장"]["미국"]["−날"] = 14
+    assert E.gate(c)["NS2"]["결정"] == "미룸" and E.gate(c)["NS1"]["결정"] == "열기"
+
+
+def test_gate_min_effect_thresholds():
+    assert E.gate(_counts(), 0.0060, 0.0100)["NS1"]["결정"] == "열기"
+    assert E.gate(_counts(), 0.0061, None)["NS1"]["결정"] == "미룸"
+    assert E.gate(_counts(), None, 0.0101)["NS2"]["결정"] == "미룸"
+    assert E.gate(_counts(), float("nan"), None)["NS1"]["결정"] == "미룸"
+
+
+# ── 판정(순수 함수) ───────────────────────────────────────────────────
+_OK = dict(mean=0.0030, t=2.5, p=0.01, hit=0.55, halves=(0.002, 0.004))
+
+
+def test_verdict_ns2_passes_and_each_condition_blocks():
+    assert E.verdict(**_OK, min_mean=0.0030) == "통과"
+    assert E.verdict(**{**_OK, "mean": 0.00299}, min_mean=0.0030) == "판정 불가"
+    assert E.verdict(**{**_OK, "t": 1.99}, min_mean=0.0030) == "판정 불가"
+    assert E.verdict(**{**_OK, "p": 0.051}, min_mean=0.0030) == "판정 불가"
+    assert E.verdict(**{**_OK, "hit": 0.5}, min_mean=0.0030) == "판정 불가"
+    assert E.verdict(**{**_OK, "halves": (0.002, -0.001)}, min_mean=0.0030) == "판정 불가"
+
+
+def test_verdict_final_t21_is_undecided():
+    assert E.verdict(**{**_OK, "t": 2.1}, min_mean=0.0030, t_min=2.2) == "판정 불가"
+
+
+def test_verdict_final_t22_passes():
+    assert E.verdict(**{**_OK, "t": 2.2}, min_mean=0.0030, t_min=2.2) == "통과"
+
+
+def test_verdict_fail_when_t_below_1_or_mean_not_positive():
+    assert E.verdict(**{**_OK, "t": 0.9}, min_mean=0.0030) == "미달"
+    assert E.verdict(**{**_OK, "t": 1.0}, min_mean=0.0030) == "판정 불가"
+    assert E.verdict(**{**_OK, "mean": 0.0}, min_mean=0.0030) == "미달"
+    assert E.verdict(**{**_OK, "mean": -0.001}, min_mean=0.0030) == "미달"
+
+
+def test_verdict_ns1_needs_ns6():
+    assert E.verdict(**_OK, ns6_mean=0.001, ns6_t=1.0, min_mean=0.0020) == "통과"
+    assert E.verdict(**_OK, ns6_mean=0.001, ns6_t=0.99, min_mean=0.0020) == "판정 불가"
+    assert E.verdict(**_OK, ns6_mean=0.0, ns6_t=3.0, min_mean=0.0020) == "판정 불가"
+
+
+def test_verdict_ns2_min_effect_over_1pp_undecided():
+    assert E.verdict(**_OK, min_mean=0.0030, mde=0.011, mde_max=0.01) == "판정 불가"
+    assert E.verdict(**_OK, min_mean=0.0030, mde=0.010, mde_max=0.01) == "통과"
+
+
+# ── evaluate ──────────────────────────────────────────────────────────
+def test_evaluate_ns1_passes_with_planted_effect():
+    recs, prices, index = _synth("effect")
+    res = E.evaluate(recs, prices, index, TD, items=("NS1",), n_shuffle=200)
+    ns1 = res["항목"]["NS1"]
+    assert ns1["관문"] == "열기" and ns1["판정"] == "통과", ns1
+    assert ns1["평균"] > 0.002 and res["누적 시도(문서 기준)"] == 335
+    assert res["탐색"]["NS6"]["평균"] > 0 and set(res["탐색"]) >= {"NS3", "NS5", "NS6", "NS7"}
+
+
+def test_evaluate_random_returns_do_not_pass():
+    recs, prices, index = _synth("random")
+    res = E.evaluate(recs, prices, index, TD, items=("NS1",), n_shuffle=200)
+    assert res["항목"]["NS1"]["판정"] != "통과"
+
+
+def test_evaluate_momentum_only_blocked_by_ns6():
+    recs, prices, index = _synth("momentum")
+    ns1 = E.evaluate(recs, prices, index, TD, items=("NS1",), n_shuffle=200)["항목"]["NS1"]
+    assert ns1["평균"] > E.NS1_MEAN_MIN and ns1["t"] >= 2.0 and ns1["p"] <= 0.05   # NS6만 없으면 통과했을 숫자
+    assert ns1["판정"] != "통과"
+    assert E.verdict(ns1["평균"], ns1["t"], ns1["p"], ns1["적중률"], (ns1["앞절반"], ns1["뒤절반"]), min_mean=E.NS1_MEAN_MIN) == "통과"
+
+
+def test_evaluate_ns1_and_ns2_together_with_news():
+    recs, prices, index = _synth("effect", with_news=True)
+    res = E.evaluate(recs, prices, index, TD, n_shuffle=100)
+    assert set(res["항목"]) == {"NS1", "NS2"}
+    assert res["항목"]["NS2"]["판정"] in E.VERDICTS and res["항목"]["NS1"]["판정"] in E.VERDICTS
+
+
+def test_evaluate_below_counts_never_calls_price_functions():
+    recs, _, _ = _synth("effect")
+    calls = []
+
+    def spy(k):
+        calls.append(k)
+        return {}
+    res = E.evaluate(recs[:60], spy, spy, TD, n_shuffle=10)
+    assert calls == []
+    assert all(v["관문"] == "미룸" and v["판정"] == "판정 불가" for v in res["항목"].values())
+
+
+def test_evaluate_items_only_requested_are_measured():
+    recs, _, _ = _synth("effect")
+    res = E.evaluate(recs[:60], lambda k: {}, lambda k: {}, TD, items=("NS2",), n_shuffle=10)
+    assert set(res["항목"]) == {"NS2"}
+
+
+def test_evaluate_min_effect_computed_before_actual(monkeypatch):
+    order = []
+    real_me, real_p = E.min_effect, E.p_value
+    monkeypatch.setattr(E, "min_effect", lambda d: (order.append("min_effect"), real_me(d))[1])
+    monkeypatch.setattr(E, "p_value", lambda d, a: (order.append("p_value"), real_p(d, a))[1])
+    recs, prices, index = _synth("effect")
+    E.evaluate(recs, prices, index, TD, items=("NS1",), n_shuffle=50)
+    assert order == ["min_effect", "p_value"]
+
+
+def test_evaluate_result_has_no_keys_and_writes_json(tmp_path):
+    recs, prices, index = _synth("effect")
+    f = tmp_path / "r.json"
+    res = E.evaluate(recs, prices, index, TD, items=("NS1",), n_shuffle=50, out=str(f))
+    assert "TEST0" not in json.dumps(res, ensure_ascii=False) and "TEST0" not in f.read_text(encoding="utf-8")
+    assert json.loads(f.read_text(encoding="utf-8"))["누적 시도(문서 기준)"] == 335
+
+
+def test_evaluate_rejects_unknown_item():
+    with pytest.raises(ValueError):
+        E.evaluate([], {}, {}, TD, items=("NS9",))
