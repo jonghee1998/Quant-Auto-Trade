@@ -18,8 +18,9 @@ from .strategy import ForecastRanker, MarketTimer
 # 7차 #93(여러 자산 ETF 추세추종 — round7.py, 누적 시도 82 + 10), 8차 #109(변동성·분위수 예측과 비중 직접 학습 — round8.py, 누적 183).
 # 16차 #331(과거 자료 칸 0, 실시간 장부 P2·P3·P4 — ledger16.py·ml16.py).
 # 17차 #335(ETF 좌수 설정·환매 — round17.py, etf_shares.py).
-# 지금 번호 341 = 18차(국내 6개 업종 F·국내 ETF 좌수 K — round18.py).
-PLAN_ISSUE: int | None = 341
+# 18차 #341(국내 6개 업종 F·국내 ETF 좌수 K — round18.py, 실시간 줄 ledger18.py).
+# 지금 번호 348 = 19차(그릇의 반기 계절성 S1 + 조건부 M1·M2 — round19.py).
+PLAN_ISSUE: int | None = 348
 
 UNIVERSE = ["SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU", "XLB", "XLRE", "XLC",
             "SOXX", "EFA", "EEM", "EWJ", "VGK", "EWY", "EWT", "EWZ", "MCHI", "INDA", "TLT", "IEF", "GLD", "VNQ"]
