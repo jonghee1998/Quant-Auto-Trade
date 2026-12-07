@@ -38,6 +38,8 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
     if env.get("FRED_API_KEY"):
         for s in U.FRED_SERIES:
             jobs.append(("fred", s, lambda f, s=s: S.fred_series(f, s, start, env["FRED_API_KEY"]), "macro"))
+    for y in range(start.year, today.year + 1):  # 구리(LME 현금가): 키 없는 공개 표, 해마다 한 번 요청
+        jobs.append(("westmetall", f"LME_CU:{y}", lambda f, y=y: S.westmetall_cu(f, y), "macro"))
     if env.get("DATA_GO_KR_KEY"):
         for code in S.KR_INDEXES:  # 지수는 기간 한 번에(날짜당 호출 아님)
             jobs.append(("data.go.kr", f"index:{code}", lambda f, code=code: S.kr_index(f, code, start, today, env["DATA_GO_KR_KEY"]), "prices"))
@@ -166,7 +168,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=5)
     ap.add_argument("--budget-min", type=float, default=20, help="수집에 쓸 최대 분(Actions 제한 30분보다 작게)")
-    ap.add_argument("--sources", default="", help="쉼표 구분: tiingo,fred,data.go.kr,google_news,naver,finnhub,sec (빈칸=전부)")
+    ap.add_argument("--sources", default="", help="쉼표 구분: tiingo,fred,westmetall,data.go.kr,google_news,naver,finnhub,sec (빈칸=전부)")
     a = ap.parse_args()
     env = dict(os.environ)
     conn = None

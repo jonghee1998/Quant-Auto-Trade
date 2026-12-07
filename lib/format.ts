@@ -38,10 +38,10 @@ export function moveLabel(change: Num, dailyStd: Num): '평소 수준' | '큰 �
   return Math.abs(change / dailyStd) >= 2 ? '큰 움직임' : '평소 수준';
 }
 
-/** 지표 값의 소수 자리: 금리(%)는 둘째 자리, VIX는 첫째 자리, 지수·환율은 정수. (4.21%가 "4%"로 보이던 문제) */
+/** 지표 값의 소수 자리: 금리(%)는 둘째 자리, VIX·구리(달러/톤)는 첫째 자리, 지수·환율은 정수. (4.21%가 "4%"로 보이던 문제) */
 export function quoteDigits(id: string, unit?: string): number {
   if (unit === '%') return 2;
-  return id === 'vix' || id === 'vkospi' ? 1 : 0;
+  return id === 'vix' || id === 'vkospi' || id === 'copper' ? 1 : 0;
 }
 
 /** 글을 문장으로 나눈다(마침표·물음표·느낌표 뒤 공백 기준 — "5.2%" 같은 소수점은 끊지 않는다). */

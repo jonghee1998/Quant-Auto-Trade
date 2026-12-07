@@ -85,6 +85,35 @@ def fred_series(fetch: Fetch, series: str, start: date, api_key: str) -> list[di
     return rows
 
 
+# ---------------------------------------------------------------- LME 구리 현금가(달러/톤): Westmetall
+# 키 없는 공개 표. 가격은 LME 라이선스 대상이라 DB에만 저장하고 저장소·테스트·로그에는 값을 남기지 않는다.
+WESTMETALL_URL = "https://www.westmetall.com/en/markdaten.php"
+_MONTHS = {m: i for i, m in enumerate(
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+     "November", "December"], 1)}
+_CU_DATE = re.compile(r"(\d{1,2})\.\s*([A-Za-z]+)\s+(\d{4})")
+
+
+def westmetall_cu(fetch: Fetch, year: int) -> list[dict]:
+    """그 해의 'LME Copper Cash-Settlement'(달러/톤). 표: 날짜 | 현금가 | 3개월 | 재고, 월이 바뀔 때 머리글 행이 반복된다.
+
+    release_date = 다음 날: LME 공식 무료 값이 다음 날 공개라서, 신호에 쓸 때도 그날 값을 그날 알았다고 보지 않는다.
+    """
+    text = get_text(fetch, WESTMETALL_URL, {"action": "table", "field": "LME_Cu_cash", "year": year}, source="westmetall")
+    rows: dict[str, dict] = {}
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I):
+        cells = [_clean(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S | re.I)]
+        m = _CU_DATE.fullmatch(cells[0]) if len(cells) >= 2 else None
+        v = _num(cells[1]) if m else None
+        mon = _MONTHS.get(m.group(2).capitalize()) if m else None
+        if v is None or mon is None:
+            continue
+        ref = date(int(m.group(3)), mon, int(m.group(1)))
+        rows[ref.isoformat()] = {"series": "LME_CU", "ref_date": ref.isoformat(),
+                                 "release_date": (ref + timedelta(days=1)).isoformat(), "value": v, "source": "westmetall"}
+    return sorted(rows.values(), key=lambda r: r["ref_date"])
+
+
 # ---------------------------------------------------------------- 한국 시세: 공공데이터포털(금융위원회)
 # 지금 발급되는 키는 V2 주소에만 등록된다. 예전 /service/... 주소는 같은 키를 "등록되지 않은 키"(403)로 거부.
 DATA_GO_KR = "https://apis.data.go.kr/1160100"
