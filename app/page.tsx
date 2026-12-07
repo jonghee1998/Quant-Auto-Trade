@@ -91,7 +91,7 @@ export default async function Today() {
         </section>
       )}
       <section className="card" style={{ paddingTop: 4, paddingBottom: 4 }}>
-        {QUOTES.map((q) => {
+        {QUOTES.filter((q) => !q.searchOnly).map((q) => { // 구리처럼 트렌드 검색으로만 보는 지표는 목록에서 뺀다
           const big = moveLabel(q.change, q.dailyStd) === '큰 움직임';
           const warn = (q.id === 'vix' && (q.value ?? 0) >= 20) || (q.id === 'vkospi' && (q.value ?? 0) >= 25);
           return (
