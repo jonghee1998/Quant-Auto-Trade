@@ -10,6 +10,7 @@ export const dynamic = 'force-dynamic';
 const SOURCE: Record<string, string> = {
   spx: 'Tiingo(미국 ETF 종가)', ndx: 'Tiingo(미국 ETF 종가)', korea: '금융위원회 지수시세(data.go.kr)', kosdaq: '금융위원회 지수시세(data.go.kr)',
   vkospi: '금융위원회 지수시세(data.go.kr)', usdkrw: 'FRED(발표일 기준)', vix: 'FRED(발표일 기준)',
+  copper: 'Westmetall(LME 현금가, 참고용·다음 날 반영)',
 };
 
 export default async function Indicator({ params }: { params: Promise<{ id: string }> }) {
@@ -81,7 +82,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
           ))}
         </section>
       )}
-      <div className="muted" style={{ margin: '12px 16px 0' }}>출처: {SOURCE[id] ?? 'FRED'}. 백테스트는 발표일 이후에만 이 값을 씁니다.</div>
+      <div className="muted" style={{ margin: '12px 16px 0' }}>출처: {SOURCE[id] ?? 'FRED'}.{id === 'copper' ? '' : ' 백테스트는 발표일 이후에만 이 값을 씁니다.'}</div>
       <TermsLink />
     </main>
   );

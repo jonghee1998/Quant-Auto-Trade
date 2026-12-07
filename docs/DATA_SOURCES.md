@@ -9,6 +9,7 @@
 | `TIINGO_TOKEN` | Tiingo | 미국 ETF 일봉·수정주가, 긴 과거용 펀드(VFINX·VWIGX·VEIEX·FRESX·VFITX·VUSTX — 실험실 관문) | 시간당 50, 하루 1,000 |
 | `FRED_API_KEY` | FRED | VIX, 원/달러, 금리, 물가, 실업률(발표일 포함) · 14차(설계 #314): OECD 월 3개월 금리 `IR3TIB01{CC}M156N`·CPI(17개국 — FRED가 이름을 바꿔 `{ISO3}CPALTT01IXNBM` → `CPALTT01{CC}M661S` 순으로 처음 있는 것을 `CPI_{CC}`로)과 일 환율 `DEX*`(독일·프랑스 등 옛 통화 DEX는 FRED에 없음) — `lab-data` `oecd`(`quant/ingest/oecd.py`), R2 `macro/`(SHA-256), 발표 늦춤은 쓰는 쪽에서 | 넉넉함 |
 | `DATA_GO_KR_KEY` | 공공데이터포털(금융위원회 주식·증권상품 시세) | 한국 주식·ETF 일봉 전 종목(T+1 13시) | 개발 하루 10,000 |
+| (키 없음) | Westmetall 공개 표(`quant/ingest/sources.py` `westmetall_cu`) — LME 구리 현금가(달러/톤), 해마다 한 번 요청 | 시장 화면 '구리' 지표(`macro_series` `LME_CU`, 다음 날 반영). 가격은 LME 라이선스 대상이라 DB에만 저장하고 저장소·테스트·로그에 값을 남기지 않는다. 공식 API가 아니라 표 구조가 바뀌면 0건이 되므로 `points` 점검으로 본다 | 제한 안내 없음(해마다 1회 요청) |
 | (키 없음) | 구글 뉴스 RSS — 한국 헤드라인 기본. 제목·언론사·시각만, 공식 API 아님 | 한국 시장 뉴스(홈) | 질의 4개/일 |
 | `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` (선택) | NAVER API HUB 검색(뉴스) — 네이버 클라우드 콘솔에서 발급한 Client ID·Secret (예전 developers.naver.com 키는 안 됨) | 한국 시장 뉴스 | 하루 25,000 |
 | `FINNHUB_TOKEN` | Finnhub | 미국 종목 뉴스 | 분당 60 |

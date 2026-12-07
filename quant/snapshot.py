@@ -24,6 +24,7 @@ QUOTE_DEFS = [  # (id, 이름, 종류, 원천)
     ("usdkrw", "원/달러 환율", "macro", "DEXKOUS"),
     ("vix", "미국 불안 지수 VIX", "macro", "VIXCLS"),
     ("vkospi", "한국 불안 지수 VKOSPI", "kr", "VKOSPI"),
+    ("copper", "구리 (LME 현금가)", "macro", "LME_CU"),
 ]
 KR_INDEX_CODES = ("KOSPI", "KOSDAQ", "KOSPI200", "VKOSPI")
 
@@ -55,6 +56,9 @@ def quote(qid: str, name: str, s: pd.Series) -> dict:
         q["note"] = "보통 15~20 · 30 넘으면 공포"
     if qid == "vkospi":
         q["note"] = "VIX의 한국판(코스피200 옵션 기준)"
+    if qid == "copper":
+        q["unit"] = "달러/톤"
+        q["note"] = "LME 현금가 · 출처 Westmetall · 참고용(다음 날 반영)"
     return q
 
 
