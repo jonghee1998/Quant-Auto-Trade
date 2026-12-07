@@ -175,8 +175,8 @@ def main() -> int:
     env = dict(os.environ)
     conn = None
     if env.get("DATABASE_URL"):
-        import psycopg
-        conn = psycopg.connect(env["DATABASE_URL"])
+        from quant import dbconn
+        conn = dbconn.connect(env["DATABASE_URL"])
     else:
         print("DATABASE_URL 없음 → 저장 없이 건수만 확인")
     sources = {x.strip() for x in a.sources.split(",") if x.strip()} or None
