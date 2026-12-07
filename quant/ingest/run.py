@@ -143,6 +143,8 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                     if err is not None:
                         raise err
                     issues = check_prices(rows) if kind == "prices" else []
+                    if source == "westmetall" and not rows and dataset == f"LME_CU:{today.year}" and today.timetuple().tm_yday > 10:
+                        issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
                     n = SAVE[kind](conn, rows) if conn and rows else len(rows)
                     if conn:
                         store.finish_run(conn, run_id, "partial" if issues else "success", n, "; ".join(issues[:20]) or None)

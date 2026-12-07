@@ -484,3 +484,14 @@ def test_plan_has_copper_job_per_year_without_any_key():
     jobs = R.plan({}, date(2026, 1, 15), 400)
     cu = [j for j in jobs if j[0] == "westmetall"]
     assert [j[1] for j in cu] == ["LME_CU:2024", "LME_CU:2025", "LME_CU:2026"] and all(j[3] == "macro" for j in cu)
+
+
+def test_run_flags_empty_copper_table_as_issue():
+    from quant.ingest.run import run
+    page = _cu_page([("04. March 2026", "1,000.50", "1,010.00", "100")])
+    ok = run({}, lambda url, params=None, headers=None: Response(200, page), None, today=date(2026, 3, 5), days=1,
+             out=lambda m: None, sources={"westmetall"})
+    assert ok["issues"] == 0 and ok["rows"] == 1
+    bad = run({}, lambda url, params=None, headers=None: Response(200, "<html>구조 바뀜</html>"), None, today=date(2026, 3, 5),
+              days=1, out=lambda m: None, sources={"westmetall"})
+    assert bad["issues"] == 1 and bad["rows"] == 0
