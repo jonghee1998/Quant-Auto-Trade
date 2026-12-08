@@ -1,0 +1,217 @@
+import pandas as pd
+
+from quant.forecast import ledger10, ledger16, ledger18, ledger_cand
+from quant.forecast import ledger_health as H
+
+HOL = {pd.Timestamp("2027-01-20"), pd.Timestamp("2027-02-10")}  # 가짜 휴장일
+CAL = pd.DatetimeIndex([d for d in pd.bdate_range("2027-01-04", "2027-02-26") if d not in HOL])
+START = pd.Timestamp("2027-01-04")
+TODAY = pd.Timestamp("2027-02-26")
+
+
+def s(ds):
+    return [d.strftime("%Y-%m-%d") for d in ds]
+
+
+def idx(days, **kw):
+    return {"version": "v1", "start": "2027-01-04", "days": days, **kw}
+
+
+def run(index, mode="head", catchup=30, today=TODAY, start=START, cal=CAL, **kw):
+    return H.check_one("T", index, cal, today, catchup=catchup, start=start, mode=mode, **kw)
+
+
+def test_ok():
+    r = run(idx(s(CAL)))
+    assert r["status"] == "ok" and r["recorded"] == r["expected"] == len(CAL)
+    assert r["missing"] == [] and r["lost"] == [] and r["extra"] == []
+
+
+def test_tail_day_missing():
+    for mode in ("tail", "head"):
+        r = run(idx(s(CAL[:-1])), mode=mode)
+        assert r["status"] == "missing" and r["missing"] == [s(CAL)[-1]] and r["lost"] == []
+
+
+def test_gap_before_last_is_lost():
+    days = s(CAL)
+    gap = days.pop(len(days) - 3)
+    for mode in ("tail", "head"):
+        r = run(idx(days), mode=mode, catchup=30)
+        assert r["status"] == "lost" and r["lost"] == [gap] and r["missing"] == []
+
+
+def test_tail_old_unrecorded_after_last_is_lost():
+    days = s(CAL[:10])  # last 뒤 빈 날이 많음
+    r = run(idx(days), mode="tail", catchup=5)
+    old = s(CAL[10:-5])
+    assert r["lost"] == old
+    assert r["missing"] == s(CAL[-5:])
+
+
+def test_head_old_unrecorded_after_last_is_missing():
+    days = s(CAL[:10])
+    r = run(idx(days), mode="head", catchup=5)
+    assert r["lost"] == [] and r["missing"] == s(CAL[10:])
+    assert r["status"] == "missing"
+
+
+def test_stale_boundary():
+    last = CAL.max()  # 2027-02-26 금
+    r5 = run(idx(s(CAL)), today=last + pd.Timedelta(days=7))  # 평일 5
+    r6 = run(idx(s(CAL)), today=last + pd.Timedelta(days=10))  # 다음다음 월요일 = 평일 6
+    assert not r5["stale"] and r5["status"] == "ok"
+    assert r6["stale"] and r6["status"] == "stale"
+
+
+def test_no_index():
+    for ix in (None, {"version": "v1"}):
+        r = run(ix)
+        assert r["status"] == "no_index" and r["missing"] == [] and r["lost"] == []
+        assert r["last_recorded"] is None and r["recorded"] == 0
+
+
+def test_no_expected_days():
+    r = run(None, start=pd.Timestamp("2027-03-01"))
+    assert r["status"] == "ok" and r["expected"] == 0
+
+
+def test_extra_only():
+    r = run(idx(s(CAL) + ["2027-01-20", "2027-03-05"]))
+    assert r["extra"] == ["2027-01-20", "2027-03-05"]
+    assert r["status"] == "ok"
+
+
+def test_start_mismatch():
+    r = run({"version": "v1", "start": "2027-01-05", "days": s(CAL)})
+    assert r["start_mismatch"] is True
+    assert "start_mismatch" not in run(idx(s(CAL)))
+
+
+def test_priority_lost_first():
+    days = s(CAL)
+    days.pop(5)
+    days.pop()  # 끝 하루도 빠짐
+    r = run(idx(days), today=TODAY + pd.Timedelta(days=30))
+    assert r["stale"] and r["missing"] and r["lost"]
+    assert r["status"] == "lost"
+
+
+def test_summarize_no_state_values():
+    ix = idx(s(CAL[:-1]), state={"보유": "TEST01"})
+    lines = H.summarize([run(ix)])
+    assert len(lines) == 1
+    assert "TEST01" not in lines[0] and "보유" not in lines[0]
+    assert "T" in lines[0] and "missing" in lines[0]
+
+
+def test_summarize_limits_dates():
+    r = run(idx(s(CAL[:3])))
+    line = H.summarize([r])[0]
+    assert "외 " in line and "일" in line
+
+
+def test_ledgers_match_modules():
+    mods = {"r10": ledger10, "cand": ledger_cand, "r16": ledger16, "r18": ledger18}
+    for k, m in mods.items():
+        assert H.LEDGERS[k][:3] == (m.ROOT, m.START, m.MAX_CATCHUP)
+    assert H.LEDGERS["r10"][3] == "tail"
+    assert all(H.LEDGERS[k][3] == "head" for k in ("cand", "r16", "r18"))
+
+
+# ---- run / main (가짜 저장소·합성 달력) ----
+import json  # noqa: E402
+
+
+class St:
+    def __init__(self, files=None):
+        self.j = files or {}
+
+    def get_json(self, k, d=None):
+        return json.loads(json.dumps(self.j[k])) if k in self.j else d
+
+    def put_json(self, k, v):
+        self.j[k] = v
+
+
+def full_store(drop_last=0, only=None):
+    j = {}
+    for name, (root, start, _c, _m) in H.LEDGERS.items():
+        days = s(CAL)
+        if name == only and drop_last:
+            days = days[:len(days) - drop_last]
+        j[f"{root}/index.json"] = {"version": "v1", "start": "2027-01-04", "days": days}
+        for d in days:
+            j[f"{root}/{d}.json"] = {"state": "TEST01"}
+    return j
+
+
+def go(store, cal=CAL):
+    out = []
+    code = H.run(store, TODAY, cal=cal, log=out.append)
+    return code, out
+
+
+def patch_starts(monkeypatch):
+    monkeypatch.setattr(H, "LEDGERS", {k: (r, START, c, m) for k, (r, _s, c, m) in H.LEDGERS.items()})
+
+
+def test_run_all_ok(monkeypatch):
+    patch_starts(monkeypatch)
+    code, out = go(St(full_store()))
+    assert code == 0 and len(out) == 4 and all(" ok " in ln for ln in out)
+
+
+def test_run_lost(monkeypatch):
+    patch_starts(monkeypatch)
+    j = full_store()
+    j[f"{H.LEDGERS['r16'][0]}/index.json"]["days"].remove(s(CAL)[5])
+    code, out = go(St(j))
+    assert code == 1 and any(" lost " in ln for ln in out)
+
+
+def test_run_recent_missing_warns(monkeypatch):
+    patch_starts(monkeypatch)
+    code, out = go(St(full_store(drop_last=2, only="r18")))
+    assert code == 0
+    assert any("경고" in ln for ln in out if ln.startswith("r18"))
+
+
+def test_run_old_missing_fails(monkeypatch):
+    patch_starts(monkeypatch)
+    code, out = go(St(full_store(drop_last=8, only="r16")))
+    assert code == 1 and any("오래 안 채워짐" in ln for ln in out)
+
+
+def test_run_last_file_missing(monkeypatch):
+    patch_starts(monkeypatch)
+    j = full_store()
+    del j[f"{H.LEDGERS['cand'][0]}/{s(CAL)[-1]}.json"]
+    code, out = go(St(j))
+    assert code == 1 and any("마지막 날 파일 없음" in ln for ln in out)
+
+
+def test_run_no_calendar():
+    code, out = go(St(), cal=pd.DatetimeIndex([]))
+    assert code == 1 and any("달력 없음" in ln for ln in out)
+
+
+def test_run_log_has_no_state_or_exception_text(monkeypatch):
+    patch_starts(monkeypatch)
+    code, out = go(St(full_store()))
+    assert not any("TEST01" in ln for ln in out)
+
+    class Bad:
+        def get_json(self, k, d=None):
+            raise RuntimeError("비밀메시지XYZ")
+
+    code, out = go(Bad())
+    assert code == 1
+    text = "\n".join(out)
+    assert "비밀메시지XYZ" not in text and "RuntimeError" in text
+
+
+def test_main_unconfigured(monkeypatch):
+    import quant.dl.store as S
+    monkeypatch.setattr(S, "configured", lambda: False)
+    assert H.main() == 0
