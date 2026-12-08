@@ -5,8 +5,8 @@ export type Point = [string, number | null];
 export type PriceStats = { days: number; vol?: number | null; mdd?: number | null; high?: number | null; low?: number | null; pos?: number | null; ma200?: number | null; beta?: number | null };
 export type Fund = { quarters: { end: string; revenue: number | null; netIncome: number | null; opIncome?: number | null; revYoY: number | null }[]; per?: number | null; perBasis?: string; pbr?: number | null; filed?: string };
 export type Level = { pos?: number | null; high1?: number | null; low1?: number | null; avg10?: number | null; max10?: number | null; min10?: number | null; years?: number | null };
-export type Related = { id: string; name: string; value: number | null; state: string; date: string; m1: number | null };
-export type Detail = { date: string; chart: Point[]; stats?: PriceStats; fund?: Fund; level?: Level; related?: Related[] };
+export type Related = { id: string; name: string; value: number | null; state?: string; why?: string; date: string; m1: number | null; m1Kind?: 'pct' | 'diff'; corr?: number | null; tags?: string[] };
+export type Detail = { date: string; chart: Point[]; stats?: PriceStats; fund?: Fund; level?: Level; related?: Related[]; specific?: Related[] };
 
 /** 상세 화면 값 한 줄(item_detail). 없거나 DB를 못 읽으면 null — 화면은 '데이터 연결 중'. */
 export function getDetail(key: string): Promise<Detail | null> {

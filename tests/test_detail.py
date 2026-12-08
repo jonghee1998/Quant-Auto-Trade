@@ -83,3 +83,82 @@ def test_per_from_market_cap_and_last_four_quarters():
     rows.append({"concept": "shares", "period_start": None, "period_end": T("2025-01-10"), "value": 10, "filed_date": T("2025-01-10")})
     f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
     assert f["per"] == 10.0 and f["perBasis"] == "최근 4분기 이익 기준"  # 1000 / 100
+
+
+def _walk(seed, n=400):
+    return _s(100 + np.cumsum(np.random.default_rng(seed).normal(0, 1, n)))  # 합성 값
+
+
+def test_weekly_corr_same_opposite_and_short():
+    a = _walk(1)
+    assert DT.weekly_corr(a, True, a * 3, True) == 1.0           # 같은 움직임
+    assert DT.weekly_corr(a, False, -a, False) == -1.0           # 반대 움직임(차이 기준)
+    assert DT.weekly_corr(a, True, _walk(2, 30), True) is None   # 겹치는 주가 모자람
+
+
+def test_specific_is_per_indicator_and_drops_missing():
+    cu = _walk(3)
+    macro = {"DTWEXBGS": _walk(4), "INDPRO": _walk(5, 60), "T5YIE": cu * 2}  # 유가 없음, 중국 ETF 없음
+    out = DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})
+    ids = [x["id"] for x in out]
+    assert ids == ["DTWEXBGS", "INDPRO", "T5YIE"] and all(x["why"] for x in out)
+    infl = out[2]  # 기대 물가는 금리처럼 차이로 본다
+    assert infl["corr"] == 1.0 and infl["m1Kind"] == "diff" and infl["m1"] is not None
+    assert DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {}) != DT.specific("korea", cu, True, macro, pd.DataFrame(), pd.DataFrame(), {})
+
+
+def test_specific_quote_and_etf_use_percent_and_skip_self():
+    spx, ndx = _walk(6), _walk(7)
+    out = DT.specific("ndx", ndx, True, {}, pd.DataFrame({"SOXX": _walk(8)}), pd.DataFrame(), {"ndx": ndx, "spx": spx})
+    assert [x["id"] for x in out] == ["SOXX"] and out[0]["m1Kind"] == "pct"
+    korea = DT.specific("korea", _walk(9), True, {}, pd.DataFrame(), pd.DataFrame(), {"korea": _walk(9), "ndx": ndx, "usdkrw": spx})
+    assert [x["id"] for x in korea] == ["usdkrw", "ndx"]  # 자기 자신 제외, 없는 것은 뺀다
+
+
+def test_every_specific_entry_is_well_formed():
+    from quant.snapshot import QUOTE_DEFS
+    ids = {q[0] for q in QUOTE_DEFS}
+    assert set(DT.SPECIFIC) == ids  # 지표마다 특화 목록이 있다(구리 포함)
+    for qid, rows in DT.SPECIFIC.items():
+        assert 3 <= len(rows) <= 5 and len({r[1] for r in rows}) == len(rows)
+        for kind, src, name, why in rows:
+            assert kind in ("macro", "etf", "quote") and name and why
+            assert kind != "quote" or src in ids and src != qid
+
+
+def test_price_like_macro_uses_percent_and_stale_corr_is_hidden():
+    oil = _walk(10)
+    out = DT.specific("copper", _walk(11), True, {"DCOILWTICO": oil}, pd.DataFrame(), pd.DataFrame(), {})
+    assert out[0]["id"] == "DCOILWTICO" and out[0]["m1Kind"] == "pct"  # 유가는 %로
+    a = _walk(12, 400)
+    old = pd.Series(a.values[:300], index=a.index[:300])  # 한쪽이 100영업일 전에 끊김
+    assert DT.weekly_corr(a, True, old, True, min_n=10) is None
+
+
+def test_specific_tags_base_recent_and_corr_pick():
+    cu = _walk(20)
+    macro = {"DTWEXBGS": -cu + 500, "T5YIE": _walk(21), "STLFSI4": cu * 3}  # 달러=구리와 반대, 금융스트레스=같은 움직임(정석 밖)
+    out = {x["id"]: x for x in DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})}
+    assert out["DTWEXBGS"]["tags"] == ["정석 지표", "요즘 반대로 움직임"] and out["DTWEXBGS"]["corr"] == -1.0
+    assert out["T5YIE"]["tags"] == ["정석 지표"]  # 요즘 흐름 문턱을 못 넘으면 정석만
+    assert out["STLFSI4"]["tags"] == ["상관으로 고름", "요즘 같이 움직임"] and "상관만으로" in out["STLFSI4"]["why"]  # 정석 밖에서 상관이 가장 높은 하나
+    assert [x["tags"][0] for x in out.values()].count("상관으로 고름") == 1  # 상관으로는 하나만 더 뽑는다
+
+
+def test_corr_pick_skips_weak_and_common_and_used():
+    cu = _walk(22)
+    macro = {"STLFSI4": _walk(23), "NFCI": cu}  # NFCI는 공통이라 제외, STLFSI4는 상관 약함
+    out = DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})
+    assert not any(TAG_ in x["tags"] for x in out for TAG_ in ["상관으로 고름"])
+
+
+def test_corr_pick_skips_same_market_twins_and_duplicate_sources():
+    spx = _walk(30)
+    ndx = spx * 1.5                                   # 거의 같은 시장
+    macro = {"VIXCLS": -spx}                          # 공통 목록과 같은 원천
+    qs = {"ndx": ndx, "vix": -spx, "spx": spx}
+    out = DT.specific("spx", spx, True, macro, pd.DataFrame(), pd.DataFrame(), qs)
+    assert not any("상관으로 고름" in x["tags"] for x in out)  # 나스닥(쌍둥이)·VIX(공통과 같은 데이터)는 뽑지 않는다
+    kos = _walk(31)
+    out = DT.specific("korea", kos, True, {}, pd.DataFrame({"EWY": kos * 2}), pd.DataFrame(), {"korea": kos})
+    assert not any(x["id"] == "EWY" for x in out)       # 한국 ETF는 코스피의 쌍둥이
