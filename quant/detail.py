@@ -199,6 +199,8 @@ POOL = [("macro", "DTWEXBGS", "달러 지수(넓은 범위)"), ("macro", "DCOILW
         ("quote", "spx", "S&P 500"), ("quote", "ndx", "나스닥100"), ("quote", "korea", "코스피"), ("quote", "kosdaq", "코스닥"),
         ("quote", "usdkrw", "원/달러"), ("quote", "vix", "미국 VIX"), ("quote", "vkospi", "한국 불안 지수 VKOSPI"),
         ("quote", "copper", "구리(LME 현금가)")]
+# 같은 시장을 다른 이름으로 담은 쌍둥이는 '상관으로 고름'에서 뺀다(정보가 없는 줄이다).
+SAME_MARKET = {"spx": {"ndx"}, "ndx": {"spx"}, "korea": {"kosdaq", "EWY"}, "kosdaq": {"korea", "EWY"}}
 TAG_BASE, TAG_UP, TAG_DOWN, TAG_CORR = "정석 지표", "요즘 같이 움직임", "요즘 반대로 움직임", "상관으로 고름"
 CORR_PICK, RECENT_CORR = 0.5, 0.6  # 1년 상관으로 뽑는 문턱, 최근 13주 표시 문턱(표본이 작아 더 엄격히)
 
@@ -248,18 +250,21 @@ def specific(qid: str, target: pd.Series, target_price: bool, macro: dict[str, p
              quote_series: dict[str, pd.Series]) -> list[dict]:
     """지표별 '특화' 함께 보는 지표. 시리즈가 없으면 그 줄만 뺀다.
     줄마다 왜 골랐는지 라벨(tags): 정석 지표(사람이 정함) · 요즘 같이/반대로 움직임(최근 13주 상관) · 상관으로 고름(정석 밖에서 1년 상관이 높아 하나 더)."""
-    out, used = [], {qid}
+    from .snapshot import QUOTE_DEFS
+    real = {q[0]: q[3] for q in QUOTE_DEFS}  # 지표 id → 원천 시리즈(vix → VIXCLS). 같은 데이터가 두 이름으로 나오지 않게 원천으로 비교한다.
+    out, used = [], {qid, real.get(qid, qid)}
     for kind, src, name, why in SPECIFIC.get(qid, []):
         s = _find(kind, src, macro, us, quote_series)
         if s is None or s.dropna().empty or src == qid:
             continue
-        used.add(src)
+        used.add(real.get(src, src) if kind == "quote" else src)
         out.append(_view(kind, src, s, name, why, [TAG_BASE], target, target_price))
     common = {sid for sid, _n, _f_ in RELATED}
     best = None
     for kind, src, name in POOL:
         s = _find(kind, src, macro, us, quote_series)
-        if src in used or src in common or s is None or s.dropna().empty:
+        key = real.get(src, src) if kind == "quote" else src
+        if key in used or key in common or src in used or src in SAME_MARKET.get(qid, ()) or s is None or s.dropna().empty:
             continue
         c = weekly_corr(target, target_price, s.dropna(), _is_price(kind, src))
         if c is not None and abs(c) >= CORR_PICK and (best is None or abs(c) > abs(best[0])):

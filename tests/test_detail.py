@@ -150,3 +150,15 @@ def test_corr_pick_skips_weak_and_common_and_used():
     macro = {"STLFSI4": _walk(23), "NFCI": cu}  # NFCI는 공통이라 제외, STLFSI4는 상관 약함
     out = DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})
     assert not any(TAG_ in x["tags"] for x in out for TAG_ in ["상관으로 고름"])
+
+
+def test_corr_pick_skips_same_market_twins_and_duplicate_sources():
+    spx = _walk(30)
+    ndx = spx * 1.5                                   # 거의 같은 시장
+    macro = {"VIXCLS": -spx}                          # 공통 목록과 같은 원천
+    qs = {"ndx": ndx, "vix": -spx, "spx": spx}
+    out = DT.specific("spx", spx, True, macro, pd.DataFrame(), pd.DataFrame(), qs)
+    assert not any("상관으로 고름" in x["tags"] for x in out)  # 나스닥(쌍둥이)·VIX(공통과 같은 데이터)는 뽑지 않는다
+    kos = _walk(31)
+    out = DT.specific("korea", kos, True, {}, pd.DataFrame({"EWY": kos * 2}), pd.DataFrame(), {"korea": kos})
+    assert not any(x["id"] == "EWY" for x in out)       # 한국 ETF는 코스피의 쌍둥이
