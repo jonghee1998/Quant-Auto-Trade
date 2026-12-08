@@ -325,3 +325,54 @@ def test_monthly_log_has_no_other_values(monkeypatch):
     assert code == 0
     text = "\n".join(out)
     assert "TEST01" not in text and "123456" not in text
+
+
+# ---- 점검 범위: 새 장부 모듈이 LEDGERS에서 빠지면 실패 ----
+import re
+from pathlib import Path
+
+_ROOT_RE = re.compile(r'^ROOT\s*=\s*f"(ledger/[A-Za-z0-9_]+/\{VERSION\})"\s*$', re.M)
+_FORECAST = Path(__file__).resolve().parent.parent / "quant" / "forecast"
+
+
+def _roots_in(files):
+    """(파일 이름, 소스 글자) 목록에서 모듈 수준 ROOT 형식을 가진 장부의 '파일 이름→ROOT' 를 돌려준다."""
+    out = {}
+    for fname, src in files:
+        m = _ROOT_RE.search(src)
+        if m:
+            out[fname] = m.group(1)
+    return out
+
+
+def _uncovered(files, ledgers):
+    """LEDGERS 에 없는 장부 ROOT 를 가진 파일 이름 목록."""
+    have = {v[0].replace("/v1", "/{VERSION}") for v in ledgers.values()}
+    return sorted(f for f, r in _roots_in(files).items() if r not in have)
+
+
+def _forecast_files():
+    return [(p.name, p.read_text(encoding="utf-8"))
+            for p in sorted(_FORECAST.glob("ledger*.py")) if p.name != "ledger_health.py"]
+
+
+def test_scope_all_forecast_ledgers_in_ledgers():
+    files = _forecast_files()
+    # 형식이 달라 정규식으로 못 가르는 ledger*.py 가 없어야 한다
+    assert set(_roots_in(files)) == {f for f, _ in files}
+    assert len(files) >= 4
+    assert _uncovered(files, H.LEDGERS) == []
+    roots = {r.replace("{VERSION}", "v1") for r in _roots_in(files).values()}
+    assert roots == {v[0] for v in H.LEDGERS.values()}
+
+
+def test_scope_negative_fake_module_detected():
+    fake = [("ledger99.py", 'VERSION = "v1"\nROOT = f"ledger/r99/{VERSION}"\n')]
+    assert _uncovered(fake, H.LEDGERS) == ["ledger99.py"]
+    assert _uncovered(fake + _forecast_files(), H.LEDGERS) == ["ledger99.py"]
+
+
+def test_scope_kr_root_matches_prefix():
+    src = (_FORECAST.parent / "kr" / "ledger.py").read_text(encoding="utf-8")
+    assert re.search(r'^ROOT\s*=\s*f"kr/ledger/\{RULES_VERSION\}"', src, re.M)
+    assert H.KR_ROOT == "kr/ledger/v1"
