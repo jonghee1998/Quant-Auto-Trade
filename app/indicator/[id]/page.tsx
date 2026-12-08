@@ -30,7 +30,7 @@ function RelatedRows({ title, rows }: { title: string; rows: Related[] }) {
         return (
           <div key={r.id} className="row" style={{ alignItems: 'flex-start' }}>
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 14 }}>{r.name}</div>
+              <div style={{ fontSize: 14, display: 'flex', gap: 6, alignItems: 'baseline', flexWrap: 'wrap' }}>{r.name}{r.tags?.map((t) => <span key={t} className="tag">{t}</span>)}</div>
               <div className="sub">{r.why ?? `${r.state}, ${r.date} 발표`}</div>
               {c && <div className="sub">{c}</div>}
             </div>
@@ -109,7 +109,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
           <h2>함께 보는 지표</h2>
           {(det.specific?.length ?? 0) > 0 && <RelatedRows title="이 지표와 이어진 것" rows={det.specific!} />}
           {(det.related?.length ?? 0) > 0 && <RelatedRows title="시장 전체 분위기(공통)" rows={det.related!} />}
-          <div className="sub" style={{ marginTop: 8 }}>한 달 전과 비교해요. '같이/반대로 움직임'은 최근 1년 주간 등락이 비슷했는지일 뿐, 원인은 아니에요.</div>
+          <div className="sub" style={{ marginTop: 8 }}>한 달 전과 비교해요. 라벨은 고른 이유예요: 정석 지표는 경제적으로 이어진 것, 요즘 같이/반대로 움직임은 최근 3개월 등락, 상관으로 고름은 1년 상관이 높아 더한 것. 상관은 원인이 아니에요.</div>
         </section>
       )}
       <div className="muted" style={{ margin: '12px 16px 0' }}>출처: {SOURCE[id] ?? 'FRED'}.{id === 'copper' ? '' : ' 백테스트는 발표일 이후에만 이 값을 씁니다.'}</div>

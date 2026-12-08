@@ -190,6 +190,19 @@ SPECIFIC = {
 PRICE_LIKE = {"DTWEXBGS", "DCOILWTICO", "LME_CU", "DEXKOUS"}  # FRED·DB 시리즈지만 가격처럼 %로 본다(금리·지수·스프레드는 차이)
 
 
+# 상관으로 하나 더 뽑을 때의 후보(이름이 있는 것만). 정석 목록·공통·자기 자신은 뺀다.
+POOL = [("macro", "DTWEXBGS", "달러 지수(넓은 범위)"), ("macro", "DCOILWTICO", "WTI 유가"), ("macro", "DFII10", "미국 실질금리(10년)"),
+        ("macro", "T5YIE", "기대 물가(5년)"), ("macro", "DGS2", "미국 2년 국채 금리"), ("macro", "BAMLC0A0CM", "투자등급 회사채 가산금리"),
+        ("macro", "STLFSI4", "금융 스트레스 지수"), ("macro", "USEPUINDXD", "경제정책 불확실성"),
+        ("etf", "SOXX", "반도체 ETF"), ("etf", "GLD", "금 ETF"), ("etf", "XLE", "에너지 업종 ETF"), ("etf", "TLT", "장기 국채 ETF"),
+        ("etf", "MCHI", "중국 주식 ETF"), ("etf", "EWJ", "일본 주식 ETF"), ("etf", "EWY", "한국 주식 ETF(미국 상장)"),
+        ("quote", "spx", "S&P 500"), ("quote", "ndx", "나스닥100"), ("quote", "korea", "코스피"), ("quote", "kosdaq", "코스닥"),
+        ("quote", "usdkrw", "원/달러"), ("quote", "vix", "미국 VIX"), ("quote", "vkospi", "한국 불안 지수 VKOSPI"),
+        ("quote", "copper", "구리(LME 현금가)")]
+TAG_BASE, TAG_UP, TAG_DOWN, TAG_CORR = "정석 지표", "요즘 같이 움직임", "요즘 반대로 움직임", "상관으로 고름"
+CORR_PICK, RECENT_CORR = 0.5, 0.6  # 1년 상관으로 뽑는 문턱, 최근 13주 표시 문턱(표본이 작아 더 엄격히)
+
+
 def _is_price(kind: str, src: str = "") -> bool:
     return kind in ("etf", "kr", "quote") or src in PRICE_LIKE
 
@@ -211,24 +224,49 @@ def weekly_corr(a: pd.Series, a_price: bool, b: pd.Series, b_price: bool, weeks:
     return round(float(c), 2) if c == c else None
 
 
+def _view(kind: str, src: str, s: pd.Series, name: str, why: str, tags: list[str], target: pd.Series, target_price: bool) -> dict:
+    s = s.dropna()
+    v = float(s.iloc[-1])
+    prev = s[s.index <= s.index[-1] - pd.Timedelta(days=28)]
+    price = _is_price(kind, src)
+    m1 = None
+    if len(prev) and prev.iloc[-1] != 0:
+        m1 = _f((v / prev.iloc[-1] - 1) * 100, 1) if price else _f(v - prev.iloc[-1])
+    c52 = weekly_corr(target, target_price, s, price)
+    c13 = weekly_corr(target, target_price, s, price, weeks=13, min_n=10)
+    if c13 is not None and c52 is not None and abs(c13) >= RECENT_CORR:
+        tags = tags + [TAG_UP if c13 > 0 else TAG_DOWN]
+    return {"id": src, "name": name, "why": why, "tags": tags, "value": _f(v), "date": s.index[-1].strftime("%Y-%m-%d"), "m1": m1,
+            "m1Kind": "pct" if price else "diff", "corr": c52}
+
+
+def _find(kind: str, src: str, macro, us, quote_series):
+    return macro.get(src) if kind == "macro" else us.get(src) if kind == "etf" else quote_series.get(src) if kind == "quote" else None
+
+
 def specific(qid: str, target: pd.Series, target_price: bool, macro: dict[str, pd.Series], us: pd.DataFrame, kr: pd.DataFrame,
              quote_series: dict[str, pd.Series]) -> list[dict]:
-    """지표별 '특화' 함께 보는 지표. 시리즈가 없으면 그 줄만 뺀다."""
-    out = []
+    """지표별 '특화' 함께 보는 지표. 시리즈가 없으면 그 줄만 뺀다.
+    줄마다 왜 골랐는지 라벨(tags): 정석 지표(사람이 정함) · 요즘 같이/반대로 움직임(최근 13주 상관) · 상관으로 고름(정석 밖에서 1년 상관이 높아 하나 더)."""
+    out, used = [], {qid}
     for kind, src, name, why in SPECIFIC.get(qid, []):
-        s = macro.get(src) if kind == "macro" else us.get(src) if kind == "etf" else quote_series.get(src) if kind == "quote" else None
+        s = _find(kind, src, macro, us, quote_series)
         if s is None or s.dropna().empty or src == qid:
             continue
-        s = s.dropna()
-        v = float(s.iloc[-1])
-        prev = s[s.index <= s.index[-1] - pd.Timedelta(days=28)]
-        price = _is_price(kind, src)
-        if len(prev) and prev.iloc[-1] != 0:
-            m1 = _f((v / prev.iloc[-1] - 1) * 100, 1) if price else _f(v - prev.iloc[-1])
-        else:
-            m1 = None
-        out.append({"id": src, "name": name, "why": why, "value": _f(v), "date": s.index[-1].strftime("%Y-%m-%d"), "m1": m1,
-                    "m1Kind": "pct" if price else "diff", "corr": weekly_corr(target, target_price, s, price)})
+        used.add(src)
+        out.append(_view(kind, src, s, name, why, [TAG_BASE], target, target_price))
+    common = {sid for sid, _n, _f_ in RELATED}
+    best = None
+    for kind, src, name in POOL:
+        s = _find(kind, src, macro, us, quote_series)
+        if src in used or src in common or s is None or s.dropna().empty:
+            continue
+        c = weekly_corr(target, target_price, s.dropna(), _is_price(kind, src))
+        if c is not None and abs(c) >= CORR_PICK and (best is None or abs(c) > abs(best[0])):
+            best = (c, kind, src, name, s)
+    if best:
+        c, kind, src, name, s = best
+        out.append(_view(kind, src, s, name, "최근 1년 등락이 가장 비슷했어요(상관만으로 고름)", [TAG_CORR], target, target_price))
     return out
 
 

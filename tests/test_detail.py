@@ -133,3 +133,20 @@ def test_price_like_macro_uses_percent_and_stale_corr_is_hidden():
     a = _walk(12, 400)
     old = pd.Series(a.values[:300], index=a.index[:300])  # 한쪽이 100영업일 전에 끊김
     assert DT.weekly_corr(a, True, old, True, min_n=10) is None
+
+
+def test_specific_tags_base_recent_and_corr_pick():
+    cu = _walk(20)
+    macro = {"DTWEXBGS": -cu + 500, "T5YIE": _walk(21), "STLFSI4": cu * 3}  # 달러=구리와 반대, 금융스트레스=같은 움직임(정석 밖)
+    out = {x["id"]: x for x in DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})}
+    assert out["DTWEXBGS"]["tags"] == ["정석 지표", "요즘 반대로 움직임"] and out["DTWEXBGS"]["corr"] == -1.0
+    assert out["T5YIE"]["tags"] == ["정석 지표"]  # 요즘 흐름 문턱을 못 넘으면 정석만
+    assert out["STLFSI4"]["tags"] == ["상관으로 고름", "요즘 같이 움직임"] and "상관만으로" in out["STLFSI4"]["why"]  # 정석 밖에서 상관이 가장 높은 하나
+    assert [x["tags"][0] for x in out.values()].count("상관으로 고름") == 1  # 상관으로는 하나만 더 뽑는다
+
+
+def test_corr_pick_skips_weak_and_common_and_used():
+    cu = _walk(22)
+    macro = {"STLFSI4": _walk(23), "NFCI": cu}  # NFCI는 공통이라 제외, STLFSI4는 상관 약함
+    out = DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})
+    assert not any(TAG_ in x["tags"] for x in out for TAG_ in ["상관으로 고름"])
