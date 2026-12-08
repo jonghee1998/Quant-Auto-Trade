@@ -98,12 +98,12 @@ def test_weekly_corr_same_opposite_and_short():
 
 def test_specific_is_per_indicator_and_drops_missing():
     cu = _walk(3)
-    macro = {"DTWEXBGS": _walk(4), "INDPRO": _walk(5, 60), "DCOILWTICO": cu * 2}  # T5YIE 없음, 중국 ETF 없음
+    macro = {"DTWEXBGS": _walk(4), "INDPRO": _walk(5, 60), "T5YIE": cu * 2}  # 유가 없음, 중국 ETF 없음
     out = DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})
     ids = [x["id"] for x in out]
-    assert ids == ["DTWEXBGS", "INDPRO", "DCOILWTICO"] and all(x["why"] for x in out)
-    oil = out[2]
-    assert oil["corr"] == 1.0 and oil["m1Kind"] == "diff" and oil["m1"] is not None
+    assert ids == ["DTWEXBGS", "INDPRO", "T5YIE"] and all(x["why"] for x in out)
+    infl = out[2]  # 기대 물가는 금리처럼 차이로 본다
+    assert infl["corr"] == 1.0 and infl["m1Kind"] == "diff" and infl["m1"] is not None
     assert DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {}) != DT.specific("korea", cu, True, macro, pd.DataFrame(), pd.DataFrame(), {})
 
 
