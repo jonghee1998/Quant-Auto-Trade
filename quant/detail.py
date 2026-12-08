@@ -141,8 +141,8 @@ def link_for(kind: str, src: str) -> str | None:
     from .snapshot import QUOTE_DEFS
     if kind == "quote":
         return f"/indicator/{src}" if any(q[0] == src for q in QUOTE_DEFS) else None
-    if kind == "etf":
-        return f"/stock/{src}?m={'W' if src in U.COUNTRIES else 'US'}"
+    if kind == "etf":  # 수집 대상 ETF(업종·나라)만. 목록 밖이면 종목 화면이 '수집 대상 아님'이라 링크하지 않는다
+        return f"/stock/{src}?m={'W' if src in U.COUNTRIES else 'US'}" if src in U.COUNTRIES or src in U.SECTORS else None
     for qid, _n, k, qsrc in QUOTE_DEFS:  # 같은 원천을 쓰는 시장 지표(VIXCLS → vix, DEXKOUS → usdkrw, LME_CU → copper)
         if k == "macro" and qsrc == src:
             return f"/indicator/{qid}"

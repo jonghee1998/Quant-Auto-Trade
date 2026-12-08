@@ -37,7 +37,7 @@ export default function WatchList({ universe, why, quotes }: { universe: Item[];
           {why[`${u.market}:${u.code}`] && <div className="sub" style={{ width: '100%', lineHeight: 1.45 }}>{why[`${u.market}:${u.code}`].line} ›</div>}
         </Link>
       ) : (
-        <div key={u.id} className="row sub" style={{ fontSize: 13 }}>{u.id.split(':')[1]}은 오늘 목록에 없어요{u.id.startsWith('Q:') ? '' : '(거래대금 순위 밖)'}</div>
+        <div key={u.id} className="row sub" style={{ fontSize: 13 }}>{u.id.startsWith('Q:') ? '이 지표는 오늘 목록에 없어요' : `${u.id.split(':')[1]}은 오늘 목록에 없어요(거래대금 순위 밖)`}</div>
       ))}
     </section>
   );
