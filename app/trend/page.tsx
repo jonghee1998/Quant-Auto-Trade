@@ -17,7 +17,7 @@ export default async function Trend({ searchParams }: { searchParams: Promise<{ 
     <main className="page">
       <div className="head"><h1>시장</h1><Link href="/data" className="sub">{d.asOf} 기준</Link></div>
       <MarketSeg on="trend" />
-      {!d.sample && <WatchList universe={d.universe} why={d.ai.why ?? {}} />}
+      {!d.sample && <WatchList universe={d.universe} why={d.ai.why ?? {}} quotes={d.quotes} />}
       <Planned title="이번 달 데이터가 고른 것" note="검증을 통과한 전략이 생기면 그 전략이 고른 종목과 이유가 떠요." />
       {d.sample ? <Connecting reason={d.sampleReason} /> : <TrendList universe={d.universe} bench={d.bench} coverage={d.coverage} why={d.ai.why ?? {}} />}
       <form action="/trend" style={{ margin: '12px 16px 0' }}>
