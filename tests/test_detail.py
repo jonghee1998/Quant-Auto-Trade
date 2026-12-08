@@ -162,3 +162,14 @@ def test_corr_pick_skips_same_market_twins_and_duplicate_sources():
     kos = _walk(31)
     out = DT.specific("korea", kos, True, {}, pd.DataFrame({"EWY": kos * 2}), pd.DataFrame(), {"korea": kos})
     assert not any(x["id"] == "EWY" for x in out)       # 한국 ETF는 코스피의 쌍둥이
+
+
+def test_links_go_only_where_a_screen_exists():
+    assert DT.link_for("quote", "usdkrw") == "/indicator/usdkrw" and DT.link_for("quote", "없는지표") is None
+    assert DT.link_for("macro", "VIXCLS") == "/indicator/vix" and DT.link_for("macro", "LME_CU") == "/indicator/copper"
+    assert DT.link_for("macro", "T10Y3M") is None and DT.link_for("macro", "DFII10") is None  # 화면이 없는 FRED 지표
+    assert DT.link_for("etf", "목록밖ETF") is None and DT.link_for("etf", "SOXX") == "/stock/SOXX?m=US" and DT.link_for("etf", "MCHI") == "/stock/MCHI?m=W"
+    rel = DT.related({"VIXCLS": _s([20.0] * 40), "T10Y3M": _s([0.5] * 40)})
+    assert {r["id"]: r["link"] for r in rel} == {"VIXCLS": "/indicator/vix", "T10Y3M": None}
+    sp = DT.specific("copper", _walk(40), False, {"DTWEXBGS": _walk(41)}, pd.DataFrame({"MCHI": _walk(42)}), pd.DataFrame(), {})
+    assert {x["id"]: x["link"] for x in sp} == {"DTWEXBGS": None, "MCHI": "/stock/MCHI?m=W"}

@@ -135,6 +135,20 @@ RELATED = [
 ]
 
 
+def link_for(kind: str, src: str) -> str | None:
+    """누르면 갈 화면. 지표 화면이 있는 것(시장 화면 지표)과 종목 화면이 있는 ETF만 연결하고, FRED 지표 대부분은 화면이 없어 None."""
+    from .ingest import universe as U
+    from .snapshot import QUOTE_DEFS
+    if kind == "quote":
+        return f"/indicator/{src}" if any(q[0] == src for q in QUOTE_DEFS) else None
+    if kind == "etf":  # 수집 대상 ETF(업종·나라)만. 목록 밖이면 종목 화면이 '수집 대상 아님'이라 링크하지 않는다
+        return f"/stock/{src}?m={'W' if src in U.COUNTRIES else 'US'}" if src in U.COUNTRIES or src in U.SECTORS else None
+    for qid, _n, k, qsrc in QUOTE_DEFS:  # 같은 원천을 쓰는 시장 지표(VIXCLS → vix, DEXKOUS → usdkrw, LME_CU → copper)
+        if k == "macro" and qsrc == src:
+            return f"/indicator/{qid}"
+    return None
+
+
 def related(macro: dict[str, pd.Series]) -> list[dict]:
     out = []
     for sid, name, say in RELATED:
@@ -144,7 +158,7 @@ def related(macro: dict[str, pd.Series]) -> list[dict]:
         v = float(s.iloc[-1])
         prev = s[s.index <= s.index[-1] - pd.Timedelta(days=28)]
         out.append({"id": sid, "name": name, "value": _f(v), "state": say(v), "date": s.index[-1].strftime("%Y-%m-%d"),
-                    "m1": _f(v - prev.iloc[-1]) if len(prev) else None})
+                    "m1": _f(v - prev.iloc[-1]) if len(prev) else None, "link": link_for("macro", sid)})
     return out
 
 
@@ -239,7 +253,7 @@ def _view(kind: str, src: str, s: pd.Series, name: str, why: str, tags: list[str
     if c13 is not None and c52 is not None and abs(c13) >= RECENT_CORR:
         tags = tags + [TAG_UP if c13 > 0 else TAG_DOWN]
     return {"id": src, "name": name, "why": why, "tags": tags, "value": _f(v), "date": s.index[-1].strftime("%Y-%m-%d"), "m1": m1,
-            "m1Kind": "pct" if price else "diff", "corr": c52}
+            "m1Kind": "pct" if price else "diff", "corr": c52, "link": link_for(kind, src)}
 
 
 def _find(kind: str, src: str, macro, us, quote_series):
