@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { Back, Connecting, TermsLink } from '../../../components/ui';
 import Spark from '../../../components/Spark';
 import { getMarket } from '../../../lib/source';
-import { getDetail } from '../../../lib/detail';
+import { getDetail, type Related } from '../../../lib/detail';
 import { num, pct, quoteDigits, sentences } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +12,35 @@ const SOURCE: Record<string, string> = {
   vkospi: '금융위원회 지수시세(data.go.kr)', usdkrw: 'FRED(발표일 기준)', vix: 'FRED(발표일 기준)',
   copper: 'Westmetall(LME 현금가, 참고용·다음 날 반영)',
 };
+
+function corrText(c: number | null | undefined): string | null {
+  if (c == null) return null;
+  if (c >= 0.3) return `같이 움직임 ${c.toFixed(1)}`;
+  if (c <= -0.3) return `반대로 움직임 ${c.toFixed(1).replace('-', '−')}`;
+  return '관계 약함';
+}
+
+function RelatedRows({ title, rows }: { title: string; rows: Related[] }) {
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div className="sub" style={{ fontWeight: 600 }}>{title}</div>
+      {rows.map((r) => {
+        const c = corrText(r.corr);
+        const m = r.m1 == null ? '' : r.m1Kind === 'pct' ? `${r.m1 >= 0 ? '+' : '−'}${Math.abs(r.m1).toFixed(1)}%` : `${r.m1 >= 0 ? '+' : '−'}${Math.abs(r.m1).toFixed(2)}`;
+        return (
+          <div key={r.id} className="row" style={{ alignItems: 'flex-start' }}>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 14 }}>{r.name}</div>
+              <div className="sub">{r.why ?? `${r.state}, ${r.date} 발표`}</div>
+              {c && <div className="sub">{c}</div>}
+            </div>
+            <div style={{ textAlign: 'right' }}><div className="b" style={{ fontSize: 14 }}>{num(r.value, 2)}</div><div className="sub">{m}</div></div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 export default async function Indicator({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -30,29 +59,34 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
         <div className="b" style={{ fontSize: 28, marginTop: 4 }}>{num(q.value, dg)}{q.unit ?? ''}</div>
         <div className="sub">{q.note ?? `한 달 ${pct(q.m1)}, 1년 ${pct(q.y1, 0)}`}</div>
       </div>}
-      {why && q && (
+      {q && !d.sample && (
         <>
           <section className="card dark brief">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span className="sub">{(q.change ?? 0) >= 0 ? '오늘 왜 올랐나' : '오늘 왜 내렸나'}</span>
               <span className="tag">AI 해석</span>
             </div>
-            <p className="lead" style={{ fontSize: 18 }}>{whyFirst}</p>
-            {whyRest.length > 0 && <div className="read" style={{ marginTop: 8 }}><ul>{whyRest.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+            {why ? (
+              <>
+                <p className="lead" style={{ fontSize: 18 }}>{whyFirst}</p>
+                {whyRest.length > 0 && <div className="read" style={{ marginTop: 8 }}><ul>{whyRest.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+              </>
+            ) : <p className="lead" style={{ fontSize: 18 }}>근거를 찾지 못했습니다.</p>}
           </section>
-          <section className="card">
-            <h2>근거</h2>
-            {why.evidence.map((e) => (
-              <div key={e.label} className="row" style={{ fontSize: 14, alignItems: 'flex-start' }}>
-                <span style={{ display: 'flex', gap: 8, alignItems: 'baseline', lineHeight: 1.5 }}><span className="tag" style={{ flex: 'none' }}>{e.type}</span><span>{e.label}</span></span>
-                {e.url && <a href={e.url} target="_blank" rel="noopener noreferrer" className="sub" style={{ flex: 'none', textDecoration: 'underline' }}>출처</a>}
-              </div>
-            ))}
-            <div className="sub" style={{ marginTop: 6 }}>AI 해석은 틀릴 수 있어요.</div>
-          </section>
+          {why && (
+            <section className="card">
+              <h2>근거</h2>
+              {why.evidence.map((e) => (
+                <div key={e.label} className="row" style={{ fontSize: 14, alignItems: 'flex-start' }}>
+                  <span style={{ display: 'flex', gap: 8, alignItems: 'baseline', lineHeight: 1.5 }}><span className="tag" style={{ flex: 'none' }}>{e.type}</span><span>{e.label}</span></span>
+                  {e.url && <a href={e.url} target="_blank" rel="noopener noreferrer" className="sub" style={{ flex: 'none', textDecoration: 'underline' }}>출처</a>}
+                </div>
+              ))}
+              <div className="sub" style={{ marginTop: 6 }}>AI 해석은 틀릴 수 있어요.</div>
+            </section>
+          )}
         </>
       )}
-      {q && !why && !d.sample && <div className="muted" style={{ margin: '12px 16px 0' }}>오늘 움직인 이유는 AI가 근거를 찾은 지표에만 떠요.</div>}
       {q && (det && lv ? (
         <section className="card">
           <h2>1년 흐름</h2>
@@ -70,16 +104,12 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
           </div>
         </section>
       ) : <Connecting reason="1년 흐름·통계는 다음 수집 뒤 채워져요" />)}
-      {det?.related && det.related.length > 0 && (
+      {det && ((det.specific?.length ?? 0) > 0 || (det.related?.length ?? 0) > 0) && (
         <section className="card">
           <h2>함께 보는 지표</h2>
-          <div className="sub" style={{ marginTop: 2 }}>한 달 전과 비교</div>
-          {det.related.map((r) => (
-            <div key={r.id} className="row" style={{ alignItems: 'flex-start' }}>
-              <div style={{ flex: 1 }}><div style={{ fontSize: 14 }}>{r.name}</div><div className="sub">{r.state}, {r.date} 발표</div></div>
-              <div style={{ textAlign: 'right' }}><div className="b" style={{ fontSize: 14 }}>{num(r.value, 2)}</div><div className="sub">{r.m1 == null ? '' : `${r.m1 >= 0 ? '+' : '−'}${Math.abs(r.m1).toFixed(2)}`}</div></div>
-            </div>
-          ))}
+          {(det.specific?.length ?? 0) > 0 && <RelatedRows title="이 지표와 이어진 것" rows={det.specific!} />}
+          {(det.related?.length ?? 0) > 0 && <RelatedRows title="시장 전체 분위기(공통)" rows={det.related!} />}
+          <div className="sub" style={{ marginTop: 8 }}>한 달 전과 비교해요. '같이/반대로 움직임'은 최근 1년 주간 등락이 비슷했는지일 뿐, 원인은 아니에요.</div>
         </section>
       )}
       <div className="muted" style={{ margin: '12px 16px 0' }}>출처: {SOURCE[id] ?? 'FRED'}.{id === 'copper' ? '' : ' 백테스트는 발표일 이후에만 이 값을 씁니다.'}</div>

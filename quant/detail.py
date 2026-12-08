@@ -148,6 +148,87 @@ def related(macro: dict[str, pd.Series]) -> list[dict]:
     return out
 
 
+# 특화: 지표마다 '경제적으로 이어진 것'을 사람이 정한다(상관으로 고르지 않는다 — 상관은 보조 숫자일 뿐).
+# (종류, 시리즈, 이름, 왜 이어졌나). 종류: macro(FRED 등) · etf(미국 ETF 종가) · quote(시장 화면 지표 id). 이유는 단정하지 않고 '경향'으로만 쓴다.
+SPECIFIC = {
+    "spx": [("macro", "DFII10", "미국 실질금리(10년)", "금리가 오르면 주식의 현재 가치가 깎이는 경향이 있어요"),
+            ("macro", "ICSA", "신규 실업수당 청구", "일자리가 식는 신호로 봐요"),
+            ("macro", "UMCSENT", "소비자 심리", "소비는 미국 경기의 큰 몫이에요"),
+            ("macro", "USEPUINDXD", "경제정책 불확실성", "정책 불안이 커지면 투자가 움츠러드는 경향이 있어요")],
+    "ndx": [("macro", "DFII10", "미국 실질금리(10년)", "성장주는 금리에 특히 민감해요"),
+            ("etf", "SOXX", "반도체 ETF", "나스닥 대형 기술주 흐름의 핵심이에요"),
+            ("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 강하면 해외 매출이 줄어 보여요"),
+            ("macro", "T5YIE", "기대 물가(5년)", "물가 기대가 오르면 금리 인하가 늦어질 수 있어요")],
+    "korea": [("quote", "usdkrw", "원/달러", "원화가 약하면 외국인이 팔기 쉬워요"),
+              ("etf", "SOXX", "반도체 ETF", "코스피에서 반도체 비중이 커요"),
+              ("quote", "ndx", "나스닥100", "미국 기술주가 한국 장 분위기에 영향을 줘요"),
+              ("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 강하면 신흥국 주식이 눌리는 경향이 있어요"),
+              ("quote", "vkospi", "한국 불안 지수 VKOSPI", "한국 시장의 불안 정도예요")],
+    "kosdaq": [("quote", "korea", "코스피", "같은 한국 시장이라 같이 움직이는 편이에요"),
+               ("quote", "ndx", "나스닥100", "성장주 분위기를 같이 타요"),
+               ("quote", "usdkrw", "원/달러", "원화가 약하면 외국인이 팔기 쉬워요"),
+               ("quote", "vkospi", "한국 불안 지수 VKOSPI", "한국 시장의 불안 정도예요")],
+    "usdkrw": [("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 세계적으로 강하면 원/달러도 오르기 쉬워요"),
+               ("macro", "DGS2", "미국 2년 국채 금리", "미국 금리가 높으면 달러로 돈이 몰려요"),
+               ("macro", "IR3TIB01KRM156N", "한국 3개월 금리", "한·미 금리 차이가 환율에 영향을 줘요"),
+               ("quote", "korea", "코스피", "외국인 주식 자금의 흐름과 이어져요")],
+    "vix": [("quote", "spx", "S&P 500", "주가가 빠지면 VIX가 오르는 경향이 있어요"),
+            ("macro", "STLFSI4", "금융 스트레스 지수", "금융시장 긴장도예요"),
+            ("macro", "USEPUINDXD", "경제정책 불확실성", "정책 불안이 불안 지수를 키우는 경향이 있어요"),
+            ("macro", "WLEMUINDXD", "주식시장 변동성(신문 기사 기반)", "기사에서 본 시장 불안 정도예요")],
+    "vkospi": [("quote", "vix", "미국 VIX", "미국 불안이 한국으로 번지는 경향이 있어요"),
+               ("quote", "korea", "코스피", "주가가 빠지면 VKOSPI가 오르는 경향이 있어요"),
+               ("quote", "usdkrw", "원/달러", "원화가 흔들리면 불안도 커져요")],
+    "copper": [("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "구리는 달러로 거래돼서 달러가 강하면 눌리는 경향이 있어요"),
+               ("macro", "INDPRO", "미국 산업생산", "제조업이 돌아가면 구리 수요가 늘어요"),
+               ("etf", "MCHI", "중국 주식 ETF", "중국이 세계에서 구리를 가장 많이 써요"),
+               ("macro", "DCOILWTICO", "WTI 유가", "원자재 전반의 분위기를 같이 봐요"),
+               ("macro", "T5YIE", "기대 물가(5년)", "원자재는 물가 기대와 같이 움직이는 경향이 있어요")],
+}
+
+
+def _is_price(kind: str) -> bool:
+    return kind in ("etf", "kr", "quote")
+
+
+def _weekly_ret(s: pd.Series, price: bool) -> pd.Series:
+    w = s.dropna().resample("W-FRI").last().dropna()
+    return (w.pct_change() if price else w.diff()).dropna()
+
+
+def weekly_corr(a: pd.Series, a_price: bool, b: pd.Series, b_price: bool, weeks: int = 52, min_n: int = 40) -> float | None:
+    """최근 1년 주간 등락의 상관. 수준끼리 비교하면 가짜 상관이 생겨서 등락(가격은 %, 금리·지수는 차이)으로 본다. 겹치는 주가 모자라면 None."""
+    try:
+        j = pd.concat([_weekly_ret(a, a_price), _weekly_ret(b, b_price)], axis=1, join="inner").iloc[-weeks:]
+    except Exception:
+        return None
+    if len(j) < min_n:
+        return None
+    c = j.corr().iloc[0, 1]
+    return round(float(c), 2) if c == c else None
+
+
+def specific(qid: str, target: pd.Series, target_price: bool, macro: dict[str, pd.Series], us: pd.DataFrame, kr: pd.DataFrame,
+             quote_series: dict[str, pd.Series]) -> list[dict]:
+    """지표별 '특화' 함께 보는 지표. 시리즈가 없으면 그 줄만 뺀다."""
+    out = []
+    for kind, src, name, why in SPECIFIC.get(qid, []):
+        s = macro.get(src) if kind == "macro" else us.get(src) if kind == "etf" else quote_series.get(src) if kind == "quote" else None
+        if s is None or s.dropna().empty or src == qid:
+            continue
+        s = s.dropna()
+        v = float(s.iloc[-1])
+        prev = s[s.index <= s.index[-1] - pd.Timedelta(days=28)]
+        price = _is_price(kind)
+        if len(prev) and prev.iloc[-1] != 0:
+            m1 = _f((v / prev.iloc[-1] - 1) * 100, 1) if price else _f(v - prev.iloc[-1])
+        else:
+            m1 = None
+        out.append({"id": src, "name": name, "why": why, "value": _f(v), "date": s.index[-1].strftime("%Y-%m-%d"), "m1": m1,
+                    "m1Kind": "pct" if price else "diff", "corr": weekly_corr(target, target_price, s, price)})
+    return out
+
+
 def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[str, pd.Series],
           fundamentals: dict[str, pd.DataFrame]) -> dict[str, dict]:
     """상세 화면 값 전부. us·kr: 종가 표(열=코드), macro_long: 10년치 지표."""
@@ -165,11 +246,15 @@ def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[st
             d["fund"] = fundamentals_view(f, _f(s.dropna().iloc[-1]))
         out[f"{u['market']}:{u['code']}"] = d
     rel = related(macro_long)
+    qseries = {qid: (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro_long.get(src))
+               for qid, _n, kind, src in QUOTE_DEFS}
+    qseries = {k: v for k, v in qseries.items() if v is not None}
     for qid, _name, kind, src in QUOTE_DEFS:
         s = (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro_long.get(src))
         if s is None or s.dropna().empty:
             continue
-        out[f"Q:{qid}"] = {"chart": weekly_chart(s), "level": level_stats(s), "related": [r for r in rel if r["id"] != src]}
+        out[f"Q:{qid}"] = {"chart": weekly_chart(s), "level": level_stats(s), "related": [r for r in rel if r["id"] != src],
+                           "specific": specific(qid, s, kind != "macro", macro_long, us, kr, qseries)}
     return out
 
 

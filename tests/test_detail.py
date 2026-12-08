@@ -83,3 +83,44 @@ def test_per_from_market_cap_and_last_four_quarters():
     rows.append({"concept": "shares", "period_start": None, "period_end": T("2025-01-10"), "value": 10, "filed_date": T("2025-01-10")})
     f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
     assert f["per"] == 10.0 and f["perBasis"] == "최근 4분기 이익 기준"  # 1000 / 100
+
+
+def _walk(seed, n=400):
+    return _s(100 + np.cumsum(np.random.default_rng(seed).normal(0, 1, n)))  # 합성 값
+
+
+def test_weekly_corr_same_opposite_and_short():
+    a = _walk(1)
+    assert DT.weekly_corr(a, True, a * 3, True) == 1.0           # 같은 움직임
+    assert DT.weekly_corr(a, False, -a, False) == -1.0           # 반대 움직임(차이 기준)
+    assert DT.weekly_corr(a, True, _walk(2, 30), True) is None   # 겹치는 주가 모자람
+
+
+def test_specific_is_per_indicator_and_drops_missing():
+    cu = _walk(3)
+    macro = {"DTWEXBGS": _walk(4), "INDPRO": _walk(5, 60), "DCOILWTICO": cu * 2}  # T5YIE 없음, 중국 ETF 없음
+    out = DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})
+    ids = [x["id"] for x in out]
+    assert ids == ["DTWEXBGS", "INDPRO", "DCOILWTICO"] and all(x["why"] for x in out)
+    oil = out[2]
+    assert oil["corr"] == 1.0 and oil["m1Kind"] == "diff" and oil["m1"] is not None
+    assert DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {}) != DT.specific("korea", cu, True, macro, pd.DataFrame(), pd.DataFrame(), {})
+
+
+def test_specific_quote_and_etf_use_percent_and_skip_self():
+    spx, ndx = _walk(6), _walk(7)
+    out = DT.specific("ndx", ndx, True, {}, pd.DataFrame({"SOXX": _walk(8)}), pd.DataFrame(), {"ndx": ndx, "spx": spx})
+    assert [x["id"] for x in out] == ["SOXX"] and out[0]["m1Kind"] == "pct"
+    korea = DT.specific("korea", _walk(9), True, {}, pd.DataFrame(), pd.DataFrame(), {"korea": _walk(9), "ndx": ndx, "usdkrw": spx})
+    assert [x["id"] for x in korea] == ["usdkrw", "ndx"]  # 자기 자신 제외, 없는 것은 뺀다
+
+
+def test_every_specific_entry_is_well_formed():
+    from quant.snapshot import QUOTE_DEFS
+    ids = {q[0] for q in QUOTE_DEFS}
+    assert set(DT.SPECIFIC) == ids  # 지표마다 특화 목록이 있다(구리 포함)
+    for qid, rows in DT.SPECIFIC.items():
+        assert 3 <= len(rows) <= 5 and len({r[1] for r in rows}) == len(rows)
+        for kind, src, name, why in rows:
+            assert kind in ("macro", "etf", "quote") and name and why
+            assert kind != "quote" or src in ids and src != qid
