@@ -124,3 +124,12 @@ def test_every_specific_entry_is_well_formed():
         for kind, src, name, why in rows:
             assert kind in ("macro", "etf", "quote") and name and why
             assert kind != "quote" or src in ids and src != qid
+
+
+def test_price_like_macro_uses_percent_and_stale_corr_is_hidden():
+    oil = _walk(10)
+    out = DT.specific("copper", _walk(11), True, {"DCOILWTICO": oil}, pd.DataFrame(), pd.DataFrame(), {})
+    assert out[0]["id"] == "DCOILWTICO" and out[0]["m1Kind"] == "pct"  # 유가는 %로
+    a = _walk(12, 400)
+    old = pd.Series(a.values[:300], index=a.index[:300])  # 한쪽이 100영업일 전에 끊김
+    assert DT.weekly_corr(a, True, old, True, min_n=10) is None

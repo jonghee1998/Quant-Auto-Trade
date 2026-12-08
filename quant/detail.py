@@ -159,17 +159,17 @@ SPECIFIC = {
             ("etf", "SOXX", "반도체 ETF", "나스닥 대형 기술주 흐름의 핵심이에요"),
             ("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 강하면 해외 매출이 줄어 보여요"),
             ("macro", "T5YIE", "기대 물가(5년)", "물가 기대가 오르면 금리 인하가 늦어질 수 있어요")],
-    "korea": [("quote", "usdkrw", "원/달러", "원화가 약하면 외국인이 팔기 쉬워요"),
+    "korea": [("quote", "usdkrw", "원/달러", "원화가 약하면 외국인이 팔기 쉬운 경향이 있어요"),
               ("etf", "SOXX", "반도체 ETF", "코스피에서 반도체 비중이 커요"),
               ("quote", "ndx", "나스닥100", "미국 기술주가 한국 장 분위기에 영향을 줘요"),
               ("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 강하면 신흥국 주식이 눌리는 경향이 있어요"),
               ("quote", "vkospi", "한국 불안 지수 VKOSPI", "한국 시장의 불안 정도예요")],
     "kosdaq": [("quote", "korea", "코스피", "같은 한국 시장이라 같이 움직이는 편이에요"),
                ("quote", "ndx", "나스닥100", "성장주 분위기를 같이 타요"),
-               ("quote", "usdkrw", "원/달러", "원화가 약하면 외국인이 팔기 쉬워요"),
+               ("quote", "usdkrw", "원/달러", "원화가 약하면 외국인이 팔기 쉬운 경향이 있어요"),
                ("quote", "vkospi", "한국 불안 지수 VKOSPI", "한국 시장의 불안 정도예요")],
     "usdkrw": [("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 세계적으로 강하면 원/달러도 오르기 쉬워요"),
-               ("macro", "DGS2", "미국 2년 국채 금리", "미국 금리가 높으면 달러로 돈이 몰려요"),
+               ("macro", "DGS2", "미국 2년 국채 금리", "미국 금리가 높으면 달러로 돈이 몰리는 경향이 있어요"),
                ("macro", "IR3TIB01KRM156N", "한국 3개월 금리", "한·미 금리 차이가 환율에 영향을 줘요"),
                ("quote", "korea", "코스피", "외국인 주식 자금의 흐름과 이어져요")],
     "vix": [("quote", "spx", "S&P 500", "주가가 빠지면 VIX가 오르는 경향이 있어요"),
@@ -187,8 +187,11 @@ SPECIFIC = {
 }
 
 
-def _is_price(kind: str) -> bool:
-    return kind in ("etf", "kr", "quote")
+PRICE_LIKE = {"DTWEXBGS", "DCOILWTICO", "LME_CU", "DEXKOUS"}  # FRED·DB 시리즈지만 가격처럼 %로 본다(금리·지수·스프레드는 차이)
+
+
+def _is_price(kind: str, src: str = "") -> bool:
+    return kind in ("etf", "kr", "quote") or src in PRICE_LIKE
 
 
 def _weekly_ret(s: pd.Series, price: bool) -> pd.Series:
@@ -202,8 +205,8 @@ def weekly_corr(a: pd.Series, a_price: bool, b: pd.Series, b_price: bool, weeks:
         j = pd.concat([_weekly_ret(a, a_price), _weekly_ret(b, b_price)], axis=1, join="inner").iloc[-weeks:]
     except Exception:
         return None
-    if len(j) < min_n:
-        return None
+    if len(j) < min_n or j.index[-1] < max(a.dropna().index[-1], b.dropna().index[-1]) - pd.Timedelta(days=21):
+        return None  # 겹침이 모자라거나 한쪽이 끊겨 '최근 1년'이 아닌 옛 구간이면 보여 주지 않는다
     c = j.corr().iloc[0, 1]
     return round(float(c), 2) if c == c else None
 
@@ -219,7 +222,7 @@ def specific(qid: str, target: pd.Series, target_price: bool, macro: dict[str, p
         s = s.dropna()
         v = float(s.iloc[-1])
         prev = s[s.index <= s.index[-1] - pd.Timedelta(days=28)]
-        price = _is_price(kind)
+        price = _is_price(kind, src)
         if len(prev) and prev.iloc[-1] != 0:
             m1 = _f((v / prev.iloc[-1] - 1) * 100, 1) if price else _f(v - prev.iloc[-1])
         else:
@@ -254,7 +257,7 @@ def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[st
         if s is None or s.dropna().empty:
             continue
         out[f"Q:{qid}"] = {"chart": weekly_chart(s), "level": level_stats(s), "related": [r for r in rel if r["id"] != src],
-                           "specific": specific(qid, s, kind != "macro", macro_long, us, kr, qseries)}
+                           "specific": specific(qid, s, _is_price(kind, src), macro_long, us, kr, qseries)}
     return out
 
 
