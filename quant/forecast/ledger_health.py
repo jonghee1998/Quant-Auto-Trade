@@ -117,3 +117,75 @@ def summarize(results) -> list[str]:
             line += f" 달력 밖 {len(r['extra'])}일"
         out.append(line)
     return out
+
+
+def _old_missing(r, stale_weekdays: int = 5) -> bool:
+    """가장 오래된 빠진 날이 자료 끝보다 평일 stale_weekdays일 넘게 앞이면 True(오래 안 채워짐)."""
+    if not r["missing"] or not r["data_last"]:
+        return False
+    n = int(np.busday_count(pd.Timestamp(r["missing"][0]).date(), pd.Timestamp(r["data_last"]).date()))
+    return n > stale_weekdays
+
+
+def _build_cal(store) -> pd.DatetimeIndex:
+    """ledger16.load_prices 와 같은 방법의 KRX 합집합 달력."""
+    from quant.forecast import round10 as R10
+    from quant.kr import krx_index as KI
+    etf = pd.concat([KI.load(store, "etf_all"), KI.load(store, "etf")], ignore_index=True)
+    if len(etf):
+        etf["date"] = pd.to_datetime(etf["date"])
+        etf = etf.drop_duplicates(["date", "code"], keep="last")
+    return R10.kr_calendar(KI.load(store, "idx"), etf)
+
+
+def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5) -> int:
+    """네 장부를 점검해 줄을 찍는다. 장부 이름·status·날짜·건수만 — 예외 메시지·날 파일 내용은 찍지 않는다."""
+    try:
+        if cal is None:
+            cal = _build_cal(store)
+        cal = pd.DatetimeIndex(cal)
+    except Exception as e:  # noqa: BLE001
+        log(f"장부 점검: 달력 만들기 실패 ({type(e).__name__})")
+        return 1
+    if len(cal) == 0:
+        log("장부 점검: 달력 없음")
+        return 1
+    code = 0
+    for name, (root, start, catchup, mode) in LEDGERS.items():
+        try:
+            index = store.get_json(f"{root}/index.json", None)
+            r = check_one(name, index, cal, today, catchup=catchup, start=start, mode=mode,
+                          stale_weekdays=stale_weekdays)
+            line = summarize([r])[0]
+            fail = r["status"] in ("lost", "no_index", "stale") or r["stale"]
+            last = r["last_recorded"]
+            if last and store.get_json(f"{root}/{last}.json", None) is None:
+                line += " 마지막 날 파일 없음"
+                fail = True
+            if _old_missing(r, stale_weekdays):
+                line += " 오래 안 채워짐"
+                fail = True
+            elif r["missing"] and not fail:
+                line += " 경고(자료 기다림·다음 실행이 채울 수 있음)"
+            if r["stale"]:
+                line += " 자료 늦음"
+            log(line)
+            if fail:
+                code = 1
+        except Exception as e:  # noqa: BLE001
+            log(f"{name} 점검 실패 ({type(e).__name__})")
+            code = 1
+    return code
+
+
+def main() -> int:
+    from quant.dl.store import R2, configured
+    if not configured():
+        print("장부 점검: R2 키 없음 → 건너뜀")
+        return 0
+    today = pd.Timestamp.now(tz="Asia/Seoul").tz_localize(None).normalize()
+    return run(R2(), today)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
