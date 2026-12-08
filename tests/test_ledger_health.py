@@ -159,7 +159,8 @@ def patch_starts(monkeypatch):
 def test_run_all_ok(monkeypatch):
     patch_starts(monkeypatch)
     code, out = go(St(full_store()))
-    assert code == 0 and len(out) == 4 and all(" ok " in ln for ln in out)
+    assert code == 0 and len(out) == 5
+    assert all(" ok " in ln for ln in out[:4]) and out[-1].startswith("kr not_started")
 
 
 def test_run_lost(monkeypatch):
@@ -215,3 +216,163 @@ def test_main_unconfigured(monkeypatch):
     import quant.dl.store as S
     monkeypatch.setattr(S, "configured", lambda: False)
     assert H.main() == 0
+
+
+# ---- 한국 월 장부(kr/ledger/v1) 점검 ----
+from quant.kr.ledger import ROOT as KR  # noqa: E402
+
+
+def kr_store(start="2027-01", data=("2027-01", "2027-02", "2027-03", "2027-04"), rec=()):
+    j = full_store()
+    if start is not None:
+        j[f"{KR}/start.json"] = {"start_month": start, "x": "TEST01"}
+    if data is not None:
+        j["kr/px/manifest.json"] = {m: 123456 for m in data}
+    for m in rec:
+        j[f"{KR}/{m}.json"] = {"picks": ["TEST01"], "ret": 123456}
+    return j
+
+
+def kr_go(j, monkeypatch):
+    patch_starts(monkeypatch)
+    code, out = go(St(j))
+    return code, out[4:], out
+
+
+def test_monthly_not_started_variants(monkeypatch):
+    for extra in (None, {}, {"other": 1}, {"start_month": ""}):
+        j = kr_store(start=None)
+        if extra is not None:
+            j[f"{KR}/start.json"] = extra
+        code, kl, _ = kr_go(j, monkeypatch)
+        assert code == 0 and len(kl) == 1 and kl[0].startswith("kr not_started")
+
+
+def test_monthly_ok_and_last_month_not_due():
+    r = H.check_monthly("2027-01", ["2027-01", "2027-02", "2027-03", "2027-04"], ["2027-01", "2027-02", "2027-03"])
+    assert r["status"] == "ok" and r["expected"] == 3 and r["recorded"] == 3 and r["last_recorded"] == "2027-03"
+    r = H.check_monthly("2027-01", ["2027-01", "2027-02"], ["2027-01", "2027-02"])
+    assert r["expected"] == 1 and r["extra"] == 1 and r["status"] == "ok"
+
+
+def test_monthly_missing_one_warns(monkeypatch):
+    code, kl, _ = kr_go(kr_store(rec=("2027-01", "2027-02")), monkeypatch)
+    assert code == 0 and "kr missing" in kl[0] and "경고" in kl[0] and "2027-03" in kl[0]
+
+
+def test_monthly_missing_two_fails(monkeypatch):
+    code, kl, _ = kr_go(kr_store(rec=("2027-01",)), monkeypatch)
+    assert code == 1 and "오래 안 채워짐" in kl[0]
+
+
+def test_monthly_gap_fails(monkeypatch):
+    code, kl, _ = kr_go(kr_store(rec=("2027-01", "2027-03")), monkeypatch)
+    assert code == 1 and "kr gap" in kl[0] and "건너뛴 달 2027-02" in kl[0]
+    r = H.check_monthly("2027-01", ["2027-01", "2027-02", "2027-03", "2027-04"], ["2027-01", "2027-03"])
+    assert r["gap"] == ["2027-02"] and r["missing"] == []
+
+
+def test_monthly_extra_before_start():
+    r = H.check_monthly("2027-02", ["2027-01", "2027-02", "2027-03"], ["2027-01", "2027-02"])
+    assert r["extra"] == 1 and r["expected"] == 1 and r["recorded"] == 1 and r["status"] == "ok"
+
+
+def test_monthly_no_manifest(monkeypatch):
+    code, kl, _ = kr_go(kr_store(data=None), monkeypatch)
+    assert code == 0 and kl[0].startswith("kr ok") and "0/0달" in kl[0]
+
+
+def test_monthly_ignores_non_month_keys(monkeypatch):
+    j = kr_store(rec=("2027-01", "2027-02", "2027-03"))
+    j["kr/px/manifest.json"].update({"abc": 1, "2027-1": 1, "2027-04-01": 1})
+    code, kl, _ = kr_go(j, monkeypatch)
+    assert code == 0 and kl[0].startswith("kr ok") and "3/3달" in kl[0]
+
+
+def test_monthly_year_boundary():
+    r = H.check_monthly("2026-12", ["2026-12", "2027-01", "2027-02"], ["2026-12"])
+    assert r["expected"] == 2 and r["missing"] == ["2027-01"] and r["status"] == "missing"
+
+
+def test_monthly_exception_hidden(monkeypatch):
+    patch_starts(monkeypatch)
+
+    class KBad(St):
+        def get_json(self, k, d=None):
+            if k.startswith("kr/"):
+                raise RuntimeError("SECRET-TEXT")
+            return super().get_json(k, d)
+
+    code, out = go(KBad(full_store()))
+    text = "\n".join(out)
+    assert code == 1 and "SECRET-TEXT" not in text and "kr 점검 실패 (RuntimeError)" in text
+    assert len(out) == 5 and all(" ok " in ln for ln in out[:4])
+
+
+def test_monthly_calendar_failure_still_prints_kr(monkeypatch):
+    def boom(store):
+        raise RuntimeError("SECRET-TEXT")
+
+    monkeypatch.setattr(H, "_build_cal", boom)
+    out = []
+    code = H.run(St(kr_store(rec=("2027-01", "2027-02", "2027-03"))), TODAY, log=out.append)
+    assert code == 1 and "달력 만들기 실패" in out[0] and out[-1].startswith("kr ok") and len(out) == 2
+    assert "SECRET-TEXT" not in "\n".join(out)
+
+
+def test_monthly_log_has_no_other_values(monkeypatch):
+    code, kl, out = kr_go(kr_store(rec=("2027-01", "2027-02", "2027-03")), monkeypatch)
+    assert code == 0
+    text = "\n".join(out)
+    assert "TEST01" not in text and "123456" not in text
+
+
+# ---- 점검 범위: 새 장부 모듈이 LEDGERS에서 빠지면 실패 ----
+import re
+from pathlib import Path
+
+_ROOT_RE = re.compile(r'^ROOT\s*=\s*f"(ledger/[A-Za-z0-9_]+/\{VERSION\})"\s*$', re.M)
+_FORECAST = Path(__file__).resolve().parent.parent / "quant" / "forecast"
+
+
+def _roots_in(files):
+    """(파일 이름, 소스 글자) 목록에서 모듈 수준 ROOT 형식을 가진 장부의 '파일 이름→ROOT' 를 돌려준다."""
+    out = {}
+    for fname, src in files:
+        m = _ROOT_RE.search(src)
+        if m:
+            out[fname] = m.group(1)
+    return out
+
+
+def _uncovered(files, ledgers):
+    """LEDGERS 에 없는 장부 ROOT 를 가진 파일 이름 목록."""
+    have = {v[0].replace("/v1", "/{VERSION}") for v in ledgers.values()}
+    return sorted(f for f, r in _roots_in(files).items() if r not in have)
+
+
+def _forecast_files():
+    return [(p.name, p.read_text(encoding="utf-8"))
+            for p in sorted(_FORECAST.glob("ledger*.py")) if p.name != "ledger_health.py"]
+
+
+def test_scope_all_forecast_ledgers_in_ledgers():
+    files = _forecast_files()
+    # 형식이 달라 정규식으로 못 가르는 ledger*.py 가 없어야 한다
+    assert set(_roots_in(files)) == {f for f, _ in files}
+    assert len(files) >= 4
+    assert _uncovered(files, H.LEDGERS) == []
+    roots = {r.replace("{VERSION}", "v1") for r in _roots_in(files).values()}
+    assert roots == {v[0] for v in H.LEDGERS.values()}
+
+
+def test_scope_negative_fake_module_detected():
+    fake = [("ledger99.py", 'VERSION = "v1"\nROOT = f"ledger/r99/{VERSION}"\n')]
+    assert _uncovered(fake, H.LEDGERS) == ["ledger99.py"]
+    assert _uncovered(fake + _forecast_files(), H.LEDGERS) == ["ledger99.py"]
+
+
+def test_scope_kr_root_matches_prefix():
+    src = (_FORECAST.parent / "kr" / "ledger.py").read_text(encoding="utf-8")
+    assert re.search(r'^ROOT\s*=\s*f"kr/ledger/\{RULES_VERSION\}"', src, re.M)
+    assert H.KR_ROOT == "kr/ledger/v1"

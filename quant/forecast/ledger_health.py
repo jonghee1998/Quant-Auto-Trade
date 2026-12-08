@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from quant.forecast import ledger10, ledger16, ledger18, ledger_cand
+from quant.kr.ledger import ROOT as KR_ROOT, shift_ym
 
 # 장부 이름 → (ROOT, START, MAX_CATCHUP, mode). 값은 장부 모듈 상수를 그대로 쓴다.
 # mode 근거:
@@ -127,6 +128,69 @@ def _old_missing(r, stale_weekdays: int = 5) -> bool:
     return n > stale_weekdays
 
 
+def check_monthly(start_month, data_months, recorded_months) -> dict:
+    """한국 월 장부(quant/kr/ledger.py record_due와 같은 규칙)의 빠진 달 점검 — 달 이름만 쓴다."""
+    res = {"ledger": "kr", "start_month": start_month or None, "expected": 0, "recorded": 0,
+           "last_recorded": None, "missing": [], "gap": [], "extra": 0, "status": "not_started"}
+    if not start_month:
+        return res
+    data = set(data_months)
+    rec = set(recorded_months)
+    due, m = [], start_month
+    while shift_ym(m, 1) in data:
+        due.append(m)
+        m = shift_ym(m, 1)
+    due_set = set(due)
+    done = [x for x in due if x in rec]
+    last = max(done) if done else None
+    res["expected"], res["recorded"], res["last_recorded"] = len(due), len(done), last
+    res["gap"] = [x for x in due if x not in rec and last is not None and x < last]
+    res["missing"] = [x for x in due if x not in rec and not (last is not None and x < last)]
+    res["extra"] = len(rec - due_set)
+    res["status"] = "gap" if res["gap"] else "missing" if res["missing"] else "ok"
+    return res
+
+
+def summarize_monthly(r) -> str:
+    return (
+        f"{r['ledger']} {r['status']} 기록 {r['recorded']}/{r['expected']}달"
+        f" 마지막 기록 {r['last_recorded'] or '-'}"
+        f" 빠진 달 {_fmt(r['missing'])} 건너뛴 달 {_fmt(r['gap'])}"
+        + (f" 범위 밖 {r['extra']}달" if r.get("extra") else "")
+    )
+
+
+def _run_monthly(store, log) -> int:
+    try:
+        start = store.get_json(f"{KR_ROOT}/start.json", None)
+        sm = start.get("start_month") if isinstance(start, dict) and start else None
+        if not sm or not isinstance(sm, str):
+            r = check_monthly(None, [], [])
+            log(summarize_monthly(r))
+            return 0
+        man = store.get_json("kr/px/manifest.json", {}) or {}
+        data = [k for k in man if isinstance(k, str) and len(k) == 7]
+        dset = set(data)
+        rec, m = [], sm
+        while shift_ym(m, 1) in dset:
+            if store.get_json(f"{KR_ROOT}/{m}.json", None) is not None:
+                rec.append(m)
+            m = shift_ym(m, 1)
+        r = check_monthly(sm, data, rec)
+        line = summarize_monthly(r)
+        code = 0
+        if r["gap"] or len(r["missing"]) >= 2:
+            line += " 오래 안 채워짐"
+            code = 1
+        elif r["missing"]:
+            line += " 경고(자료·재무 갱신 기다림·다음 실행이 채울 수 있음)"
+        log(line)
+        return code
+    except Exception as e:  # noqa: BLE001
+        log(f"kr 점검 실패 ({type(e).__name__})")
+        return 1
+
+
 def _build_cal(store) -> pd.DatetimeIndex:
     """ledger16.load_prices 와 같은 방법의 KRX 합집합 달력."""
     from quant.forecast import round10 as R10
@@ -140,18 +204,18 @@ def _build_cal(store) -> pd.DatetimeIndex:
 
 def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5) -> int:
     """네 장부를 점검해 줄을 찍는다. 장부 이름·status·날짜·건수만 — 예외 메시지·날 파일 내용은 찍지 않는다."""
+    code = 0
     try:
         if cal is None:
             cal = _build_cal(store)
         cal = pd.DatetimeIndex(cal)
     except Exception as e:  # noqa: BLE001
         log(f"장부 점검: 달력 만들기 실패 ({type(e).__name__})")
-        return 1
-    if len(cal) == 0:
+        cal, code = None, 1
+    if cal is not None and len(cal) == 0:
         log("장부 점검: 달력 없음")
-        return 1
-    code = 0
-    for name, (root, start, catchup, mode) in LEDGERS.items():
+        cal, code = None, 1
+    for name, (root, start, catchup, mode) in (LEDGERS.items() if cal is not None else ()):
         try:
             index = store.get_json(f"{root}/index.json", None)
             r = check_one(name, index, cal, today, catchup=catchup, start=start, mode=mode,
@@ -175,6 +239,8 @@ def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5) -> int:
         except Exception as e:  # noqa: BLE001
             log(f"{name} 점검 실패 ({type(e).__name__})")
             code = 1
+    if _run_monthly(store, log):
+        code = 1
     return code
 
 
