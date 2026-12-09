@@ -90,5 +90,6 @@
 - ingest_runs: source `opendart_filings`(한국)·`sec_filings`(미국), dataset `filings` — 매일 재무 수집의 `opendart`·`sec`와 **분리**한다(섞이면 상황판의 소스별 성공 판정이 끊긴다).
 - 상태 규칙: 비상장 버림만 있으면 `success`. `truncated`·잘못된 날짜(`dropped_bad_date`)·빈 제목(`dropped_no_title`)·CIK 없음(`no_cik`, 미국)이 하나라도 있으면 `partial`이고 error에 항목 이름과 건수만 적는다. 실패는 `failed`(OpenDART 상태 코드 또는 예외 종류 이름만). 한 시장 실패가 다른 시장을 막지 않는다.
 - 공개 로그·ingest_runs.error에는 건수·날짜·상태 코드·예외 종류 이름만 쓴다. 공시 제목·종목 코드·회사 이름·응답 본문·키·접속 문자열은 쓰지 않는다(마지막에 키 값으로 한 번 더 가린다).
+- 화면: 종목 상세가 `lib/filings.ts`로 최근 90일·10건을 읽는다(날짜는 시장 시간대 접수일). 그 시장의 공시 수집 완료 기록(ingest_runs `opendart_filings`·`sec_filings`, 최근 90일)이 없으면 연결 중으로 보인다.
 - **아직 매일 워크플로에 연결되지 않았다.** 매일 돌리려면 사람이 `.github/workflows/ingest.yml`에 `python -m quant.ingest.filings --days 3` 단계를 더한다(`quant/ingest/run.py`에는 끼우지 않았다).
 - **주의(상황판 필수 소스)**: 상황판의 필수 소스 목록(`lib/streak.ts` `REQUIRED_SOURCES_SQL`)은 완료 기록이 한 번이라도 있는 source를 모두 필수로 본다. 매일 워크플로에 연결하기 전에 `DATABASE_URL`을 넣고 수동 실행하면 `opendart_filings`·`sec_filings`가 '매일 안 도는 소스'가 되어 연속 성공 판정을 끊을 수 있다 → **연결 전에는 `DATABASE_URL` 없이(건수만) 돌리거나, 워크플로 연결과 함께 처음 저장한다.**
