@@ -92,3 +92,25 @@
 - 공개 로그·ingest_runs.error에는 건수·날짜·상태 코드·예외 종류 이름만 쓴다. 공시 제목·종목 코드·회사 이름·응답 본문·키·접속 문자열은 쓰지 않는다(마지막에 키 값으로 한 번 더 가린다).
 - **아직 매일 워크플로에 연결되지 않았다.** 매일 돌리려면 사람이 `.github/workflows/ingest.yml`에 `python -m quant.ingest.filings --days 3` 단계를 더한다(`quant/ingest/run.py`에는 끼우지 않았다).
 - **주의(상황판 필수 소스)**: 상황판의 필수 소스 목록(`lib/streak.ts` `REQUIRED_SOURCES_SQL`)은 완료 기록이 한 번이라도 있는 source를 모두 필수로 본다. 매일 워크플로에 연결하기 전에 `DATABASE_URL`을 넣고 수동 실행하면 `opendart_filings`·`sec_filings`가 '매일 안 도는 소스'가 되어 연속 성공 판정을 끊을 수 있다 → **연결 전에는 `DATABASE_URL` 없이(건수만) 돌리거나, 워크플로 연결과 함께 처음 저장한다.**
+
+## ECOS(한국은행)
+
+- 출처: 한국은행 ECOS Open API `StatisticSearch`(주소 형식 `…/StatisticSearch/{키}/json/kr/{시작번호}/{끝번호}/{통계표코드}/{주기}/{시작일}/{종료일}/{항목코드}`). 키 이름 `ECOS_API_KEY`(값은 비밀값에만). 코드 `quant/ingest/ecos.py`, 저장은 DB `macro_series` 표(source `ecos`, `store.upsert_macro`).
+- 계열(기존 FRED 계열 이름 `DEXKOUS` 등과 겹치지 않게 `KR_` 접두어). 통계표·항목 코드는 첫 실행의 계열별 건수로 확인한다(0건이 계속되면 코드를 의심):
+
+  | 계열 이름 | 통계표 | 주기 | 항목 | 내용 |
+  |---|---|---|---|---|
+  | KR_BASE_RATE | 722Y001 | 일(D) | 0101000 | 한국은행 기준금리 % |
+  | KR_KTB3Y | 817Y002 | 일(D) | 010200000 | 국고채 3년 % |
+  | KR_USDKRW | 731Y001 | 일(D) | 0000001 | 원/미국달러 매매기준율 |
+  | KR_CPI | 901Y009 | 월(M) | 0 | 소비자물가지수 총지수 |
+
+- 발표일 규칙(미래 데이터 금지, 고정 규칙이라 다시 받아도 같은 키): 일 계열은 `ref_date` = 기준일, `release_date` = 기준일 + 1일. 월 계열은 `ref_date` = 그 달 1일, `release_date` = 다음 달 1일 + 14일(보수적). 신호·백테스트는 `release_date` 기준으로만 쓴다.
+- 월 계열 기간 확장: 월 통계는 다음 달 중순쯤 나오므로 `--days`가 작아도 시작 달에서 `MONTHLY_LOOKBACK`(3)개월 앞의 달부터 다시 받는다(예: 2030-01-06~2030-01-15 → 202910~203001).
+- 실행: `python -m quant.ingest.ecos --days 10`(기간 = KST 오늘−(days−1)일 ~ 오늘, `--days` 1~4000 기본 10, `--series KR_BASE_RATE,KR_CPI`처럼 쉼표로 고르고 기본은 전체 — 모르는 이름·범위 밖 days는 종료 코드 2). `ECOS_API_KEY`가 없으면 '키 없음 → 건너뜀: ecos' 한 줄만 쓰고 호출·ingest_runs 기록 없이 종료 코드 0. `DATABASE_URL`이 없으면 저장 없이 건수만 확인한다('(저장 안 함)'). 출력 줄의 기간은 실제 요청한 기간(월 계열은 넓힌 기간)이다. 시도한 계열이 모두 실패하면 종료 코드 1.
+- ingest_runs: source `ecos`, dataset `macro:<계열 이름>`(계열마다 한 줄). 한 계열 실패가 다른 계열을 막지 않는다.
+- 상태 규칙: 실제 요청한 기간(월 계열은 넓힌 기간)에 행이 있고 버린 줄이 없으면 `success`. 호출 상한 잘림(`truncated`)·버린 줄(`dropped_bad_value`·`dropped_bad_date`·`dropped_future`)이 있거나 0건(`no_rows`)이면 `partial`이고 error에 항목 이름과 건수만 적는다. 실패는 `failed`(ECOS 응답 코드 예: `ecos INFO-100`, 그 밖은 예외 종류 이름만). `INFO-200`(해당 자료 없음)은 실패가 아니라 0건이다.
+- 영업일이 없는 기간(주말·공휴일만 든 짧은 기간)의 일 계열 0건은 partial(no_rows)로 남는다. 월 계열은 기간을 넓혀 받으므로 정상이면 0건이 되지 않는다.
+- 공개 로그·ingest_runs.error에는 계열 이름·건수·호출 수·기간·점검 항목·응답 코드·예외 종류 이름만 쓴다. 키가 URL 경로에 들어가므로 URL·HttpError 메시지·응답 본문·값은 쓰지 않는다(마지막에 비밀값으로 한 번 더 가린다).
+- **아직 매일 워크플로에 연결되지 않았다 — 사람이 `.github/workflows/ingest.yml`에 단계를 더한다**(예: `python -m quant.ingest.ecos --days 10`, `quant/ingest/run.py`에는 끼우지 않았다).
+- **주의(상황판 필수 소스)**: DB가 있는 상태로 한 번이라도 돌리면 ingest_runs에 ecos 기록이 생겨 데이터 상태 화면 1단계 연속 판정의 필수 소스가 되므로 매일 워크플로에 연결한 뒤 돌린다(연결 전에는 `DATABASE_URL` 없이 건수만 확인한다).
