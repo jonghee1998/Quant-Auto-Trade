@@ -80,6 +80,17 @@
 
 **순이익 계정 이름(2026-12-02 고침)**: OpenDART 주요계정 API가 순이익을 '당기순이익(손실)' 같은 이름으로 줘 `dart.ACCOUNTS`가 못 맞췄다 — 2015~2026 R2 `kr/fund`와 DB `fundamentals`에 순이익이 없다. `dart.concept_of`로 고쳤다. **이미 받은 해는 다시 받아야 채워진다**(매주 작업은 최근 두 해만 새로 받는다). 순이익을 쓰는 새 실험은 그 전에 사람 확인 후 전부 다시 받기. 주문 없는 장부는 v1 규칙(순이익 없이)을 지켜 순이익 줄을 버린다(`ledger.record_due`가 자료를 읽을 때).
 
+## 지표 최신 날짜(멈춤 점검)
+
+데이터 상태 화면(/data)에서 지표 계열이 제때 들어오고 있는지 날짜만으로 점검한다. 화면용 '들어왔나' 점검이지 신호 계산이 아니다.
+
+- 대상: `macro_series`의 전 계열(FRED·ECOS·구리). 계열마다 한 줄.
+- 기준일(`ref_date`)만 본다. 발표일(`release_date`)은 판정에 쓰지 않고, 한 기준일에 발표일이 여러 개여도 한 번만 센다. 값(`value`)은 읽지 않으며 화면·로그에 쓰지 않는다. 오늘(KST) 뒤 기준일은 모두 뺀다.
+- 창: 오늘 − 400일 ~ 오늘(FRESH_WINDOW_DAYS). 평소 간격 = 창 안 서로 다른 기준일을 차례로 놓았을 때 이웃 기준일 차이의 중앙값.
+- 멈춤: 오늘(KST) − 마지막 기준일 > max(14, 3 × 평소 간격)일(FRESH_MIN_LIMIT_DAYS·FRESH_GAP_MULT, 평소 간격은 반올림), 또는 창 안 점이 2개 미만(주기 모름)이면 멈춤으로 본다.
+- 1단계 수집 연속 판정(위 절)과는 따로다. 이 점검은 연속 판정·1단계 판정을 바꾸지 않는다.
+- 코드: `lib/macroFresh.ts`(SQL 상수 `MACRO_FRESH_SQL`과 판정 순수 함수), 실행은 `lib/status.ts`. 조회가 실패하면 이 부분만 비고 수집 기록·연속 판정은 그대로 보인다.
+
 ## 공시 목록(filings)
 
 - 출처: 한국 OpenDART `list.json`(corp_code 없이 한 번에 90일까지, 종류 A 정기·B 주요사항·I 거래소) · 미국 SEC EDGAR `submissions`(수집 대상 주식, 8-K·10-Q·10-K·6-K·20-F와 정정). 키 이름 `OPENDART_KEY`·`SEC_USER_AGENT`(값은 비밀값에만). 코드 `quant/ingest/filings.py`, 저장은 DB `filings` 표.
