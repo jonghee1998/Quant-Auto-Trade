@@ -13,13 +13,16 @@
 """
 from __future__ import annotations
 
+import argparse
+import functools
+import os
 import time
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, time as dtime, timedelta
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo
 
-from .http import Fetch, get_json
-from . import sec
+from .http import Fetch, get_json, redact, requests_fetch
+from . import sec, store, universe
 
 DART_LIST_URL = "https://opendart.fss.or.kr/api/list.json"
 SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
@@ -196,3 +199,154 @@ def upsert_filings(conn, rows: list[dict]) -> int:
             [(r["receipt_no"], r["market"], r.get("code"), r.get("kind"), r["title"], r["filed_at"], r["source"])
              for r in uniq.values()])
     return len(uniq)
+
+
+# ── 독립 명령: python -m quant.ingest.filings ──────────────────────────────────
+# ingest_runs source는 공시 전용 이름. 매일 재무 수집의 'opendart'·'sec'와 섞이면
+# 상황판(lib/status.ts·lib/streak.ts)의 소스별 성공 판정이 끊기므로 절대 같은 이름을 쓰지 않는다.
+SOURCE_KR = "opendart_filings"
+SOURCE_US = "sec_filings"
+DATASET = "filings"
+MARKETS = ("KR", "US")
+MAX_DAYS = MAX_SPAN_DAYS  # 기간 = today-(days-1) ~ today 이므로 days ≤ 89면 목록 API 한도 안
+_SECRET_MARKS = ("KEY", "TOKEN", "SECRET", "DATABASE_URL", "AGENT")
+
+
+def _secrets(env: dict) -> list[str]:
+    return [v for k, v in env.items() if v and any(m in str(k).upper() for m in _SECRET_MARKS)]
+
+
+def _error_text(e: BaseException, secrets) -> str:
+    """FilingsError는 상태 코드만 든 메시지, 그 밖(HttpError 포함)은 예외 종류 이름만."""
+    return redact(str(e) if isinstance(e, FilingsError) else type(e).__name__, secrets)
+
+
+def _issues(meta: dict, market: str) -> list[str]:
+    """partial 사유: 항목 이름과 건수만. 비상장 버림·중복은 정상 필터링이라 넣지 않는다."""
+    out: list[str] = []
+    if meta.get("truncated"):
+        out.append(f"truncated(호출 상한 {meta.get('calls', 0)})")
+    for k in ("dropped_bad_date", "dropped_no_title") + (("no_cik",) if market == "US" else ()):
+        if meta.get(k, 0) > 0:
+            out.append(f"{k} {meta[k]}")
+    return out
+
+
+def _cik_map(fetch: Fetch, user_agent: str, sleep) -> dict[str, int]:
+    # sec.ticker_map과 같은 표지만 재시도 sleep을 주입받기 위해 여기서 직접 부른다
+    data = get_json(fetch, sec.TICKERS_URL, None, {"User-Agent": user_agent}, source="sec/filings", sleep=sleep)
+    return {str(v["ticker"]).upper(): int(v["cik_str"]) for v in (data or {}).values()}
+
+
+def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int = 3,
+        markets: Iterable[str] = MARKETS, out: Callable[[str], None] = print,
+        sleep: Callable[[float], None] | None = None) -> dict:
+    """시장마다 공시 목록을 받아(conn이 있으면) filings에 넣고 ingest_runs에 남긴다. 한 시장 실패가 다른 시장을 막지 않는다."""
+    if not 1 <= days <= MAX_DAYS:
+        raise ValueError(f"days는 1~{MAX_DAYS}")
+    sleep = sleep or time.sleep  # 기본값을 부를 때 정해 테스트가 time.sleep을 바꿔 끼울 수 있게
+    today = today or datetime.now(KST).date()
+    start = today - timedelta(days=days - 1)
+    secrets = _secrets(env)
+    wanted = {str(m).upper() for m in markets}
+
+    def say(text: str) -> None:
+        out(redact(text, secrets))
+
+    summary = {"ok": 0, "failed": 0, "skipped": 0, "rows": 0, "partial": 0}
+    jobs = {"KR": (SOURCE_KR, "OPENDART_KEY"), "US": (SOURCE_US, "SEC_USER_AGENT")}
+    for market in MARKETS:
+        if market not in wanted:
+            continue
+        source, key_name = jobs[market]
+        key = env.get(key_name)
+        if not key:
+            say(f"키 없음 → 건너뜀: {source}")
+            summary["skipped"] += 1
+            continue
+        try:
+            run_id = store.start_run(conn, source, DATASET) if conn else None
+            if market == "KR":
+                rows, meta = kr_filings(fetch, key, start, today, sleep=sleep)
+                kinds = " · ".join(f"{name} {meta['by_kind'].get(name, 0)}" for name in KR_KINDS.values())
+                detail = f"({kinds}), 비상장 버림 {meta['dropped_unlisted']}"
+            else:
+                tickers = list(universe.US_STOCKS)
+                rows, meta = us_filings(fetch, key, tickers, start, today,
+                                        cik_map=_cik_map(fetch, key, sleep), sleep=sleep)
+                forms = " · ".join(f"{f} {n}" for f, n in sorted(meta["by_form"].items()))
+                detail = f"({forms or '없음'}), 대상 {len(tickers)}"
+            issues = _issues(meta, market)
+            note = redact("; ".join(issues), secrets) or None
+            n = upsert_filings(conn, rows) if conn else len(rows)
+            if conn:
+                store.finish_run(conn, run_id, "partial" if issues else "success", n, note)
+                conn.commit()
+            summary["ok"] += 1
+            summary["rows"] += n
+            summary["partial"] += bool(issues)
+            say(f"{source} filings: {n}건{detail}, 호출 {meta['calls']}, 기간 {start}~{today}"
+                + (f", 점검: {note}" if note else "") + ("" if conn else " (저장 안 함)"))
+        except Exception as e:  # noqa: BLE001 — 한 시장 실패가 다른 시장을 막지 않는다
+            msg = _error_text(e, secrets)
+            summary["failed"] += 1
+            if conn:
+                try:
+                    conn.rollback()  # 시작 기록도 사라지므로 새 run으로 실패를 남긴다
+                    store.finish_run(conn, store.start_run(conn, source, DATASET), "failed", 0, msg)
+                    conn.commit()
+                except Exception as e2:  # noqa: BLE001
+                    say(f"{source} filings: ingest_runs 기록 실패({type(e2).__name__})")
+            say(f"{source} filings: 실패 {msg}, 기간 {start}~{today}")
+    say(f"합계: 성공 {summary['ok']}(점검 {summary['partial']}), 실패 {summary['failed']}, "
+        f"건너뜀 {summary['skipped']}, {summary['rows']}건")
+    return summary
+
+
+def _days_arg(text: str) -> int:
+    try:
+        v = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("정수여야 한다") from None
+    if not 1 <= v <= MAX_DAYS:
+        raise argparse.ArgumentTypeError(f"1~{MAX_DAYS} 사이여야 한다")
+    return v
+
+
+def _markets_arg(text: str) -> tuple[str, ...]:
+    picked = tuple(dict.fromkeys(x.strip().upper() for x in text.split(",") if x.strip()))
+    if not picked or any(m not in MARKETS for m in picked):
+        raise argparse.ArgumentTypeError("KR,US 중에서 쉼표로 고른다")
+    return picked
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m quant.ingest.filings",
+                                 description="OpenDART 공시 목록·SEC 제출 목록을 filings 표에 넣는다(매일 수집과 별개).")
+    ap.add_argument("--days", type=_days_arg, default=3,
+                    help=f"받을 기간(일, 1~{MAX_DAYS}): KST 오늘-(days-1) ~ 오늘. 기본 3")
+    ap.add_argument("--markets", type=_markets_arg, default=MARKETS,
+                    help="쉼표 구분 시장 KR,US(기본 둘 다). KR은 OPENDART_KEY, US는 SEC_USER_AGENT가 있어야 돈다")
+    a = ap.parse_args(argv)
+    env = dict(os.environ)
+    out = functools.partial(print, flush=True)
+    conn = None
+    if env.get("DATABASE_URL"):
+        try:
+            import psycopg
+            conn = psycopg.connect(env["DATABASE_URL"])
+        except Exception as e:  # noqa: BLE001 — 메시지에 접속 문자열이 들 수 있어 종류만
+            out(f"DB 연결 실패({type(e).__name__})")
+            return 1
+    else:
+        out("DATABASE_URL 없음 → 저장 없이 건수만 확인")
+    try:
+        s = run(env, requests_fetch(), conn, days=a.days, markets=a.markets, out=out)
+    finally:
+        if conn:
+            conn.close()
+    return 1 if s["failed"] > 0 and s["ok"] == 0 else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
