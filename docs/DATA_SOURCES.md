@@ -79,3 +79,16 @@
 - 로드맵 phase 1 상태는 사람이 화면을 보고 바꾼다. 자동으로 바꾸지 않는다.
 
 **순이익 계정 이름(2026-12-02 고침)**: OpenDART 주요계정 API가 순이익을 '당기순이익(손실)' 같은 이름으로 줘 `dart.ACCOUNTS`가 못 맞췄다 — 2015~2026 R2 `kr/fund`와 DB `fundamentals`에 순이익이 없다. `dart.concept_of`로 고쳤다. **이미 받은 해는 다시 받아야 채워진다**(매주 작업은 최근 두 해만 새로 받는다). 순이익을 쓰는 새 실험은 그 전에 사람 확인 후 전부 다시 받기. 주문 없는 장부는 v1 규칙(순이익 없이)을 지켜 순이익 줄을 버린다(`ledger.record_due`가 자료를 읽을 때).
+
+## 공시 목록(filings)
+
+- 출처: 한국 OpenDART `list.json`(corp_code 없이 한 번에 90일까지, 종류 A 정기·B 주요사항·I 거래소) · 미국 SEC EDGAR `submissions`(수집 대상 주식, 8-K·10-Q·10-K·6-K·20-F와 정정). 키 이름 `OPENDART_KEY`·`SEC_USER_AGENT`(값은 비밀값에만). 코드 `quant/ingest/filings.py`, 저장은 DB `filings` 표.
+- 대상: 한국은 그 기간 공시 중 **종목코드가 있는 상장사 전부**(종목코드 없는 줄은 '비상장 버림'), 미국은 `quant/ingest/universe.py`의 `US_STOCKS`(티커 → CIK는 SEC `company_tickers.json`).
+- 호출 한도: OpenDART 하루 한도(약 2만 건)는 재무 백필·정정공시 대조와 **같은 `OPENDART_KEY`로 나눠 쓴다** — 한 실행의 기본 호출 상한 200(넘으면 `truncated`로 멈춤). SEC는 공정 접근 한도(초당 10건) 아래로 티커 사이 0.15초 쉰다.
+- 미래 데이터 금지: 접수 시각을 시·분까지 믿지 않고 `filed_at` = 접수일 현지 **23:59:59**(한국 rcept_dt의 Asia/Seoul, 미국 filingDate의 America/New_York). 그날 장중에 알았다고 치지 않으므로 신호·백테스트는 **다음 거래일부터** 쓴다.
+- 실행: `python -m quant.ingest.filings --days 3`(기간 = KST 오늘−(days−1)일 ~ 오늘, `--days` 1~89, `--markets KR,US` 기본 둘 다). 키가 없는 시장은 '키 없음 → 건너뜀' 한 줄만 쓰고 ingest_runs에도 남기지 않는다. `DATABASE_URL`이 없으면 저장 없이 건수만 확인한다. 시도한 시장이 모두 실패하면 종료 코드 1.
+- ingest_runs: source `opendart_filings`(한국)·`sec_filings`(미국), dataset `filings` — 매일 재무 수집의 `opendart`·`sec`와 **분리**한다(섞이면 상황판의 소스별 성공 판정이 끊긴다).
+- 상태 규칙: 비상장 버림만 있으면 `success`. `truncated`·잘못된 날짜(`dropped_bad_date`)·빈 제목(`dropped_no_title`)·CIK 없음(`no_cik`, 미국)이 하나라도 있으면 `partial`이고 error에 항목 이름과 건수만 적는다. 실패는 `failed`(OpenDART 상태 코드 또는 예외 종류 이름만). 한 시장 실패가 다른 시장을 막지 않는다.
+- 공개 로그·ingest_runs.error에는 건수·날짜·상태 코드·예외 종류 이름만 쓴다. 공시 제목·종목 코드·회사 이름·응답 본문·키·접속 문자열은 쓰지 않는다(마지막에 키 값으로 한 번 더 가린다).
+- **아직 매일 워크플로에 연결되지 않았다.** 매일 돌리려면 사람이 `.github/workflows/ingest.yml`에 `python -m quant.ingest.filings --days 3` 단계를 더한다(`quant/ingest/run.py`에는 끼우지 않았다).
+- **주의(상황판 필수 소스)**: 상황판의 필수 소스 목록(`lib/streak.ts` `REQUIRED_SOURCES_SQL`)은 완료 기록이 한 번이라도 있는 source를 모두 필수로 본다. 매일 워크플로에 연결하기 전에 `DATABASE_URL`을 넣고 수동 실행하면 `opendart_filings`·`sec_filings`가 '매일 안 도는 소스'가 되어 연속 성공 판정을 끊을 수 있다 → **연결 전에는 `DATABASE_URL` 없이(건수만) 돌리거나, 워크플로 연결과 함께 처음 저장한다.**
