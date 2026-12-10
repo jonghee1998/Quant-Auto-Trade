@@ -139,7 +139,9 @@ def conn():
                 cur.execute(f"select count(*) from {name}")
                 assert cur.fetchone()[0] == 0
             # id 시퀀스도 임시 스키마의 것(public ingest_runs 시퀀스를 건드리지 않음)
-            cur.execute("select pg_get_serial_sequence('ingest_runs', 'id')")
+            # pg_get_serial_sequence는 자기 임시 스키마를 별칭 'pg_temp'로 돌려주므로 실제 스키마 이름을 pg_class로 본다
+            cur.execute("select n.nspname from pg_class k join pg_namespace n on n.oid = k.relnamespace "
+                        "where k.oid = to_regclass(pg_get_serial_sequence('ingest_runs', 'id'))")
             assert cur.fetchone()[0].startswith("pg_temp_")
         c.commit()
         yield c
