@@ -84,6 +84,8 @@
 
 **순이익 계정 이름(2026-12-02 고침)**: OpenDART 주요계정 API가 순이익을 '당기순이익(손실)' 같은 이름으로 줘 `dart.ACCOUNTS`가 못 맞췄다 — 2015~2026 R2 `kr/fund`와 DB `fundamentals`에 순이익이 없다. `dart.concept_of`로 고쳤다. **이미 받은 해는 다시 받아야 채워진다**(매주 작업은 최근 두 해만 새로 받는다). 순이익을 쓰는 새 실험은 그 전에 사람 확인 후 전부 다시 받기. 주문 없는 장부는 v1 규칙(순이익 없이)을 지켜 순이익 줄을 버린다(`ledger.record_due`가 자료를 읽을 때).
 
+**재무 표 점검**: `quant/ingest/fundamentals_check.py`(읽기만, 종목 코드·값 없이 건수·날짜만)가 시장별 `fundamentals` 행을 센다 — 미래 접수일(`future`), 기간 끝 > 접수일(`after_filed`), 기간 시작 ≥ 끝(`bad_period`), `period_days` ≠ 끝−시작(시작 없으면 0, `bad_days`), NaN·무한대 값(`bad_value`), 출처(US `sec`·KR `opendart`, 상장주식수만 `data.go.kr`, 밖이면 `bad_source`), 출처별 개념(`sec.CONCEPTS` 키·`dart.ACCOUNTS` 값·`shares`, `bad_concept`)·단위(KR `opendart` `KRW`·`data.go.kr` `shares`, 미국 SEC 단위는 검사 안 함, `bad_unit`), KR 코드 6자리 `^[0-9A-Z]{6}$`(`bad_code`). 상장주식수(`data.go.kr`)는 시점 값이라 `store.upsert_kr_shares`처럼 시작일 없음·끝 날짜 = 접수일·`period_days` 0이어야 하고, 어기면 `bad_shares`(일반 기간 검사로는 못 잡는 꼴이 있어 따로 센다). **개념 없음**은 접수일이 오늘 이하인 주 출처(sec·opendart) 행 기준으로 필수 개념이 한 행도 없을 때다 — 한국 순이익이 '개념 없음'이면 위 '순이익 계정 이름' 문단대로 이미 받은 해를 다시 받아야 한다. **멈춤**은 주 출처 마지막 접수일(오늘 이하)이 US 100일·KR 130일(달력일)을 넘을 때다 — 한국은 3분기 보고서(11월 중순)와 사업보고서(3월) 사이가 약 110일, 미국은 분기 공시 사이가 더 짧다. 최근 구간 `ingest_runs`의 source `sec`·`opendart` failed 건수를 '최근 수집 실패'로 센다(dataset은 티커·작업명이라 거르지 않음; 공시 목록 `sec_filings`·`opendart_filings`와 상장주식수 `data.go.kr` 기록은 세지 않음).
+
 ## 공시 목록(filings)
 
 - 출처: 한국 OpenDART `list.json`(corp_code 없이 한 번에 90일까지, 종류 A 정기·B 주요사항·I 거래소) · 미국 SEC EDGAR `submissions`(수집 대상 주식, 8-K·10-Q·10-K·6-K·20-F와 정정). 키 이름 `OPENDART_KEY`·`SEC_USER_AGENT`(값은 비밀값에만). 코드 `quant/ingest/filings.py`, 저장은 DB `filings` 표.
