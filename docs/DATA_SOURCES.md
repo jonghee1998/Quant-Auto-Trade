@@ -41,6 +41,10 @@
 
 대상 목록: `quant/ingest/universe.py`. 품질 점검(중복·고가<저가·하루 ±50% 급변·미국 시세의 NYSE 휴장일 행·관측 구간 안의 빠진 거래일·한국 시세의 KRX 휴장일 행(날짜별 묶음)·관측 구간 안의 빠진 거래일(2024~2026, quant/kr_calendar.py))은 `ingest_runs`에 `partial`로 남긴다. 전 종목 일별 수집은 토·일을 요청하지 않음(휴장 평일은 요청하고 빈 응답으로 판단).
 
+시세 표 점검(`quant/ingest/prices_check.py`, 읽기만): 전체 이력의 미래·주말·휴장일 행, 고가<저가, 유한한 양수가 아닌 가격·조정계수(0 이하·NaN·무한대), 음수·NaN·무한대 거래량, 출처(US tiingo·KR data.go.kr) 위반 건수, 멈춤 기준(주말·휴장일 행을 뺀 마지막 거래일 뒤 평일 3일 초과), 최근 구간(그 시장 현지 since 00:00~지금)에 시작한 ingest_runs의 failed 건수. 달력 지원 연도(quant/market_calendar.py·quant/kr_calendar.py) 밖 날짜는 판정하지 않고 참고로만 센다.
+
+점검 실행: `python -m quant.ingest.prices_check --days 7`(출력은 건수·날짜·항목 이름·예외 종류 이름뿐, --days는 최근 행 수와 수집 기록 구간에만 적용, 종료 코드 정상 0·점검 1·인자 오류 2·DATABASE_URL 없음 0).
+
 ## 화면 배포 (Cloudflare Workers, 무료)
 `deploy-cf.yml`이 main의 화면 변경마다 배포한다. Secrets: `CLOUDFLARE_API_TOKEN`(템플릿 "Edit Cloudflare Workers"), `CLOUDFLARE_ACCOUNT_ID`. 주소는 `https://quant-auto-trade.<계정 하위도메인>.workers.dev`. `DATABASE_URL`이 있으면 Worker 비밀값으로 넣어 실데이터를 보여 준다(가짜 값 없이 "데이터 연결 중"과 이유를 보여 준다: DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두: quotes가 배열이 아니거나 summary가 문자열이 아님) · DB 읽기 오류 → DB 연결 실패).
 
