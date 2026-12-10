@@ -93,6 +93,7 @@
 - **아직 매일 워크플로에 연결되지 않았다.** 매일 돌리려면 사람이 `.github/workflows/ingest.yml`에 `python -m quant.ingest.filings --days 3` 단계를 더한다(`quant/ingest/run.py`에는 끼우지 않았다).
 - **주의(상황판 필수 소스)**: 상황판의 필수 소스 목록(`lib/streak.ts` `REQUIRED_SOURCES_SQL`)은 완료 기록이 한 번이라도 있는 source를 모두 필수로 본다. 매일 워크플로에 연결하기 전에 `DATABASE_URL`을 넣고 수동 실행하면 `opendart_filings`·`sec_filings`가 '매일 안 도는 소스'가 되어 연속 성공 판정을 끊을 수 있다 → **연결 전에는 `DATABASE_URL` 없이(건수만) 돌리거나, 워크플로 연결과 함께 처음 저장한다.**
 - 점검 규칙(`quant/ingest/filings_check.py`, 읽기만): 시장별로 접수일 현지 23:59:59·출처(opendart/sec)·종류(KR 정기·주요사항·거래소, US 수집 서식)·코드(KR 6자리 영문·숫자)·접수번호(KR 14자리 숫자, US accession 형식) 위반 건수와, 현지 접수일이 그 시장 오늘보다 뒤인 미래 행을 센다(오늘 접수분의 23:59:59는 정상). 미래 행은 마지막 접수일·최근 건수에서 뺀다. 마지막 접수일 뒤 평일 3일이 넘으면 멈춤, 가장 최근에 시작한 ingest_runs(started_at·id 순)가 failed면 문제로 본다.
+- 점검 실행: `python -m quant.ingest.filings_check --days 7`(읽기만 — 시장별 전체·최근 건수, 마지막 접수일, 위 규칙의 위반 건수, 최근 ingest_runs 실패). 출력은 건수·날짜·항목 이름·예외 종류 이름뿐이고 인자 오류도 고정 문구만 쓴다(종료 코드 2). 쿼리 오류는 rollback 후 다음 시장을 계속하고, rollback까지 실패하면 남은 시장을 점검 실패로 센다. 점검이 있으면 종료 코드 1, DATABASE_URL이 없으면 건너뜀(0). 휴장일은 보지 않아 긴 연휴 뒤에는 멈춤으로 나올 수 있다.
 
 ## ECOS(한국은행)
 

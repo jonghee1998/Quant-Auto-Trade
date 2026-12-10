@@ -1,5 +1,7 @@
 """quant/ingest/filings_check.py 순수 함수·SQL 상수 테스트(인터넷·DB 없음, 합성 값만)."""
 import re
+import sys
+import types
 from datetime import date, datetime, timezone
 
 import pytest
@@ -145,3 +147,263 @@ def test_rules_regex():
     assert not re.search(us["receipt_re"], "TESTRCPT0001")
     assert re.search(us["code_re"], "TEST")
     assert not re.search(us["code_re"], "")
+
+
+# run · main (가짜 conn — 커서가 합성 집계 행을 돌려줌)
+
+FAKE_DB = "postgresql://u:p@h/db"
+FORBIDDEN = (FAKE_DB, "TEST01", "합성 공시", "20300116000001", "0000000000-30-000001", "TESTRCPT0001")
+NOW = datetime(2030, 1, 16, 12, 0, tzinfo=timezone.utc)  # KST 1/16 21:00, NY 1/16 07:00
+
+
+class Boom(RuntimeError):
+    pass
+
+
+class RollbackBoom(ConnectionError):
+    pass
+
+
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self._row = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        c = self.conn
+        c.executed.append((sql, dict(params or {})))
+        if sql == fc.MARKET_SQL:
+            m = params["market"]
+            if c.query_error or m in c.fail_markets:
+                raise Boom(f"query failed {FAKE_DB} TEST01")
+            s = {"total": 10, "recent": 5, "latest_day": params["today"], "future": 0, "not_eod": 0,
+                 "bad_source": 0, "bad_kind": 0, "bad_code": 0, "bad_receipt": 0}
+            s.update(c.stats.get(m, {}))
+            self._row = tuple(s[k] for k in fc.MARKET_COLUMNS)
+        elif sql == fc.RUNS_SQL:
+            self._row = c.runs.get(params["source"])
+        else:
+            raise AssertionError("모르는 SQL")
+
+    def fetchone(self):
+        return self._row
+
+
+class FakeConn:
+    def __init__(self, stats=None, runs=None, fail_markets=(), query_error=False, rollback_error=False,
+                 close_error=False):
+        self.stats = stats or {}
+        self.runs = runs or {}
+        self.fail_markets = set(fail_markets)
+        self.query_error = query_error
+        self.rollback_error = rollback_error
+        self.close_error = close_error
+        self.executed: list = []
+        self.commits = 0
+        self.rollbacks = 0
+        self.closed = 0
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+        if self.rollback_error:
+            raise RollbackBoom(f"rollback failed {FAKE_DB} TEST01")
+
+    def close(self):
+        self.closed += 1
+        if self.close_error:
+            raise OSError(f"close failed {FAKE_DB} TEST01")
+
+    def markets_queried(self):
+        return [p["market"] for sql, p in self.executed if sql == fc.MARKET_SQL]
+
+
+def collect():
+    lines: list[str] = []
+    return lines, lines.append
+
+
+def assert_clean(text: str):
+    for bad in FORBIDDEN:
+        assert bad not in text
+
+
+def use_fake_psycopg(monkeypatch, conn):
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda url: conn))
+    monkeypatch.setenv("DATABASE_URL", FAKE_DB)
+
+
+def assert_read_only(conn):
+    for sql, _ in conn.executed:
+        low = sql.lower()
+        for word in ("insert", "update", "delete"):
+            assert word not in low
+    assert conn.commits == 0
+
+
+def test_run_two_markets_ok():
+    conn = FakeConn(runs={"opendart_filings": ("success", datetime(2030, 1, 16, 1, 0, tzinfo=timezone.utc))})
+    lines, out = collect()
+    res = fc.run(conn, now=NOW, out=out)
+    assert res == {"ok": 2, "problem": 0, "problems": {"KR": [], "US": []}}
+    assert sum(1 for x in lines if x.endswith("→ 정상")) == 2
+    assert lines[0] == ("KR filings: 전체 10건, 최근 7일 5건, 마지막 접수일 2030-01-16(평일 0일 전), "
+                        "최근 수집 success 2030-01-16 → 정상")
+    assert lines[1].startswith("US filings: ") and "최근 수집 기록 없음" in lines[1]
+    assert lines[-1] == "합계: 정상 2, 점검 0"
+    assert_read_only(conn)
+    assert conn.rollbacks == 0
+    assert_clean("\n".join(lines))
+
+
+def test_run_problem_line_and_latest_none():
+    conn = FakeConn(stats={"US": {"latest_day": None, "future": 2}},
+                    runs={"sec_filings": ("failed", None)})
+    lines, out = collect()
+    res = fc.run(conn, now=NOW, out=out)
+    assert res["ok"] == 1 and res["problem"] == 1
+    assert res["problems"]["US"] == ["future 2", "멈춤(마지막 접수일 없음)", "최근 수집 실패"]
+    assert lines[1] == ("US filings: 전체 10건, 최근 7일 5건, 마지막 접수일 없음, 최근 수집 failed "
+                        "→ 점검: future 2 · 멈춤(마지막 접수일 없음) · 최근 수집 실패")
+    assert lines[-1] == "합계: 정상 1, 점검 1"
+
+
+def test_run_params_use_local_today():
+    # UTC 1/17 03:00 = KST 1/17 12:00, NY(EST) 1/16 22:00
+    now = datetime(2030, 1, 17, 3, 0, tzinfo=timezone.utc)
+    conn = FakeConn()
+    fc.run(conn, days=3, now=now, out=lambda *_: None)
+    p = {p["market"]: p for sql, p in conn.executed if sql == fc.MARKET_SQL}
+    assert p["KR"]["today"] == date(2030, 1, 17) and p["KR"]["since"] == date(2030, 1, 15)
+    assert p["US"]["today"] == date(2030, 1, 16) and p["US"]["since"] == date(2030, 1, 14)
+    assert p["KR"]["tz"] == "Asia/Seoul" and p["US"]["tz"] == "America/New_York"
+    assert p["KR"]["source"] == "opendart" and p["US"]["source"] == "sec"
+    assert p["KR"]["kinds"] == fc.RULES["KR"]["kinds"]
+    runs = [p["source"] for sql, p in conn.executed if sql == fc.RUNS_SQL]
+    assert runs == ["opendart_filings", "sec_filings"]
+
+
+def test_run_query_error_rolls_back_and_continues():
+    conn = FakeConn(fail_markets={"KR"})
+    lines, out = collect()
+    res = fc.run(conn, now=NOW, out=out)
+    assert res == {"ok": 1, "problem": 1, "problems": {"KR": ["점검 실패(Boom)"], "US": []}}
+    assert conn.rollbacks == 1
+    assert conn.markets_queried() == ["KR", "US"]
+    assert lines[0] == "KR filings: 점검 실패(Boom)"
+    assert lines[-1] == "합계: 정상 1, 점검 1"
+    assert_clean("\n".join(lines))
+    assert_read_only(conn)
+
+
+def test_run_query_and_rollback_fail():
+    conn = FakeConn(query_error=True, rollback_error=True)
+    lines, out = collect()
+    res = fc.run(conn, now=NOW, out=out)
+    assert res == {"ok": 0, "problem": 2, "problems": {
+        "KR": ["점검 실패(Boom)"], "US": ["점검 실패(연결 복구 실패)"]}}
+    assert conn.markets_queried() == ["KR"]
+    assert all(p.get("market") != "US" for _, p in conn.executed)
+    assert conn.rollbacks == 1
+    assert "연결 복구 실패(RollbackBoom)" in lines
+    assert "US filings: 점검 실패(연결 복구 실패)" in lines
+    assert lines[-1] == "합계: 정상 0, 점검 2"
+    assert_clean("\n".join(lines))
+    assert_read_only(conn)
+
+
+def test_main_ok_returns_0(monkeypatch, capsys):
+    conn = FakeConn()
+    use_fake_psycopg(monkeypatch, conn)
+    assert fc.main([]) == 0
+    out = capsys.readouterr()
+    assert "합계: 정상 2, 점검 0" in out.out
+    assert conn.closed == 1
+    assert_read_only(conn)
+    assert_clean(out.out + out.err)
+
+
+def test_main_problem_returns_1(monkeypatch, capsys):
+    conn = FakeConn(stats={"KR": {"bad_code": 1}})
+    use_fake_psycopg(monkeypatch, conn)
+    assert fc.main([]) == 1
+    assert "합계: 정상 1, 점검 1" in capsys.readouterr().out
+
+
+def test_main_all_fail_no_traceback(monkeypatch, capsys):
+    conn = FakeConn(query_error=True, rollback_error=True, close_error=True)
+    use_fake_psycopg(monkeypatch, conn)
+    assert fc.main([]) == 1  # SystemExit·예외 없이 반환
+    out = capsys.readouterr()
+    assert "Traceback" not in out.out + out.err
+    assert "합계: 정상 0, 점검 2" in out.out
+    assert conn.closed == 1
+    for text in (out.out, out.err):
+        assert FAKE_DB not in text and "TEST01" not in text
+    assert_clean(out.out + out.err)
+
+
+def test_main_markets_kr_only(monkeypatch, capsys):
+    conn = FakeConn()
+    use_fake_psycopg(monkeypatch, conn)
+    assert fc.main(["--markets", "KR", "--days", "3"]) == 0
+    assert conn.markets_queried() == ["KR"]
+    assert all(p.get("source") != "sec_filings" for _, p in conn.executed)
+    out = capsys.readouterr().out
+    assert "US filings" not in out and "최근 3일" in out
+
+
+def test_main_without_database_url(monkeypatch, capsys):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert fc.main([]) == 0
+    assert capsys.readouterr().out.strip() == "DATABASE_URL 없음 → 점검 건너뜀"
+
+
+def test_main_db_connect_failure_returns_1(monkeypatch, capsys):
+    def boom(url):
+        raise RuntimeError(f"could not connect {url}")
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=boom))
+    monkeypatch.setenv("DATABASE_URL", FAKE_DB)
+    assert fc.main([]) == 1
+    out = capsys.readouterr()
+    assert "DB 연결 실패(RuntimeError)" in out.out
+    assert_clean(out.out + out.err)
+
+
+@pytest.mark.parametrize("argv,secret", [
+    (["--days", "0"], None),
+    (["--days", "90"], None),
+    (["--days", "x"], None),
+    (["--markets", "KR,JP"], "JP"),
+    (["--markets", "TEST01"], "TEST01"),
+    (["--days", FAKE_DB], FAKE_DB),
+    (["--db=" + FAKE_DB], FAKE_DB),
+    (["TEST01"], "TEST01"),
+])
+def test_main_arg_errors(monkeypatch, capsys, argv, secret):
+    monkeypatch.setenv("DATABASE_URL", FAKE_DB)
+    with pytest.raises(SystemExit) as ei:
+        fc.main(argv)
+    assert ei.value.code == 2
+    out = capsys.readouterr()
+    assert out.err.strip() == fc.ARG_ERROR
+    assert out.out == ""
+    for value in argv:
+        if value.startswith("--") and "=" not in value:
+            continue
+        assert value not in out.out and value not in out.err
+    if secret:
+        assert secret not in out.out + out.err
+    assert_clean(out.out + out.err)

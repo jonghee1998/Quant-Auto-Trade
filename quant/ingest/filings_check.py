@@ -11,7 +11,11 @@
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+import argparse
+import functools
+import os
+import sys
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .filings import KR_KINDS, KST, MARKETS, NY, SOURCE_KR, SOURCE_US, US_FORMS
@@ -121,3 +125,139 @@ def judge(market: str, stats: dict, last_run: tuple[str, datetime] | None, today
             day = at.astimezone(ZoneInfo(RULES[market]["tz"])).date() if at is not None else None
             problems.append(f"최근 수집 실패({day.isoformat()})" if day else "최근 수집 실패")
     return problems
+
+
+# ---- 독립 명령 ------------------------------------------------------------------
+
+ARG_ERROR = "인자 오류 → --markets는 KR,US 중에서, --days는 1~89 정수"
+MAX_DAYS = 89
+
+
+def _fmt_line(market: str, days: int, stats: dict, last_run, today: date, problems: list[str]) -> str:
+    latest = stats.get("latest_day")
+    if latest is None:
+        latest_txt = "없음"
+    else:
+        latest_txt = f"{latest.isoformat()}(평일 {weekdays_after(latest, today)}일 전)"
+    if last_run is None:
+        run_txt = "기록 없음"
+    else:
+        status, at = last_run
+        day = at.astimezone(ZoneInfo(RULES[market]["tz"])).date().isoformat() if at is not None else None
+        run_txt = f"{status} {day}" if day else f"{status}"
+    total = int(stats.get("total") or 0)
+    recent = int(stats.get("recent") or 0)
+    head = (f"{market} filings: 전체 {total}건, 최근 {days}일 {recent}건, "
+            f"마지막 접수일 {latest_txt}, 최근 수집 {run_txt}")
+    return f"{head} → 정상" if not problems else f"{head} → 점검: {' · '.join(problems)}"
+
+
+def _check_market(conn, market: str, days: int, now: datetime):
+    rule = RULES[market]
+    today = local_today(market, now)
+    since = today - timedelta(days=days - 1)
+    params = {"market": market, "tz": rule["tz"], "today": today, "since": since, "source": rule["source"],
+              "kinds": list(rule["kinds"]), "code_re": rule["code_re"], "receipt_re": rule["receipt_re"]}
+    with conn.cursor() as cur:
+        cur.execute(MARKET_SQL, params)
+        row = cur.fetchone()
+        stats = dict(zip(MARKET_COLUMNS, row)) if row is not None else {}
+        cur.execute(RUNS_SQL, {"source": rule["run_source"]})
+        r = cur.fetchone()
+    last_run = (r[0], r[1]) if r is not None else None
+    return stats, last_run, today, judge(market, stats, last_run, today)
+
+
+def run(conn, markets=MARKETS, days: int = 7, now: datetime | None = None, out=print) -> dict:
+    """시장별로 읽기 전용 집계를 하고 한 줄씩 쓴다. DB 예외는 밖으로 내보내지 않는다(종류 이름만)."""
+    now = now or datetime.now(timezone.utc)
+    ok, bad = 0, 0
+    problems_by: dict[str, list[str]] = {}
+    broken = False
+    for market in markets:
+        if broken:
+            msg = "점검 실패(연결 복구 실패)"
+            out(f"{market} filings: {msg}")
+            problems_by[market] = [msg]
+            bad += 1
+            continue
+        try:
+            stats, last_run, today, problems = _check_market(conn, market, days, now)
+        except Exception as e:  # noqa: BLE001 — 메시지에 접속 문자열·값이 들 수 있어 종류만
+            msg = f"점검 실패({type(e).__name__})"
+            out(f"{market} filings: {msg}")
+            problems_by[market] = [msg]
+            bad += 1
+            try:
+                conn.rollback()
+            except Exception as e2:  # noqa: BLE001
+                out(f"연결 복구 실패({type(e2).__name__})")
+                broken = True
+            continue
+        out(_fmt_line(market, days, stats, last_run, today, problems))
+        problems_by[market] = problems
+        if problems:
+            bad += 1
+        else:
+            ok += 1
+    out(f"합계: 정상 {ok}, 점검 {bad}")
+    return {"ok": ok, "problem": bad, "problems": problems_by}
+
+
+class _Parser(argparse.ArgumentParser):
+    """오류 메시지(사용자가 넘긴 값이 들 수 있음)를 쓰지 않고 고정 문구만 쓴다."""
+
+    def error(self, message):  # noqa: ARG002
+        sys.stderr.write(ARG_ERROR + "\n")
+        raise SystemExit(2)
+
+
+def _days_arg(s: str) -> int:
+    try:
+        n = int(s)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("정수가 아님") from None
+    if not 1 <= n <= MAX_DAYS:
+        raise argparse.ArgumentTypeError("범위 밖")
+    return n
+
+
+def _markets_arg(s: str) -> tuple[str, ...]:
+    items = [x.strip().upper() for x in s.split(",") if x.strip()]
+    if not items or any(x not in RULES for x in items):
+        raise argparse.ArgumentTypeError("모르는 시장")
+    return tuple(dict.fromkeys(items))
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = _Parser(prog="python -m quant.ingest.filings_check",
+                 description="filings 표의 공시 줄 규칙과 수집 멈춤을 읽기만 해서 점검한다(건수·날짜만 출력).")
+    ap.add_argument("--markets", type=_markets_arg, default=MARKETS, help="쉼표 구분 시장 KR,US(기본 둘 다)")
+    ap.add_argument("--days", type=_days_arg, default=7, help=f"최근 구간(일, 1~{MAX_DAYS}). 기본 7")
+    a = ap.parse_args(argv)
+    out = functools.partial(print, flush=True)
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        out("DATABASE_URL 없음 → 점검 건너뜀")
+        return 0
+    try:
+        import psycopg
+        conn = psycopg.connect(url)
+    except Exception as e:  # noqa: BLE001 — 메시지에 접속 문자열이 들 수 있어 종류만
+        out(f"DB 연결 실패({type(e).__name__})")
+        return 1
+    s = None
+    try:
+        s = run(conn, markets=a.markets, days=a.days, out=out)
+    except Exception as e:  # noqa: BLE001 — run은 DB 예외를 잡지만, 남은 예외도 종류만
+        out(f"점검 실패({type(e).__name__})")
+    finally:
+        try:
+            conn.close()
+        except Exception as e:  # noqa: BLE001
+            out(f"연결 닫기 실패({type(e).__name__})")
+    return 1 if s is None or s["problem"] > 0 else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
