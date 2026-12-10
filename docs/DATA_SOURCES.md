@@ -45,6 +45,10 @@
 
 점검 실행: `python -m quant.ingest.prices_check --days 7`(출력은 건수·날짜·항목 이름·예외 종류 이름뿐, --days는 최근 행 수와 수집 기록 구간에만 적용, 종료 코드 정상 0·점검 1·인자 오류 2·DATABASE_URL 없음 0).
 
+**뉴스 표 점검**: `quant/ingest/news_check.py`(읽기만, 제목·주소·언론사·티커·dataset·error 없이 건수·날짜·고정 출처 이름만)가 `news` 행을 시장별로 센다. news 표에 시장 열이 없어 출처(source)로 나눈다 — KR `google_news`·`naver`, US `google_news_en`·`finnhub_market`·`finnhub`. 위반 열: 게시 시각이 지금+10분보다 미래(`future`), `url_hash`가 32자리 소문자 16진수가 아님(`bad_hash`), 주소가 http(s)가 아니거나 호스트가 비었거나 주소 어디든 공백 글자가 있음(사용자 정보·IPv6 대괄호 호스트도 위반, `bad_url`), 제목이 비었거나 공백 글자뿐(`empty_title`), `finnhub` 행의 빈 티커 배열이나 `^[A-Z0-9.-]{1,10}$`가 아닌·NULL 티커(`bad_tickers`; 같은 url이 다시 오면 저장이 티커만 합치므로 finnhub이 아닌 행의 티커는 위반 아님). 두 시장 출처 밖 행(`bad_source`)은 `--markets`와 무관하게 시장 점검 뒤 'ALL' 줄에서 한 번 센다(출처 이름은 출력하지 않음). **필수 출처**(키 없이 늘 도는 KR `google_news`·US `google_news_en`)는 지금 이하 행이 없으면 '출처 없음', 마지막 게시가 72시간을 넘게 지나면 '새 기사 멈춤'이다 — 이것은 '그 출처 이름으로 저장된 새 기사 없음'을 뜻하며, 같은 url이 다른 출처로 먼저 들어오면 생길 수 있어 수집 실패와 같지 않다. **선택 출처**(키가 있을 때만 도는 `naver`·`finnhub`·`finnhub_market`)는 0행이거나 오래된 행만 있어도 문제로 세지 않고 줄에 '선택'으로 표시만 한다. 최근 구간 `ingest_runs` failed 건수를 '최근 수집 실패'로 센다(KR = `naver`·dataset이 `en:`으로 시작하지 않는 `google_news`, US = `finnhub`·dataset이 `en:`으로 시작하는 `google_news`). 시장마다, 그리고 전역 점검도 따로 읽기 전용 스냅샷(repeatable read, read only)에서 읽어 한 줄 안의 숫자가 같은 시점이다. 매일 워크플로에는 아직 연결하지 않았다.
+
+뉴스 점검 실행: `python -m quant.ingest.news_check --days 7`(출력은 건수·날짜·항목 이름·예외 종류 이름뿐, --days는 최근 행 수와 수집 기록 구간에만 적용, 종료 코드 정상 0·점검 1·인자 오류 2·DATABASE_URL 없음 0).
+
 ## 화면 배포 (Cloudflare Workers, 무료)
 `deploy-cf.yml`이 main의 화면 변경마다 배포한다. Secrets: `CLOUDFLARE_API_TOKEN`(템플릿 "Edit Cloudflare Workers"), `CLOUDFLARE_ACCOUNT_ID`. 주소는 `https://quant-auto-trade.<계정 하위도메인>.workers.dev`. `DATABASE_URL`이 있으면 Worker 비밀값으로 넣어 실데이터를 보여 준다(가짜 값 없이 "데이터 연결 중"과 이유를 보여 준다: DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두: quotes가 배열이 아니거나 summary가 문자열이 아님) · DB 읽기 오류 → DB 연결 실패).
 
