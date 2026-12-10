@@ -6,10 +6,15 @@
 - 실제 fundamentals·ingest_runs는 건드리지 않는다: 연결마다 같은 모양의 임시 표를 만들고
   (기본 search_path에서 pg_temp가 먼저 찾아져 이름만 쓴 표가 임시 표를 가리킨다) 합성 줄만 넣는다.
   ingest_runs 임시 표는 public 시퀀스를 기본값으로 복사하므로 합성 id를 명시하고, 시퀀스 상태가 그대로인지 본다.
-- 이 스텝은 run 없이 MARKET_SQL·CONCEPT_SQL·LATEST_SQL·RUNS_SQL을 market_params·runs_params로 실행한다.
+- 위반 항목 테스트는 run 없이 MARKET_SQL·CONCEPT_SQL·LATEST_SQL·RUNS_SQL을 market_params·runs_params로 실행한다.
+- run 테스트는 ProxyConn으로 부르고 실행된 SQL(SNAPSHOT_SQL과 select뿐)·commit 0회·rollback 횟수를 기록한다.
+  run이 시장마다 rollback하므로 합성 행은 run 전에 commit한다.
+- 스냅샷 테스트만 임시 표 대신(임시 표는 다른 연결에서 안 보임) 테스트마다 고유 스키마를 만들고 두 연결의
+  search_path를 그 스키마로 둔다. public 표는 읽지도 쓰지도 않고 끝나면 스키마를 drop한다.
 """
 import os
 import re
+import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -391,3 +396,209 @@ def test_runs_by_source_only(conn):
     us = read_all(conn, "US")
     assert us[3]["failed"] == 1 and us[3]["total"] == 1
     assert judge_of("US", us) == ["최근 수집 실패 1건"]
+
+
+# ---- run (ProxyConn) ---------------------------------------------------------------
+
+class ProxyCursor:
+    def __init__(self, owner, real):
+        self.owner = owner
+        self.real = real
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.real.close()
+        return False
+
+    def execute(self, sql, params=None):
+        self.owner.sqls.append(sql)
+        r = self.real.execute(sql, params)
+        hook = self.owner.after_market_sql
+        if hook is not None and sql == _fc().MARKET_SQL and (params or {}).get("market") == "KR":
+            self.owner.after_market_sql = None
+            hook()
+        return r
+
+    def fetchone(self):
+        return self.real.fetchone()
+
+    def fetchall(self):
+        return self.real.fetchall()
+
+
+class ProxyConn:
+    """실행된 SQL·commit·rollback을 기록한다. rollback은 실제 연결로 넘기고, commit은 기록 뒤 AssertionError."""
+
+    def __init__(self, real, after_market_sql=None):
+        self.real = real
+        self.sqls: list = []
+        self.commits = 0
+        self.rollbacks = 0
+        self.after_market_sql = after_market_sql
+
+    def cursor(self):
+        return ProxyCursor(self, self.real.cursor())
+
+    def rollback(self):
+        self.rollbacks += 1
+        self.real.rollback()
+
+    def commit(self):  # run은 부르지 않아야 한다
+        self.commits += 1
+        raise AssertionError("commit 호출")
+
+
+BANNED_TEXT = ("TEST", "1234.5", "5000", "NaN", "inf", "Infinity", "postgres://", "postgresql://")
+
+
+def check_run(conn, after_market_sql=None):
+    """run을 ProxyConn으로 부르고 읽기 전용·출력 비공개를 확인한 뒤 (결과, 출력 줄, proxy)."""
+    fu = _fc()
+    proxy = ProxyConn(conn, after_market_sql)
+    lines: list[str] = []
+    res = fu.run(proxy, days=DAYS, now=NOW, out=lines.append)
+    assert proxy.commits == 0
+    assert proxy.rollbacks == 2 * len(fu.MARKETS)
+    allowed = (fu.SNAPSHOT_SQL, fu.MARKET_SQL, fu.CONCEPT_SQL, fu.LATEST_SQL, fu.RUNS_SQL)
+    assert proxy.sqls == list(allowed) * len(fu.MARKETS)
+    for s in proxy.sqls:
+        assert s == fu.SNAPSHOT_SQL or s.strip().lower().startswith("select")
+    for ps in res["problems"].values():
+        assert not any(p.startswith("점검 실패") for p in ps)
+    text = "\n".join(lines)
+    banned = list(BANNED_TEXT)
+    url = os.environ.get("TEST_DATABASE_URL")
+    if url:
+        banned.append(url)
+    for bad in banned:
+        assert bad not in text
+    return res, lines, proxy
+
+
+def test_run_normal_both_markets(conn):
+    base_rows(conn)
+    before = snapshot(conn)
+    res, lines, _ = check_run(conn)
+    assert res == {"ok": 2, "problem": 0, "problems": {"KR": [], "US": []}}
+    kr = [x for x in lines if x.startswith("KR fundamentals:")]
+    us = [x for x in lines if x.startswith("US fundamentals:")]
+    assert len(kr) == 1 and kr[0].endswith("→ 정상")
+    assert len(us) == 1 and us[0].endswith("→ 정상")
+    assert lines[-1] == "합계: 정상 2, 점검 0"
+    conn.rollback()
+    assert snapshot(conn) == before
+
+
+def test_run_kr_future_violation(conn):
+    base_rows(conn)
+    add_fund(conn, "KR", "revenue", filed_date=date(2024, 1, 19), period_start=date(2023, 10, 1),
+             period_end=date(2023, 12, 31), period_days=91)
+    before = snapshot(conn)
+    res, lines, _ = check_run(conn)
+    assert res["ok"] == 1 and res["problem"] == 1
+    assert "future 1" in res["problems"]["KR"]
+    assert res["problems"]["US"] == []
+    kr = [x for x in lines if x.startswith("KR fundamentals:")]
+    us = [x for x in lines if x.startswith("US fundamentals:")]
+    assert len(kr) == 1 and "→ 점검:" in kr[0] and "future 1" in kr[0]
+    assert len(us) == 1 and us[0].endswith("→ 정상")
+    assert lines[-1] == "합계: 정상 1, 점검 1"
+    conn.rollback()
+    assert snapshot(conn) == before
+
+
+# ---- 시장별 한 스냅샷(두 연결, 고유 스키마) -------------------------------------------
+
+@pytest.fixture
+def schema_conns():
+    """(점검 연결, 쓰기 연결). 둘 다 search_path를 테스트 전용 스키마 하나로 둔다."""
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL 없음")
+    kwargs = safe_connect_kwargs(url, os.environ)
+    if kwargs is None:
+        pytest.fail("TEST_DATABASE_URL이 로컬 _test DB가 아님", pytrace=False)
+    import psycopg
+    from psycopg import sql
+
+    name = f"fc_snap_{secrets.token_hex(6)}"
+    ident = sql.Identifier(name)
+    writer = psycopg.connect(**kwargs)
+    reader = None
+    try:
+        seq_before = seq_state(writer)
+        with writer.cursor() as cur:
+            cur.execute(sql.SQL("create schema {}").format(ident))
+            for t in TABLES:
+                cur.execute(sql.SQL("create table {}.{} (like public.{} including all)").format(
+                    ident, sql.Identifier(t), sql.Identifier(t)))
+        writer.commit()
+        reader = psycopg.connect(**kwargs)
+        for c in (writer, reader):
+            with c.cursor() as cur:
+                cur.execute(sql.SQL("set search_path to {}").format(ident))
+                for t in TABLES:
+                    cur.execute("select n.nspname from pg_class k join pg_namespace n on n.oid = k.relnamespace "
+                                "where k.oid = to_regclass(%s)", (t,))
+                    assert cur.fetchone()[0] == name
+                    cur.execute(sql.SQL("select count(*) from {}").format(sql.Identifier(t)))
+                    assert cur.fetchone()[0] == 0
+            c.commit()
+        yield reader, writer
+        reader.rollback()
+        writer.rollback()
+        assert seq_state(writer) == seq_before
+    finally:
+        if reader is not None:
+            reader.close()
+        try:
+            writer.rollback()
+            with writer.cursor() as cur:
+                cur.execute(sql.SQL("drop schema if exists {} cascade").format(ident))
+            writer.commit()
+        finally:
+            writer.close()
+
+
+def test_run_snapshot_ignores_commit_after_market_sql(schema_conns):
+    reader, writer = schema_conns
+    fu = _fc()
+    base_rows(writer, markets=("US",))
+    kr_today = TODAY["KR"]
+    fired = []
+
+    def commit_kr_rows():
+        for c in sorted(fu.RULES["KR"]["required_concepts"]):
+            over = {"filed_date": kr_today, "period_end": kr_today - timedelta(days=18),
+                    "period_start": kr_today - timedelta(days=109), "period_days": 91}
+            if c in ("equity", "assets"):
+                over.update(period_start=None, period_days=0)
+            add_fund(writer, "KR", c, **over)
+        add_kr_shares(writer, period_end=kr_today, filed_date=kr_today)
+        started = datetime(2024, 1, 18, 9, 0, tzinfo=KST)
+        add_run(writer, 990101, "opendart", "2024Q1 1/1", started, "failed", started + timedelta(minutes=1))
+        fired.append(True)
+
+    res, lines, _ = check_run(reader, after_market_sql=commit_kr_rows)
+    assert fired == [True]
+    assert res["problems"]["KR"] == ["행 없음"]
+    assert res["problems"]["US"] == []
+    assert res["ok"] == 1 and res["problem"] == 1
+    (kr,) = [x for x in lines if x.startswith("KR fundamentals:")]
+    assert "종목 0개" in kr and "전체 0행" in kr and "최근 7일 접수 0행" in kr
+    assert "마지막 접수일 없음" in kr
+    for c in sorted(fu.RULES["KR"]["required_concepts"]):
+        assert f"{c} 0" in kr
+    assert "최근 수집 0회 중 실패 0" in kr
+    assert kr.endswith("→ 점검: 행 없음")
+    assert lines[-1] == "합계: 정상 1, 점검 1"
+    # run 뒤 새 트랜잭션에서는 커밋된 행이 보인다(훅이 실제로 커밋했음)
+    reader.rollback()
+    with reader.cursor() as cur:
+        cur.execute("select count(*) from fundamentals where market = 'KR'")
+        assert cur.fetchone()[0] == len(fu.RULES["KR"]["required_concepts"]) + 1
+        cur.execute("select count(*) from ingest_runs where source = 'opendart' and status = 'failed'")
+        assert cur.fetchone()[0] == 1
+    reader.rollback()
