@@ -75,10 +75,10 @@ def test_order_and_rollback_before_each_run():
     for n in ck.NAMES:
         want += ["rollback", ("run", n, 5, NOW)]
     assert log == want
-    assert res == {"ok": 5, "problem": 0, "failed": 0, "by": {n: "ok" for n in ck.NAMES}}
+    assert res == {"ok": 6, "problem": 0, "failed": 0, "by": {n: "ok" for n in ck.NAMES}}
     heads = [x for x in lines if x.startswith("[")]
     assert heads == [f"[{n}]" for n in ck.NAMES]
-    assert lines[-1] == "전체: 정상 5, 점검 0, 실패 0"
+    assert lines[-1] == "전체: 정상 6, 점검 0, 실패 0"
 
 
 def test_exception_does_not_stop_next_and_only_type_printed():
@@ -95,13 +95,13 @@ def test_exception_does_not_stop_next_and_only_type_printed():
 
 def test_classification_of_existing_return_shapes():
     log = []
-    spec = [("prices", OK), ("news", PROBLEM), ("fundamentals", FAILED), ("filings", BROKEN), ("daily_brief", OK)]
+    spec = [("prices", OK), ("news", PROBLEM), ("fundamentals", FAILED), ("filings", BROKEN), ("daily_brief", OK), ("runs", OK)]
     lines = []
     res = ck.run_all(FakeConn(log), now=NOW, out=lines.append, checks=fake_checks(log, spec))
-    assert res == {"ok": 2, "problem": 1, "failed": 2,
+    assert res == {"ok": 3, "problem": 1, "failed": 2,
                    "by": {"prices": "ok", "news": "problem", "fundamentals": "failed", "filings": "failed",
-                          "daily_brief": "ok"}}
-    assert lines[-1] == "전체: 정상 2, 점검 1, 실패 2 → news, fundamentals, filings"
+                          "daily_brief": "ok", "runs": "ok"}}
+    assert lines[-1] == "전체: 정상 3, 점검 1, 실패 2 → news, fundamentals, filings"
 
 
 @pytest.mark.parametrize("res,want", [
@@ -121,13 +121,13 @@ def test_own_rollback_failure_skips_rest():
     res = ck.run_all(conn, now=NOW, out=lines.append, checks=fake_checks(log, spec))
     assert [x[1] for x in log if isinstance(x, tuple)] == ["prices", "news"]
     assert conn.rollbacks == 3
-    assert res == {"ok": 2, "problem": 0, "failed": 3,
+    assert res == {"ok": 2, "problem": 0, "failed": 4,
                    "by": {"prices": "ok", "news": "ok", "fundamentals": "failed", "filings": "failed",
-                          "daily_brief": "failed"}}
+                          "daily_brief": "failed", "runs": "failed"}}
     assert "연결 복구 실패(RuntimeError)" in lines
-    for n in ("fundamentals", "filings", "daily_brief"):
+    for n in ("fundamentals", "filings", "daily_brief", "runs"):
         assert f"[{n}] 점검 실패(연결 복구 실패)" in lines
-    assert lines[-1] == "전체: 정상 2, 점검 0, 실패 3 → fundamentals, filings, daily_brief"
+    assert lines[-1] == "전체: 정상 2, 점검 0, 실패 4 → fundamentals, filings, daily_brief, runs"
     assert_clean("\n".join(lines))
 
 
@@ -142,6 +142,19 @@ def test_names_subset_keeps_checks_order():
     assert lines[-1] == "전체: 정상 2, 점검 0, 실패 0"
 
 
+def test_runs_only_and_order():
+    log = []
+    spec = [(n, OK) for n in ck.NAMES]
+    res = ck.run_all(FakeConn(log), names=["runs"], now=NOW, out=lambda *_: None, checks=fake_checks(log, spec))
+    assert [x[1] for x in log if isinstance(x, tuple)] == ["runs"]
+    assert res["by"] == {"runs": "ok"}
+    assert ck._checks_arg("runs,prices") == ("prices", "runs")
+
+
+def test_names_include_runs_last():
+    assert ck.NAMES == ("prices", "news", "fundamentals", "filings", "daily_brief", "runs")
+
+
 def test_naive_now_raises():
     log = []
     with pytest.raises(ValueError):
@@ -151,7 +164,7 @@ def test_naive_now_raises():
 
 
 def test_real_checks_order_and_run():
-    assert [n for n, _ in ck.CHECKS] == ["prices", "news", "fundamentals", "filings", "daily_brief"]
+    assert [n for n, _ in ck.CHECKS] == ["prices", "news", "fundamentals", "filings", "daily_brief", "runs"]
     for _, mod in ck.CHECKS:
         assert callable(getattr(mod, "run", None))
 
@@ -256,8 +269,8 @@ def test_main_all_ok(monkeypatch, capsys):
     fake, log = setup_main(monkeypatch)
     assert ck.main([]) == 0
     assert fake.connects == 1 and fake.closes == 1
-    assert len([x for x in log if isinstance(x, tuple)]) == 5
-    assert capsys.readouterr().out.strip().splitlines()[-1] == "전체: 정상 5, 점검 0, 실패 0"
+    assert len([x for x in log if isinstance(x, tuple)]) == 6
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "전체: 정상 6, 점검 0, 실패 0"
 
 
 def test_main_checks_subset(monkeypatch):
@@ -310,3 +323,6 @@ def test_docs_mention_checks_command():
     assert ds.index("python -m quant.ingest.daily_brief_check") < ds.index("python -m quant.ingest.checks")
     handoff = (ROOT / "docs" / "PM_HANDOFF.md").read_text(encoding="utf-8")
     assert "quant.ingest.checks" in handoff
+    p = next(l for l in ds.splitlines() if l.startswith("**점검 한 번에**"))
+    assert "prices → news → fundamentals → filings → daily_brief → runs" in p
+    assert "prices,news,fundamentals,filings,daily_brief,runs" in p
