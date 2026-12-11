@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { Back, Connecting, Planned, TermsLink } from '../../../components/ui';
 import { getMarket } from '../../../lib/source';
 import { getDetail } from '../../../lib/detail';
+import { getFilings } from '../../../lib/filings';
 import Spark from '../../../components/Spark';
 import Star from '../../../components/Star';
 import { num, pct, pp, sentences, tone } from '../../../lib/format';
@@ -16,7 +17,10 @@ export default async function Stock({ params, searchParams }: { params: Promise<
   const item = d.universe.find((i) => i.code === code && (!m || i.market === m)) ?? d.universe.find((i) => i.code === code);
   const why = item ? d.ai.why?.[`${item.market}:${item.code}`] : undefined;
   const [whyFirst, ...whyRest] = sentences(why?.text);
+  // 공시는 재무 카드와 같은 조건(주식·KR/US)에서만, 상세 읽기와 동시에 시작한다
+  const filingsP = item && item.kind === '주식' && item.market !== 'W' ? getFilings(item.market, item.code) : null;
   const det = !item ? null : early && item.market === m ? await early : await getDetail(`${item.market}:${item.code}`);
+  const filings = filingsP ? await filingsP : null;
   const st = det?.stats;
   const f = det?.fund;
   const KR = item?.market === 'KR';
@@ -80,7 +84,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
           </div>
         </section>
       ) : <Connecting reason="1년 흐름·위험은 다음 수집 뒤 채워져요" />)}
-      {item && item.kind === '주식' && item.market !== 'W' ? (f && f.quarters.length ? (
+      {item && item.kind === '주식' && item.market !== 'W' ? (<>{f && f.quarters.length ? (
         <section className="card">
           <h2>재무 <span className="sub" style={{ fontWeight: 400 }}>{item.market === 'KR' ? '전자공시(OpenDART)' : '미국 SEC 공시'}, {f.filed} 접수분까지</span></h2>
           {(f.per != null || f.pbr != null) && (
@@ -97,7 +101,25 @@ export default async function Stock({ params, searchParams }: { params: Promise<
           </div>
           <div className="sub" style={{ marginTop: 8, lineHeight: 1.5 }}>{KR ? '단위 억 원, 연결 기준(없으면 개별). 4분기는 연간에서 3분기 누적을 뺀 값.' : '단위 억 달러.'} PER은 시가총액 ÷ 1년 이익, PBR은 시가총액 ÷ 순자산. 낮을수록 싸요.</div>
         </section>
-      ) : <Connecting reason="재무는 다음 수집 뒤 채워져요" />) : item && (
+      ) : <Connecting reason="재무는 다음 수집 뒤 채워져요" />}
+        {filings == null ? <Connecting reason="공시는 수집이 연결되면 채워져요" /> : filings.length === 0 ? (
+          <section className="card"><div className="sub">최근 90일 공시가 없어요</div></section>
+        ) : (
+          <section className="card">
+            <h2>최근 공시 <span className="sub" style={{ fontWeight: 400 }}>{KR ? '전자공시(OpenDART)' : '미국 SEC 공시'}, 최근 90일</span></h2>
+            {filings.map((x) => (
+              <div key={x.id} className="row" style={{ fontSize: 14, alignItems: 'flex-start' }}>
+                <span style={{ display: 'flex', gap: 8, alignItems: 'baseline', lineHeight: 1.5 }}>
+                  <span className="tag" style={{ flex: 'none' }}>{x.label}</span>
+                  <span>{x.title} <span className="sub">{md(x.day)}</span></span>
+                </span>
+                {x.url && <a href={x.url} target="_blank" rel="noopener noreferrer" className="sub" style={{ flex: 'none', textDecoration: 'underline' }}>원문</a>}
+              </div>
+            ))}
+            <div className="sub" style={{ marginTop: 6 }}>접수일 기준이에요. 같은 날 안의 순서는 정확하지 않을 수 있어요.</div>
+          </section>
+        )}
+      </>) : item && (
         null
       )}
       <TermsLink />
@@ -115,7 +137,10 @@ function Stat({ label, value, hint }: { label: string; value: string; hint: stri
   );
 }
 
-const eok = (v: number | null) => (v == null ? '—' : (v / 1e8).toLocaleString('ko-KR', { maximumFractionDigits: 0 }));
+/** 'YYYY-MM-DD' → 'M.D'(앞 0 없음). */
+const md = (day: string) => `${Number(day.slice(5, 7))}.${Number(day.slice(8, 10))}`;
+
+const eok =(v: number | null) => (v == null ? '—' : (v / 1e8).toLocaleString('ko-KR', { maximumFractionDigits: 0 }));
 
 function Quarter({ q, op }: { q: { end: string; revenue: number | null; netIncome: number | null; opIncome?: number | null; revYoY: number | null }; op: boolean }) {
   return (
