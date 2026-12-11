@@ -16,6 +16,8 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 - 로그인 승인(디바이스) 승인 코드
 - 외부 응답 본문 — 배포 smoke 실패 때에도 경로와 HTTP 상태만 남깁니다
 - 실데이터(계좌·잔고·보유)
+- DB 접속 오류 원문(호스트·사용자 이름) — 종류만 남깁니다(quant/dbconn.py)
+- Python 수집 HTTP 실패의 응답 본문 — 소스·HTTP 상태·대문자 오류 코드만(quant/ingest/http.py)
 
 실패 진단에 남겨도 되는 것은 경로, HTTP 상태, 성공/실패/시간 초과 같은 상태 값입니다.
 
