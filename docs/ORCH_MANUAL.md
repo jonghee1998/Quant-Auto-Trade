@@ -2,7 +2,9 @@
 
 이 저장소는 [ai-orchestrator](https://github.com/jonghee1998/ai-orchestrator) 엔진을 그대로 씁니다. 운영 방법(계획 Issue, `orch:go`, ON/OFF, 승인, 멈췄을 때)은 원본 매뉴얼을 따릅니다: https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md
 
-이 저장소만의 차이: 공개 저장소라 실데이터·비밀값 금지(CLAUDE.md), CI에 개인정보 검사(`scripts/orch/pii-scan.mjs`), Python 패키지(`requirements.txt`)를 구현·검수·CI 환경이 설치합니다. 사용량 측정·아이디어함은 ai-orchestrator에서만 합니다.
+이 저장소만의 차이: 공개 저장소라 실데이터·비밀값 금지(CLAUDE.md), CI에 개인정보 검사(허브 엔진 `pii-scan`), Python 패키지(`requirements.txt`)를 구현·검수·CI 환경이 설치합니다. 사용량 측정·아이디어함은 ai-orchestrator에서만 합니다.
+
+엔진 전환(2026-12-11, 허브 엔진 2.23.2): 옛 엔진 복사본 `scripts/orch/`를 지우고 허브 엔진을 `@engine-stable` 호출 파일로 부릅니다(허브 카나리를 통과한 엔진만 옵니다). CI의 `doc-sync`·`pii-scan`·`screens-needed`는 허브 엔진 액션으로 받습니다. 화면 파일 경로는 `docs/impact-map.json` `uiPaths`(바꾼 스텝은 impeccable 필수, 엔진 2.20.0), 화면과 무관한 경로는 `screensSkipPaths`(그것만 바뀐 PR은 화면 테스트를 건너뜀, 엔진 2.18.0). 동시 실행 스텝 수는 Variable `ORCH_PARALLEL`(2, 엔진 2.23.0 — 허브 매뉴얼 8장). 토큰 점검은 순찰이 함(엔진 2.23.2).
 
 엔진 2.15.1(2026-12-11): 선행 계획을 기다리던(`orch:wait`) 계획을 취소하면 취소 상태를 남겨, 그 계획을 `after`로 기다리던 계획이 바로 시작합니다. 취소했던 계획에 `orch:go`를 다시 붙이면 처음 시작과 똑같이 선행 계획 확인과 대기 순서를 거칩니다.
 
@@ -39,6 +41,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | --- | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN`·`BOT_PAT`·`CODEX_AUTH_KEY` | Secret · 이 저장소 | 엔진, `brief`·`lab-fable`·`lab-idea` | 허브 8장 |
 | `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_DAILY_PLANS` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`) | 허브 4장 기본값 |
+| `ORCH_PARALLEL` | Variable · 이 저장소(상황판 스위치 없음, 2) | 엔진(동시 실행 스텝 수) | 허브 8장 |
 | `LAB_AUTO` | Variable · 선택 | `lab-idea` 주간 자동 아이디어(`on`일 때만) | 자동 아이디어 없음 |
 | `LAB_MONTHLY_PLANS` | Variable · 선택 | `lab-idea` 월 실험 계획 상한(기본 10) | 기본값 |
 | `DATABASE_URL` | Secret(Actions) + Cloudflare Worker 비밀값 · Neon | 수집·브리프·실험실 저장, 화면 조회(`lib/source.ts`) | 화면 '데이터 연결 중', 수집은 건수만 |
