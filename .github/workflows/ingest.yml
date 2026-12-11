@@ -49,7 +49,8 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           OPENDART_KEY: ${{ secrets.OPENDART_KEY }}
           SOURCES: ${{ inputs.sources || '' }}
-        run: python -m quant.ingest.run --days "${{ inputs.days || '5' }}" --sources "$SOURCES"
+          DAYS: ${{ inputs.days || '5' }}   # 입력값은 env로 넘김(셸 안 ${{ }} 금지 — 허브 check-projects S1)
+        run: python -m quant.ingest.run --days "$DAYS" --sources "$SOURCES"
       - name: Snapshot for app (DB가 있을 때만)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
