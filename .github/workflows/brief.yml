@@ -30,7 +30,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: 상황판 스위치 확인 (scripts/orch/gate.mjs)
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+      - name: 상황판 스위치 확인 (허브 엔진 gate.mjs)
         id: gate
         env:
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
@@ -39,7 +40,7 @@ jobs:
           ORCH_CODEX: ${{ vars.ORCH_CODEX }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
           ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: node scripts/orch/gate.mjs opus
+        run: node "$RUNNER_TEMP/orch/gate.mjs" opus
       - uses: actions/setup-python@v5
         if: steps.gate.outputs.run == 'true'
         with:

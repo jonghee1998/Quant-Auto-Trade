@@ -1,6 +1,4 @@
-# PM PR 자동 반영 (엔진 공통): 라벨 `orch:pm`이 붙은 소유자 PR을 CI 통과 + Codex 검수 지적 없음이면 squash 반영한다.
-# PM 대화 세션은 반영 권한이 막힐 수 있어 엔진이 대신한다. 운영 DB 마이그레이션·주문 코드는 건너뛰고 사람 반영으로 남긴다.
-# Codex를 못 쓰면(한도·오류·OFF) review 잡에서 Claude(Opus)가 읽기 전용으로 대체 검수한다(커밋당 한 번, 판정은 이 워크플로 GITHUB_TOKEN 댓글만 믿음).
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-pm-merge.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
 name: pm-merge
 
 on:
@@ -11,8 +9,6 @@ on:
     types: [created, edited]       # Codex 검수 요약 댓글이 갱신될 때
   pull_request_target:
     types: [labeled]
-  schedule:
-    - cron: "37 * * * *"           # 이벤트를 놓쳤을 때 대비
   workflow_dispatch:
     inputs:
       review_pr: { required: false, type: string, description: "Claude 대체 검수할 PR 번호 (pm-merge가 스스로 부름)" }
@@ -21,124 +17,19 @@ on:
 permissions: {}
 
 jobs:
-  merge:
-    # 댓글 이벤트는 PR 댓글이고 Codex 봇이 쓴 것만(그 밖의 댓글로 매번 돌지 않게). review 요청 실행에서는 돌지 않음.
-    if: >-
-      (github.event_name != 'workflow_dispatch' || inputs.review_pr == '') &&
-      (github.event_name != 'issue_comment' ||
-       (github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
-    concurrency:
-      group: pm-merge
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-pm-merge.yml@engine-stable
     permissions:
-      contents: read
-      pull-requests: read
+      actions: write
       checks: read
-      actions: write      # Codex 불가 시 review 잡 디스패치(BOT_PAT에는 Actions 권한 없음)
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-          sparse-checkout: scripts/orch
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: node scripts/orch/pm-merge.mjs run
-        env:
-          BOT_PAT: ${{ secrets.BOT_PAT }}
-          READ_TOKEN: ${{ github.token }}
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-
-  review:
-    if: github.event_name == 'workflow_dispatch' && inputs.review_pr != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
       contents: read
+      id-token: write
       issues: write
       pull-requests: write
-      actions: write      # 판정 뒤 merge 잡을 다시 부름
-      id-token: write     # claude-code-action
-    steps:
-      - name: PR commit under review (no credentials)
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Trusted scripts and review agents (from main)
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: .orch-main
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/orch
-            .claude
-      - name: Use main's scripts and .claude, not the PR's
-        run: |
-          cp -r .orch-main/scripts/orch "$RUNNER_TEMP/orch"
-          rm -rf .claude
-          if [ -d .orch-main/.claude ]; then cp -r .orch-main/.claude .claude; fi
-          rm -rf .orch-main
-          git fetch -q origin main
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Gate (switches)
-        id: gate
-        run: node "$RUNNER_TEMP/orch/gate.mjs" opus
-        env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-      - name: Prepare review prompt
-        id: prep
-        if: steps.gate.outputs.run == 'true'
-        run: node "$RUNNER_TEMP/orch/pm-merge.mjs" review-prepare
-        env:
-          READ_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          PR: ${{ inputs.review_pr }}
-          SHA: ${{ inputs.sha }}
-      - name: Install dependencies
-        if: steps.prep.outputs.skip == 'false'
-        run: if [ -f package-lock.json ]; then npm ci; fi
-      - name: Claude review (Opus, read-only)
-        if: steps.prep.outputs.skip == 'false'
-        continue-on-error: true
-        uses: anthropics/claude-code-action@v1
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
-          allowed_bots: "*"
-          prompt: ${{ steps.prep.outputs.prompt }}
-          claude_args: >-
-            --max-turns 40
-            ${{ steps.gate.outputs.args }}
-            --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(node:*),Bash(ls:*),Bash(mkdir:*)"
-      - name: Post verdict
-        if: always() && steps.prep.outputs.skip == 'false'
-        run: node "$RUNNER_TEMP/orch/pm-merge.mjs" review-publish
-        env:
-          READ_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          PR: ${{ inputs.review_pr }}
-          SHA: ${{ inputs.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      - name: Check merge again
-        if: always() && steps.prep.outputs.skip == 'false'
-        run: gh workflow run pm-merge.yml --ref main -R "$GITHUB_REPOSITORY"
-        env:
-          GH_TOKEN: ${{ github.token }}
+    secrets:
+      BOT_PAT: ${{ secrets.BOT_PAT }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    with:
+      engine_ref: engine-stable
+      review_pr: ${{ inputs.review_pr }}
+      sha: ${{ inputs.sha }}
