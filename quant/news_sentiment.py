@@ -64,8 +64,13 @@ KO_LEXICON = Lexicon(
 )
 
 
-def score_text(text: str, lex: Lexicon, *, substring: bool = False) -> float:
-    """사전 점수. substring=False(영어): [a-z]+ 토큰 완전 일치. True(한국어): 사전 낱말이 들어 있는 횟수."""
+def score_text(text: str, lex: Lexicon, *, substring: bool | None = None) -> float:
+    """사전 점수. 영어: [a-z]+ 토큰 완전 일치. 한국어: 사전 낱말이 들어 있는 횟수(부분 문자열).
+
+    substring=None(기본)이면 사전 낱말에 한글이 하나라도 있을 때 한국어(부분 문자열)로 센다.
+    """
+    if substring is None:
+        substring = any(_HANGUL.search(w) for w in lex.positive | lex.negative)
     if substring:
         p = sum(text.count(w) for w in lex.positive)
         n = sum(text.count(w) for w in lex.negative)

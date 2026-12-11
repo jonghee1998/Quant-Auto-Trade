@@ -18,6 +18,14 @@ def test_load_lm_csv():
     assert lex2.positive == {"fakegood"} and lex2.negative == {"fakebad"}
 
 
+def test_score_text_korean_lexicon_branches_by_itself():
+    assert score_text("합성 가짜종목A 급등", KO_LEXICON) == 1.0
+    assert score_text("합성 가짜종목A 급락", KO_LEXICON) == -1.0
+    assert score_text("합성 가짜종목A 급등 후 급락", KO_LEXICON) == 0.0
+    assert math.isnan(score_text("합성 가짜종목A 공시", KO_LEXICON))
+    assert score_text("합성 가짜종목A 급등", KO_LEXICON) == make_score_fn()("합성 가짜종목A 급등")
+
+
 def test_load_lm_csv_missing_column():
     with pytest.raises(ValueError):
         load_lm_csv("Word,Positive\nx,1\n")
