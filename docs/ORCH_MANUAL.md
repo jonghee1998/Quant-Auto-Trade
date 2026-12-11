@@ -57,3 +57,11 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
 
+## 보안 헤더 (2026-12-12)
+
+`next.config.ts`의 `headers()`가 모든 경로(`/:path*`)에 기본 보안 헤더 네 가지를 붙입니다: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`(같은 사이트만 틀(iframe)에 넣을 수 있음), `Permissions-Policy: camera=(), microphone=(), geolocation=()`. 허브와 같은 목록이고, 허브 매일 점검 S3가 이 네 이름을 확인하며 `tests/security-headers.test.mjs`가 값을 확인합니다. 화면을 깨뜨릴 수 있는 콘텐츠 보안 정책(CSP)은 쓰는 외부 주소를 확인한 뒤 사람이 정합니다.
+
+## 화면 테스트 (2026-12-12)
+
+`npm run build` 뒤 `npm run screens`(= `node scripts/screens/run.mjs`, CI `screens` 잡이 이 이름으로 부름)가 앱을 DB 없이(`DATABASE_URL` 지움) 띄우고 `scripts/screens/routes.mjs`의 모든 화면(지금 9개)을 엽니다. 확인: 응답 200·서버 오류 화면 아님·화면 글자, 서버 로그 오류 없음, 390폭 브라우저에서 페이지 오류·가로 넘침 없음과 스크린샷(`.screens/`). DB가 없으니 모든 화면은 '데이터 연결 중' 상태로 뜨는 것이 정상이고, 운영 DB에 닿지 않으며 비밀값이 필요 없습니다. CI `screens` 잡이 이 파일이 있으면 자동으로 돌립니다.
+새 화면(`app/**/page.tsx`)을 만들면 `routes.mjs`에 한 줄을 더합니다. 빠지면 `tests/screens-routes.test.mjs`가 실패하고, 허브 doc-sync와 매일 점검 U3도 잡습니다. 데이터가 채워진 화면 확인(가짜 데이터)은 아직 없습니다.
