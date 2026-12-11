@@ -291,8 +291,8 @@ def main() -> int:
     if not url:
         print("DATABASE_URL 없음 → 건너뜀")
         return 0
-    import psycopg
-    with psycopg.connect(url) as conn:
+    from . import dbconn
+    with dbconn.connect(url) as conn:
         us, macro, news = load_from_db(conn)
         if us.empty:
             print("시세가 아직 없음 → 건너뜀")
