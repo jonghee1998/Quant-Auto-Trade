@@ -1,8 +1,9 @@
-"""실제 Postgres(CI 일회용 DB)에서 quant.ingest.checks.run_all을 한 연결로 실제 CHECKS 여덟 개에 돌려 확인.
+"""실제 Postgres(CI 일회용 DB)에서 quant.ingest.checks.run_all을 한 연결로 실제 CHECKS 아홉 개에 돌려 확인.
 
 - 접속 가드(safe_connect_kwargs)와 그 테스트는 DB 없이 항상 실행한다(test_news_check_pg.py와 같은 내용).
 - DB 테스트는 TEST_DATABASE_URL이 없을 때만 건너뛴다. URL이 있으면 로컬 _test DB가 아니면 실패로 끝난다.
-- 실제 public 표는 읽지도 쓰지도 않는다: 한 연결(autocommit 꺼짐)에 여덟 점검이 읽는 표를 public 정의 그대로의
+- 실제 public 표는 읽지도 쓰지도 않는다(storage는 public 카탈로그의 표 크기만 읽는다(값 열 아님) — 작은 일회용
+  DB라 ok): 한 연결(autocommit 꺼짐)에 여덟 점검이 읽는 표를 public 정의 그대로의
   임시 표로 만들고(이름만 쓴 표가 pg_temp를 먼저 가리킨다) 정상 합성 행만 넣는다. id는 직접 넣어 public
   시퀀스를 건드리지 않는다.
 - 준비 단계(표·행)를 commit한 뒤 ProxyConn으로 감싸 기록을 시작한다 — run_all의 첫 rollback이 준비 데이터를
@@ -317,12 +318,12 @@ def test_run_all_one_connection_real_checks(conn, monkeypatch):
     res = ck.run_all(proxy, days=DAYS, now=NOW, out=lines.append)
     text = "\n".join(lines)
     assert list(res["by"]) == ["prices", "news", "fundamentals", "filings", "daily_brief", "runs", "detail",
-                               "coverage"], text
+                               "coverage", "storage"], text
     assert res["failed"] == 0 and "failed" not in res["by"].values(), text
     assert "점검 실패" not in text and "연결 복구 실패" not in text
     assert res["by"] == {n: "ok" for n in res["by"]}, text
-    assert res["ok"] == 8
-    assert lines[-1] == "전체: 정상 8, 점검 0, 실패 0"
+    assert res["ok"] == 9
+    assert lines[-1] == "전체: 정상 9, 점검 0, 실패 0"
     brief = [x for x in lines if x.startswith("daily_brief:")]
     assert len(brief) == 1 and "전체 0건" not in brief[0] and brief[0].endswith("→ 정상"), text
     # 스냅샷 SQL은 각자 트랜잭션 첫 문장으로 실행됐다(실패 없음) — 그리고 실제로 실행됐다
@@ -364,7 +365,7 @@ def assert_detail_snapshot_first(sqls):
 
 
 def test_detail_stale_only_detail_problem(conn, monkeypatch):
-    """가짜 종목 상세가 요약일보다 하루 이르면 detail만 problem('오래됨 1'), 나머지 일곱은 ok."""
+    """가짜 종목 상세가 요약일보다 하루 이르면 detail만 problem('오래됨 1'), 나머지 여덟은 ok."""
     from quant.ingest import checks as ck
 
     use_fake_targets(monkeypatch)
@@ -377,10 +378,10 @@ def test_detail_stale_only_detail_problem(conn, monkeypatch):
     text = "\n".join(lines)
     assert res["by"]["detail"] == "problem", text
     assert {n: v for n, v in res["by"].items() if n != "detail"} == {n: "ok" for n in ck.NAMES if n != "detail"}, text
-    assert res["failed"] == 0 and res["ok"] == 7 and res["problem"] == 1, text
+    assert res["failed"] == 0 and res["ok"] == 8 and res["problem"] == 1, text
     detail = [x for x in lines if x.startswith("detail:")]
     assert len(detail) == 1 and "오래됨 1" in detail[0], text
-    assert lines[-1] == "전체: 정상 7, 점검 1, 실패 0 → detail"
+    assert lines[-1] == "전체: 정상 8, 점검 1, 실패 0 → detail"
     assert_detail_snapshot_first(proxy.sqls)
     assert proxy.commits == 0
     banned = ["TEST", "가짜", "testq", "example", "1234.5", "postgresql://"]
@@ -389,7 +390,7 @@ def test_detail_stale_only_detail_problem(conn, monkeypatch):
 
 
 def test_coverage_missing_target_only_coverage_problem(conn, monkeypatch):
-    """KR 대상에 행 없는 가짜 코드 TEST02를 더하면 coverage만 problem('없음 1개(TEST02)'), 나머지 일곱은 ok."""
+    """KR 대상에 행 없는 가짜 코드 TEST02를 더하면 coverage만 problem('없음 1개(TEST02)'), 나머지 여덟은 ok."""
     from quant.ingest import checks as ck
 
     targets = {"US": (CODES["US"],), "KR": (CODES["KR"], "TEST02")}
@@ -402,12 +403,12 @@ def test_coverage_missing_target_only_coverage_problem(conn, monkeypatch):
     text = "\n".join(lines)
     assert res["by"]["coverage"] == "problem", text
     assert {n: v for n, v in res["by"].items() if n != "coverage"} == {n: "ok" for n in ck.NAMES if n != "coverage"}, text
-    assert res["failed"] == 0 and res["ok"] == 7 and res["problem"] == 1, text
+    assert res["failed"] == 0 and res["ok"] == 8 and res["problem"] == 1, text
     kr = [x for x in lines if x.startswith("KR coverage:")]
     assert len(kr) == 1 and "대상 2개" in kr[0] and "없음 1개(TEST02)" in kr[0], text
     us = [x for x in lines if x.startswith("US coverage:")]
     assert len(us) == 1 and us[0].endswith("→ 정상"), text
-    assert lines[-1] == "전체: 정상 7, 점검 1, 실패 0 → coverage"
+    assert lines[-1] == "전체: 정상 8, 점검 1, 실패 0 → coverage"
     assert_detail_snapshot_first(proxy.sqls)
     assert_coverage_after_detail(proxy.sqls)
     assert proxy.commits == 0

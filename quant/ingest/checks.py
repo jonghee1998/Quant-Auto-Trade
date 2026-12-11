@@ -1,6 +1,6 @@
 """수집 점검 한 번에 돌리기 — 읽기 전용.
 
-시세·뉴스·재무·공시·화면 요약·수집 기록·상세 표·종목별 시세(runs·detail·coverage) 여덟 점검(각 *_check 모듈의 run)을 연결 하나로 차례로 돌리고 종료 코드 하나로 묶는다.
+시세·뉴스·재무·공시·화면 요약·수집 기록·상세 표·종목별 시세·저장 공간(runs·detail·coverage·storage) 아홉 점검(각 *_check 모듈의 run)을 연결 하나로 차례로 돌리고 종료 코드 하나로 묶는다.
 기존 모듈의 본문은 바꾸지 않고 run(conn, days=, now=, out=)만 부른다(시장 인자는 넘기지 않아 각 모듈 기본값).
 
 - 각 점검 앞에 '[이름]' 한 줄을 쓰고 conn.rollback()으로 앞 점검이 남긴 트랜잭션을 닫는다. 그래서 news·
@@ -8,14 +8,15 @@
   트랜잭션의 첫 문장이 된다.
 - detail(상세 표)은 coverage 앞 점검이며 자기 run 안에서 rollback → SNAPSHOT_SQL → 집계 → rollback으로 끝나므로,
   뒤 점검의 스냅샷 규칙(트랜잭션 첫 문장)을 깨지 않는다. coverage(종목별 시세)는 마지막 점검이며 시장마다 단일
-  SQL 문장(COVERAGE_SQL)을 run_all의 rollback 뒤 새 트랜잭션에서 돈다.
+  SQL 문장(COVERAGE_SQL)을 run_all의 rollback 뒤 새 트랜잭션에서 돈다. storage(저장 공간)는 그 뒤 아홉 번째로
+  public 카탈로그의 표 크기만 읽는 단일 SQL(STORAGE_SQL)이고 끝에 스스로 rollback한다.
 - 분류: (a) run이 예외를 던지면 '[이름] 점검 실패(종류)'만 쓰고 failed, (b) 반환 problems 안에 '점검 실패('로
   시작하는 문구가 있으면 failed(기존 run이 SQL 예외·연결 복구 실패를 안에서 잡아 넣는 고정 문구),
   (c) 아니고 problem > 0이면 problem, (d) 아니면 ok.
 - run_all 자신의 rollback이 실패하면 '연결 복구 실패(종류)'를 쓰고 그 점검과 남은 점검은 부르지 않고
   모두 '점검 실패(연결 복구 실패)'로 failed.
 - 출력은 고정 이름·건수·날짜·예외 종류 이름만(예외 메시지에는 접속 문자열·값이 들 수 있다). 단 coverage 줄에는
-  저장소 상수(TARGETS)의 공개 수집 대상 코드가 나올 수 있다.
+  저장소 상수(TARGETS)의 공개 수집 대상 코드가, storage 줄에는 public 표 이름(공개 스키마)·크기·추정 행 수가 나온다.
 - insert·update·delete·commit을 하지 않는다.
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ import sys
 from datetime import datetime
 
 from . import (coverage_check, daily_brief_check, detail_check, filings_check, fundamentals_check, news_check,
-               prices_check, runs_check)
+               prices_check, runs_check, storage_check)
 
 CHECKS = (
     ("prices", prices_check),
@@ -38,6 +39,7 @@ CHECKS = (
     ("runs", runs_check),
     ("detail", detail_check),
     ("coverage", coverage_check),
+    ("storage", storage_check),
 )
 NAMES = tuple(n for n, _ in CHECKS)
 MAX_DAYS = 89
@@ -137,8 +139,8 @@ def _checks_arg(s: str) -> tuple[str, ...]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = _Parser(prog="python -m quant.ingest.checks",
-                 description="시세·뉴스·재무·공시·화면 요약·수집 기록·상세 표·종목별 시세 여덟 점검을 연결 하나로 차례로 읽기만 해서 "
-                             "돌린다(건수·날짜만 출력, coverage는 공개 수집 대상 코드도 출력).")
+                 description="시세·뉴스·재무·공시·화면 요약·수집 기록·상세 표·종목별 시세·저장 공간 아홉 점검을 연결 하나로 차례로 읽기만 해서 "
+                             "돌린다(건수·날짜만 출력, coverage는 공개 수집 대상 코드, storage는 표 이름·크기도 출력).")
     ap.add_argument("--checks", type=_checks_arg, default=NAMES, help=f"쉼표 구분 점검 이름 {','.join(NAMES)}(기본 전부)")
     ap.add_argument("--days", type=_days_arg, default=7, help=f"최근 구간(일, 1~{MAX_DAYS}). 기본 7")
     a = ap.parse_args(argv)
