@@ -1,10 +1,10 @@
 """수집 점검 한 번에 돌리기 — 읽기 전용.
 
-시세·뉴스·재무·공시·화면 요약 점검(각 *_check 모듈의 run)을 연결 하나로 차례로 돌리고 종료 코드 하나로 묶는다.
+시세·뉴스·재무·공시·화면 요약·수집 기록(runs) 점검(각 *_check 모듈의 run)을 연결 하나로 차례로 돌리고 종료 코드 하나로 묶는다.
 기존 모듈의 본문은 바꾸지 않고 run(conn, days=, now=, out=)만 부른다(시장 인자는 넘기지 않아 각 모듈 기본값).
 
 - 각 점검 앞에 '[이름]' 한 줄을 쓰고 conn.rollback()으로 앞 점검이 남긴 트랜잭션을 닫는다. 그래서 news·
-  fundamentals·daily_brief의 SNAPSHOT_SQL은 앞 점검(prices·filings는 끝에 rollback하지 않음) 뒤에도
+  fundamentals·daily_brief·runs의 SNAPSHOT_SQL은 앞 점검(prices·filings는 끝에 rollback하지 않음) 뒤에도
   트랜잭션의 첫 문장이 된다.
 - 분류: (a) run이 예외를 던지면 '[이름] 점검 실패(종류)'만 쓰고 failed, (b) 반환 problems 안에 '점검 실패('로
   시작하는 문구가 있으면 failed(기존 run이 SQL 예외·연결 복구 실패를 안에서 잡아 넣는 고정 문구),
@@ -22,7 +22,7 @@ import os
 import sys
 from datetime import datetime
 
-from . import daily_brief_check, filings_check, fundamentals_check, news_check, prices_check
+from . import daily_brief_check, filings_check, fundamentals_check, news_check, prices_check, runs_check
 
 CHECKS = (
     ("prices", prices_check),
@@ -30,6 +30,7 @@ CHECKS = (
     ("fundamentals", fundamentals_check),
     ("filings", filings_check),
     ("daily_brief", daily_brief_check),
+    ("runs", runs_check),
 )
 NAMES = tuple(n for n, _ in CHECKS)
 MAX_DAYS = 89
@@ -129,7 +130,7 @@ def _checks_arg(s: str) -> tuple[str, ...]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = _Parser(prog="python -m quant.ingest.checks",
-                 description="시세·뉴스·재무·공시·화면 요약 점검을 연결 하나로 차례로 읽기만 해서 돌린다"
+                 description="시세·뉴스·재무·공시·화면 요약·수집 기록 여섯 점검을 연결 하나로 차례로 읽기만 해서 돌린다"
                              "(건수·날짜만 출력).")
     ap.add_argument("--checks", type=_checks_arg, default=NAMES, help=f"쉼표 구분 점검 이름 {','.join(NAMES)}(기본 전부)")
     ap.add_argument("--days", type=_days_arg, default=7, help=f"최근 구간(일, 1~{MAX_DAYS}). 기본 7")
