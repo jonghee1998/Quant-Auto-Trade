@@ -49,6 +49,10 @@
 
 뉴스 점검 실행: `python -m quant.ingest.news_check --days 7`(출력은 건수·날짜·항목 이름·예외 종류 이름뿐, --days는 최근 행 수와 수집 기록 구간에만 적용, 종료 코드 정상 0·점검 1·인자 오류 2·DATABASE_URL 없음 0).
 
+**화면 요약 점검**: `quant/ingest/daily_brief_check.py`(읽기만, 요약 문구·payload 값·종목 코드·가격 없이 건수·날짜만)가 화면이 읽는 `daily_brief` 표를 센다. 기준 날짜는 미국 시간대(America/New_York) 오늘이다(`quant/snapshot.py`가 마지막 미국 시세 날짜로 저장하므로). 최근 구간은 오늘-(days-1)일부터 오늘까지(양끝 포함) 행 수다. 위반 열: 오늘보다 미래 날짜(`future`, 화면은 미래 행도 가장 큰 날짜로 보여 준다), payload가 객체가 아니거나 `quotes`가 배열이 아니거나 `summary`가 문자열이 아님(`unreadable`, `lib/payload.ts` fromPayload의 첫 형식 검사와 같은 규칙 — 화면은 '요약 없음'), 그 검사는 통과했지만 `universe` 배열 원소에 JSON null이 있음(`universe_null`, 화면 변환이 예외를 내 'DB 연결 실패'로 보임), payload의 summary와 summary 열이 다름(`summary_mismatch`, unreadable 행 제외), payload 객체에 `asOf`가 있는데 문자열이 아니거나(숫자·JSON null·객체 — 화면은 '—') 그 행 날짜의 ISO `YYYY-MM-DD`와 다름(`bad_asof`, 세션 DateStyle과 무관하게 `to_char`로 비교), 그날 미국 현지 0시보다 먼저 만든 요약(`early`). 화면이 실제로 읽는 가장 큰 날짜 행(미래 포함)이 형식 탈락이면 '화면 행 형식 탈락', universe null 원소면 '화면 행 universe null 원소'를 더한다. 두 형식 검사는 화면 변환 규칙의 전부가 아니다 — 첫 형식 검사와 universe 배열의 null 원소만 보며, 배열이 아닌 universe(객체·JSON null·문자열·키 없음)는 화면처럼 빈 목록으로 보고, `breadth` 값(예: `{"toString":null}` 객체)의 숫자 변환 예외나 그리기 단계 예외는 잡지 못한다(범위 밖). 오늘 이하 마지막 요약일 뒤 평일이 3일을 넘으면 '멈춤'(평일 3일은 정상, 오늘 이하 요약이 없으면 '멈춤(마지막 요약일 없음)'), 오늘 이하 미국 시세(`prices_daily`·`instruments` US) 최신일이 마지막 요약일보다 뒤면 '요약이 시세보다 늦음'이다. daily_brief 기록은 `ingest_runs`에 남지 않아 수집 기록은 보지 않는다. 한 읽기 전용 스냅샷(repeatable read, read only)에서 읽는다. 매일 워크플로에는 아직 연결하지 않았다.
+
+화면 요약 점검 실행: `python -m quant.ingest.daily_brief_check --days 7`(출력은 건수·날짜·항목 이름·예외 종류 이름뿐, --days(1~89)는 최근 행 수 구간에만 적용, 종료 코드 정상 0·점검 1·DB 연결 실패 1·인자 오류 2·DATABASE_URL 없음 0).
+
 ## 화면 배포 (Cloudflare Workers, 무료)
 `deploy-cf.yml`이 main의 화면 변경마다 배포한다. Secrets: `CLOUDFLARE_API_TOKEN`(템플릿 "Edit Cloudflare Workers"), `CLOUDFLARE_ACCOUNT_ID`. 주소는 `https://quant-auto-trade.<계정 하위도메인>.workers.dev`. `DATABASE_URL`이 있으면 Worker 비밀값으로 넣어 실데이터를 보여 준다(가짜 값 없이 "데이터 연결 중"과 이유를 보여 준다: DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두: quotes가 배열이 아니거나 summary가 문자열이 아님) · DB 읽기 오류 → DB 연결 실패).
 
