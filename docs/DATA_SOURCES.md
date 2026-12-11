@@ -168,3 +168,11 @@ HTTP 실패 기록(로그·`ingest_runs.error`)에는 소스 이름·HTTP 상태
 - 공개 로그·ingest_runs.error에는 계열 이름·건수·호출 수·기간·점검 항목·응답 코드·예외 종류 이름만 쓴다. 키가 URL 경로에 들어가므로 URL·HttpError 메시지·응답 본문·값은 쓰지 않는다(마지막에 비밀값으로 한 번 더 가린다).
 - **아직 매일 워크플로에 연결되지 않았다 — 사람이 `.github/workflows/ingest.yml`에 단계를 더한다**(예: `python -m quant.ingest.ecos --days 10`, `quant/ingest/run.py`에는 끼우지 않았다).
 - **주의(상황판 필수 소스)**: DB가 있는 상태로 한 번이라도 돌리면 ingest_runs에 ecos 기록이 생겨 데이터 상태 화면 1단계 연속 판정의 필수 소스가 되므로 매일 워크플로에 연결한 뒤 돌린다(연결 전에는 `DATABASE_URL` 없이 건수만 확인한다).
+- **값 점검**(`quant/ingest/ecos_check.py`): `python -m quant.ingest.ecos_check --days 400`(`--days` 1~4000 기본 400, 기준일 >= 오늘−days). 첫 매일 수집 뒤 한 번 돌려 통계표·항목 코드가 맞는 통계를 가리키는지 확인하는 데 쓴다. DB `macro_series`에서 ECOS 4개(KR_BASE_RATE·KR_KTB3Y·KR_USDKRW·KR_CPI)와 비교용 FRED `DEXKOUS`를 읽고, 같은 기준일은 가장 늦은 `release_date` 행 하나만 쓴다. 결과는 ECOS 계열마다 한 줄(`<계열>: N건, 이상 없음` 또는 `<계열>: N건, 점검: 항목; 항목`)과 `합계: 점검 걸린 계열 K/4`. 점검 항목(이름과 건수만):
+  - `no_rows`: 행 없음. `bad_value N`: NaN·무한대(다른 점검에서 뺀다).
+  - `out_of_range N`: 범위 밖(양 끝 포함 정상) — 기준금리 0~10, 국고채 3년 −1~15, 원/달러 500~3000, CPI 50~300.
+  - `rate_step N`(기준금리): 이웃한 두 값의 차이가 0.25의 정수배가 아닌 횟수.
+  - `cpi_not_month_start N`, `cpi_yoy_jump N`(CPI): 기준일이 1일이 아닌 행, 같은 달 전년 대비 15% 초과 변화(정확히 15%는 정상).
+  - `fx_gap N/겹친 날 수`(원/달러): 같은 기준일 `DEXKOUS`와 2% 초과 차이(정확히 2%는 정상). `fx_overlap_short 겹친 날 수`: 두 계열 모두 행이 있는데 겹친 날이 5일 미만.
+- 값 점검 종료 코드: `DATABASE_URL` 없음 → '건너뜀' 한 줄과 0(DB에 붙지 않음), DB 연결 실패 1, 점검 걸린 계열 있음 1(첫 수집 전처럼 행이 없으면 `no_rows`로 1이 의도), 이상 없음 0, 인자 오류 2. 값·날짜·URL·DB 접속 문자열·예외 메시지는 출력하지 않는다. 매일 수집·워크플로에는 연결하지 않았다.
+- 쓰는 곳: 지표 상세(코스피·코스닥·원/달러)의 이어진 지표 — 계열이 DB에 없으면 그 줄은 빠짐
