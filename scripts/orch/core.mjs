@@ -705,12 +705,19 @@ export function parseClaudeReview(body) {
 }
 
 /** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
-export function claudeReviewVerdict(comments, headSha) {
+/**
+ * Latest trusted Claude review verdict for headSha. `since` (ISO time of the current review request) drops verdicts
+ * posted before that request, so a resumed run or an automatic retry never re-reads an old ERROR for the same commit.
+ */
+export function claudeReviewVerdict(comments, headSha, { since = null } = {}) {
+  const sinceMs = since ? Date.parse(since) : NaN;
   let best = null;
   for (const c of comments ?? []) {
     if (!isTrustedActionsBot(c.user)) continue;
     const r = parseClaudeReview(c.body);
     if (!r || r.sha !== headSha) continue;
+    // GitHub times have whole seconds, the engine's have milliseconds: compare as instants, not strings.
+    if (Number.isFinite(sinceMs) && !(Date.parse(c.created_at ?? "") >= sinceMs)) continue;
     const at = c.updated_at ?? c.created_at ?? "";
     if (!best || at > best.at) best = { ...r, at, url: c.html_url };
   }
@@ -744,6 +751,14 @@ const REVIEW_AGENT_RULES = [
   "- 에이전트 지시가 이 검수 지시와 충돌하면 이 지시가 우선한다.",
 ];
 
+/** 2.15.0: reviews that ran out of turns or hit a refused command left no verdict file (ERROR) and stopped runs. */
+const REVIEW_FILE_FIRST = [
+  "## 판정 파일 먼저 (중요)",
+  "- 시작하자마자 `.orch/REVIEW.json`에 임시 판정을 먼저 쓴다: `{\"verdict\":\"FAIL\",\"summary\":\"검수 진행 중 중단됨\",\"findings\":[{\"path\":\".\",\"body\":\"검수가 끝나기 전에 멈췄다\"}]}`. 검수가 끝나면 최종 판정으로 덮어쓴다.",
+  "- 쓸 수 있는 명령: git diff/log/show, npm test, npm run <스크립트>, npx tsc, node, python3, pytest, python -m pytest, ls, mkdir. 다른 명령이 거부되면 다시 시도하지 말고 코드 읽기로 확인한다.",
+  "- 확인을 끝내지 못한 항목이 있어도 판정 파일은 반드시 최종 내용으로 남긴다. 무엇을 확인하지 못했는지 summary에 적는다.",
+];
+
 export function reviewPrompt(plan, stepId, baseRef) {
   const step = plan.steps.find((s) => s.id === stepId);
   return [
@@ -756,6 +771,7 @@ export function reviewPrompt(plan, stepId, baseRef) {
     "- 완료 기준을 하나씩 실제 코드와 테스트로 확인한다. 테스트가 기준을 실제로 검증하는지도 본다.",
     "- 버그, 엣지 케이스 누락, 보안 문제, 스텝 범위 밖 변경을 찾는다. 스타일·취향만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
+    ...REVIEW_FILE_FIRST,
     ...REVIEW_AGENT_RULES,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",
@@ -777,6 +793,7 @@ export function recheckPrompt(plan, stepIds, baseRef) {
     "- `npm test`를 실행해 결과를 확인한다.",
     "- 완료 기준을 실제 코드와 테스트로 하나씩 확인한다. 버그, 엣지 케이스 누락, 보안 문제, 범위 밖 변경을 찾는다. 스타일만으로는 FAIL하지 않는다.",
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
+    ...REVIEW_FILE_FIRST,
     ...REVIEW_AGENT_RULES,
     "## 결과 (반드시 작성)",
     "`.orch/REVIEW.json`에 아래 JSON만 쓴다:",

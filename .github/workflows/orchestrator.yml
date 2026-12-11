@@ -22,6 +22,10 @@ on:
         description: "평가할 PR 번호 (비우면 전체 watchdog)"
         required: false
         type: string
+      review_run:
+        description: "이 평가를 깨운 claude-review run id (지난 요청의 실패인지 가리는 데 씀)"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -73,6 +77,7 @@ jobs:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           READ_TOKEN: ${{ github.token }}
           INPUT_PR: ${{ inputs.pr }}
+          INPUT_REVIEW_RUN: ${{ inputs.review_run }}
           # ON/OFF switches (repository variables; unset = default)
           ORCH_SONNET: ${{ vars.ORCH_SONNET }}
           ORCH_OPUS: ${{ vars.ORCH_OPUS }}

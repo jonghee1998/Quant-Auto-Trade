@@ -1,6 +1,7 @@
 // claudex 루프 (PM 계획 감사): PM(Claude)이 쓴 계획 Issue를 Codex가 감사하고, PM이 고치면 다시 감사한다. 최대 3라운드.
 // Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude Opus가 planner·architect 보조 에이전트로 대신 감사한다.
 // 사람이 orch:go를 붙이기 전 단계에서만 동작하고, 계획 본문이 바뀌었을 때만 새 라운드를 연다.
+//   node plan-review.mjs gate      → output: run (true|false) — 별도 잡, orch-usage 자리를 차지하지 않음
 //   node plan-review.mjs prepare   → outputs: skip, reason, round, reviewer(codex|claude), hash, prompt (+ $RUNNER_TEMP/plan-review-prompt.md)
 //   node plan-review.mjs publish   → 감사 결과 댓글 1개 (작성자 github-actions[bot])
 import fs from "node:fs";
@@ -14,6 +15,17 @@ export const MAX_ROUNDS = 3;
 const MARK_RE = /<!-- orch-plan-review:v1 ([\s\S]*?) -->/;
 const ACTIONS_BOT_ID = 41898282;
 const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
+
+/**
+ * S6 (2.15.0): a plan of 1~2 steps whose audit found nothing high gets one round; bigger or riskier plans keep MAX_ROUNDS.
+ * Only a usable audit (OK / REVISE) counts: a failed audit (ERROR) is not a "found nothing" and keeps MAX_ROUNDS.
+ */
+export const SMALL_PLAN_STEPS = 2;
+export function roundCap(plan, findings, verdict) {
+  if (!["OK", "REVISE"].includes(verdict)) return MAX_ROUNDS;
+  const small = (plan?.steps?.length ?? Infinity) <= SMALL_PLAN_STEPS;
+  return small && !(findings ?? []).some((f) => f?.severity === "high") ? 1 : MAX_ROUNDS;
+}
 
 export const planHash = (plan) => crypto.createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16);
 
@@ -47,6 +59,7 @@ export function decide({ issue, comments, env, hasCodexKey }) {
   const prev = previousReviews(comments);
   if (prev.at(-1)?.hash === hash) return { skip: true, reason: "이 계획은 이미 감사함 (본문 변경 없음)" };
   if (prev.length >= MAX_ROUNDS) return { skip: true, reason: `감사 ${MAX_ROUNDS}라운드를 모두 사용함` };
+  if (prev.length && prev.length >= roundCap(parsed.plan, prev.at(-1).findings, prev.at(-1).verdict)) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
   const reviewer = sw.codex && hasCodexKey ? "codex" : sw.opus ? "claude" : null;
@@ -111,7 +124,7 @@ export function parseReview(text) {
   return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 2000), findings };
 }
 
-export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false }) {
+export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS }) {
   const who = reviewer === "codex" ? "Codex" : "Claude Opus (Codex 대신)";
   const v = review?.verdict;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
@@ -124,9 +137,9 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
     review?.summary || (review ? "" : `결과를 읽지 못했습니다.${note ? ` (${note})` : ""}`),
     list.length ? `\n${list.join("\n")}` : "",
     "",
-    v === "REVISE" ? (round < MAX_ROUNDS ? "_PM이 계획 본문을 고치면 다음 라운드 감사가 자동으로 시작됩니다._" : "_마지막 라운드입니다. PM이 반영 여부를 정리해 사용자에게 보고합니다._") : "",
+    v === "REVISE" ? (round < cap ? "_PM이 계획 본문을 고치면 다음 라운드 감사가 자동으로 시작됩니다._" : `_마지막 라운드입니다${cap < MAX_ROUNDS ? " (작은 계획이라 감사 1회)" : ""}. PM이 반영 여부를 정리해 사용자에게 보고합니다._`) : "",
     auto && v === "OK" ? "_🤖 자동 모드: 바로 시작합니다(`orch:go`)._" : "",
-    auto && v === "REVISE" ? (round < MAX_ROUNDS ? "_🤖 자동 모드: PM(Claude)이 지적을 반영해 계획을 고칩니다._" : "_🤖 자동 모드: PM(Claude)이 남은 지적을 반영한 뒤 바로 시작합니다._") : "",
+    auto && v === "REVISE" ? (round < cap ? "_🤖 자동 모드: PM(Claude)이 지적을 반영해 계획을 고칩니다._" : "_🤖 자동 모드: PM(Claude)이 남은 지적을 반영한 뒤 바로 시작합니다._") : "",
     `[실행 로그](${runUrl})`,
   ].filter((x) => x !== "").join("\n");
 }
@@ -138,10 +151,10 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
  *   REVISE, last round      → "revise" + final (Claude applies the findings, then orch:go without another round)
  *   no usable verdict / OFF → "none"
  */
-export function autoNext({ review, round, auto }) {
+export function autoNext({ review, round, auto, plan = null }) {
   if (!auto || !review) return { next: "none", final: false };
   if (review.verdict === "OK") return { next: "go", final: false };
-  return { next: "revise", final: round >= MAX_ROUNDS };
+  return { next: "revise", final: round >= (plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS) };
 }
 
 // ---------------------------------------------------------------- CLI (GitHub Actions)
@@ -168,6 +181,17 @@ async function prepare() {
   for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: claudePrompt })) setOutput(k, v);
 }
 
+/** Cheap pre-check in its own job (no orch-usage slot): engine state edits and unchanged plans never queue a review. */
+async function gate() {
+  const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
+  const n = Number(env.ISSUE);
+  const issue = await gh.get(`/issues/${n}`);
+  const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
+  const d = decide({ issue, comments, env, hasCodexKey: Boolean(env.CODEX_AUTH_KEY) });
+  console.log(`[plan-review] gate #${n}: ${d.skip ? `skip — ${d.reason}` : `round ${d.round}`}`);
+  setOutput("run", d.skip ? "false" : "true");
+}
+
 async function publish() {
   const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
@@ -178,22 +202,25 @@ async function publish() {
   const reviewer = usedClaude ? "claude" : "codex";
   const auto = C.readSwitches(env).auto;
   // 결정적 검사(실행 불가 명령)는 감사자 판단과 상관없이 지적으로 붙이고 REVISE로 만든다.
+  let plan = null;
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
     const parsed = C.parsePlan(issue.body);
-    const lint = parsed.ok ? C.lintPlan(parsed.plan) : [];
+    plan = parsed.ok ? parsed.plan : null;
+    const lint = plan ? C.lintPlan(plan) : [];
     if (lint.length) { review.findings = [...review.findings, ...lint]; review.verdict = "REVISE"; }
   }
-  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto });
+  const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
+  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto, cap });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
-  const nx = autoNext({ review, round: Number(env.ROUND), auto });
+  const nx = autoNext({ review, round: Number(env.ROUND), auto, plan });
   setOutput("next", nx.next);
   setOutput("final", nx.final ? "true" : "false");
   console.log(`[plan-review] #${env.ISSUE} round ${env.ROUND} ${reviewer} ${review?.verdict ?? "ERROR"}`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const cmd = { prepare, publish }[process.argv[2]];
-  if (!cmd) { console.error("usage: plan-review.mjs prepare|publish"); process.exit(2); }
+  const cmd = { gate, prepare, publish }[process.argv[2]];
+  if (!cmd) { console.error("usage: plan-review.mjs gate|prepare|publish"); process.exit(2); }
   cmd().catch((e) => { console.error(e); process.exit(1); });
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
-import { decide, parseReview, previousReviews, reviewComment, reviewPrompt, planHash, MAX_ROUNDS } from "./plan-review.mjs";
+import { decide, parseReview, previousReviews, reviewComment, reviewPrompt, planHash, roundCap, autoNext, MAX_ROUNDS } from "./plan-review.mjs";
 
 const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"] }] };
 const H = planHash(C.parsePlan("```json\n" + JSON.stringify(plan) + "\n```").plan);
@@ -50,4 +50,38 @@ test("reviewPrompt / comment: Claude path writes a file and may use planner; mar
   assert.equal(previousReviews([{ user: BOT, body: c }])[0].findings[0].body, "a --> b");
   assert.match(c, /Claude Opus \(Codex 대신\): ✏️ 수정 필요/);
   assert.match(reviewComment({ round: 2, hash: "h", reviewer: "codex", review: null, runUrl: "u", note: "Codex 실행 실패" }), /⚠️ 감사 실패[\s\S]*Codex 실행 실패/);
+});
+
+test("S6 (2.15.0): a plan of 1~2 steps with no high finding is audited once; high findings or 3+ steps keep 3 rounds", () => {
+  const two = { goal: "g", steps: [1, 2].map((id) => ({ id, title: "t", task: "x", done_when: ["npm test 통과"] })) };
+  const three = { goal: "g", steps: [1, 2, 3].map((id) => ({ id, title: "t", task: "x", done_when: ["npm test 통과"] })) };
+  const med = [{ step: 1, severity: "medium", body: "m" }];
+  const high = [{ step: 1, severity: "high", body: "h" }];
+  assert.equal(roundCap(two, med, "REVISE"), 1);
+  assert.equal(roundCap(two, [], "OK"), 1);
+  assert.equal(roundCap(two, high, "REVISE"), MAX_ROUNDS);
+  assert.equal(roundCap(three, med, "REVISE"), MAX_ROUNDS);
+  assert.equal(roundCap(two, [], "ERROR"), MAX_ROUNDS, "a failed audit is not a clean one");
+  // auto mode: small plan REVISE with only medium -> PM fixes it and starts without another round
+  assert.deepEqual(autoNext({ review: { verdict: "REVISE", findings: med }, round: 1, auto: true, plan: two }), { next: "revise", final: true });
+  assert.deepEqual(autoNext({ review: { verdict: "REVISE", findings: high }, round: 1, auto: true, plan: two }), { next: "revise", final: false });
+  // decide: after the one round, the edited small plan is not audited again
+  const medPosted = { user: BOT, body: reviewComment({ round: 1, hash: "old", reviewer: "codex", review: { verdict: "REVISE", summary: "s", findings: med }, runUrl: "u", cap: 1 }) };
+  assert.match(decide({ issue: issue({ body: body(two) }), comments: [medPosted], env: {}, hasCodexKey: true }).reason, /감사는 1회만/);
+  assert.match(medPosted.body, /작은 계획이라 감사 1회/);
+  const highPosted = { user: BOT, body: reviewComment({ round: 1, hash: "old", reviewer: "codex", review: { verdict: "REVISE", summary: "s", findings: high }, runUrl: "u" }) };
+  assert.equal(decide({ issue: issue({ body: body(two) }), comments: [highPosted], env: {}, hasCodexKey: true }).round, 2);
+  // a failed first audit (ERROR, no findings) of a small plan: the edited plan is audited again
+  const errPosted = { user: BOT, body: reviewComment({ round: 1, hash: "old", reviewer: "codex", review: null, runUrl: "u", note: "Codex 실행 실패" }) };
+  assert.equal(decide({ issue: issue({ body: body(two) }), comments: [errPosted], env: {}, hasCodexKey: true }).round, 2);
+});
+
+test("plan-review.yml (2.15.0): a gate job without the orch-usage group decides; the review job needs it", async () => {
+  const fs = await import("node:fs");
+  const y = fs.readFileSync(new URL("../../.github/workflows/plan-review.yml", import.meta.url), "utf8");
+  const gate = y.slice(y.indexOf("\n  gate:"), y.indexOf("\n  review:"));
+  assert.doesNotMatch(gate, /orch-usage/, "gate never takes the shared slot");
+  assert.match(gate, /plan-review\.mjs gate/);
+  assert.match(gate, /!contains\(github\.event\.issue\.labels\.\*\.name, 'orch:run'\)/, "started plans (engine state edits) are filtered before any runner");
+  assert.match(y, /\n  review:\n    needs: gate\n    if: needs\.gate\.outputs\.run == 'true'/);
 });
