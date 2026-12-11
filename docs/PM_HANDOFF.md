@@ -19,6 +19,7 @@ _마지막 갱신: 2026-12-12 (CI 검사 시간 줄이기 · 합격 기준: 3년
   - 스킬: `.claude/skills/`(quant-research, backtest-expert, residual-edge-analyzer). 리서치: `docs/research/`.
 - 엔진 Fable 지원(`model: "fable"`, `ORCH_FABLE`)은 AO #374·PD #136·Quant #3.
 - 2026-12-11: 엔진 2.24.0 호출 파일·공통 도구 맞춤(허브 `sync-engine`): .claude/agents/, .claude/skills/tdd-workflow, .claude/skills/verification-loop. 엔진 본문은 허브 @engine-stable.
+- 2026-12-12: 엔진 2.30.0 호출 파일·공통 도구 맞춤(허브 `sync-engine`): orchestrator.yml. 엔진 본문은 허브 @engine-stable.
 
 ## 장애·원인
 - 2026-12-12: CI test 작업 약 10분 중 pytest가 8분 17초(1388개를 순서대로), pip 설치 39초(캐시 없음) → 조치: pytest 병렬(`-n auto`, `pytest-xdist`)·pip 캐시. 로컬(4코어) 11분 52초 → 3분 42초, 1425 통과·156 건너뜀으로 같음. 첫 CI: pytest 497초 → 355초, test 작업 약 10분 → 7분 43초(pip 캐시 첫 저장 전). CI 4코어에선 작업끼리 수학 라이브러리 스레드 다툼이 커서 `npm test`에 스레드 1개(OMP·OPENBLAS·MKL_NUM_THREADS=1) 추가(로컬 222초 → 196초). 테스트는 빼거나 건너뛰지 않음. 재발 방지: `tests/ci-speed.test.mjs`(병렬 옵션·패키지·캐시가 빠지거나 테스트를 좁히면 실패).
