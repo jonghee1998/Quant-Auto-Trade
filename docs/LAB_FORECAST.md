@@ -273,6 +273,7 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 - **대신**: 새 날만으로 재는 주문 없는 실시간 줄 4개 — P1_MIX(후보 장부 5줄 1/5 묶음, 코드 없음), P2_TRNDX(추세 조건 나스닥100 ↔ S&P500, 일), P3_RIDGE·P4_HGB(켄 프렌치 대리 다리로 한 번 얼린 릿지·부스팅이 달마다 그릇 4개 중 하나). DL은 넣지 않음(그릇 4개 패널은 사실상 시계열 4개).
 - **판정**: 사람 결정(2026-12-03)대로 실시간 줄의 시도 수 = 판정 때의 실시간 줄 수(지금 11). 첫 판정 2028-12 뒤.
 - 코드 `quant/forecast/ml16.py`(학습 1회 `lab-kr ids=R16_TRAIN`)·`ledger16.py`(장부), 테스트 `tests/test_ml16.py`·`test_ledger16.py`. 규칙 전문은 `docs/LAB.md` '16차 실시간 줄', 실행 전 기록은 `docs/LAB_RESULTS.md` 16차.
+- 실시간 줄 판정기(12줄 모두, N = 12 고정, 실험 아님): 코드 `quant/forecast/live_judge.py`, 명령 `python -m quant.forecast.live_judge`(2027-12 전 '기록만' — 수익 계산 없음), 결과 R2 `ledger/judge/v1/<날>.json`. 규칙·구현 고정은 `docs/LAB.md` '판정기'.
 
 ## 17차 (Fable 설계 #335) — ETF 좌수(설정·환매)라는 새 정보
 
