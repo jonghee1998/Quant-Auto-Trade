@@ -1,0 +1,175 @@
+import json
+
+import numpy as np
+import pandas as pd
+
+from quant import detail as DT
+
+
+def _s(vals, start="2023-01-02"):
+    return pd.Series(vals, index=pd.bdate_range(start, periods=len(vals)), dtype=float)
+
+
+def test_price_stats_known_values():
+    # 100 → 120 → 90 → 110: 최대 낙폭 −25%, 52주 위치 (110−90)/(120−90)=67%
+    s = _s(np.r_[np.linspace(100, 120, 100), np.linspace(120, 90, 100), np.linspace(90, 110, 52)])
+    st = DT.price_stats(s, bench=s * 2)
+    assert st["mdd"] == -25.0 and st["pos"] == 67 and st["high"] == 120 and st["low"] == 90
+    assert st["beta"] == 1.0  # 같은 움직임이면 베타 1
+    assert st["ma200"] is not None and st["vol"] > 0
+
+
+def test_price_stats_short_series():
+    assert DT.price_stats(_s([1, 2, 3])) == {"days": 3}
+
+
+def test_weekly_chart_ends_on_last_value():
+    s = _s(np.arange(1, 400))
+    c = DT.weekly_chart(s)
+    assert 50 <= len(c) <= 54 and c[-1][1] == 399.0 and c[-1][0] <= s.index[-1].strftime("%Y-%m-%d")
+
+
+def test_level_stats_and_related():
+    s = _s(np.r_[np.full(2000, 20.0), np.linspace(10, 30, 500)])
+    lv = DT.level_stats(s)
+    assert lv["pos"] == 100 and lv["max10"] == 30 and lv["min10"] == 10
+    rel = DT.related({"T10Y2Y": _s([0.5, -0.2]), "NFCI": _s([-0.4])})
+    assert [r["state"] for r in rel] == ["돈 구하기 쉬움", "역전(경기 둔화 신호로 봄)"]
+
+
+def test_fundamentals_quarters_yoy_per_pbr_and_restatement():
+    rows = []
+    for i, (end, rev) in enumerate([("2023-03-31", 100), ("2023-06-30", 110), ("2024-03-31", 120), ("2024-06-30", 132)]):
+        e = pd.Timestamp(end)
+        rows.append({"concept": "revenue", "period_start": e - pd.Timedelta(days=89), "period_end": e, "value": rev, "filed_date": e + pd.Timedelta(days=30)})
+    rows.append({"concept": "revenue", "period_start": pd.Timestamp("2024-04-02"), "period_end": pd.Timestamp("2024-06-30"),
+                 "value": 999, "filed_date": pd.Timestamp("2023-01-01")})  # 다른 기간(시작일 다름) — 별개 행
+    rows.append({"concept": "revenue", "period_start": pd.Timestamp("2024-06-30") - pd.Timedelta(days=89), "period_end": pd.Timestamp("2024-06-30"),
+                 "value": 143, "filed_date": pd.Timestamp("2024-12-01")})  # 정정: 늦게 접수된 값
+    rows.append({"concept": "eps_diluted", "period_start": pd.Timestamp("2023-01-01"), "period_end": pd.Timestamp("2023-12-31"), "value": 5, "filed_date": pd.Timestamp("2024-02-01")})
+    rows.append({"concept": "equity", "period_start": None, "period_end": pd.Timestamp("2024-06-30"), "value": 1000, "filed_date": pd.Timestamp("2024-08-01")})
+    rows.append({"concept": "shares", "period_start": None, "period_end": pd.Timestamp("2024-06-30"), "value": 100, "filed_date": pd.Timestamp("2024-08-01")})
+    f = DT.fundamentals_view(pd.DataFrame(rows), price=50.0)
+    last = f["quarters"][-1]
+    assert last["end"] == "2024-06-30" and last["revenue"] == 143 and last["revYoY"] == 30.0  # 143/110
+    assert f["per"] == 10.0 and f["perBasis"] == "2023 연간 이익 기준" and f["pbr"] == 5.0
+
+
+def test_build_is_json_safe():
+    idx = pd.bdate_range("2023-01-02", periods=300)
+    us = pd.DataFrame({"SPY": np.linspace(100, 130, 300), "XLK": np.linspace(50, 80, 300)}, index=idx)
+    kr = pd.DataFrame({"KOSPI": np.linspace(2000, 2500, 300), "TEST01": np.r_[np.full(150, np.nan), np.linspace(1, 2, 150)]}, index=idx)
+    payload = {"universe": [{"market": "US", "code": "XLK"}, {"market": "KR", "code": "TEST01"}, {"market": "KR", "code": "NONE"}]}
+    out = DT.build(payload, us, kr, {"VIXCLS": pd.Series(np.linspace(15, 25, 300), index=idx)}, {})
+    assert set(out) >= {"US:XLK", "KR:TEST01", "Q:spx", "Q:korea", "Q:vix"} and "KR:NONE" not in out
+    json.dumps(out, allow_nan=False)
+
+
+def test_fundamentals_q4_from_annual_minus_nine_months():
+    T = pd.Timestamp
+    rows = [
+        {"concept": "revenue", "period_start": T("2023-01-30"), "period_end": T("2023-10-29"), "value": 300, "filed_date": T("2023-11-20")},
+        {"concept": "revenue", "period_start": T("2023-01-30"), "period_end": T("2024-01-28"), "value": 420, "filed_date": T("2024-02-21")},
+        {"concept": "revenue", "period_start": T("2023-07-31"), "period_end": T("2023-10-29"), "value": 110, "filed_date": T("2023-11-20")},
+    ]
+    q = DT.fundamentals_view(pd.DataFrame(rows), price=None)["quarters"]
+    assert [(x["end"], x["revenue"]) for x in q] == [("2023-10-29", 110), ("2024-01-28", 120)]
+
+
+def test_per_from_market_cap_and_last_four_quarters():
+    T = pd.Timestamp
+    rows = [{"concept": "net_income", "period_start": e - pd.Timedelta(days=89), "period_end": e, "value": 25, "filed_date": e + pd.Timedelta(days=40)}
+            for e in [T("2024-03-31"), T("2024-06-30"), T("2024-09-30"), T("2024-12-31")]]
+    rows.append({"concept": "shares", "period_start": None, "period_end": T("2025-01-10"), "value": 10, "filed_date": T("2025-01-10")})
+    f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
+    assert f["per"] == 10.0 and f["perBasis"] == "최근 4분기 이익 기준"  # 1000 / 100
+
+
+def _walk(seed, n=400):
+    return _s(100 + np.cumsum(np.random.default_rng(seed).normal(0, 1, n)))  # 합성 값
+
+
+def test_weekly_corr_same_opposite_and_short():
+    a = _walk(1)
+    assert DT.weekly_corr(a, True, a * 3, True) == 1.0           # 같은 움직임
+    assert DT.weekly_corr(a, False, -a, False) == -1.0           # 반대 움직임(차이 기준)
+    assert DT.weekly_corr(a, True, _walk(2, 30), True) is None   # 겹치는 주가 모자람
+
+
+def test_specific_is_per_indicator_and_drops_missing():
+    cu = _walk(3)
+    macro = {"DTWEXBGS": _walk(4), "INDPRO": _walk(5, 60), "T5YIE": cu * 2}  # 유가 없음, 중국 ETF 없음
+    out = DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})
+    ids = [x["id"] for x in out]
+    assert ids == ["DTWEXBGS", "INDPRO", "T5YIE"] and all(x["why"] for x in out)
+    infl = out[2]  # 기대 물가는 금리처럼 차이로 본다
+    assert infl["corr"] == 1.0 and infl["m1Kind"] == "diff" and infl["m1"] is not None
+    assert DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {}) != DT.specific("korea", cu, True, macro, pd.DataFrame(), pd.DataFrame(), {})
+
+
+def test_specific_quote_and_etf_use_percent_and_skip_self():
+    spx, ndx = _walk(6), _walk(7)
+    out = DT.specific("ndx", ndx, True, {}, pd.DataFrame({"SOXX": _walk(8)}), pd.DataFrame(), {"ndx": ndx, "spx": spx})
+    assert [x["id"] for x in out] == ["SOXX"] and out[0]["m1Kind"] == "pct"
+    korea = DT.specific("korea", _walk(9), True, {}, pd.DataFrame(), pd.DataFrame(), {"korea": _walk(9), "ndx": ndx, "usdkrw": spx})
+    assert [x["id"] for x in korea] == ["usdkrw", "ndx"]  # 자기 자신 제외, 없는 것은 뺀다
+
+
+def test_every_specific_entry_is_well_formed():
+    from quant.snapshot import QUOTE_DEFS
+    ids = {q[0] for q in QUOTE_DEFS}
+    assert set(DT.SPECIFIC) == ids  # 지표마다 특화 목록이 있다(구리 포함)
+    for qid, rows in DT.SPECIFIC.items():
+        assert 3 <= len(rows) <= 5 and len({r[1] for r in rows}) == len(rows)
+        for kind, src, name, why in rows:
+            assert kind in ("macro", "etf", "quote") and name and why
+            assert kind != "quote" or src in ids and src != qid
+
+
+def test_price_like_macro_uses_percent_and_stale_corr_is_hidden():
+    oil = _walk(10)
+    out = DT.specific("copper", _walk(11), True, {"DCOILWTICO": oil}, pd.DataFrame(), pd.DataFrame(), {})
+    assert out[0]["id"] == "DCOILWTICO" and out[0]["m1Kind"] == "pct"  # 유가는 %로
+    a = _walk(12, 400)
+    old = pd.Series(a.values[:300], index=a.index[:300])  # 한쪽이 100영업일 전에 끊김
+    assert DT.weekly_corr(a, True, old, True, min_n=10) is None
+
+
+def test_specific_tags_base_recent_and_corr_pick():
+    cu = _walk(20)
+    macro = {"DTWEXBGS": -cu + 500, "T5YIE": _walk(21), "STLFSI4": cu * 3}  # 달러=구리와 반대, 금융스트레스=같은 움직임(정석 밖)
+    out = {x["id"]: x for x in DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})}
+    assert out["DTWEXBGS"]["tags"] == ["정석 지표", "요즘 반대로 움직임"] and out["DTWEXBGS"]["corr"] == -1.0
+    assert out["T5YIE"]["tags"] == ["정석 지표"]  # 요즘 흐름 문턱을 못 넘으면 정석만
+    assert out["STLFSI4"]["tags"] == ["상관으로 고름", "요즘 같이 움직임"] and "상관만으로" in out["STLFSI4"]["why"]  # 정석 밖에서 상관이 가장 높은 하나
+    assert [x["tags"][0] for x in out.values()].count("상관으로 고름") == 1  # 상관으로는 하나만 더 뽑는다
+
+
+def test_corr_pick_skips_weak_and_common_and_used():
+    cu = _walk(22)
+    macro = {"STLFSI4": _walk(23), "NFCI": cu}  # NFCI는 공통이라 제외, STLFSI4는 상관 약함
+    out = DT.specific("copper", cu, False, macro, pd.DataFrame(), pd.DataFrame(), {})
+    assert not any(TAG_ in x["tags"] for x in out for TAG_ in ["상관으로 고름"])
+
+
+def test_corr_pick_skips_same_market_twins_and_duplicate_sources():
+    spx = _walk(30)
+    ndx = spx * 1.5                                   # 거의 같은 시장
+    macro = {"VIXCLS": -spx}                          # 공통 목록과 같은 원천
+    qs = {"ndx": ndx, "vix": -spx, "spx": spx}
+    out = DT.specific("spx", spx, True, macro, pd.DataFrame(), pd.DataFrame(), qs)
+    assert not any("상관으로 고름" in x["tags"] for x in out)  # 나스닥(쌍둥이)·VIX(공통과 같은 데이터)는 뽑지 않는다
+    kos = _walk(31)
+    out = DT.specific("korea", kos, True, {}, pd.DataFrame({"EWY": kos * 2}), pd.DataFrame(), {"korea": kos})
+    assert not any(x["id"] == "EWY" for x in out)       # 한국 ETF는 코스피의 쌍둥이
+
+
+def test_links_go_only_where_a_screen_exists():
+    assert DT.link_for("quote", "usdkrw") == "/indicator/usdkrw" and DT.link_for("quote", "없는지표") is None
+    assert DT.link_for("macro", "VIXCLS") == "/indicator/vix" and DT.link_for("macro", "LME_CU") == "/indicator/copper"
+    assert DT.link_for("macro", "T10Y3M") is None and DT.link_for("macro", "DFII10") is None  # 화면이 없는 FRED 지표
+    assert DT.link_for("etf", "목록밖ETF") is None and DT.link_for("etf", "SOXX") == "/stock/SOXX?m=US" and DT.link_for("etf", "MCHI") == "/stock/MCHI?m=W"
+    rel = DT.related({"VIXCLS": _s([20.0] * 40), "T10Y3M": _s([0.5] * 40)})
+    assert {r["id"]: r["link"] for r in rel} == {"VIXCLS": "/indicator/vix", "T10Y3M": None}
+    sp = DT.specific("copper", _walk(40), False, {"DTWEXBGS": _walk(41)}, pd.DataFrame({"MCHI": _walk(42)}), pd.DataFrame(), {})
+    assert {x["id"]: x["link"] for x in sp} == {"DTWEXBGS": None, "MCHI": "/stock/MCHI?m=W"}

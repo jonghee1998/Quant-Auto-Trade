@@ -1,0 +1,76 @@
+name: kr-fund-backfill
+# 한국 종목 트랙: OpenDART 재무(2019~, 접수일 포함)와 회사 개황(업종 코드)을 Cloudflare R2에. 종목코드가 있었던 회사 전부(상장폐지 포함).
+# 받은 것은 건너뛴다(최근 2개 연도 재무만 다시 받음). 로그에는 건수만 남긴다.
+# 필요한 Secrets: OPENDART_KEY, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT, R2_BUCKET (없으면 건너뜀)
+run-name: "kr-fund-backfill reports=${{ inputs.reports || '8' }}"
+on:
+  schedule:
+    - cron: '17 21 * * 6'   # 일요일 06:17 KST: 새로 나온 공시를 더한다
+  workflow_dispatch:
+    inputs:
+      reports: { description: '이번에 받을 (연도·보고서) 수(처음에는 40)', default: '40' }
+      companies: { description: '이번에 받을 회사 개황 수', default: '5000' }
+permissions:
+  contents: read
+concurrency:
+  group: kr-fund-backfill
+  cancel-in-progress: false
+jobs:
+  # 연도마다 작업 하나(OpenDART 응답이 느려 나란히 받는다). 기록 파일이 연도별이라 서로 덮어쓰지 않는다.
+  fund:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027, 2028, 2029, 2030]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q requests pandas pyarrow boto3
+      - name: Backfill
+        env:
+          OPENDART_KEY: ${{ secrets.OPENDART_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          REPORTS: ${{ inputs.reports || '8' }}
+          YEAR: ${{ matrix.year }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          [[ "$REPORTS" =~ ^[0-9]+$ ]] || { echo "숫자만"; exit 1; }
+          # 수동 실행은 빠진 것만 채우고, 예약 실행은 최근 2개 연도를 다시 받는다
+          if [ "$EVENT" = "workflow_dispatch" ]; then NR="--no-refresh"; else NR=""; fi
+          python -u -m quant.kr.fund_backfill --reports "$REPORTS" --companies 0 --year "$YEAR" $NR | tee -a "$GITHUB_STEP_SUMMARY"
+  corp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q requests pandas pyarrow boto3
+      - name: Company profiles
+        env:
+          OPENDART_KEY: ${{ secrets.OPENDART_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          COMPANIES: ${{ inputs.companies || '500' }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          [[ "$COMPANIES" =~ ^[0-9]+$ ]] || { echo "숫자만"; exit 1; }
+          python -u -m quant.kr.fund_backfill --reports 0 --companies "$COMPANIES" --shard "$SHARD/6" | tee -a "$GITHUB_STEP_SUMMARY"

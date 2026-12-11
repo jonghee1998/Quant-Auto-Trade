@@ -1,0 +1,355 @@
+"""종목·지표 상세 화면용 값(매일 스냅샷 뒤). item_detail 테이블에 키별 최신 한 줄씩.
+
+키: 'US:XLK', 'KR:005930', 'W:EWJ'(나라 ETF), 'Q:vix'(홈 지표).
+홈 payload를 가볍게 두려고 차트·통계는 여기 따로 둔다(상세 화면이 한 줄만 읽음).
+"""
+from __future__ import annotations
+
+import json
+from datetime import date
+
+import numpy as np
+import pandas as pd
+
+
+def _f(x, nd: int = 2) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return None if not np.isfinite(v) else round(v, nd)
+
+
+def weekly_chart(s: pd.Series, days: int = 365) -> list[list]:
+    """최근 days일을 주 단위(금요일 종가)로. [날짜, 값]."""
+    s = s.dropna()
+    if s.empty:
+        return []
+    s = s[s.index >= s.index[-1] - pd.Timedelta(days=days)]
+    w = s.resample("W-FRI").last().dropna()
+    pts = [[d.strftime("%Y-%m-%d"), _f(v, 4)] for d, v in w.items()]
+    if pts:  # 마지막 주는 아직 금요일이 안 왔을 수 있다 → 실제 마지막 날짜로(미래 날짜 표시 금지)
+        pts[-1] = [s.index[-1].strftime("%Y-%m-%d"), _f(s.iloc[-1], 4)]
+    return pts
+
+
+def price_stats(s: pd.Series, bench: pd.Series | None = None) -> dict:
+    """최근 1년(252거래일): 변동성(연환산 %), 최대 낙폭(%), 52주 최고·최저·위치(%), 200일선 대비(%), 베타."""
+    s = s.dropna()
+    y = s.iloc[-252:]
+    out: dict = {"days": int(len(y))}
+    if len(y) < 20:
+        return out
+    r = y.pct_change().dropna()
+    hi, lo, last = y.max(), y.min(), y.iloc[-1]
+    out.update({
+        "vol": _f(r.std() * np.sqrt(252) * 100, 1),
+        "mdd": _f((y / y.cummax() - 1).min() * 100, 1),
+        "high": _f(hi), "low": _f(lo),
+        "pos": _f((last - lo) / (hi - lo) * 100, 0) if hi > lo else None,
+        "ma200": _f((last / s.iloc[-200:].mean() - 1) * 100, 1) if len(s) >= 200 else None,
+    })
+    if bench is not None:
+        rb = bench.dropna().pct_change()
+        both = pd.concat([r, rb], axis=1, join="inner").dropna()
+        if len(both) >= 60 and both.iloc[:, 1].var() > 0:
+            out["beta"] = _f(both.iloc[:, 0].cov(both.iloc[:, 1]) / both.iloc[:, 1].var(), 2)
+    return out
+
+
+def level_stats(s: pd.Series) -> dict:
+    """지표(VIX·환율 등): 1년 중 위치, 10년 평균·최고·최저."""
+    s = s.dropna()
+    if s.empty:
+        return {}
+    last = s.iloc[-1]
+    y1 = s[s.index >= s.index[-1] - pd.Timedelta(days=365)]
+    y10 = s[s.index >= s.index[-1] - pd.Timedelta(days=3652)]
+    hi, lo = y1.max(), y1.min()
+    return {"pos": _f((last - lo) / (hi - lo) * 100, 0) if hi > lo else None, "high1": _f(hi), "low1": _f(lo),
+            "avg10": _f(y10.mean()), "max10": _f(y10.max()), "min10": _f(y10.min()),
+            "years": _f((y10.index[-1] - y10.index[0]).days / 365.25, 1)}
+
+
+def fundamentals_view(rows: pd.DataFrame, price: float | None) -> dict:
+    """미국 SEC 재무 → 분기 매출·순이익(최근 8분기, 전년 같은 분기 대비), PER(최근 연간 EPS), PBR.
+    rows: concept, period_start, period_end, value, filed_date. 같은 기간은 가장 늦게 접수된 값(정정 반영)."""
+    if rows.empty:
+        return {}
+    rows = rows.copy()
+    for c in ("period_start", "period_end", "filed_date"):
+        rows[c] = pd.to_datetime(rows[c])
+    rows["len"] = (rows["period_end"] - rows["period_start"]).dt.days
+    rows = rows.sort_values("filed_date").drop_duplicates(["concept", "period_start", "period_end"], keep="last")
+    # 4분기는 연간 보고서에만 있다 → 1년 − 같은 해 시작의 9개월 누적. 접수일은 연간 보고서 날짜(그 전엔 몰랐다)
+    annual = rows[rows["len"].between(350, 380)]
+    nine = rows[rows["len"].between(260, 280)]
+    q4 = annual.merge(nine, on=["concept", "period_start"], suffixes=("", "_9"))
+    if len(q4):
+        q4 = q4.assign(period_start=q4["period_end_9"] + pd.Timedelta(days=1), value=q4["value"] - q4["value_9"])
+        q4 = q4.assign(len=(q4["period_end"] - q4["period_start"]).dt.days)[rows.columns]
+        rows = pd.concat([rows, q4[q4["len"].between(80, 100)]], ignore_index=True)
+        rows = rows.drop_duplicates(["concept", "period_start", "period_end"], keep="first")
+
+    def quarters(concept: str) -> pd.Series:
+        q = rows[(rows["concept"] == concept) & rows["len"].between(80, 100)]
+        out = q.set_index("period_end")["value"].sort_index()
+        out.index = pd.DatetimeIndex(out.index)
+        return out
+
+    out: dict = {"quarters": []}
+    rev, ni, op = quarters("revenue"), quarters("net_income"), quarters("op_income")
+    for d in rev.index[-8:]:
+        prev = rev[(rev.index >= d - pd.Timedelta(days=380)) & (rev.index <= d - pd.Timedelta(days=350))]
+        out["quarters"].append({
+            "end": d.strftime("%Y-%m-%d"), "revenue": _f(rev[d], 0), "netIncome": _f(ni.get(d), 0), "opIncome": _f(op.get(d), 0),
+            "revYoY": _f((rev[d] / prev.iloc[-1] - 1) * 100, 1) if len(prev) and prev.iloc[-1] > 0 else None})
+    eq = rows[rows["concept"] == "equity"].sort_values("period_end")
+    sh = rows[rows["concept"] == "shares"].sort_values("period_end")
+    mcap = price * sh["value"].iloc[-1] if price and len(sh) and sh["value"].iloc[-1] > 0 else None
+    last4 = ni.iloc[-4:]
+    if mcap and len(last4) == 4 and (last4.index[-1] - last4.index[0]).days <= 300 and last4.sum() > 0:
+        out["per"] = _f(mcap / last4.sum(), 1)  # 시가총액 ÷ 최근 4분기 순이익
+        out["perBasis"] = "최근 4분기 이익 기준"
+    else:
+        eps = rows[(rows["concept"] == "eps_diluted") & rows["len"].between(350, 380)].sort_values("period_end")
+        if price and len(eps) and eps["value"].iloc[-1] > 0:
+            out["per"] = _f(price / eps["value"].iloc[-1], 1)
+            out["perBasis"] = f"{eps['period_end'].iloc[-1].strftime('%Y')} 연간 이익 기준"
+    if mcap and len(eq) and eq["value"].iloc[-1] > 0:
+        out["pbr"] = _f(mcap / eq["value"].iloc[-1], 1)
+    out["filed"] = rows["filed_date"].max().strftime("%Y-%m-%d")
+    return out
+
+
+# 지표 상세 '관련 지표': (id, 이름, FRED 시리즈, 상태 문구 함수)
+RELATED = [
+    ("NFCI", "금융 여건(NFCI)", lambda v: "돈 구하기 쉬움" if v < 0 else "돈줄이 조이는 중"),
+    ("VIXCLS", "불안 지수 VIX(1개월)", lambda v: "평소 수준" if v < 20 else "불안" if v < 30 else "공포"),
+    ("VXVCLS", "불안 지수 VIX(3개월)", lambda v: "평소 수준" if v < 22 else "불안"),
+    ("BAMLH0A0HYM2", "회사채 위험 가산금리(하이일드)", lambda v: "낮음(안심)" if v < 4 else "보통" if v < 6 else "높음(위험 회피)"),
+    ("T10Y2Y", "장단기 금리차(10년−2년)", lambda v: "정상(장기가 더 높음)" if v > 0 else "역전(경기 둔화 신호로 봄)"),
+    ("T10Y3M", "장단기 금리차(10년−3개월)", lambda v: "정상" if v > 0 else "역전"),
+    ("DGS10", "미국 10년 국채 금리", lambda v: f"{v:.2f}%"),
+    ("DFF", "미국 기준금리(실효)", lambda v: f"{v:.2f}%"),
+]
+
+
+def link_for(kind: str, src: str) -> str | None:
+    """누르면 갈 화면. 지표 화면이 있는 것(시장 화면 지표)과 종목 화면이 있는 ETF만 연결하고, FRED 지표 대부분은 화면이 없어 None."""
+    from .ingest import universe as U
+    from .snapshot import QUOTE_DEFS
+    if kind == "quote":
+        return f"/indicator/{src}" if any(q[0] == src for q in QUOTE_DEFS) else None
+    if kind == "etf":  # 수집 대상 ETF(업종·나라)만. 목록 밖이면 종목 화면이 '수집 대상 아님'이라 링크하지 않는다
+        return f"/stock/{src}?m={'W' if src in U.COUNTRIES else 'US'}" if src in U.COUNTRIES or src in U.SECTORS else None
+    for qid, _n, k, qsrc in QUOTE_DEFS:  # 같은 원천을 쓰는 시장 지표(VIXCLS → vix, DEXKOUS → usdkrw, LME_CU → copper)
+        if k == "macro" and qsrc == src:
+            return f"/indicator/{qid}"
+    return None
+
+
+def related(macro: dict[str, pd.Series]) -> list[dict]:
+    out = []
+    for sid, name, say in RELATED:
+        s = macro.get(sid, pd.Series(dtype=float)).dropna()
+        if s.empty:
+            continue
+        v = float(s.iloc[-1])
+        prev = s[s.index <= s.index[-1] - pd.Timedelta(days=28)]
+        out.append({"id": sid, "name": name, "value": _f(v), "state": say(v), "date": s.index[-1].strftime("%Y-%m-%d"),
+                    "m1": _f(v - prev.iloc[-1]) if len(prev) else None, "link": link_for("macro", sid)})
+    return out
+
+
+# 특화: 지표마다 '경제적으로 이어진 것'을 사람이 정한다(상관으로 고르지 않는다 — 상관은 보조 숫자일 뿐).
+# (종류, 시리즈, 이름, 왜 이어졌나). 종류: macro(FRED 등) · etf(미국 ETF 종가) · quote(시장 화면 지표 id). 이유는 단정하지 않고 '경향'으로만 쓴다.
+SPECIFIC = {
+    "spx": [("macro", "DFII10", "미국 실질금리(10년)", "금리가 오르면 주식의 현재 가치가 깎이는 경향이 있어요"),
+            ("macro", "ICSA", "신규 실업수당 청구", "일자리가 식는 신호로 봐요"),
+            ("macro", "UMCSENT", "소비자 심리", "소비는 미국 경기의 큰 몫이에요"),
+            ("macro", "USEPUINDXD", "경제정책 불확실성", "정책 불안이 커지면 투자가 움츠러드는 경향이 있어요")],
+    "ndx": [("macro", "DFII10", "미국 실질금리(10년)", "성장주는 금리에 특히 민감해요"),
+            ("etf", "SOXX", "반도체 ETF", "나스닥 대형 기술주 흐름의 핵심이에요"),
+            ("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 강하면 해외 매출이 줄어 보여요"),
+            ("macro", "T5YIE", "기대 물가(5년)", "물가 기대가 오르면 금리 인하가 늦어질 수 있어요")],
+    "korea": [("quote", "usdkrw", "원/달러", "원화가 약하면 외국인이 팔기 쉬운 경향이 있어요"),
+              ("etf", "SOXX", "반도체 ETF", "코스피에서 반도체 비중이 커요"),
+              ("quote", "ndx", "나스닥100", "미국 기술주가 한국 장 분위기에 영향을 줘요"),
+              ("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 강하면 신흥국 주식이 눌리는 경향이 있어요"),
+              ("quote", "vkospi", "한국 불안 지수 VKOSPI", "한국 시장의 불안 정도예요")],
+    "kosdaq": [("quote", "korea", "코스피", "같은 한국 시장이라 같이 움직이는 편이에요"),
+               ("quote", "ndx", "나스닥100", "성장주 분위기를 같이 타요"),
+               ("quote", "usdkrw", "원/달러", "원화가 약하면 외국인이 팔기 쉬운 경향이 있어요"),
+               ("quote", "vkospi", "한국 불안 지수 VKOSPI", "한국 시장의 불안 정도예요")],
+    "usdkrw": [("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "달러가 세계적으로 강하면 원/달러도 오르기 쉬워요"),
+               ("macro", "DGS2", "미국 2년 국채 금리", "미국 금리가 높으면 달러로 돈이 몰리는 경향이 있어요"),
+               ("macro", "IR3TIB01KRM156N", "한국 3개월 금리", "한·미 금리 차이가 환율에 영향을 줘요"),
+               ("quote", "korea", "코스피", "외국인 주식 자금의 흐름과 이어져요")],
+    "vix": [("quote", "spx", "S&P 500", "주가가 빠지면 VIX가 오르는 경향이 있어요"),
+            ("macro", "STLFSI4", "금융 스트레스 지수", "금융시장 긴장도예요"),
+            ("macro", "USEPUINDXD", "경제정책 불확실성", "정책 불안이 불안 지수를 키우는 경향이 있어요"),
+            ("macro", "WLEMUINDXD", "주식시장 변동성(신문 기사 기반)", "기사에서 본 시장 불안 정도예요")],
+    "vkospi": [("quote", "vix", "미국 VIX", "미국 불안이 한국으로 번지는 경향이 있어요"),
+               ("quote", "korea", "코스피", "주가가 빠지면 VKOSPI가 오르는 경향이 있어요"),
+               ("quote", "usdkrw", "원/달러", "원화가 흔들리면 불안도 커져요")],
+    "copper": [("macro", "DTWEXBGS", "달러 지수(넓은 범위)", "구리는 달러로 거래돼서 달러가 강하면 눌리는 경향이 있어요"),
+               ("macro", "INDPRO", "미국 산업생산", "제조업이 돌아가면 구리 수요가 늘어요"),
+               ("etf", "MCHI", "중국 주식 ETF", "중국이 세계에서 구리를 가장 많이 써요"),
+               ("macro", "DCOILWTICO", "WTI 유가", "원자재 전반의 분위기를 같이 봐요"),
+               ("macro", "T5YIE", "기대 물가(5년)", "원자재는 물가 기대와 같이 움직이는 경향이 있어요")],
+}
+
+
+PRICE_LIKE = {"DTWEXBGS", "DCOILWTICO", "LME_CU", "DEXKOUS"}  # FRED·DB 시리즈지만 가격처럼 %로 본다(금리·지수·스프레드는 차이)
+
+
+# 상관으로 하나 더 뽑을 때의 후보(이름이 있는 것만). 정석 목록·공통·자기 자신은 뺀다.
+POOL = [("macro", "DTWEXBGS", "달러 지수(넓은 범위)"), ("macro", "DCOILWTICO", "WTI 유가"), ("macro", "DFII10", "미국 실질금리(10년)"),
+        ("macro", "T5YIE", "기대 물가(5년)"), ("macro", "DGS2", "미국 2년 국채 금리"), ("macro", "BAMLC0A0CM", "투자등급 회사채 가산금리"),
+        ("macro", "STLFSI4", "금융 스트레스 지수"), ("macro", "USEPUINDXD", "경제정책 불확실성"),
+        ("etf", "SOXX", "반도체 ETF"), ("etf", "GLD", "금 ETF"), ("etf", "XLE", "에너지 업종 ETF"), ("etf", "TLT", "장기 국채 ETF"),
+        ("etf", "MCHI", "중국 주식 ETF"), ("etf", "EWJ", "일본 주식 ETF"), ("etf", "EWY", "한국 주식 ETF(미국 상장)"),
+        ("quote", "spx", "S&P 500"), ("quote", "ndx", "나스닥100"), ("quote", "korea", "코스피"), ("quote", "kosdaq", "코스닥"),
+        ("quote", "usdkrw", "원/달러"), ("quote", "vix", "미국 VIX"), ("quote", "vkospi", "한국 불안 지수 VKOSPI"),
+        ("quote", "copper", "구리(LME 현금가)")]
+# 같은 시장을 다른 이름으로 담은 쌍둥이는 '상관으로 고름'에서 뺀다(정보가 없는 줄이다).
+SAME_MARKET = {"spx": {"ndx"}, "ndx": {"spx"}, "korea": {"kosdaq", "EWY"}, "kosdaq": {"korea", "EWY"}}
+TAG_BASE, TAG_UP, TAG_DOWN, TAG_CORR = "정석 지표", "요즘 같이 움직임", "요즘 반대로 움직임", "상관으로 고름"
+CORR_PICK, RECENT_CORR = 0.5, 0.6  # 1년 상관으로 뽑는 문턱, 최근 13주 표시 문턱(표본이 작아 더 엄격히)
+
+
+def _is_price(kind: str, src: str = "") -> bool:
+    return kind in ("etf", "kr", "quote") or src in PRICE_LIKE
+
+
+def _weekly_ret(s: pd.Series, price: bool) -> pd.Series:
+    w = s.dropna().resample("W-FRI").last().dropna()
+    return (w.pct_change() if price else w.diff()).dropna()
+
+
+def weekly_corr(a: pd.Series, a_price: bool, b: pd.Series, b_price: bool, weeks: int = 52, min_n: int = 40) -> float | None:
+    """최근 1년 주간 등락의 상관. 수준끼리 비교하면 가짜 상관이 생겨서 등락(가격은 %, 금리·지수는 차이)으로 본다. 겹치는 주가 모자라면 None."""
+    try:
+        j = pd.concat([_weekly_ret(a, a_price), _weekly_ret(b, b_price)], axis=1, join="inner").iloc[-weeks:]
+    except Exception:
+        return None
+    if len(j) < min_n or j.index[-1] < max(a.dropna().index[-1], b.dropna().index[-1]) - pd.Timedelta(days=21):
+        return None  # 겹침이 모자라거나 한쪽이 끊겨 '최근 1년'이 아닌 옛 구간이면 보여 주지 않는다
+    c = j.corr().iloc[0, 1]
+    return round(float(c), 2) if c == c else None
+
+
+def _view(kind: str, src: str, s: pd.Series, name: str, why: str, tags: list[str], target: pd.Series, target_price: bool) -> dict:
+    s = s.dropna()
+    v = float(s.iloc[-1])
+    prev = s[s.index <= s.index[-1] - pd.Timedelta(days=28)]
+    price = _is_price(kind, src)
+    m1 = None
+    if len(prev) and prev.iloc[-1] != 0:
+        m1 = _f((v / prev.iloc[-1] - 1) * 100, 1) if price else _f(v - prev.iloc[-1])
+    c52 = weekly_corr(target, target_price, s, price)
+    c13 = weekly_corr(target, target_price, s, price, weeks=13, min_n=10)
+    if c13 is not None and c52 is not None and abs(c13) >= RECENT_CORR:
+        tags = tags + [TAG_UP if c13 > 0 else TAG_DOWN]
+    return {"id": src, "name": name, "why": why, "tags": tags, "value": _f(v), "date": s.index[-1].strftime("%Y-%m-%d"), "m1": m1,
+            "m1Kind": "pct" if price else "diff", "corr": c52, "link": link_for(kind, src)}
+
+
+def _find(kind: str, src: str, macro, us, quote_series):
+    return macro.get(src) if kind == "macro" else us.get(src) if kind == "etf" else quote_series.get(src) if kind == "quote" else None
+
+
+def specific(qid: str, target: pd.Series, target_price: bool, macro: dict[str, pd.Series], us: pd.DataFrame, kr: pd.DataFrame,
+             quote_series: dict[str, pd.Series]) -> list[dict]:
+    """지표별 '특화' 함께 보는 지표. 시리즈가 없으면 그 줄만 뺀다.
+    줄마다 왜 골랐는지 라벨(tags): 정석 지표(사람이 정함) · 요즘 같이/반대로 움직임(최근 13주 상관) · 상관으로 고름(정석 밖에서 1년 상관이 높아 하나 더)."""
+    from .snapshot import QUOTE_DEFS
+    real = {q[0]: q[3] for q in QUOTE_DEFS}  # 지표 id → 원천 시리즈(vix → VIXCLS). 같은 데이터가 두 이름으로 나오지 않게 원천으로 비교한다.
+    out, used = [], {qid, real.get(qid, qid)}
+    for kind, src, name, why in SPECIFIC.get(qid, []):
+        s = _find(kind, src, macro, us, quote_series)
+        if s is None or s.dropna().empty or src == qid:
+            continue
+        used.add(real.get(src, src) if kind == "quote" else src)
+        out.append(_view(kind, src, s, name, why, [TAG_BASE], target, target_price))
+    common = {sid for sid, _n, _f_ in RELATED}
+    best = None
+    for kind, src, name in POOL:
+        s = _find(kind, src, macro, us, quote_series)
+        key = real.get(src, src) if kind == "quote" else src
+        if key in used or key in common or src in used or src in SAME_MARKET.get(qid, ()) or s is None or s.dropna().empty:
+            continue
+        c = weekly_corr(target, target_price, s.dropna(), _is_price(kind, src))
+        if c is not None and abs(c) >= CORR_PICK and (best is None or abs(c) > abs(best[0])):
+            best = (c, kind, src, name, s)
+    if best:
+        c, kind, src, name, s = best
+        out.append(_view(kind, src, s, name, "최근 1년 등락이 가장 비슷했어요(상관만으로 고름)", [TAG_CORR], target, target_price))
+    return out
+
+
+def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[str, pd.Series],
+          fundamentals: dict[str, pd.DataFrame]) -> dict[str, dict]:
+    """상세 화면 값 전부. us·kr: 종가 표(열=코드), macro_long: 10년치 지표."""
+    from .snapshot import QUOTE_DEFS
+    out: dict[str, dict] = {}
+    bench = {"US": us.get("SPY"), "W": us.get("SPY"), "KR": kr.get("KOSPI") if "KOSPI" in kr else kr.get("069500")}
+    for u in payload.get("universe", []):
+        px = us if u["market"] in ("US", "W") else kr
+        if u["code"] not in px:
+            continue
+        s = px[u["code"]]
+        d = {"chart": weekly_chart(s), "stats": price_stats(s, bench.get(u["market"]))}
+        f = fundamentals.get((u["market"], u["code"])) if u.get("kind") == "주식" else None
+        if f is not None and not f.empty:
+            d["fund"] = fundamentals_view(f, _f(s.dropna().iloc[-1]))
+        out[f"{u['market']}:{u['code']}"] = d
+    rel = related(macro_long)
+    qseries = {qid: (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro_long.get(src))
+               for qid, _n, kind, src in QUOTE_DEFS}
+    qseries = {k: v for k, v in qseries.items() if v is not None}
+    for qid, _name, kind, src in QUOTE_DEFS:
+        s = (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro_long.get(src))
+        if s is None or s.dropna().empty:
+            continue
+        out[f"Q:{qid}"] = {"chart": weekly_chart(s), "level": level_stats(s), "related": [r for r in rel if r["id"] != src],
+                           "specific": specific(qid, s, _is_price(kind, src), macro_long, us, kr, qseries)}
+    return out
+
+
+def save(conn, details: dict[str, dict], day: date) -> int:
+    with conn.cursor() as cur:
+        cur.executemany(
+            """insert into item_detail (key, date, data) values (%s, %s, %s)
+               on conflict (key) do update set date = excluded.date, data = excluded.data""",
+            [(k, day, json.dumps(v, ensure_ascii=False)) for k, v in details.items()])
+    conn.commit()
+    return len(details)
+
+
+def load_inputs(conn, kr_codes: list[str]) -> tuple[pd.DataFrame, pd.DataFrame, dict, dict]:
+    """상세 계산용: 미국·나라 ETF/주식 2년, 한국(화면 종목·지수만 — 전 종목은 너무 큼) 2년, 지표 10년, 미국 주식 재무."""
+    from .ingest.universe import US_STOCKS
+    with conn.cursor() as cur:
+        cur.execute("""select i.market, i.code, p.date, p.close * p.adj_factor from prices_daily p
+                       join instruments i on i.id = p.instrument_id
+                       where p.date >= current_date - 730 and (i.market <> 'KR' or i.code = any(%s))""", (kr_codes,))
+        px = pd.DataFrame(cur.fetchall(), columns=["market", "code", "date", "close"])
+        cur.execute("""select distinct on (series, ref_date) series, ref_date, value from macro_series
+                       where ref_date >= current_date - 3660 order by series, ref_date, release_date desc""")
+        mc = pd.DataFrame(cur.fetchall(), columns=["series", "date", "value"])
+        cur.execute("""select market, code, concept, period_start, period_end, value, filed_date from fundamentals
+                       where ((market = 'US' and code = any(%s)) or (market = 'KR' and code = any(%s)))
+                         and filed_date >= current_date - 1500""", (list(US_STOCKS), kr_codes))
+        fd = pd.DataFrame(cur.fetchall(), columns=["market", "code", "concept", "period_start", "period_end", "value", "filed_date"])
+
+    def table(m):
+        p = px[px["market"] == m]
+        if p.empty:
+            return pd.DataFrame()
+        t = p.pivot_table(index="date", columns="code", values="close", aggfunc="last").sort_index()
+        t.index = pd.to_datetime(t.index)
+        return t
+    macro = {k: g.set_index(pd.to_datetime(g["date"]))["value"].sort_index() for k, g in mc.groupby("series")} if len(mc) else {}
+    return table("US"), table("KR"), macro, {k: g.drop(columns=["market", "code"]) for k, g in fd.groupby(["market", "code"])}

@@ -1,0 +1,138 @@
+// 완료 근거 검사(evidenceProblems):
+// - 이 검사는 형식만 본다. 번호가 실제 해당 기록인지는 PM이 실행·PR 기록을 열어 확인한다.
+// - 근거 필드 형식: note를 ' · '로 나누고 앞뒤 공백을 지운 독립 필드 하나가 아래 형식과
+//   처음부터 끝까지 일치해야 한다(부분 일치·뒤에 붙은 글은 인정하지 않는다).
+//   0.7 '토큰 인증 실행 <Actions 실행 번호 5자리 이상>'
+//   0.8 'BOT_PAT PR #<번호>'
+//   0.9 'Codex 리뷰 PR #<번호>' 와 'codex-login 실행 <실행 번호 5자리 이상>' 둘 다
+// - done 항목 note의 어느 필드에든 '실패'·'예시'·'미확인'이 있으면 근거가 있어도 실패다.
+// - todo·doing·na 항목은 검사하지 않는다. phase 0이 done이면 setup 전부가 done 또는 na여야 한다.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const r = JSON.parse(readFileSync(new URL('../docs/roadmap.json', import.meta.url), 'utf8'));
+const STATUS = new Set(['todo', 'doing', 'done', 'na']);
+
+test('roadmap.json: setup·phases 항목 형식과 상태 값', () => {
+  assert.equal(r.version, 1);
+  for (const list of [r.setup, r.phases]) {
+    assert.ok(Array.isArray(list) && list.length > 0);
+    for (const p of list) {
+      assert.equal(typeof p.id, 'string');
+      assert.equal(typeof p.title, 'string');
+      assert.ok(STATUS.has(p.status), `${p.id} status ${p.status}`);
+    }
+  }
+  assert.deepEqual(r.phases.map((p) => p.id), ['0', '1', '2', '3', '4', '5', '6', '7']);
+});
+
+// 배포 대상은 Cloudflare Workers(deploy-cf.yml). 0.13의 status는 사람이 운영 배포 확인 뒤 바꾸므로 단언하지 않는다.
+test('배포 대상: roadmap 0.13은 Workers 배포이고 문서에 Vercel이 남지 않는다', () => {
+  const s = r.setup.find((x) => x.id === '0.13');
+  assert.ok(s, 'docs/roadmap.json: setup에 id 0.13 항목이 없다');
+  assert.match(s.title, /Workers/, `docs/roadmap.json: 0.13 title "${s.title}"에 Workers가 없다`);
+  for (const f of ['docs/roadmap.json', 'docs/PROJECT_PLAN.md', 'CLAUDE.md']) {
+    const text = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(text, /vercel/i, `${f}에 Vercel 문구가 남아 있다`);
+  }
+});
+
+const EVIDENCE = {
+  '0.7': [[/^토큰 인증 실행 \d{5,}$/, '토큰 인증 실행 근거 없음']],
+  '0.8': [[/^BOT_PAT PR #\d+$/, 'BOT_PAT PR 근거 없음']],
+  '0.9': [
+    [/^Codex 리뷰 PR #\d+$/, 'Codex 리뷰 PR 근거 없음'],
+    [/^codex-login 실행 \d{5,}$/, 'codex-login 실행 근거 없음'],
+  ],
+};
+const BAD_MARK = /실패|예시|미확인/;
+
+// roadmap 객체 → 문제 문구 배열(빈 배열이면 통과)
+export function evidenceProblems(roadmap) {
+  const out = [];
+  const setup = roadmap.setup ?? [];
+  const p0 = (roadmap.phases ?? []).find((p) => p.id === '0');
+  if (!p0) out.push('phase 0: 항목 없음');
+  else {
+    if (!String(p0.note ?? '').includes('0.18')) out.push('phase 0: note에 0.18 남은 일 표시가 없음');
+    if (p0.status === 'done') {
+      for (const s of setup) {
+        if (s.status !== 'done' && s.status !== 'na') out.push(`${s.id}: phase 0이 done인데 ${s.status}로 남음`);
+      }
+    }
+  }
+  for (const [id, rules] of Object.entries(EVIDENCE)) {
+    const s = setup.find((x) => x.id === id);
+    if (!s || s.status !== 'done') continue;
+    const fields = String(s.note ?? '').split(' · ').map((f) => f.trim());
+    for (const [re, why] of rules) {
+      if (!fields.some((f) => re.test(f))) out.push(`${id}: ${why}`);
+    }
+    if (fields.some((f) => BAD_MARK.test(f))) out.push(`${id}: 확인 실패·예시 표시가 있음`);
+  }
+  return out;
+}
+
+const P0_OK = { id: '0', title: 't', status: 'doing', note: '남은 것: 0.18 보안 검증' };
+const fake = (items, p0 = P0_OK) => ({
+  version: 1,
+  phases: [p0],
+  setup: ['0.7', '0.8', '0.9'].map((id) => ({ id, title: 't', status: 'todo', note: '', ...(items[id] ?? {}) })),
+});
+const done = (note) => ({ status: 'done', note });
+
+test('완료 근거 검사: 경계 경우 ①~⑫', () => {
+  const cases = [
+    ['① phase 0 done + setup todo', fake({}, { ...P0_OK, status: 'done' }), false],
+    ['② 0.8 done 근거 없음', fake({ '0.8': done('BOT_PAT 등록') }), false],
+    ['③ 0.8 done 근거 있음', fake({ '0.8': done('BOT_PAT 등록 · BOT_PAT PR #999') }), true],
+    ['④ 0.8 done 유형 없는 #999', fake({ '0.8': done('BOT_PAT 등록 · #999') }), false],
+    ['⑤ 0.7 done run만', fake({ '0.7': done('토큰 등록 · run') }), false],
+    ['⑥ 0.9 done codex-login 없음', fake({ '0.9': done('Codex 리뷰 PR #999') }), false],
+    ['⑦ 0.9 done 둘 다', fake({ '0.9': done('Codex 리뷰 PR #999 · codex-login 실행 99999') }), true],
+    ['⑧ 전부 todo', fake({}), true],
+    ['⑨ 0.8 근거 뒤에 글 붙음', fake({ '0.8': done('BOT_PAT PR #999 확인 실패') }), false],
+    ['⑩ 0.8 예시로 사용', fake({ '0.8': done('BOT_PAT PR #999를 예시로 사용') }), false],
+    ['⑪ 0.8 근거 + 확인 실패 필드', fake({ '0.8': done('BOT_PAT PR #999 · 확인 실패') }), false],
+    ['⑫ 0.7 근거 + 예시 필드', fake({ '0.7': done('토큰 인증 실행 99999 · 예시') }), false],
+  ];
+  for (const [name, rm, ok] of cases) {
+    const probs = evidenceProblems(rm);
+    if (ok) assert.deepEqual(probs, [], `${name}: 통과해야 하는데 ${probs.join(', ')}`);
+    else assert.ok(probs.length > 0, `${name}: 실패해야 하는데 통과`);
+  }
+  // 실패 메시지에 항목 id와 이유가 들어간다
+  assert.ok(evidenceProblems(cases[0][1]).includes('0.7: phase 0이 done인데 todo로 남음'));
+  assert.ok(evidenceProblems(cases[1][1]).includes('0.8: BOT_PAT PR 근거 없음'));
+  assert.ok(evidenceProblems(cases[3][1]).includes('0.8: BOT_PAT PR 근거 없음'));
+  assert.ok(evidenceProblems(cases[4][1]).includes('0.7: 토큰 인증 실행 근거 없음'));
+  assert.ok(evidenceProblems(cases[5][1]).includes('0.9: codex-login 실행 근거 없음'));
+  assert.ok(evidenceProblems(cases[8][1]).includes('0.8: BOT_PAT PR 근거 없음'));
+  assert.ok(evidenceProblems(cases[9][1]).includes('0.8: BOT_PAT PR 근거 없음'));
+  assert.deepEqual(evidenceProblems(cases[10][1]), ['0.8: 확인 실패·예시 표시가 있음']);
+  assert.deepEqual(evidenceProblems(cases[11][1]), ['0.7: 확인 실패·예시 표시가 있음']);
+  // phase 0 note에 0.18이 없으면 실패
+  assert.deepEqual(evidenceProblems(fake({}, { ...P0_OK, note: '남은 것 없음' })), [
+    'phase 0: note에 0.18 남은 일 표시가 없음',
+  ]);
+});
+
+test('roadmap.json: phase 0이 done이면 setup 전부 done 또는 na', () => {
+  const p0 = r.phases.find((p) => p.id === '0');
+  assert.ok(p0, 'phases에 id 0 항목이 없다');
+  if (p0.status !== 'done') return;
+  const left = r.setup.filter((s) => s.status !== 'done' && s.status !== 'na').map((s) => `${s.id}(${s.status})`);
+  assert.deepEqual(left, [], `phase 0이 done인데 남은 setup: ${left.join(', ')}`);
+});
+
+test('roadmap.json: setup 0.7·0.8·0.9 중 done 항목은 note에 항목별 근거 필드가 있다', () => {
+  const probs = evidenceProblems(r).filter((m) => /^0\.[789]:/.test(m));
+  assert.deepEqual(probs, [], probs.join('\n'));
+});
+
+test('roadmap.json: phase 0 note에 0.18 남은 일이 있고 근거 검사 전체가 빈 배열', () => {
+  const p0 = r.phases.find((p) => p.id === '0');
+  assert.ok(p0.note.includes('0.18'), `phase 0 note "${p0.note}"에 0.18이 없다`);
+  assert.deepEqual(evidenceProblems(r), []);
+});
