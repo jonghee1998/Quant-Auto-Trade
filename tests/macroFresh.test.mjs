@@ -97,7 +97,8 @@ test('MACRO_FRESH_SQL: 값 열을 읽지 않고 $1만 쓴다', () => {
 
 test('SQL 한 벌: tests/db/70_macro_fresh 복사본이 상수 문장 전체와 같다', () => {
   const db = squash(read('./db/70_macro_fresh.test.sql'));
-  const q = macroSqlWithToday(MACRO_FRESH_SQL, TODAY);
+  // DB 테스트는 400일 창 밖 점까지 2030년대에 두려고 기준일을 2031-06-30으로 둔다
+  const q = macroSqlWithToday(MACRO_FRESH_SQL, '2031-06-30');
   assert.ok(q.length > 300 && db.includes(q), 'MACRO_FRESH_SQL 복사본이 다르다');
 });
 
