@@ -39,6 +39,9 @@
 
 `OPENDART_KEY`는 재무 수집(`quant/kr/fund_backfill.py`)과 정정공시 대조(`quant/kr/revisions.py`)가 같이 쓴다.
 
+HTTP 실패 기록(로그·`ingest_runs.error`)에는 소스 이름·HTTP 상태·응답 속 대문자 오류 코드(최대 3개)만 남고, 응답 본문과 요청 값(키)은 남지 않는다(`quant/ingest/http.py`: 본문을 먼저 가린 뒤 코드를 뽑고, 키 조각과 겹치는 코드는 버린다).
+매일 도는 수집(`quant/ingest/run.py`)과 요약(`quant/snapshot.py`)은 DB 접속을 `quant/dbconn.py`로 열어, 접속이 실패하면 'DB 연결 실패(예외 종류)'만 남기고 접속 오류 원문(호스트·사용자 이름)은 로그에 남기지 않는다.
+
 대상 목록: `quant/ingest/universe.py`. 품질 점검(중복·고가<저가·하루 ±50% 급변·미국 시세의 NYSE 휴장일 행·관측 구간 안의 빠진 거래일·한국 시세의 KRX 휴장일 행(날짜별 묶음)·관측 구간 안의 빠진 거래일(2024~2027, quant/kr_calendar.py))은 `ingest_runs`에 `partial`로 남긴다. 전 종목 일별 수집은 토·일을 요청하지 않음(휴장 평일은 요청하고 빈 응답으로 판단).
 
 시세 표 점검(`quant/ingest/prices_check.py`, 읽기만): 전체 이력의 미래·주말·휴장일 행, 고가<저가, 유한한 양수가 아닌 가격·조정계수(0 이하·NaN·무한대), 음수·NaN·무한대 거래량, 출처(US tiingo·KR data.go.kr) 위반 건수, 멈춤 기준(주말·휴장일 행을 뺀 마지막 거래일 뒤 평일 3일 초과), 최근 구간(그 시장 현지 since 00:00~지금)에 시작한 ingest_runs의 failed 건수. 달력 지원 연도(quant/market_calendar.py·quant/kr_calendar.py) 밖 날짜는 판정하지 않고 참고로만 센다.
