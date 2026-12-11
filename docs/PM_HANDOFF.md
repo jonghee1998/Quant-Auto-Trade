@@ -26,7 +26,7 @@ _마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만)
 - 2026-11 (엔진 멈춤 기간): Claude 토큰·codex-login·`ORCH_PAUSED`가 안 풀려 PM이 직접 PR로 진행 → 2026-12-01 #186이 구현·Codex 검수·CI·반영까지 돌아 해소 확인.
 
 ## 결정한 것 (사용자)
-- 2026-12-11: 허브 엔진 `@engine-stable` 전환 — 옛 복사본 `scripts/orch/` 삭제, 호출 파일 13개(허브 `sync-engine`), CI의 doc-sync·pii-scan·screens-needed와 `brief`·`lab-fable`·`lab-idea`의 관문(gate)은 허브 엔진 액션. `impact-map.json`에 `uiPaths`(화면 파일, impeccable 필수)·`screensSkipPaths`(화면 무관 경로) 추가, 옛 '엔진 버전' 규칙 삭제. 동시 실행 `ORCH_PARALLEL`=2. 토큰은 사용자가 모든 저장소·만료 없음 토큰 하나로 통일(BOT_PAT).
+- 2026-12-11: 허브 엔진 `@engine-stable` 전환 — 옛 복사본 `scripts/orch/` 삭제, 호출 파일 13개(허브 `sync-engine`), CI의 doc-sync·pii-scan·screens-needed와 `brief`·`lab-fable`·`lab-idea`의 관문(gate)은 허브 엔진 액션. `impact-map.json`에 `uiPaths`(화면 파일, impeccable 필수)·`screensSkipPaths`(화면 무관 경로) 추가, 옛 '엔진 버전' 규칙 삭제. 동시 실행은 엔진 기본 2(변수 없음, 2.23.3). 토큰은 사용자가 모든 저장소·만료 없음 토큰 하나로 통일(BOT_PAT).
 - PM PR 자동 반영(2026-12-05, 엔진 2.11.0): PM이 올린 PR에는 라벨 `orch:pm`을 붙인다. CI 통과 + 그 커밋의 Codex 검수 지적 없음이면 엔진 `pm-merge`가 squash 반영한다. 운영 DB 마이그레이션·주문·매매 실행 코드가 든 PR은 건너뛰고 사람 반영 댓글을 남긴다.
 - 반영 권한(2026-12-03 확정, 11-25 결정 반영): PM이 올린 PR(보호 경로·엔진 포함)은 CI 통과 + Codex(불가 시 Opus) 검수 지적 없음이면 **PM이 직접 반영**한다. 사용자가 반영하는 경우는 (1) 세션 권한 설정이 반영을 막을 때(PM이 링크 제공), (2) 실전 매매·주문 코드 변경, (3) 운영 DB 적용·운영 배포 되돌리기처럼 저장소 밖 운영 작업뿐이다. PR에 커밋을 더 올리기 전에 이미 반영됐는지 먼저 확인한다.
 - 기준선은 미국 상장 S&P 500 ETF 보유(세후·원화). 개별주·ETF 둘 다 검증. 2026-11-27: 국내 시장도 실험 대상(양도세 없음), 세금·계좌 구조 묶음은 닫고 '자동으로 돌아가는 수익 로직'만 설계한다.
