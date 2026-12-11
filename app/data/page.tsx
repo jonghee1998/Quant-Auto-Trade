@@ -47,6 +47,26 @@ export default async function DataPage() {
           ))}
           {s.sources.length === 0 && <div className="sub" style={{ marginTop: 6 }}>최근 7일 수집 기록이 없어요.</div>}
         </section>
+        <section className="card">
+          <h2>지표 최신 날짜</h2>
+          <div className="sub" style={{ marginTop: 2, lineHeight: 1.5 }}>
+            {s.macro === null ? '지표 날짜 확인 못 함'
+              : s.macro.length === 0 ? '지표 기록이 없어요.'
+              : `${s.macro.filter((m) => m.stale).length === 0 ? `지표 ${s.macro.length}개 모두 제때` : `지표 ${s.macro.length}개 중 멈춤 ${s.macro.filter((m) => m.stale).length}개`} · 마지막 기준일이 평소 간격의 3배(최소 14일)보다 오래되면 멈춤`}
+          </div>
+          {(s.macro ?? []).map((m) => (
+            <div key={m.series} className="row" style={{ display: 'block' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+                <span style={{ fontSize: 14, wordBreak: 'break-all' }}>{m.series}</span>
+                <span className="sub" style={{ flexShrink: 0 }}>{sourceName(m.source)}</span>
+              </div>
+              <div className="sub" style={{ marginTop: 3, wordBreak: 'break-all' }}>
+                마지막 {m.lastRef} ({m.ageDays}일 전) · {m.cadence}{m.limitDays != null ? ` · 기준 ${m.limitDays}일` : ''}
+                {m.stale && <> · <span style={{ color: 'var(--up)' }}>멈춤</span></>}
+              </div>
+            </div>
+          ))}
+        </section>
       </>}
     </main>
   );
