@@ -1,6 +1,6 @@
 # AGENTS
 
-Quant Auto Trade는 개인용 시장 현황·뉴스·전략 검증 앱(화면 Next.js 15 + TypeScript, 수집·분석 Python)입니다. 개발은 ai-orchestrator 엔진(`scripts/orch/`)이 계획 Issue를 스텝 단위로 Claude에게 구현시키는 방식입니다. **공개 저장소**입니다.
+Quant Auto Trade는 개인용 시장 현황·뉴스·전략 검증 앱(화면 Next.js 15 + TypeScript, 수집·분석 Python)입니다. 개발은 ai-orchestrator 엔진(허브에만 있고, 이 저장소의 `.github/workflows/` 호출 파일이 `@engine-stable`로 부름)이 계획 Issue를 스텝 단위로 Claude에게 구현시키는 방식입니다. **공개 저장소**입니다.
 
 ## 검수 기준 (Codex 독립 검수)
 

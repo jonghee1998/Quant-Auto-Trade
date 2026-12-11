@@ -100,3 +100,12 @@ def test_coverage_counts():
     c = SN.coverage(uni, {"stock": 2879})
     assert c["KR/주식"] == {"shown": 3, "total": 2879, "note": "거래대금 상위"}
     assert c["US/업종"]["note"] == "직접 고른 대표 목록" and "total" not in c["US/업종"]
+
+
+def test_copper_quote_has_unit_and_note():
+    idx = pd.bdate_range("2023-01-02", periods=300)
+    macro = {"LME_CU": pd.Series(np.linspace(1000, 1100, 300), index=idx)}  # 합성 값
+    p = SN.build_payload(_px(), macro, [], as_of="2024-02-23")
+    q = {x["id"]: x for x in p["quotes"]}["copper"]
+    assert q["searchOnly"] is True and q["unit"] == "달러/톤" and q["value"] == 1100.0 and "Westmetall" in q["note"]
+    assert q["m1"] > 0 and q["y1"] > 0

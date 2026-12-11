@@ -1,9 +1,4 @@
-# Auto mode: a run stopped (blocked). Codex acts as PM right away: reads the stop reason, run log and review
-# findings, then either appends a "[PM 지시]" note to the plan's step and resumes (orch:go via owner PAT), or leaves
-# a "사람 판단 필요" comment. Dispatched by the orchestrator's block(). Never edits code.
-# 2.14.0: Codex OFF / usage-limited / no decision file → Claude (Opus) takes the same PM seat (read-only tools + one
-# decision file), so a Codex limit no longer leaves every stop waiting for a person.
-# Shares the orch-usage concurrency group (one encrypted Codex login cache).
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-pm-unblock.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
 name: pm-unblock
 run-name: "pm-unblock #${{ inputs.issue }}"
 
@@ -15,146 +10,16 @@ on:
 permissions: {}
 
 jobs:
-  unblock:
-    concurrency:
-      group: orch-usage
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-pm-unblock.yml@engine-stable
     permissions:
+      actions: write
       contents: read
-      actions: write   # prune old encrypted-login cache entries
-      id-token: write  # claude-code-action (Claude PM fallback)
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Keep a trusted copy of the orchestrator scripts
-        run: cp -r scripts/orch "$RUNNER_TEMP/orch"
-      - name: Should Codex unblock now?
-        id: prep
-        run: node "$RUNNER_TEMP/orch/pm-unblock.mjs" prepare
-        env:
-          BOT_PAT: ${{ secrets.BOT_PAT }}
-          ISSUE: ${{ inputs.issue }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-      - name: Which PM AIs are ON
-        id: who
-        if: steps.prep.outputs.skip == 'false'
-        env:
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: |
-          off() { echo "$1" | tr '[:upper:]' '[:lower:]' | xargs | grep -Eq '^(off|false|0|no|disabled?)$'; }
-          off "$ORCH_CODEX" && echo "codex=false" >> "$GITHUB_OUTPUT" || echo "codex=true" >> "$GITHUB_OUTPUT"
-          off "$ORCH_OPUS" && echo "opus=false" >> "$GITHUB_OUTPUT" || echo "opus=true" >> "$GITHUB_OUTPUT"
-      - name: Restore encrypted Codex login
-        if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.orch/codex-auth.enc
-          key: codex-auth-latest
-          restore-keys: codex-auth-
-      - name: Codex PM decides
-        if: steps.prep.outputs.skip == 'false' && steps.who.outputs.codex == 'true'
-        continue-on-error: true
-        env:
-          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
-        run: |
-          umask 077
-          [ -f ~/.orch/codex-auth.enc ] || { echo "Codex 로그인 없음"; exit 0; }
-          mkdir -p ~/.codex .orch
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
-            || { rm -f ~/.codex/auth.json; echo "Codex 로그인 복호화 실패"; exit 0; }
-          sha256sum ~/.codex/auth.json | cut -c1-64 > "$RUNNER_TEMP/codex-before"
-          npm i -g @openai/codex >/dev/null 2>&1
-          codex exec -s workspace-write -c approval_policy=never --skip-git-repo-check -o "$RUNNER_TEMP/codex-pm.md" \
-            "$(cat "$RUNNER_TEMP/pm-unblock-prompt.md")" > "$RUNNER_TEMP/codex-pm.log" 2>&1 || echo "Codex 실행 실패"
-          tail -n 20 "$RUNNER_TEMP/codex-pm.log" || true
-          ls -la .orch || true
-      - name: Keep a refreshed Codex login
-        id: relogin
-        if: always() && steps.prep.outputs.skip == 'false'
-        env:
-          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
-        run: |
-          umask 077
-          { [ -f ~/.codex/auth.json ] && [ -f "$RUNNER_TEMP/codex-before" ]; } || exit 0
-          after=$(sha256sum ~/.codex/auth.json | cut -c1-64)
-          if [ "$(cat "$RUNNER_TEMP/codex-before")" != "$after" ]; then
-            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:CODEX_AUTH_KEY -in ~/.codex/auth.json -out ~/.orch/codex-auth.enc
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Remove Codex credentials from the runner
-        if: always()
-        run: rm -rf ~/.codex
-      - name: Save refreshed encrypted login
-        if: always() && steps.relogin.outputs.changed == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.orch/codex-auth.enc
-          key: codex-auth-${{ github.run_id }}
-      - name: Prune old login cache entries
-        if: always() && steps.relogin.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEEP: codex-auth-${{ github.run_id }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
-            | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
-      # ---- Claude (Opus) takes the PM seat when Codex wrote no decision (OFF, usage limit, error)
-      - name: Gate (switches) for Claude
-        id: gate
-        if: steps.prep.outputs.skip == 'false'
-        run: node "$RUNNER_TEMP/orch/gate.mjs" opus
-        env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-      - name: Decide Claude fallback
-        id: fb
-        if: steps.prep.outputs.skip == 'false'
-        env:
-          GATE_RUN: ${{ steps.gate.outputs.run }}
-        run: |
-          if [ ! -s .orch/PM_DECISION.json ] && [ "$GATE_RUN" = true ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Claude PM decides (Opus)
-        if: steps.fb.outputs.run == 'true'
-        continue-on-error: true
-        uses: anthropics/claude-code-action@v1
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
-          allowed_bots: "*"
-          prompt: "Read .orch/pm-unblock-prompt.md and do exactly what it says. Do not edit any file except .orch/PM_DECISION.json."
-          claude_args: >-
-            --max-turns 40
-            ${{ steps.gate.outputs.args }}
-            --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
-      - name: Resume with PM notes, or ask a person
-        if: steps.prep.outputs.skip == 'false'
-        run: node "$RUNNER_TEMP/orch/pm-unblock.mjs" publish
-        env:
-          BOT_PAT: ${{ secrets.BOT_PAT }}
-          ISSUE: ${{ inputs.issue }}
-          ORCH_AUTO: ${{ vars.ORCH_AUTO }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-          PM_BY: ${{ steps.fb.outputs.run == 'true' && 'claude' || 'codex' }}
+      id-token: write
+    secrets:
+      BOT_PAT: ${{ secrets.BOT_PAT }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+    with:
+      engine_ref: engine-stable
+      issue: ${{ inputs.issue }}

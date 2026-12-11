@@ -33,19 +33,20 @@ test('화면 실험 목록 = 코드 실험 목록(1차 30개·2차 11개, 하나
 test('실험마다 한 줄 요약·접근·결과가 다 있다', () => {
   for (const r of ROUNDS) for (const e of r.exps) {
     assert.ok(e.name && e.approach && e.note, `${e.id} 빈 칸`);
-    for (const k of ['ret', 'bench', 'mdd', 'benchMdd']) assert.ok(Number.isFinite(e.dev[k]), `${e.id}.${k}`);
+    if (e.dev) for (const k of ['ret', 'bench', 'mdd', 'benchMdd']) assert.ok(Number.isFinite(e.dev[k]), `${e.id}.${k}`);
   }
 });
 
 test('성적판 집계: 판정별 개수와 칸 목록(오래된 라운드부터, 라운드 사이 빈칸)', async () => {
   const { ROUNDS, labTally, divergeSpan } = await import('../lib/labRounds.ts');
   const t = labTally();
-  const n = ROUNDS.reduce((a, r) => a + r.exps.length, 0);
+  const n = ROUNDS.reduce((a, r) => a + Math.max(r.measured ?? 0, r.exps.length), 0);
   assert.equal(t.total, n);
   assert.equal(t.count.후보 + t.count.보류 + t.count.탈락, n);
   assert.equal(t.cells.filter((c) => c === null).length, ROUNDS.length - 1);
   const first = [...ROUNDS].sort((a, b) => a.round - b.round)[0];
   assert.deepEqual(t.cells.slice(0, first.exps.length), first.exps.map((e) => e.v));
+  assert.ok(t.cells.length <= 600, `성적판 칸 ${t.cells.length}개 — 600 넘으면 시안 승인 필요`);
   const two = labTally([{ round: 2, exps: [{ v: '탈락' }] }, { round: 1, exps: [{ v: '보류' }, { v: '후보' }] }]);
   assert.deepEqual(two.cells, ['보류', '후보', null, '탈락']);
   assert.deepEqual(two.count, { 후보: 1, 보류: 1, 탈락: 1 });
@@ -53,4 +54,48 @@ test('성적판 집계: 판정별 개수와 칸 목록(오래된 라운드부터
   assert.deepEqual(divergeSpan(-4, 8), { left: 25, width: 25, good: false }); // 나쁜 쪽은 왼쪽으로
   assert.deepEqual(divergeSpan(-99, 8), { left: 0, width: 50, good: false }); // 한계에서 자름
   assert.deepEqual(divergeSpan(-0.1, 8), { left: 47, width: 3, good: false }); // 아주 작은 차이도 보이게
+});
+
+const doc = readFileSync('docs/LAB_RESULTS.md', 'utf8');
+const heads = doc.split('\n').filter((l) => l.startsWith('## ')).map((l) => l.slice(3));
+
+test('라운드 doc가 LAB_RESULTS 절 제목과 맞고, 이슈 번호가 문서에 있다', () => {
+  for (const r of ROUNDS) {
+    assert.ok(/차$/.test(r.doc) || r.doc === '골든크로스 판단', `${r.round} doc 모양`);
+    assert.ok(heads.some((h) => h.startsWith(r.doc) && /^[ (—]/.test(h.slice(r.doc.length))), `${r.round} doc '${r.doc}' 제목 없음`);
+    if (r.planIssue !== null) assert.ok(new RegExp(`#${r.planIssue}(?!\\d)`).test(doc), `${r.round} 설계 #${r.planIssue}`);
+    if (r.round >= 13 && r.judgeIssue > 0) assert.ok(new RegExp(`판정 #${r.judgeIssue}(?!\\d)`).test(doc), `${r.round} 판정 #${r.judgeIssue}`);
+  }
+});
+
+test('라운드 번호 연속·내림차순, exp id 중복 없음, measured 규칙', () => {
+  ROUNDS.forEach((r, i) => assert.equal(r.round, ROUNDS.length - i));
+  for (const r of ROUNDS) {
+    const ids = r.exps.map((e) => e.id);
+    assert.equal(new Set(ids).size, ids.length, `${r.round} id 중복`);
+    if (r.measured !== undefined) assert.ok(r.measured >= r.exps.length, `${r.round} measured`);
+  }
+  assert.equal(ROUNDS.find((r) => r.planIssue === 259).measured, 12);
+  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259, 274, 290, 300, 314, 323, 331, 335, 341]);
+  assert.equal(ROUNDS[0].round, 26);
+  assert.equal(ROUNDS[0].planIssue, 341);
+});
+
+test('11~18차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => {
+  const table = { 274: 266, 290: 16, 300: 8, 314: 7, 323: 0, 331: 0, 335: 1, 341: 0 };
+  for (const [plan, n] of Object.entries(table)) {
+    const r = ROUNDS.find((x) => x.planIssue === Number(plan));
+    assert.ok(r, `planIssue ${plan} 라운드 없음`);
+    assert.equal(Math.max(r.measured ?? 0, r.exps.length), n, `planIssue ${plan} 잰 칸 수`);
+  }
+  for (const r of ROUNDS.filter((x) => x.planIssue !== null && x.planIssue >= 274))
+    for (const e of r.exps) assert.equal(e.v, '탈락', `${e.id} 판정`);
+});
+
+test('labTally가 measured를 반영한다', async () => {
+  const { labTally } = await import('../lib/labRounds.ts');
+  const t = labTally([{ round: 1, measured: 3, exps: [{ v: '보류' }] }]);
+  assert.deepEqual(t.cells, ['보류', '탈락', '탈락']);
+  assert.equal(t.count.탈락, 2);
+  assert.equal(t.total, 3);
 });
