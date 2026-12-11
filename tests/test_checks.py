@@ -75,10 +75,10 @@ def test_order_and_rollback_before_each_run():
     for n in ck.NAMES:
         want += ["rollback", ("run", n, 5, NOW)]
     assert log == want
-    assert res == {"ok": 8, "problem": 0, "failed": 0, "by": {n: "ok" for n in ck.NAMES}}
+    assert res == {"ok": 9, "problem": 0, "failed": 0, "by": {n: "ok" for n in ck.NAMES}}
     heads = [x for x in lines if x.startswith("[")]
     assert heads == [f"[{n}]" for n in ck.NAMES]
-    assert lines[-1] == "전체: 정상 8, 점검 0, 실패 0"
+    assert lines[-1] == "전체: 정상 9, 점검 0, 실패 0"
 
 
 def test_exception_does_not_stop_next_and_only_type_printed():
@@ -96,13 +96,14 @@ def test_exception_does_not_stop_next_and_only_type_printed():
 def test_classification_of_existing_return_shapes():
     log = []
     spec = [("prices", OK), ("news", PROBLEM), ("fundamentals", FAILED), ("filings", BROKEN), ("daily_brief", OK), ("runs", OK),
-            ("detail", PROBLEM), ("coverage", FAILED)]
+            ("detail", PROBLEM), ("coverage", FAILED), ("storage", PROBLEM)]
     lines = []
     res = ck.run_all(FakeConn(log), now=NOW, out=lines.append, checks=fake_checks(log, spec))
-    assert res == {"ok": 3, "problem": 2, "failed": 3,
+    assert res == {"ok": 3, "problem": 3, "failed": 3,
                    "by": {"prices": "ok", "news": "problem", "fundamentals": "failed", "filings": "failed",
-                          "daily_brief": "ok", "runs": "ok", "detail": "problem", "coverage": "failed"}}
-    assert lines[-1] == "전체: 정상 3, 점검 2, 실패 3 → news, fundamentals, filings, detail, coverage"
+                          "daily_brief": "ok", "runs": "ok", "detail": "problem", "coverage": "failed",
+                          "storage": "problem"}}
+    assert lines[-1] == "전체: 정상 3, 점검 3, 실패 3 → news, fundamentals, filings, detail, coverage, storage"
 
 
 @pytest.mark.parametrize("res,want", [
@@ -122,13 +123,15 @@ def test_own_rollback_failure_skips_rest():
     res = ck.run_all(conn, now=NOW, out=lines.append, checks=fake_checks(log, spec))
     assert [x[1] for x in log if isinstance(x, tuple)] == ["prices", "news"]
     assert conn.rollbacks == 3
-    assert res == {"ok": 2, "problem": 0, "failed": 6,
+    assert res == {"ok": 2, "problem": 0, "failed": 7,
                    "by": {"prices": "ok", "news": "ok", "fundamentals": "failed", "filings": "failed",
-                          "daily_brief": "failed", "runs": "failed", "detail": "failed", "coverage": "failed"}}
+                          "daily_brief": "failed", "runs": "failed", "detail": "failed", "coverage": "failed",
+                          "storage": "failed"}}
     assert "연결 복구 실패(RuntimeError)" in lines
-    for n in ("fundamentals", "filings", "daily_brief", "runs", "detail", "coverage"):
+    for n in ("fundamentals", "filings", "daily_brief", "runs", "detail", "coverage", "storage"):
         assert f"[{n}] 점검 실패(연결 복구 실패)" in lines
-    assert lines[-1] == "전체: 정상 2, 점검 0, 실패 6 → fundamentals, filings, daily_brief, runs, detail, coverage"
+    assert lines[-1] == ("전체: 정상 2, 점검 0, 실패 7 → fundamentals, filings, daily_brief, runs, detail, coverage, "
+                         "storage")
     assert_clean("\n".join(lines))
 
 
@@ -175,8 +178,8 @@ def test_detail_failed_phrase_is_failed():
     lines = []
     res = ck.run_all(FakeConn(log), now=NOW, out=lines.append, checks=fake_checks(log, spec))
     assert res["by"]["detail"] == "failed"
-    assert res["ok"] == 7 and res["problem"] == 0 and res["failed"] == 1
-    assert lines[-1] == "전체: 정상 7, 점검 0, 실패 1 → detail"
+    assert res["ok"] == 8 and res["problem"] == 0 and res["failed"] == 1
+    assert lines[-1] == "전체: 정상 8, 점검 0, 실패 1 → detail"
 
 
 def test_coverage_only_and_order():
@@ -206,11 +209,11 @@ def test_coverage_failed_phrase_is_failed():
     lines = []
     res = ck.run_all(FakeConn(log), now=NOW, out=lines.append, checks=fake_checks(log, spec))
     assert res["by"]["coverage"] == "failed"
-    assert res["ok"] == 7 and res["problem"] == 0 and res["failed"] == 1
-    assert lines[-1] == "전체: 정상 7, 점검 0, 실패 1 → coverage"
+    assert res["ok"] == 8 and res["problem"] == 0 and res["failed"] == 1
+    assert lines[-1] == "전체: 정상 8, 점검 0, 실패 1 → coverage"
     spec = [(n, cov_problem if n == "coverage" else OK) for n in ck.NAMES]
     res = ck.run_all(FakeConn([]), now=NOW, out=lambda *_: None, checks=fake_checks([], spec))
-    assert res["by"]["coverage"] == "problem" and res["ok"] == 7 and res["problem"] == 1
+    assert res["by"]["coverage"] == "problem" and res["ok"] == 8 and res["problem"] == 1
 
 
 def test_coverage_failure_from_real_run_is_failed():
@@ -239,8 +242,44 @@ def test_coverage_failure_from_real_run_is_failed():
     assert_clean("\n".join(lines))
 
 
-def test_names_include_coverage_last():
-    assert ck.NAMES == ("prices", "news", "fundamentals", "filings", "daily_brief", "runs", "detail", "coverage")
+def test_names_include_storage_last():
+    assert ck.NAMES == ("prices", "news", "fundamentals", "filings", "daily_brief", "runs", "detail", "coverage",
+                        "storage")
+
+
+def test_storage_only_and_order():
+    log = []
+    spec = [(n, OK) for n in ck.NAMES]
+    lines = []
+    res = ck.run_all(FakeConn(log), names=["storage"], now=NOW, out=lines.append, checks=fake_checks(log, spec))
+    assert log == ["rollback", ("run", "storage", 7, NOW)]
+    assert res == {"ok": 1, "problem": 0, "failed": 0, "by": {"storage": "ok"}}
+    assert ck._checks_arg("storage,prices") == ("prices", "storage")
+
+
+def test_storage_failure_from_real_run_is_failed():
+    """실제 storage_check.run이 SQL 예외를 잡아 넣은 결과도 failed로 분류된다(메시지는 출력에 없음)."""
+    from quant.ingest import storage_check
+
+    class BadCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, *a, **k):
+            raise RuntimeError(FAKE_SECRET)
+
+    class BadConn(FakeConn):
+        def cursor(self):
+            return BadCursor()
+
+    lines = []
+    res = ck.run_all(BadConn([]), names=["storage"], now=NOW, out=lines.append,
+                     checks=(("storage", storage_check),))
+    assert res == {"ok": 0, "problem": 0, "failed": 1, "by": {"storage": "failed"}}
+    assert_clean("\n".join(lines))
 
 
 def test_naive_now_raises():
@@ -253,8 +292,9 @@ def test_naive_now_raises():
 
 def test_real_checks_order_and_run():
     assert [n for n, _ in ck.CHECKS] == ["prices", "news", "fundamentals", "filings", "daily_brief", "runs", "detail",
-                                         "coverage"]
-    from quant.ingest import coverage_check, detail_check
+                                         "coverage", "storage"]
+    from quant.ingest import coverage_check, detail_check, storage_check
+    assert dict(ck.CHECKS)["storage"] is storage_check
     assert dict(ck.CHECKS)["detail"] is detail_check
     assert dict(ck.CHECKS)["coverage"] is coverage_check
     for _, mod in ck.CHECKS:
@@ -376,8 +416,8 @@ def test_main_all_ok(monkeypatch, capsys):
     fake, log = setup_main(monkeypatch)
     assert ck.main([]) == 0
     assert fake.connects == 1 and fake.closes == 1
-    assert len([x for x in log if isinstance(x, tuple)]) == 8
-    assert capsys.readouterr().out.strip().splitlines()[-1] == "전체: 정상 8, 점검 0, 실패 0"
+    assert len([x for x in log if isinstance(x, tuple)]) == 9
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "전체: 정상 9, 점검 0, 실패 0"
 
 
 def test_main_checks_subset(monkeypatch):
@@ -431,10 +471,14 @@ def test_docs_mention_checks_command():
     handoff = (ROOT / "docs" / "PM_HANDOFF.md").read_text(encoding="utf-8")
     assert "quant.ingest.checks" in handoff
     p = next(l for l in ds.splitlines() if l.startswith("**점검 한 번에**"))
-    assert "여덟 점검" in p and "일곱 점검" not in p and "여섯 점검" not in p
-    assert "prices → news → fundamentals → filings → daily_brief → runs → detail → coverage" in p
-    assert "prices,news,fundamentals,filings,daily_brief,runs,detail,coverage" in p
+    assert "아홉 점검" in p and "여덟 점검" not in p and "일곱 점검" not in p and "여섯 점검" not in p
+    assert "prices → news → fundamentals → filings → daily_brief → runs → detail → coverage → storage" in p
+    assert "prices,news,fundamentals,filings,daily_brief,runs,detail,coverage,storage" in p
+    assert "storage는 public 표 크기 합이 무료 512MB의 80% 이상이면 점검(표 이름·크기·추정 행 수만 출력)" in p
+    assert "python -m quant.ingest.storage_check" in ds
+    assert ds.index("python -m quant.ingest.storage_check") < ds.index("**점검 한 번에**")
     assert "coverage의 개별 줄에는 저장소 상수의 공개 수집 대상 코드가 나올 수 있다" in p
     assert "coverage는 위 종목별 시세 점검과 같은 규칙" in p
     assert "일곱 번째 점검 detail" in handoff
     assert "여덟 번째 점검 coverage" in handoff
+    assert handoff.count("아홉 번째 점검 storage") == 1
