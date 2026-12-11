@@ -194,9 +194,9 @@ def add_price(conn, d: date, market="US", code="TEST"):
     conn.commit()
 
 
-def brief_stats(conn, days=DAYS):
+def brief_stats(conn, days=DAYS, binary=False):
     bc = _bc()
-    with conn.cursor() as cur:
+    with conn.cursor(binary=binary) as cur:
         cur.execute(bc.BRIEF_SQL, bc.brief_params(TODAY, days))
         stats = dict(zip(bc.BRIEF_COLUMNS, cur.fetchone()))
     conn.rollback()
@@ -238,16 +238,21 @@ class ProxyCursor:
 
 
 class ProxyConn:
-    """실행된 SQL·commit·rollback을 기록한다. rollback은 실제 연결로 넘기고, commit은 기록 뒤 AssertionError."""
+    """실행된 SQL·commit·rollback을 기록한다. rollback은 실제 연결로 넘기고, commit은 기록 뒤 AssertionError.
 
-    def __init__(self, real):
+    binary=True면 실제 커서를 이진 결과 형식으로 연다. psycopg 3의 텍스트 date 로더는 세션 DateStyle에 기대므로,
+    ISO가 아닌 DateStyle 회귀 테스트는 결과를 이진 형식으로 받아 드라이버 해석과 무관하게 SQL만 검사한다.
+    """
+
+    def __init__(self, real, binary=False):
         self.real = real
+        self.binary = binary
         self.sqls: list = []
         self.commits = 0
         self.rollbacks = 0
 
     def cursor(self):
-        return ProxyCursor(self, self.real.cursor())
+        return ProxyCursor(self, self.real.cursor(binary=self.binary))
 
     def rollback(self):
         self.rollbacks += 1
@@ -261,9 +266,9 @@ class ProxyConn:
 BANNED_TEXT = ("가짜", "TEST", "postgres://", "postgresql://", str(FAKE_CLOSE))
 
 
-def run_proxy(conn, days=DAYS):
+def run_proxy(conn, days=DAYS, binary=False):
     bc = _bc()
-    proxy = ProxyConn(conn)
+    proxy = ProxyConn(conn, binary=binary)
     lines: list[str] = []
     res = bc.run(proxy, days, NOW, lines.append)
     assert proxy.commits == 0 and proxy.rollbacks == 2, lines
@@ -451,9 +456,11 @@ def test_datestyle_sql_dmy(conn):
         txt = cur.fetchone()[0]
     conn.rollback()
     assert not re.fullmatch(r"\d{4}-\d{2}-\d{2}", txt)  # 이 세션에서 date::text를 썼다면 틀렸을 것
-    res, _ = run_proxy(conn)
+    # 텍스트 date 결과는 드라이버가 DateStyle에 따라 해석하므로, 결과는 이진 형식으로 받는다(세션 설정은 그대로)
+    res, _ = run_proxy(conn, binary=True)
     assert res["problems"]["daily_brief"] == []
-    assert brief_stats(conn)["bad_asof"] == 0
+    s = brief_stats(conn, binary=True)
+    assert s["bad_asof"] == 0 and s["latest_day"] == TODAY and s["shown_date"] == TODAY
     with conn.cursor() as cur:
         cur.execute("show datestyle")
         assert cur.fetchone()[0] == "SQL, DMY"  # run 시점에도 설정이 적용돼 있었음
