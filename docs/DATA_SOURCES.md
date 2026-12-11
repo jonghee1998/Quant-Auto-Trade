@@ -1,6 +1,7 @@
 # 데이터 소스와 비밀값
 
 수집 코드: `quant/ingest/` · 매일 실행: `.github/workflows/ingest.yml`(한국시간 14:37, 수동 실행 가능).
+수집 코드의 Python 패키지는 `requirements.txt` 하나로 설치한다(CI는 내려받기를 캐시하고 pytest를 병렬로 돌림, 2026-12-12).
 비밀값은 GitHub → Settings → Secrets and variables → Actions → **Secrets**에만 넣는다. 없는 키의 소스는 건너뛴다.
 
 | Secret 이름 | 소스 | 받는 데이터 | 무료 한도 |
