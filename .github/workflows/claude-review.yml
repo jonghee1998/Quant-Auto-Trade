@@ -81,7 +81,7 @@ jobs:
           claude_args: >-
             --max-turns 40
             --model opus
-            --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(node:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
+            --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(npm run:*),Bash(npx tsc:*),Bash(node:*),Bash(pytest:*),Bash(python -m pytest:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
       - name: Summarize tool use (review sub-agents)
         id: tools
         if: always() && steps.prep.outputs.skip != 'true'
@@ -98,7 +98,7 @@ jobs:
           TOOLS: ${{ steps.tools.outputs.tools }}
       - name: Wake the orchestrator for this PR
         if: always() && steps.prep.outputs.skip != 'true'
-        run: gh workflow run orchestrator.yml --ref main -f pr="$PR" -R "$GITHUB_REPOSITORY"
+        run: gh workflow run orchestrator.yml --ref main -f pr="$PR" -f review_run="$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}

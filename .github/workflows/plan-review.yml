@@ -15,13 +15,49 @@ permissions: {}
 
 
 jobs:
-  review:
+  # 2.15.0: 엔진 상태 저장(시작된 계획 Issue 수정)·본문 그대로인 수정은 여기서 걸러, 공유 orch-usage 자리를 차지하지 않는다.
+  gate:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (startsWith(github.event.issue.title, '[plan]') &&
        github.event.issue.user.login == github.repository_owner &&
-       github.event.sender.login == github.repository_owner)
-    # Job-level so events this job skips (e.g. engine state edits of a non-plan Issue) never take the single
+       github.event.sender.login == github.repository_owner &&
+       !contains(github.event.issue.labels.*.name, 'orch:go') &&
+       !contains(github.event.issue.labels.*.name, 'orch:run') &&
+       !contains(github.event.issue.labels.*.name, 'orch:done') &&
+       !contains(github.event.issue.labels.*.name, 'orch:blocked') &&
+       !contains(github.event.issue.labels.*.name, 'orch:cancel'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts/orch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Decide whether a round is due
+        id: gate
+        run: node scripts/orch/plan-review.mjs gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue || github.event.issue.number }}
+          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+
+  review:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    # Job-level so events this job skips never take the single
     # pending slot of the shared orch-usage group and cancel a real review waiting there.
     concurrency:
       group: orch-usage

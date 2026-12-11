@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
+import { createLock } from "./lock.mjs";
 
 const env = process.env;
 const REPO = env.GITHUB_REPOSITORY;
@@ -156,6 +157,57 @@ async function askCodex(prNumber) {
   if (SW().codex) await gh().post(`/issues/${prNumber}/comments`, { body: "@codex review" });
 }
 
+/**
+ * The Claude verdict for `head` counts only when this run asked for it, and only if it was posted after that request
+ * (2.15.0). Before, a resumed run (claudeReviewFor reset to null) re-read the old ERROR on the same commit and stopped
+ * again without a new review — Quant #361·#368·#372·#384·#394·#401·#408·#410 sat blocked for days.
+ */
+function claudeVerdictFor(st, comments, head) {
+  if (st.claudeReviewFor !== head) return { result: "none", source: "claude" };
+  return C.claudeReviewVerdict(comments, head, { since: st.reviewRequestedAt ?? null });
+}
+
+/**
+ * A failed claude-review run reaches the engine twice (its own "wake" dispatch and the workflow_run completion).
+ * Once a newer review was requested, a failure from a run created before that request is stale and is ignored,
+ * so it cannot block the retry that is already on its way (2.15.0). reviewRequestedAt is saved before dispatching,
+ * so the new run is always created after it; 5 s covers clock skew between runners and GitHub.
+ */
+function staleFailure(st, runCreatedAt) {
+  const run = Date.parse(runCreatedAt ?? "");
+  const req = Date.parse(st?.reviewRequestedAt ?? "");
+  return Number.isFinite(run) && Number.isFinite(req) && run < req - 5000;
+}
+
+async function reviewRunCreatedAt(id) {
+  if (!/^\d+$/.test(String(id ?? ""))) return null;
+  const r = await ro().get(`/actions/runs/${id}`, { allow404: true });
+  return r?.created_at ?? null;
+}
+
+/** A Claude review that left no verdict (ERROR or a failed run) is requested once more for the same commit (2.15.0). */
+async function retryClaudeReview(run, pr, kind) {
+  const st = run.state;
+  const head = pr.head.sha;
+  const tried = st.claudeRetried ?? [];
+  if (tried.includes(head)) return false;
+  // Paused or outside the work window: hold instead of dispatching, without using up the retry. Forgetting the request
+  // (claudeReviewFor null) makes the normal path ask for a fresh review once work is allowed again (its own gate check).
+  const gate = C.gateReason(SW());
+  if (gate) {
+    await save(run, { claudeReviewFor: null, held: { mode: kind === "recheck" ? "recheck" : "review", reason: gate, since: now() } },
+      `⏸️ 대기 (Step ${st.step ?? "-"}): Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못했지만 ${gate}. 다시 허용되면 새로 검수를 요청합니다.`);
+    return true;
+  }
+  const at = now();
+  await ro().post("/actions/workflows/claude-review.yml/dispatches", {
+    ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head },
+  });
+  await save(run, { claudeReviewFor: head, reviewRequestedAt: at, claudeRetried: [...tried, head].slice(-10) },
+    `🔁 Claude ${kind === "recheck" ? "재검수" : "대체 검수"}가 판정을 남기지 못해 같은 커밋으로 한 번 더 요청했습니다 (PR #${pr.number}).`);
+  return true;
+}
+
 async function block(run, reason, url, kind = "work") {
   await save(
     run,
@@ -222,8 +274,16 @@ async function start(run, sender) {
   }
   if (st?.status === "blocked") {
     const pr = st.pr ? await gh().get(`/pulls/${st.pr}`, { allow404: true }) : null;
-    if (st.blockKind === "review" && pr?.state === "open") {
-      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [pr.head.sha], claudeReviewFor: null },
+    if (st.blockKind === "review" && pr?.state === "open" && st.finalPr === pr.number) {
+      // 2.15.0: 최종 PR 재검수(Claude 전용)가 멈춘 경우는 rechecking으로 되돌리고(reviewing으로 돌리면 evaluateFinal이
+      // 재검수로 넘기지 않아 다시 멈춘다), 요청은 비운 채 evaluateRecheck에 맡긴다. 그래야 일시정지·작업 시간대·Opus OFF·
+      // Claude 한도 관문을 거쳐, 허용될 때만 새 재검수를 요청한다.
+      await save(run, { status: "rechecking", reason: null, claudeReviewFor: null, claudeRetried: [] },
+        `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 진행합니다.`);
+      await setLabels(run.n, [C.LABELS.run], [C.LABELS.blocked]);
+      return evaluateRecheck(await loadRun(run.n), pr);
+    } else if (st.blockKind === "review" && pr?.state === "open") {
+      await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [pr.head.sha], claudeReviewFor: null, claudeRetried: [] },
         `▶️ 재개: PR #${pr.number} 재검증을 요청했습니다.`);
       await askCodex(pr.number);
     } else {
@@ -239,7 +299,47 @@ async function start(run, sender) {
     return;
   }
 
-  // Fresh start
+  // 2.15.0: 자동 모드에서 선행(after) 지정이 없는 새 계획은 저장소에 하나씩 — 진행 중인 run이 있으면 기다린다.
+  // 두 시작이 동시에 '없음'을 읽지 않게 저장소 단위 시작 잠금 안에서 다시 조회하고 상태를 저장한다.
+  if (SW().auto && !run.plan.after?.length) {
+    const lock = createLock(gh(), "start", { owner: `${process.env.GITHUB_RUN_ID ?? "local"}:${run.n}`, staleMin: 5 });
+    if (!(await lock.acquire({ waitMs: 60_000 }))) return deferStart(run, null);
+    try {
+      // 잠금을 얻기 전에 읽은 run은 낡았을 수 있다(동시에 돈 watchdog 둘이 같은 대기 계획을 읽는 경우).
+      // 잠금 안에서 다시 읽어, 그 사이 다른 실행이 이미 시작했거나(상태가 바뀜) 계획이 닫혔으면 시작하지 않는다.
+      const fresh = await loadRun(run.n);
+      if (!fresh || fresh.issue.state !== "open" || (fresh.state?.updatedAt ?? null) !== (run.state?.updatedAt ?? null)) {
+        log(`start #${run.n}: skipped — already started or closed by another run`);
+        return;
+      }
+      const busy = await activeRuns(run.n);
+      if (busy.length) return await deferStart(fresh, busy);
+      return await freshStart(fresh);
+    } finally {
+      await lock.release();
+    }
+  }
+  return freshStart(run);
+}
+
+/** 진행 중이거나 막 중단된(사람 판단 대기 전) 다른 run. 사람 판단 대기(isParked) run은 막지 않는다. */
+async function activeRuns(exclude) {
+  const out = [];
+  for (const label of [C.LABELS.run, C.LABELS.blocked]) {
+    const list = await gh().all(`/issues?labels=${encodeURIComponent(label)}&state=open`);
+    for (const i of list) if (!i.pull_request && i.number !== exclude && !C.isParked(i) && !out.includes(i.number)) out.push(i.number);
+  }
+  return out;
+}
+
+async function deferStart(run, busy) {
+  await setLabels(run.n, [C.LABELS.wait], []);
+  await comment(run.n, busy?.length
+    ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 시작합니다 (한 저장소에서 계획은 하나씩 진행).`
+    : "⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. 순찰 때 다시 시작을 시도합니다.");
+}
+
+async function freshStart(run) {
   const main = await gh().get("/git/ref/heads/main");
   try {
     await gh().post("/git/refs", { ref: `refs/heads/${C.runBranch(run.n)}`, sha: main.object.sha });
@@ -258,6 +358,12 @@ async function start(run, sender) {
 async function cancel(run, sender, why) {
   if (sender && sender !== OWNER) return;
   const st = run.state;
+  // 선행 계획을 기다리던(orch:wait, run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
+  if (!st && (run.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait)) {
+    await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
+    await comment(run.n, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
+    return;
+  }
   if (!st || ["cancelled", "done"].includes(st.status)) return;
   if (st.pr) {
     const pr = await gh().get(`/pulls/${st.pr}`, { allow404: true });
@@ -270,14 +376,14 @@ async function cancel(run, sender, why) {
 
 // ---------------------------------------------------------------- review evaluation
 
-async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
+async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   const pr = await gh().get(`/pulls/${prNumber}`, { allow404: true });
   if (!pr || pr.user.login !== OWNER) return;
   if (pr.state !== "open") return recoverClosedStepPR(pr);
   const link = C.parsePrMarker(pr.body);
   if (!link) {
     const finalOf = C.parseFinalMarker(pr.body);
-    return finalOf ? evaluateFinal(pr, finalOf, { reviewRunFailed }) : undefined;
+    return finalOf ? evaluateFinal(pr, finalOf, { reviewRunFailed, reviewRunAt }) : undefined;
   }
   const run = await loadRun(link.issue);
   const st = run?.state;
@@ -304,10 +410,11 @@ async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
   let review = codex;
   if (route === "claude") {
     const why = st.impl === "codex" ? "Codex가 구현한 스텝이라 독립 검수를 위해" : sw.codex ? `Codex 리뷰를 쓸 수 없어(status=${codex.status})` : "Codex가 OFF라";
-    const cr = C.claudeReviewVerdict(comments, pr.head.sha);
+    const cr = claudeVerdictFor(st, comments, pr.head.sha);
     log(`PR #${pr.number}: codex=${sw.codex ? codex.result : "off"} -> claude review ${cr.result}`);
     if (cr.result === "none") {
-      if (reviewRunFailed && st.claudeReviewFor === pr.head.sha) {
+      if (reviewRunFailed && st.claudeReviewFor === pr.head.sha && !staleFailure(st, reviewRunAt)) {
+        if (await retryClaudeReview(run, pr, "step")) return { run, pr, codex, fallback: true };
         return block(run, "Claude 대체 검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
       }
       if (st.claudeReviewFor !== pr.head.sha) {
@@ -317,16 +424,20 @@ async function evaluatePR(prNumber, { reviewRunFailed = false } = {}) {
           return { run, pr, codex, fallback: true, held: true };
         }
         await releaseHold(run);
+        const at = now();
         await ro().post("/actions/workflows/claude-review.yml/dispatches", {
           ref: "main",
           inputs: { issue: String(run.n), pr: String(pr.number), sha: pr.head.sha },
         });
-        await save(run, { claudeReviewFor: pr.head.sha, reviewRequestedAt: now() },
+        await save(run, { claudeReviewFor: pr.head.sha, reviewRequestedAt: at },
           `🔁 ${why} Claude(Opus) 대체 검수를 요청했습니다 (PR #${pr.number}).`);
       }
       return { run, pr, codex, fallback: true };
     }
-    if (cr.result === "error") return block(run, "Claude 대체 검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
+    if (cr.result === "error") {
+      if (await retryClaudeReview(run, pr, "step")) return { run, pr, codex, fallback: true };
+      return block(run, "Claude 대체 검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
+    }
     review = cr;
   }
 
@@ -475,7 +586,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto }) {
  * Claude re-check of provisional (Codex-built + Codex-reviewed) steps on the final PR. Waits while Claude is still
  * usage-limited; FAIL goes through the normal fix loop on the run branch (max_retries), PASS continues to merge.
  */
-async function evaluateRecheck(run, pr, { reviewRunFailed = false } = {}) {
+async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   const st = run.state;
   const sw = SW();
   if (C.claudeLimited(st)) {
@@ -490,16 +601,23 @@ async function evaluateRecheck(run, pr, { reviewRunFailed = false } = {}) {
   if (gate) return holdWork(run, "recheck", gate);
   await releaseHold(run);
   const head = pr.head.sha;
-  const cr = C.claudeReviewVerdict(await gh().all(`/issues/${pr.number}/comments`), head);
+  const cr = claudeVerdictFor(st, await gh().all(`/issues/${pr.number}/comments`), head);
   if (cr.result === "none") {
-    if (reviewRunFailed && st.claudeReviewFor === head) return block(run, "Claude 재검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
+    if (reviewRunFailed && st.claudeReviewFor === head && !staleFailure(st, reviewRunAt)) {
+      if (await retryClaudeReview(run, pr, "recheck")) return;
+      return block(run, "Claude 재검수 워크플로가 판정 없이 실패했습니다.", pr.html_url, "review");
+    }
     if (st.claudeReviewFor !== head) {
+      const at = now();
       await ro().post("/actions/workflows/claude-review.yml/dispatches", { ref: "main", inputs: { issue: String(run.n), pr: String(pr.number), sha: head } });
-      await save(run, { claudeReviewFor: head, reviewRequestedAt: now() }, `🔁 Claude(Opus) 재검수를 요청했습니다 (최종 PR #${pr.number}).`);
+      await save(run, { claudeReviewFor: head, reviewRequestedAt: at }, `🔁 Claude(Opus) 재검수를 요청했습니다 (최종 PR #${pr.number}).`);
     }
     return;
   }
-  if (cr.result === "error") return block(run, "Claude 재검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
+  if (cr.result === "error") {
+    if (await retryClaudeReview(run, pr, "recheck")) return;
+    return block(run, "Claude 재검수가 판정을 내지 못했습니다.", cr.url ?? pr.html_url, "review");
+  }
   if (cr.result === "pass") {
     const info = { ...(st.stepInfo ?? {}) };
     for (const id of st.recheck ?? []) info[id] = { ...info[id], provisional: false, reviewer: "claude" };
@@ -603,12 +721,21 @@ async function pendingDeps(after) {
 /** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
 async function startWaiting(doneN) {
   const waiting = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => []);
-  for (const is of waiting ?? []) {
+  let serialStarted = false;
+  for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
-    if (!w?.plan?.after?.length || w.state) continue;
-    if ((await pendingDeps(w.plan.after)).length) continue;
-    await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
+    if (!w?.plan || w.state) continue;
+    if (w.plan.after?.length) {
+      if ((await pendingDeps(w.plan.after)).length) continue;
+      await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
+      await start(w, OWNER);
+      continue;
+    }
+    // 2.15.0: 자동 모드에서 '하나씩' 규칙으로 기다리던 계획은 가장 오래된 것 하나만, 진행 중인 run이 없을 때 시작한다.
+    if (!SW().auto || serialStarted || (await activeRuns(w.n)).length) continue;
+    serialStarted = true;
+    await comment(w.n, doneN ? `▶️ 진행 중이던 계획 #${doneN}이 끝나 시작합니다.` : "▶️ 진행 중인 계획이 없어 시작합니다.");
     await start(w, OWNER);
   }
 }
@@ -646,6 +773,8 @@ async function watchdog() {
       log(`watchdog #${it.number} error: ${e.message}`);
     }
   }
+  // 2.15.0: 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기로 넘어가면, 하나씩 규칙으로 기다리던 계획을 시작한다.
+  if (SW().auto && !issues.some((i) => !i.pull_request && !C.isParked(i))) await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
   // Auto mode fallback: nothing running and no plan waiting → let plan-next decide (missed dispatch, cool-down over).
   // 사람 판단을 기다리는 run(isParked)은 '진행 중'으로 치지 않는다 — 겹치지 않는 다른 일을 먼저 한다.
   if (SW().auto && !issues.some((i) => !i.pull_request && !C.isParked(i))) {
@@ -774,7 +903,7 @@ async function onEvent() {
     const wf = ev.workflow?.name ?? wr.name;
     if (wf === "claude-review") {
       const m = /#(\d+) pr (\d+)/.exec(wr.display_title ?? "");
-      return m ? evaluatePR(Number(m[2]), { reviewRunFailed: wr.conclusion !== "success" }) : undefined;
+      return m ? evaluatePR(Number(m[2]), { reviewRunFailed: wr.conclusion !== "success", reviewRunAt: wr.created_at }) : undefined;
     }
     if (wf === "claude-work") {
       // The publish job handles normal results. This only catches a run cancelled before publish could act.
@@ -793,7 +922,8 @@ async function onEvent() {
   }
 
   if (name === "workflow_dispatch" && /^\d+$/.test(env.INPUT_PR ?? "")) {
-    return evaluatePR(Number(env.INPUT_PR), { reviewRunFailed: true });
+    // Sent by claude-review's always-run wake step; review_run names that run so a stale failure is recognised.
+    return evaluatePR(Number(env.INPUT_PR), { reviewRunFailed: true, reviewRunAt: await reviewRunCreatedAt(env.INPUT_REVIEW_RUN) });
   }
   // A closed orch/* PR (owner merge or close): run the watchdog now instead of waiting for the schedule,
   // which GitHub delays or drops for hours. watchOne() re-reads live state, so a duplicate is a no-op.

@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
-import { previousReviews, MAX_ROUNDS } from "./plan-review.mjs";
+import { previousReviews, roundCap, MAX_ROUNDS } from "./plan-review.mjs";
 
 export const NOTE_MARK = "<!-- orch:pm-auto -->";
 const STOP_LABELS = ["orch:go", "orch:run", "orch:done", "orch:blocked", "orch:cancel"];
@@ -28,7 +28,7 @@ export function decideRevise({ issue, comments, auto }) {
   if (!last || last.verdict !== "REVISE") return { skip: true, reason: "최근 감사가 수정 필요가 아님" };
   const done = comments.some((c) => (c.body ?? "").startsWith(NOTE_MARK) && (c.body ?? "").includes(`round:${last.round}`));
   if (done) return { skip: true, reason: `감사 ${last.round}라운드 지적은 이미 반영함` };
-  return { skip: false, plan: parsed.plan, review: last, final: last.round >= MAX_ROUNDS };
+  return { skip: false, plan: parsed.plan, review: last, final: last.round >= roundCap(parsed.plan, last.findings, last.verdict) };
 }
 
 export function revisePrompt({ plan, review, final }) {

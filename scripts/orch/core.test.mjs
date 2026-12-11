@@ -148,6 +148,18 @@ test("Claude fallback review: trust, exact SHA, file validation", () => {
   assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"), { ...ACT, id: 1 })], SHA).result, "none", "forged id");
   assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"), { login: "jonghee1998", id: 1, type: "User" })], SHA).result, "none");
   assert.equal(C.claudeReviewVerdict([c(body(SHA, "PASS"), ACT, "1"), c(body(SHA, "FAIL"), ACT, "2")], SHA).result, "fail", "latest wins");
+  // 2.15.0: since = this review request; an older verdict on the same commit (e.g. the ERROR before a resume) is ignored.
+  const at = (b, t) => ({ user: ACT, body: b, created_at: t, updated_at: t });
+  const oldErr = at(body(SHA, "ERROR"), "2026-12-06T10:00:00Z");
+  assert.equal(C.claudeReviewVerdict([oldErr], SHA, { since: "2026-12-11T00:00:00Z" }).result, "none", "old ERROR ignored");
+  assert.equal(C.claudeReviewVerdict([oldErr, at(body(SHA, "PASS"), "2026-12-11T00:05:00Z")], SHA, { since: "2026-12-11T00:00:00Z" }).result, "pass");
+  assert.equal(C.claudeReviewVerdict([oldErr], SHA, { since: "2026-12-06T10:00:00Z" }).result, "error", "same instant counts");
+  assert.equal(C.claudeReviewVerdict([oldErr], SHA).result, "error", "no since = old behaviour");
+  // GitHub times have whole seconds, the engine's have milliseconds: an ERROR from the same second but before the
+  // request must not count (string compare would say "...00Z" > "...00.500Z").
+  const sameSecond = at(body(SHA, "ERROR"), "2026-12-11T00:00:00Z");
+  assert.equal(C.claudeReviewVerdict([sameSecond], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "none", "earlier in the same second");
+  assert.equal(C.claudeReviewVerdict([at(body(SHA, "PASS"), "2026-12-11T00:00:01Z")], SHA, { since: "2026-12-11T00:00:00.500Z" }).result, "pass");
 
   assert.deepEqual(C.parseReviewFile('{"verdict":"PASS","summary":"ok","findings":[]}'), { verdict: "PASS", summary: "ok", findings: [] });
   assert.equal(C.parseReviewFile('{"verdict":"FAIL","findings":[]}'), null, "FAIL needs findings");
@@ -377,6 +389,15 @@ test("검수 지시: SUMMARY 파일이 없다는 이유로 FAIL하지 않고 커
   for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.recheckPrompt(plan, [1], "origin/main")]) {
     assert.match(p, /git log -1 --format=%B/);
     assert.match(p, /파일이 없다는 이유로 FAIL하지 않는다/);
+  }
+});
+
+test("검수 지시 (2.15.0): 판정 파일을 먼저 쓰고, 거부된 명령은 다시 시도하지 않는다", () => {
+  const plan = C.validatePlan({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }).plan;
+  for (const p of [C.reviewPrompt(plan, 1, "origin/main"), C.recheckPrompt(plan, [1], "origin/main")]) {
+    assert.match(p, /판정 파일 먼저/);
+    assert.match(p, /다시 시도하지 말고/);
+    assert.ok(p.indexOf("판정 파일 먼저") < p.indexOf("## 결과 (반드시 작성)"));
   }
 });
 
