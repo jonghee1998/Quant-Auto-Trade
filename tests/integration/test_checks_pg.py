@@ -1,8 +1,8 @@
-"""실제 Postgres(CI 일회용 DB)에서 quant.ingest.checks.run_all을 한 연결로 실제 CHECKS 일곱 개에 돌려 확인.
+"""실제 Postgres(CI 일회용 DB)에서 quant.ingest.checks.run_all을 한 연결로 실제 CHECKS 여덟 개에 돌려 확인.
 
 - 접속 가드(safe_connect_kwargs)와 그 테스트는 DB 없이 항상 실행한다(test_news_check_pg.py와 같은 내용).
 - DB 테스트는 TEST_DATABASE_URL이 없을 때만 건너뛴다. URL이 있으면 로컬 _test DB가 아니면 실패로 끝난다.
-- 실제 public 표는 읽지도 쓰지도 않는다: 한 연결(autocommit 꺼짐)에 일곱 점검이 읽는 표를 public 정의 그대로의
+- 실제 public 표는 읽지도 쓰지도 않는다: 한 연결(autocommit 꺼짐)에 여덟 점검이 읽는 표를 public 정의 그대로의
   임시 표로 만들고(이름만 쓴 표가 pg_temp를 먼저 가리킨다) 정상 합성 행만 넣는다. id는 직접 넣어 public
   시퀀스를 건드리지 않는다.
 - 준비 단계(표·행)를 commit한 뒤 ProxyConn으로 감싸 기록을 시작한다 — run_all의 첫 rollback이 준비 데이터를
@@ -11,6 +11,8 @@
   뒤에도 트랜잭션 첫 문장으로 성공), 정상 행을 넣은 점검은 by 'ok'(빈 표 통과가 아님), 기록에 insert·update·delete·
   commit이 없음. detail은 실행 기록에서 집계 SQL 바로 앞 문장이 자기 SNAPSHOT_SQL인지까지 본다(SNAPSHOT_SQL
   문자열은 여러 모듈이 같아 'in'만으로는 부족). 상세가 요약보다 하루 이른 사례는 detail만 problem이다.
+- coverage는 run_all이 대상 인자를 넘기지 않아 모듈 TARGETS를 읽는다 — 픽스처는 가짜 코드만 있으므로 coverage가
+  도는 테스트는 monkeypatch로 TARGETS를 픽스처 CODES로 바꾼다. 행 없는 가짜 대상을 더한 사례는 coverage만 problem.
 """
 import json
 import os
@@ -282,10 +284,29 @@ def table_counts(conn):
     return out
 
 
-def test_run_all_one_connection_real_checks(conn):
+FAKE_TARGETS = {"US": (CODES["US"],), "KR": (CODES["KR"],)}
+
+
+def use_fake_targets(monkeypatch, targets=None):
+    from quant.ingest import coverage_check
+    monkeypatch.setattr(coverage_check, "TARGETS", targets or FAKE_TARGETS)
+
+
+def assert_coverage_after_detail(sqls):
+    """COVERAGE_SQL은 시장 수만큼 실행됐고 모두 detail 쪽 SQL(스냅샷·집계) 뒤에 있다."""
+    from quant.ingest import coverage_check, detail_check
+
+    idx = [i for i, s in enumerate(sqls) if s == coverage_check.COVERAGE_SQL]
+    assert len(idx) == len(coverage_check.MARKETS), len(idx)
+    detail_idx = [i for i, s in enumerate(sqls) if s in (detail_check.DETAIL_SQL, detail_check.SNAPSHOT_SQL)]
+    assert detail_idx and min(idx) > max(detail_idx)
+
+
+def test_run_all_one_connection_real_checks(conn, monkeypatch):
     from quant.ingest import checks as ck
     from quant.ingest import daily_brief_check, detail_check, fundamentals_check, news_check, runs_check
 
+    use_fake_targets(monkeypatch)
     base_rows(conn)
     before = table_counts(conn)
     counts = dict(zip(TABLES, before))
@@ -295,12 +316,13 @@ def test_run_all_one_connection_real_checks(conn):
     lines: list[str] = []
     res = ck.run_all(proxy, days=DAYS, now=NOW, out=lines.append)
     text = "\n".join(lines)
-    assert list(res["by"]) == ["prices", "news", "fundamentals", "filings", "daily_brief", "runs", "detail"], text
+    assert list(res["by"]) == ["prices", "news", "fundamentals", "filings", "daily_brief", "runs", "detail",
+                               "coverage"], text
     assert res["failed"] == 0 and "failed" not in res["by"].values(), text
     assert "점검 실패" not in text and "연결 복구 실패" not in text
     assert res["by"] == {n: "ok" for n in res["by"]}, text
-    assert res["ok"] == 7
-    assert lines[-1] == "전체: 정상 7, 점검 0, 실패 0"
+    assert res["ok"] == 8
+    assert lines[-1] == "전체: 정상 8, 점검 0, 실패 0"
     brief = [x for x in lines if x.startswith("daily_brief:")]
     assert len(brief) == 1 and "전체 0건" not in brief[0] and brief[0].endswith("→ 정상"), text
     # 스냅샷 SQL은 각자 트랜잭션 첫 문장으로 실행됐다(실패 없음) — 그리고 실제로 실행됐다
@@ -310,6 +332,9 @@ def test_run_all_one_connection_real_checks(conn):
     detail = [x for x in lines if x.startswith("detail:")]
     assert len(detail) == 1 and "전체 2건" in detail[0] and "오래됨 0" in detail[0], text
     assert detail[0].endswith("→ 정상"), text
+    cov = [x for x in lines if " coverage: " in x]
+    assert len(cov) == 2 and all(x.endswith("→ 정상") and "대상 1개" in x for x in cov), text
+    assert_coverage_after_detail(proxy.sqls)
     # 읽기 전용
     assert proxy.commits == 0
     for s in proxy.sqls:
@@ -334,14 +359,15 @@ def assert_detail_snapshot_first(sqls):
     assert len(idx) == 1, len(idx)
     i = idx[0]
     assert i >= 1 and sqls[i - 1] == detail_check.SNAPSHOT_SQL
-    # detail은 마지막 점검이고 집계 SQL은 하나뿐이다 — 그 뒤에 다른 스냅샷 문장이 없다
+    # detail의 집계 SQL은 하나뿐이고 뒤 점검(coverage)은 스냅샷 없이 단일 SQL만 — 그 뒤에 다른 스냅샷 문장이 없다
     assert detail_check.SNAPSHOT_SQL not in sqls[i + 1:]
 
 
-def test_detail_stale_only_detail_problem(conn):
-    """가짜 종목 상세가 요약일보다 하루 이르면 detail만 problem('오래됨 1'), 나머지 여섯은 ok."""
+def test_detail_stale_only_detail_problem(conn, monkeypatch):
+    """가짜 종목 상세가 요약일보다 하루 이르면 detail만 problem('오래됨 1'), 나머지 일곱은 ok."""
     from quant.ingest import checks as ck
 
+    use_fake_targets(monkeypatch)
     base_rows(conn)
     _exec(conn, "update item_detail set date = %s where key = %s", (BRIEF_DAY - timedelta(days=1), "US:TEST01"))
     conn.commit()
@@ -351,13 +377,52 @@ def test_detail_stale_only_detail_problem(conn):
     text = "\n".join(lines)
     assert res["by"]["detail"] == "problem", text
     assert {n: v for n, v in res["by"].items() if n != "detail"} == {n: "ok" for n in ck.NAMES if n != "detail"}, text
-    assert res["failed"] == 0 and res["ok"] == 6 and res["problem"] == 1, text
+    assert res["failed"] == 0 and res["ok"] == 7 and res["problem"] == 1, text
     detail = [x for x in lines if x.startswith("detail:")]
     assert len(detail) == 1 and "오래됨 1" in detail[0], text
-    assert lines[-1] == "전체: 정상 6, 점검 1, 실패 0 → detail"
+    assert lines[-1] == "전체: 정상 7, 점검 1, 실패 0 → detail"
     assert_detail_snapshot_first(proxy.sqls)
     assert proxy.commits == 0
     banned = ["TEST", "가짜", "testq", "example", "1234.5", "postgresql://"]
+    for bad in banned:
+        assert bad not in text
+
+
+def test_coverage_missing_target_only_coverage_problem(conn, monkeypatch):
+    """KR 대상에 행 없는 가짜 코드 TEST02를 더하면 coverage만 problem('없음 1개(TEST02)'), 나머지 일곱은 ok."""
+    from quant.ingest import checks as ck
+
+    targets = {"US": (CODES["US"],), "KR": (CODES["KR"], "TEST02")}
+    use_fake_targets(monkeypatch, targets)
+    base_rows(conn)
+    before = table_counts(conn)
+    proxy = ProxyConn(conn)
+    lines: list[str] = []
+    res = ck.run_all(proxy, days=DAYS, now=NOW, out=lines.append)
+    text = "\n".join(lines)
+    assert res["by"]["coverage"] == "problem", text
+    assert {n: v for n, v in res["by"].items() if n != "coverage"} == {n: "ok" for n in ck.NAMES if n != "coverage"}, text
+    assert res["failed"] == 0 and res["ok"] == 7 and res["problem"] == 1, text
+    kr = [x for x in lines if x.startswith("KR coverage:")]
+    assert len(kr) == 1 and "대상 2개" in kr[0] and "없음 1개(TEST02)" in kr[0], text
+    us = [x for x in lines if x.startswith("US coverage:")]
+    assert len(us) == 1 and us[0].endswith("→ 정상"), text
+    assert lines[-1] == "전체: 정상 7, 점검 1, 실패 0 → coverage"
+    assert_detail_snapshot_first(proxy.sqls)
+    assert_coverage_after_detail(proxy.sqls)
+    assert proxy.commits == 0
+    for s in proxy.sqls:
+        low = s.lower()
+        for word in ("insert ", "update ", "delete "):
+            assert word not in low
+    assert table_counts(conn) == before
+    # 출력에 나오는 코드는 바꾼 대상의 부분집합뿐
+    allowed = {c for codes in targets.values() for c in codes}
+    assert set(re.findall(r"TEST\w*", text)) <= allowed, text
+    banned = ["가짜", "testq", "example", "합성 공시", "1234.5", "98765", "tiingo", "data.go.kr", "postgresql://"]
+    url = os.environ.get("TEST_DATABASE_URL")
+    if url:
+        banned.append(url)
     for bad in banned:
         assert bad not in text
 
