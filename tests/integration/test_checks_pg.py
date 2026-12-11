@@ -1,15 +1,16 @@
-"""실제 Postgres(CI 일회용 DB)에서 quant.ingest.checks.run_all을 한 연결로 실제 CHECKS 여섯 개에 돌려 확인.
+"""실제 Postgres(CI 일회용 DB)에서 quant.ingest.checks.run_all을 한 연결로 실제 CHECKS 일곱 개에 돌려 확인.
 
 - 접속 가드(safe_connect_kwargs)와 그 테스트는 DB 없이 항상 실행한다(test_news_check_pg.py와 같은 내용).
 - DB 테스트는 TEST_DATABASE_URL이 없을 때만 건너뛴다. URL이 있으면 로컬 _test DB가 아니면 실패로 끝난다.
-- 실제 public 표는 읽지도 쓰지도 않는다: 한 연결(autocommit 꺼짐)에 여섯 점검이 읽는 표를 public 정의 그대로의
+- 실제 public 표는 읽지도 쓰지도 않는다: 한 연결(autocommit 꺼짐)에 일곱 점검이 읽는 표를 public 정의 그대로의
   임시 표로 만들고(이름만 쓴 표가 pg_temp를 먼저 가리킨다) 정상 합성 행만 넣는다. id는 직접 넣어 public
   시퀀스를 건드리지 않는다.
 - 준비 단계(표·행)를 commit한 뒤 ProxyConn으로 감싸 기록을 시작한다 — run_all의 첫 rollback이 준비 데이터를
   지우지 않게.
-- 확인하는 것: 어느 점검도 failed가 아님(특히 news·fundamentals·daily_brief의 SNAPSHOT_SQL이 앞 점검 뒤에도
-  트랜잭션 첫 문장으로 성공), 정상 행을 넣은 점검은 by 'ok'(빈 표 통과가 아님), 기록에 insert·update·delete·
-  commit이 없음.
+- 확인하는 것: 어느 점검도 failed가 아님(특히 news·fundamentals·daily_brief·runs·detail의 SNAPSHOT_SQL이 앞 점검
+  뒤에도 트랜잭션 첫 문장으로 성공), 정상 행을 넣은 점검은 by 'ok'(빈 표 통과가 아님), 기록에 insert·update·delete·
+  commit이 없음. detail은 실행 기록에서 집계 SQL 바로 앞 문장이 자기 SNAPSHOT_SQL인지까지 본다(SNAPSHOT_SQL
+  문자열은 여러 모듈이 같아 'in'만으로는 부족). 상세가 요약보다 하루 이른 사례는 detail만 problem이다.
 """
 import json
 import os
@@ -91,7 +92,8 @@ def test_safe_connect_rejects_env(environ):
 
 # ---- DB fixture -------------------------------------------------------------------
 
-TABLES = ("instruments", "prices_daily", "news", "fundamentals", "filings", "daily_brief", "ingest_runs")
+TABLES = ("instruments", "prices_daily", "news", "fundamentals", "filings", "daily_brief", "ingest_runs",
+          "item_detail")
 
 
 @pytest.fixture
@@ -194,11 +196,24 @@ def add_filings(conn):
                     "values (%s, %s, %s, %s, '합성 공시', %s, %s)", r)
 
 
+BRIEF_DAY = date(2024, 1, 17)
+FAKE_STOCK = {"market": "US", "code": "TEST01", "name": "가짜종목A", "r": [1.25, 2.5, 3.75]}
+FAKE_QUOTE = {"id": "testq", "name": "가짜지표", "value": 98.765}
+DETAIL_KEYS = ("US:TEST01", "Q:testq")
+
+
 def add_brief(conn):
-    d = date(2024, 1, 17)
-    payload = {"asOf": d.isoformat(), "summary": FAKE_SUMMARY, "quotes": [], "universe": []}
+    d = BRIEF_DAY
+    payload = {"asOf": d.isoformat(), "summary": FAKE_SUMMARY, "quotes": [FAKE_QUOTE], "universe": [FAKE_STOCK]}
     _exec(conn, "insert into daily_brief (date, summary, payload, generated_at) values (%s, %s, %s::jsonb, %s)",
           (d, FAKE_SUMMARY, json.dumps(payload, ensure_ascii=False), NOW))
+
+
+def add_detail(conn):
+    """화면 키(가짜 종목·지표)마다 요약일과 같은 날짜의 합성 상세 행."""
+    for key in DETAIL_KEYS:
+        _exec(conn, "insert into item_detail (key, date, data) values (%s, %s, %s::jsonb)",
+              (key, BRIEF_DAY, json.dumps({"chart": [1.25, 2.5, 3.75]})))
 
 
 def base_rows(conn):
@@ -207,6 +222,7 @@ def base_rows(conn):
     add_fundamentals(conn)
     add_filings(conn)
     add_brief(conn)
+    add_detail(conn)
     conn.commit()  # 준비 데이터 커밋 — run_all의 첫 rollback이 지우지 않게
 
 
@@ -268,26 +284,32 @@ def table_counts(conn):
 
 def test_run_all_one_connection_real_checks(conn):
     from quant.ingest import checks as ck
-    from quant.ingest import daily_brief_check, fundamentals_check, news_check, runs_check
+    from quant.ingest import daily_brief_check, detail_check, fundamentals_check, news_check, runs_check
 
     base_rows(conn)
     before = table_counts(conn)
-    assert all(n > 0 for n in before[:-1])  # ingest_runs만 비어 있다
+    counts = dict(zip(TABLES, before))
+    assert counts["ingest_runs"] == 0  # ingest_runs만 비어 있다
+    assert all(n > 0 for name, n in counts.items() if name != "ingest_runs"), counts
     proxy = ProxyConn(conn)
     lines: list[str] = []
     res = ck.run_all(proxy, days=DAYS, now=NOW, out=lines.append)
     text = "\n".join(lines)
-    assert list(res["by"]) == ["prices", "news", "fundamentals", "filings", "daily_brief", "runs"], text
+    assert list(res["by"]) == ["prices", "news", "fundamentals", "filings", "daily_brief", "runs", "detail"], text
     assert res["failed"] == 0 and "failed" not in res["by"].values(), text
     assert "점검 실패" not in text and "연결 복구 실패" not in text
     assert res["by"] == {n: "ok" for n in res["by"]}, text
-    assert res["ok"] == 6 and res["ok"] >= 1
-    assert lines[-1] == "전체: 정상 6, 점검 0, 실패 0"
+    assert res["ok"] == 7
+    assert lines[-1] == "전체: 정상 7, 점검 0, 실패 0"
     brief = [x for x in lines if x.startswith("daily_brief:")]
     assert len(brief) == 1 and "전체 0건" not in brief[0] and brief[0].endswith("→ 정상"), text
     # 스냅샷 SQL은 각자 트랜잭션 첫 문장으로 실행됐다(실패 없음) — 그리고 실제로 실행됐다
     for mod in (news_check, fundamentals_check, daily_brief_check, runs_check):
         assert mod.SNAPSHOT_SQL in proxy.sqls
+    assert_detail_snapshot_first(proxy.sqls)
+    detail = [x for x in lines if x.startswith("detail:")]
+    assert len(detail) == 1 and "전체 2건" in detail[0] and "오래됨 0" in detail[0], text
+    assert detail[0].endswith("→ 정상"), text
     # 읽기 전용
     assert proxy.commits == 0
     for s in proxy.sqls:
@@ -300,6 +322,42 @@ def test_run_all_one_connection_real_checks(conn):
     url = os.environ.get("TEST_DATABASE_URL")
     if url:
         banned.append(url)
+    for bad in banned:
+        assert bad not in text
+
+
+def assert_detail_snapshot_first(sqls):
+    """detail 집계 SQL은 실행 기록에 한 번 있고, 바로 앞 문장이 detail_check.SNAPSHOT_SQL이다."""
+    from quant.ingest import detail_check
+
+    idx = [i for i, s in enumerate(sqls) if s == detail_check.DETAIL_SQL]
+    assert len(idx) == 1, len(idx)
+    i = idx[0]
+    assert i >= 1 and sqls[i - 1] == detail_check.SNAPSHOT_SQL
+    # detail은 마지막 점검이고 집계 SQL은 하나뿐이다 — 그 뒤에 다른 스냅샷 문장이 없다
+    assert detail_check.SNAPSHOT_SQL not in sqls[i + 1:]
+
+
+def test_detail_stale_only_detail_problem(conn):
+    """가짜 종목 상세가 요약일보다 하루 이르면 detail만 problem('오래됨 1'), 나머지 여섯은 ok."""
+    from quant.ingest import checks as ck
+
+    base_rows(conn)
+    _exec(conn, "update item_detail set date = %s where key = %s", (BRIEF_DAY - timedelta(days=1), "US:TEST01"))
+    conn.commit()
+    proxy = ProxyConn(conn)
+    lines: list[str] = []
+    res = ck.run_all(proxy, days=DAYS, now=NOW, out=lines.append)
+    text = "\n".join(lines)
+    assert res["by"]["detail"] == "problem", text
+    assert {n: v for n, v in res["by"].items() if n != "detail"} == {n: "ok" for n in ck.NAMES if n != "detail"}, text
+    assert res["failed"] == 0 and res["ok"] == 6 and res["problem"] == 1, text
+    detail = [x for x in lines if x.startswith("detail:")]
+    assert len(detail) == 1 and "오래됨 1" in detail[0], text
+    assert lines[-1] == "전체: 정상 6, 점검 1, 실패 0 → detail"
+    assert_detail_snapshot_first(proxy.sqls)
+    assert proxy.commits == 0
+    banned = ["TEST", "가짜", "testq", "example", "1234.5", "postgresql://"]
     for bad in banned:
         assert bad not in text
 
