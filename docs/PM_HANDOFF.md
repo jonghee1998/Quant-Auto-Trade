@@ -1,6 +1,6 @@
 # PM 인수인계
 
-_마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만)_
+_마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만 · 한국 뉴스 거래일 배정·감성 사전·공시 건수 특성)_
 
 ## 다음 세션 시작점(2026-12-07 저녁, PM이 멈춘 자리)
 - **19차(설계 #348, 그릇의 반기 계절성)는 S0에서 탈락해 본 측정 없이 닫음**(시도 0, 누적 N 673 그대로). 자료 관문 G0~G5는 통과, 국내 실행 그릇이 7→5개로 줄어 S1 μ* 2.18% > c 1.87%. 근거·고치지 않은 것: `docs/LAB_RESULTS.md` 19차 '관문·S0 결과'. `R19`·`R19C`는 돌리지 않는다.
@@ -15,7 +15,7 @@ _마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만)
   - DB: `db/migrations/0001_init.sql`, `0002_fundamentals.sql` + CI Postgres 테스트.
   - 화면: 시안(https://claude.ai/artifact/EX1zt5fa8FBmd3D58fzob5) 그대로 Next.js 프로토타입. `lib/source.ts`가 DB 있으면 실데이터, 아니면 빈 데이터 + 이유(DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두) · DB 읽기 오류 → DB 연결 실패, 화면은 "데이터 연결 중"). 시장(오늘·트렌드)·투자(실험실·백테스트·투자) 2탭.
   - 실험실: `quant/lab/`(백테스트·포착률·회복·DSR·DB 기록), `quant/strategies/`(trend_filter, sector_momentum), `lab-run.yml`, 아이디어 흐름 `lab-idea.yml`(사용법 `docs/LAB_RUN.md`, 원칙 `docs/LAB.md`).
-  - 계산: `quant/market.py`(추세 신호등·업종 폭·상대강도·평소 대비), `quant/news_features.py`(16:00 ET 경계·중복·건수 급증).
+  - 계산: `quant/market.py`(추세 신호등·업종 폭·상대강도·평소 대비), `quant/news_features.py`(16:00 ET 경계·중복·건수 급증, 한국 15:30 KST 경계), `quant/news_sentiment.py`(감성 사전 점수), `quant/filing_features.py`(공시 건수·최근 공시 여부, 날짜만·자정 공시는 다음 거래일).
   - 스킬: `.claude/skills/`(quant-research, backtest-expert, residual-edge-analyzer). 리서치: `docs/research/`.
 - 엔진 Fable 지원(`model: "fable"`, `ORCH_FABLE`)은 AO #374·PD #136·Quant #3.
 - 2026-12-11: 엔진 2.24.0 호출 파일·공통 도구 맞춤(허브 `sync-engine`): .claude/agents/, .claude/skills/tdd-workflow, .claude/skills/verification-loop. 엔진 본문은 허브 @engine-stable.
