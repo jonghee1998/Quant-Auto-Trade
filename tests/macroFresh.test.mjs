@@ -95,11 +95,32 @@ test('MACRO_FRESH_SQL: 값 열을 읽지 않고 $1만 쓴다', () => {
   assert.ok(MACRO_FRESH_SQL.trim().endsWith('order by l.series'));
 });
 
+/** DB 테스트 파일에서 'create temp table t70_fresh as' 바로 뒤부터 그 문장의 끝 세미콜론 앞까지(공백 정규화) */
+const CREATE_HEAD = 'create temp table t70_fresh as';
+const extractFreshQuery = (file) => {
+  const start = file.indexOf(CREATE_HEAD);
+  assert.ok(start >= 0, `'${CREATE_HEAD}' 문장을 찾지 못했다`);
+  assert.equal(file.indexOf(CREATE_HEAD, start + 1), -1, `'${CREATE_HEAD}' 문장이 두 번 있다`);
+  const bodyStart = start + CREATE_HEAD.length;
+  const end = file.indexOf(';', bodyStart);
+  assert.ok(end > bodyStart, 't70_fresh 문장의 끝 세미콜론을 찾지 못했다');
+  return squash(file.slice(bodyStart, end));
+};
+
 test('SQL 한 벌: tests/db/70_macro_fresh 복사본이 상수 문장 전체와 같다', () => {
-  const db = squash(read('./db/70_macro_fresh.test.sql'));
+  const file = read('./db/70_macro_fresh.test.sql');
   // DB 테스트는 400일 창 밖 점까지 2030년대에 두려고 기준일을 2031-06-30으로 둔다
   const q = macroSqlWithToday(MACRO_FRESH_SQL, '2031-06-30');
-  assert.ok(q.length > 300 && db.includes(q), 'MACRO_FRESH_SQL 복사본이 다르다');
+  assert.equal(extractFreshQuery(file), q, 'MACRO_FRESH_SQL 복사본이 다르다');
+});
+
+test('SQL 한 벌 비교: 복사본 끝에 덧붙인 절도 차이로 잡는다', () => {
+  const file = read('./db/70_macro_fresh.test.sql');
+  const q = macroSqlWithToday(MACRO_FRESH_SQL, '2031-06-30');
+  const tampered = file.replace('order by l.series;', 'order by l.series LIMIT 100;');
+  assert.notEqual(tampered, file, '변조 대상 문장을 찾지 못했다');
+  assert.notEqual(extractFreshQuery(tampered), q);
+  assert.throws(() => extractFreshQuery('select 1;'));
 });
 
 test('lib/macroFresh.ts: 순수 모듈', () => {
