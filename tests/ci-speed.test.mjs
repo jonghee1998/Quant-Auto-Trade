@@ -29,3 +29,10 @@ test('CI의 Python 준비 단계는 모두 pip 캐시를 쓴다', () => {
     assert.match(s, /cache-dependency-path:\s*requirements\.txt/);
   }
 });
+
+test('CI의 npm test는 수학 라이브러리 스레드를 1개로 둔다(병렬 작업끼리 CPU 다툼 방지)', () => {
+  const yml = read('.github/workflows/ci.yml');
+  const step = yml.split(/\n\s*- (?=uses:|name:|run:)/).find((s) => s.startsWith('run: npm test'));
+  assert.ok(step, 'npm test 단계가 있어야 한다');
+  for (const k of ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS']) assert.match(step, new RegExp(`\\n\\s+${k}:\\s*'?1'?\\b`));
+});
