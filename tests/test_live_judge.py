@@ -177,3 +177,183 @@ def test_n_always_twelve_and_unknown_name_rejected():
     assert J.judge_all({'B1_TILT': GOOD}, {'B1_TILT': BENCH}, '2029-03-01')['N'] == 12
     with pytest.raises(ValueError):
         J.judge_all({'B_SPX': GOOD}, {'B_SPX': BENCH}, '2029-03-01')
+
+
+# ---------------------------------------------------------------- 기록 → 평가액 (가짜 코드·합성 가격)
+C = 0.001
+D5 = list(pd.bdate_range('2026-12-07', periods=5))
+
+
+def px_table(days, **cols):
+    return pd.DataFrame({k: [float(x) if x is not None else np.nan for x in v] for k, v in cols.items()}, index=pd.DatetimeIndex(days))
+
+
+def recs_single(days, held, key='rules', line='C1_RM12'):
+    out = []
+    for i, d in enumerate(days):
+        nxt = held[i + 1] if i + 1 < len(held) else held[i]
+        out.append({'date': str(d.date()), key: {line: {'오늘': held[i], '내일': nxt}}})
+    return out
+
+
+def test_cost_constants():
+    assert J.COST['P1_MIX'] == J.COST['P2_TRNDX'] == J.COST['B1_TILT'] == J.COST['E2_QUAL'] == 0.0005
+    assert J.COST['B_8020'] == J.COST['C1_RM12'] == J.R10.Knobs().cost
+    assert J.BENCH_SOURCE['B_8020'] == J.BENCH_SOURCE['B1_TILT'] == 'r10'
+    assert J.BENCH_SOURCE['P1_MIX'] == J.BENCH_SOURCE['K1_ABN'] == 'cand'
+
+
+def test_single_same_asset_is_price_ratio():
+    px = px_table(D5, TEST01=[100, 101, 99, 105, 110])
+    nav, cnt = J.nav_single(recs_single(D5, ['TEST01'] * 5, line='E2_QUAL'), 'E2_QUAL', px, 0.0005)
+    assert nav.iloc[0] == 1.0
+    assert np.allclose(nav.to_numpy(), px['TEST01'].to_numpy() / 100)
+    assert cnt == {'채운 날': 0, '건너뛴 날': 0}
+
+
+def test_single_one_day_late_fill_and_switch_cost_x2():
+    px = px_table(D5, TEST01=[100, 110, 121, 121, 121], TEST02=[100, 100, 100, 50, 50])
+    # d1 종가 뒤 신호 '내일 TEST02' → d1 기록 '오늘'은 아직 TEST01, d2 기록부터 TEST02
+    held = ['TEST01', 'TEST01', 'TEST02', 'TEST02', 'TEST02']
+    nav, _ = J.nav_single(recs_single(D5, held, key='lines', line='P2_TRNDX'), 'P2_TRNDX', px, C)
+    assert nav.iloc[1] == pytest.approx(1.10)
+    assert nav.iloc[2] == pytest.approx(1.21 * (1 - 2 * C))          # d1→d2는 옛 자산 TEST01, d2 종가에 × 2
+    assert nav.iloc[3] == pytest.approx(1.21 * (1 - 2 * C) * 0.5)    # 그 뒤 TEST02
+
+
+def test_single_cash_switch_x1():
+    px = px_table(D5, U=[100, 110, 120, 130, 140], C=[1, 1, 1, 1, 1])
+    held = ['U', 'C', 'C', 'U', 'U']
+    nav, _ = J.nav_single(recs_single(D5, held), 'C1_RM12', px, C)
+    assert nav.iloc[1] == pytest.approx(1.10 * (1 - C))
+    assert nav.iloc[2] == pytest.approx(1.10 * (1 - C))
+    assert nav.iloc[3] == pytest.approx(1.10 * (1 - C) ** 2)
+    assert nav.iloc[4] == pytest.approx(1.10 * (1 - C) ** 2 * 140 / 130)
+
+
+def test_price_gap_forward_filled_and_counted():
+    px = px_table(D5, TEST01=[100, None, None, 130, 140])
+    nav, cnt = J.nav_single(recs_single(D5, ['TEST01'] * 5, line='D2_NDX'), 'D2_NDX', px, 0.0005)
+    assert nav.iloc[1] == nav.iloc[2] == 1.0                          # 빈 날 수익 0
+    assert nav.iloc[3] == pytest.approx(1.30)                         # 그 사이 움직임이 한꺼번에
+    assert cnt['채운 날'] == 2
+
+
+def test_record_day_missing_from_prices_skipped():
+    px = px_table([D5[0], D5[1], D5[3], D5[4]], TEST01=[100, 110, 120, 130])
+    nav, cnt = J.nav_single(recs_single(D5, ['TEST01'] * 5, line='E2_QUAL'), 'E2_QUAL', px, 0.0005)
+    assert cnt['건너뛴 날'] == 1 and len(nav) == 4
+    assert nav.iloc[-1] == pytest.approx(1.30)
+
+
+def test_shuffled_records_sorted():
+    px = px_table(D5, TEST01=[100, 110, 121, 121, 121], TEST02=[100, 100, 100, 50, 50])
+    held = ['TEST01', 'TEST01', 'TEST02', 'TEST02', 'TEST02']
+    recs = recs_single(D5, held, line='C1_JAN')
+    a, _ = J.nav_single(recs, 'C1_JAN', px, C)
+    b, _ = J.nav_single([recs[i] for i in (3, 0, 4, 2, 1)], 'C1_JAN', px, C)
+    pd.testing.assert_series_equal(a, b)
+    assert b.index.is_monotonic_increasing
+
+
+def rec8020(d, share, due):
+    return {'date': str(pd.Timestamp(d).date()), 'rules': {'B_8020': {'한국 몫': share, '내일 다시 맞춤': due}}}
+
+
+def test_8020_drift_no_cost_then_rebalance_cost():
+    days = D5[:4]
+    px = px_table(days, U=[100, 100, 100, 100], K=[100, 150, 150, 150])
+    # d0 몫 0.2 → d1 K +50%: 흘러간 몫 0.3/1.1. d1 기록 몫은 흘러 바뀌었지만 다시 맞추지 않음 → 비용 0
+    s1 = 0.3 / 1.1
+    recs = [rec8020(days[0], 0.2, False), rec8020(days[1], s1, True), rec8020(days[2], 0.2, False), rec8020(days[3], 0.2, False)]
+    nav, _ = J.nav_8020(recs, px, C)
+    assert nav.iloc[1] == pytest.approx(1.1)                           # 비용 없음
+    assert nav.iloc[2] == pytest.approx(1.1 * (1 - 2 * abs(s1 - 0.2) * C))   # 맞춘 날(d1 '내일 다시 맞춤')만 비용
+    assert nav.iloc[3] == pytest.approx(nav.iloc[2])
+
+
+def test_8020_year_change_rebalances():
+    days = pd.DatetimeIndex(['2027-12-30', '2027-12-31', '2028-01-03'])
+    px = px_table(days, U=[100, 100, 100], K=[100, 100, 200])
+    recs = [rec8020(days[0], 0.2, False), rec8020(days[1], 0.2, False), rec8020(days[2], 0.2, False)]
+    nav, _ = J.nav_8020(recs, px, C)
+    s2 = 0.4 / 1.2
+    assert nav.iloc[1] == 1.0
+    assert nav.iloc[2] == pytest.approx(1.2 * (1 - 2 * abs(s2 - 0.2) * C))
+
+
+def rectilt(d, today, nxt, change):
+    return {'date': str(pd.Timestamp(d).date()), 'rules': {'B1_TILT': {'오늘 K 몫': today, '내일 K 몫': nxt, '내일 맞춤': change}}}
+
+
+def test_tilt_drifts_and_costs_only_after_rebalance():
+    days = D5
+    px = px_table(days, U=[100] * 5, K=[100, 200, 400, 400, 400])
+    recs = [rectilt(days[0], 0.5, 0.5, False), rectilt(days[1], 0.5, 0.5, False),
+            rectilt(days[2], 0.5, 0.8, True), rectilt(days[3], 0.8, 0.8, False), rectilt(days[4], 0.8, 0.8, False)]
+    nav, _ = J.nav_tilt(recs, px, C)
+    # 매일 0.5로 다시 가중하면 d2 = 1.5 × 1.5 = 2.25; 흘러가게 두면 K 몫이 커져 0.5·4 + 0.5 = 2.5
+    assert nav.iloc[1] == pytest.approx(1.5)
+    assert nav.iloc[2] == pytest.approx(2.5)
+    s = 2.0 / 2.5                                                      # 흘러간 K 몫 0.8 → 목표 0.8: 비용 0
+    assert nav.iloc[3] == pytest.approx(2.5 * (1 - 2 * abs(s - 0.8) * C))
+    # 맞춤 날 비용이 실제로 생기는 경우: 목표 0.2
+    recs[2] = rectilt(days[2], 0.5, 0.2, True)
+    nav2, _ = J.nav_tilt(recs, px, C)
+    assert nav2.iloc[2] == pytest.approx(2.5)                         # 맞춤 신호 날 자체는 비용 없음
+    assert nav2.iloc[3] == pytest.approx(2.5 * (1 - 2 * 0.6 * C))
+    assert nav2.iloc[4] == pytest.approx(nav2.iloc[3])
+
+
+def test_recorded_nav_skips_leading_none_and_fills():
+    recs = [{'date': '2026-12-07', 'nav': None}, {'date': '2026-12-09', 'nav': 1.05},
+            {'date': '2026-12-08', 'nav': None}, {'date': '2026-12-10', 'nav': None}, {'date': '2026-12-11', 'nav': 2.1}]
+    nav, cnt = J.nav_recorded(recs)
+    assert str(nav.index[0].date()) == '2026-12-09'
+    assert nav.tolist() == pytest.approx([1.0, 1.0, 2.0])
+    assert cnt == {'채운 날': 1, '건너뛴 날': 0}
+
+
+def test_p1_mix_same_returns_equal_and_yearly_rebalance_cost():
+    days = pd.bdate_range('2027-12-27', '2028-01-07')
+    same = pd.Series(np.linspace(1, 1.2, len(days)), index=days)
+    navs = {k: same for k in J.P1_PARTS}
+    nav, _ = J.nav_p1_mix(navs, 0.0005)
+    assert nav.index[0] == days[1]                                     # 다섯 줄이 모두 기록된 첫 날의 다음 거래일
+    assert np.allclose(nav.to_numpy(), (same / same.iloc[1]).iloc[1:].to_numpy())
+    # 한 줄만 오르면 비중이 흘러 바뀌고, 해 첫 거래일(2028-01-03) 다음 날에만 비용
+    up = pd.Series([1.0] * len(days), index=days)
+    up[days >= '2027-12-29'] = 2.0
+    navs2 = {k: pd.Series(1.0, index=days) for k in J.P1_PARTS} | {'E2_QUAL': up}
+    nav2, _ = J.nav_p1_mix(navs2, 0.0005)
+    jan3, jan4 = pd.Timestamp('2028-01-03'), pd.Timestamp('2028-01-04')
+    assert nav2.loc['2027-12-29'] == pytest.approx(1.2)
+    assert nav2.loc[jan3] == pytest.approx(1.2)                        # 신호 날 비용 없음
+    w = np.array([2, 1, 1, 1, 1]) / 6
+    assert nav2.loc[jan4] == pytest.approx(1.2 * (1 - 0.0005 * np.abs(w - 0.2).sum()))
+    assert nav2.iloc[-1] == pytest.approx(nav2.loc[jan4])
+
+
+def test_p1_mix_start_waits_for_all_five():
+    days = pd.bdate_range('2026-12-07', periods=6)
+    navs = {k: pd.Series(1.0, index=days) for k in J.P1_PARTS}
+    navs['B1_TILT'] = pd.Series(1.0, index=days[2:])
+    nav, cnt = J.nav_p1_mix(navs, 0.0005)
+    assert nav.index[0] == days[3] and nav.iloc[0] == 1.0
+    assert cnt['채운 날'] == 0
+
+
+def test_start_cost_zero_on_cash():
+    days = pd.bdate_range('2026-12-07', '2027-02-26')
+    held = pd.Series('U', index=days, dtype=object)
+    held[days >= '2027-01-01'] = 'C'
+    held[days >= '2027-02-01'] = 'K'
+    sc = J.start_cost(pd.Series(1.0, index=days), 0.001, held)
+    assert sc.tolist() == [0.001, 0.0, 0.001]
+
+
+def test_no_network_imports_at_top():
+    import pathlib
+    top = [ln for ln in pathlib.Path(J.__file__).read_text(encoding='utf-8').splitlines()
+           if ln.startswith(('import ', 'from '))]
+    assert not [ln for ln in top if any(m in ln for m in ('requests', 'urllib', 'psycopg', 'boto3'))]

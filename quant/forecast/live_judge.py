@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pandas as pd
 
+from quant.forecast import round10 as R10
 from quant.lab import metrics as M
 from quant.lab import windows as W
 
@@ -119,3 +121,206 @@ def judge_all(navs: dict, benches: dict, as_of, start_cost: dict | None = None) 
                 r['상태'] = ST_SKIP
     out['N'] = N_TRIALS
     return out
+
+
+# ---------------------------------------------------------------- 기록 → 줄별 평가액(순수 함수, 가격 표는 인자로)
+# 체결(10차·16차와 같음): 기록 d_i의 '오늘'을 (d_i 종가 → d_{i+1} 종가) 동안 들고, d_i의 '내일'은 d_{i+1} 종가에 체결.
+# 첫 기록 날 평가액 = 1(첫 상태를 사는 비용 없음). 가격이 빈 날은 앞 값으로 채우고('채운 날'), 가격 표에 없는 기록 날은 건너뛴다('건너뛴 날').
+
+COST_ETF = 0.0005                                                     # 후보·16차 편도 0.05%(LAB.md)
+COST = {'P1_MIX': COST_ETF, 'P2_TRNDX': COST_ETF, 'P3_RIDGE': COST_ETF, 'P4_HGB': COST_ETF,
+        'E2_QUAL': COST_ETF, 'C1_JAN': COST_ETF, 'D1_HDIV': COST_ETF, 'D2_NDX': COST_ETF, 'B1_TILT': COST_ETF,
+        'B_8020': R10.Knobs().cost, 'C1_RM12': R10.Knobs().cost}
+# 기준(구현 고정): 10차 줄·B1_TILT는 10차 표 'U'(같은 출처), 그 밖은 후보 장부 B_SPX ETF 종가.
+BENCH_SOURCE = {ln: ('r10' if ln in ('B_8020', 'C1_RM12', 'B1_TILT') else 'cand') for ln in LIVE_LINES}
+CASH = 'C'
+W_8020 = 0.2                                                          # B_8020 한국 목표 몫
+P1_PARTS = ('E2_QUAL', 'C1_JAN', 'D1_HDIV', 'D2_NDX', 'B1_TILT')
+
+
+def _sorted(records) -> list[dict]:
+    """날짜순, 같은 날짜가 여럿이면 마지막 것."""
+    by = {}
+    for r in records:
+        by[pd.Timestamp(r['date'])] = r
+    return [by[d] for d in sorted(by)]
+
+
+def _rule(rec: dict, line: str) -> dict | None:
+    """줄 기록 자리: 10차·후보는 rules, 16차는 lines."""
+    for k in ('rules', 'lines'):
+        v = (rec.get(k) or {}).get(line)
+        if v is not None:
+            return v
+    return None
+
+
+class _Px:
+    """가격 표 조회: 빈 값은 앞 값으로 채우고 채운 날을 모은다."""
+
+    def __init__(self, px: pd.DataFrame):
+        px = px.sort_index()
+        px.index = pd.DatetimeIndex(px.index)
+        self.raw, self.fill = px, px.ffill()
+        self.filled: set = set()
+
+    def has(self, d) -> bool:
+        return d in self.raw.index
+
+    def at(self, d, a) -> float:
+        v = self.raw.at[d, a]
+        if pd.isna(v):
+            self.filled.add(d)
+            return float(self.fill.at[d, a])
+        return float(v)
+
+    def ret(self, d0, d1, a) -> float:
+        """d0 종가 → d1 종가 수익. 현금 열이 없으면 0, 채운 뒤에도 값이 없으면(앞 값이 아예 없음) 0."""
+        if a == CASH and a not in self.raw.columns:
+            return 0.0
+        p0, p1 = self.at(d0, a), self.at(d1, a)
+        return 0.0 if (math.isnan(p0) or math.isnan(p1) or p0 == 0) else p1 / p0 - 1
+
+
+def _prep(records, line: str, px: pd.DataFrame):
+    recs = _sorted(r for r in records if _rule(r, line) is not None)
+    P = _Px(px)
+    kept = [r for r in recs if P.has(pd.Timestamp(r['date']))]
+    return kept, [pd.Timestamp(r['date']) for r in kept], P, len(recs) - len(kept)
+
+
+def _out(days, vals, P: _Px, skipped: int):
+    return (pd.Series(vals, index=pd.DatetimeIndex(days), dtype=float),
+            {'채운 날': len(P.filled & set(days[1:])), '건너뛴 날': skipped})
+
+
+def _legs(a: str, b: str) -> int:
+    return int(a != CASH) + int(b != CASH)
+
+
+def nav_single(records, line: str, px: pd.DataFrame, cost: float):
+    """'오늘'이 자산 하나(px 열 이름)인 줄. 다음 기록의 '오늘'이 바뀐 날 종가에 편도 × 2(현금 'C' 쪽은 × 1)."""
+    recs, days, P, skipped = _prep(records, line, px)
+    vals = []
+    for i in range(len(recs)):
+        if i == 0:
+            vals.append(1.0)
+            continue
+        a0, a1 = _rule(recs[i - 1], line)['오늘'], _rule(recs[i], line)['오늘']
+        v = vals[-1] * (1 + P.ret(days[i - 1], days[i], a0))
+        if a1 != a0:
+            v *= 1 - cost * _legs(a0, a1)
+        vals.append(v)
+    return _out(days, vals, P, skipped)
+
+
+def held_series(records, line: str) -> pd.Series:
+    """기록 날별 '오늘' 보유(start_cost에서 현금 날을 0으로 두는 데 쓴다)."""
+    recs = _sorted(r for r in records if _rule(r, line) is not None)
+    return pd.Series([_rule(r, line)['오늘'] for r in recs], index=pd.DatetimeIndex([r['date'] for r in recs]), dtype=object)
+
+
+def start_cost(nav: pd.Series, cost: float, held: pd.Series | None = None) -> pd.Series:
+    """1년 구간 시작일(month_starts(nav 날짜))마다 편도 cost. 그날 현금('C')을 들고 있으면 0."""
+    starts = W.month_starts(nav.dropna().index)
+    c = pd.Series(cost, index=starts, dtype=float)
+    if held is not None:
+        c[(held.reindex(starts) == CASH).to_numpy()] = 0.0
+    return c
+
+
+def _drift(s: float, rk: float, ru: float) -> tuple[float, float]:
+    """K 몫 s로 구간 수익과 흘러간 K 몫."""
+    gk, gu = s * (1 + rk), (1 - s) * (1 + ru)
+    g = gk + gu
+    return g - 1, (gk / g if g else s)
+
+
+def nav_8020(records, px: pd.DataFrame, cost: float):
+    """B_8020(round10.book_8020 방식): 구간 (d_i, d_{i+1}] 수익은 기록 d_i '한국 몫'으로 가중. d_i '내일 다시 맞춤'이거나
+    해가 바뀌면 d_{i+1} 종가에 2 × |흘러간 몫 − 0.2| × 편도. 그 밖에는 기록 몫이 흘러 바뀌어도 비용 0. px: 10차 표 'U'·'K'."""
+    line = 'B_8020'
+    recs, days, P, skipped = _prep(records, line, px)
+    vals = []
+    for i in range(len(recs)):
+        if i == 0:
+            vals.append(1.0)
+            continue
+        d0, d1 = days[i - 1], days[i]
+        r0 = _rule(recs[i - 1], line)
+        g, s2 = _drift(float(r0['한국 몫']), P.ret(d0, d1, 'K'), P.ret(d0, d1, 'U'))
+        v = vals[-1] * (1 + g)
+        if r0.get('내일 다시 맞춤') or d1.year != d0.year:
+            v *= 1 - cost * 2 * abs(s2 - W_8020)
+        vals.append(v)
+    return _out(days, vals, P, skipped)
+
+
+def nav_tilt(records, px: pd.DataFrame, cost: float):
+    """B1_TILT: 시작 K 몫 = 첫 기록 '오늘 K 몫'(비용 없음), 그 뒤 흘러가게(목표 몫으로 매일 다시 가중하지 않음). d_i '내일 맞춤'이면
+    d_{i+1} 종가에 '내일 K 몫'으로 맞추고 2 × |흘러간 몫 − 새 목표| × 편도. px: 10차 표(K = KODEX 200 NAV + 분배금, U = SPY × 원/달러)."""
+    line = 'B1_TILT'
+    recs, days, P, skipped = _prep(records, line, px)
+    vals, s = [], NAN
+    for i in range(len(recs)):
+        if i == 0:
+            vals.append(1.0)
+            s = float(_rule(recs[0], line)['오늘 K 몫'])
+            continue
+        d0, d1 = days[i - 1], days[i]
+        r0 = _rule(recs[i - 1], line)
+        g, s = _drift(s, P.ret(d0, d1, 'K'), P.ret(d0, d1, 'U'))
+        v = vals[-1] * (1 + g)
+        if r0.get('내일 맞춤'):
+            tgt = float(r0['내일 K 몫'])
+            v *= 1 - cost * 2 * abs(s - tgt)
+            s = tgt
+        vals.append(v)
+    return _out(days, vals, P, skipped)
+
+
+def nav_recorded(records):
+    """K1_ABN: 기록 'nav'를 이어 붙인다(비용은 이미 들어 있음). 앞쪽 None은 버리고 첫 숫자로 나눠 1에서 시작, 중간 None은 앞 값('채운 날')."""
+    days, vals, filled, base = [], [], 0, None
+    for r in _sorted(records):
+        x = r.get('nav')
+        if base is None:
+            if x is None:
+                continue
+            base = float(x)
+        if x is None:
+            filled += 1
+            v = vals[-1]
+        else:
+            v = float(x) / base
+        days.append(pd.Timestamp(r['date']))
+        vals.append(v)
+    return pd.Series(vals, index=pd.DatetimeIndex(days), dtype=float), {'채운 날': filled, '건너뛴 날': 0}
+
+
+def nav_p1_mix(navs5: dict, cost: float):
+    """P1_MIX(LAB.md 16차 식): 후보 5줄 평가액을 1/5씩. 시작 = 다섯 줄이 모두 기록된 첫 날의 다음 거래일(그날 종가에 1/5, 비용 없음).
+    해마다 첫 거래일 종가 신호 → 다음 거래일 종가에 1/5로 되맞추며 바뀐 비중 합 × 편도. 그 사이에는 흘러가게.
+    다섯 평가액은 같은 날짜(후보 장부 기록 날)로 맞추고, 한 줄만 빈 날은 앞 값으로 채운다('채운 날')."""
+    df = pd.concat({k: pd.Series(navs5[k], dtype=float) for k in P1_PARTS}, axis=1).sort_index()
+    df.index = pd.DatetimeIndex(df.index)
+    gaps = (df.isna() & df.notna().cumsum().gt(0)).any(axis=1)        # 줄이 시작된 뒤 빈 날
+    df = df.ffill()
+    allin = df.notna().all(axis=1).to_numpy()
+    if not allin.any() or int(allin.argmax()) + 1 >= len(df):
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([])), {'채운 날': 0, '건너뛴 날': 0}
+    s0 = int(allin.argmax()) + 1
+    days, a, n = df.index, df.to_numpy(), len(P1_PARTS)
+    w = np.full(n, 1.0 / n)
+    vals, due = [1.0], None
+    for i in range(s0 + 1, len(days)):
+        w = w * a[i] / a[i - 1]
+        v = float(w.sum())
+        if due == i:
+            v *= 1 - cost * float(np.abs(w / w.sum() - 1.0 / n).sum())
+            w, due = np.full(n, v / n), None
+        elif days[i].year != days[i - 1].year:                           # 해 첫 거래일 종가 신호 → 다음 거래일 체결
+            due = i + 1
+        vals.append(v)
+    out_days = days[s0:]
+    return pd.Series(vals, index=out_days, dtype=float), {'채운 날': int(gaps.loc[out_days[1:]].sum()), '건너뛴 날': 0}
