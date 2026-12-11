@@ -33,6 +33,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+        env:   # pytest 병렬 작업 4개가 각자 CPU 전부를 쓰는 수학 라이브러리 스레드로 서로 다투지 않게(2026-12-12)
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
       - run: npm run build
 
   # 공개 저장소 개인정보 검사: 추가된 줄만 본다. 값은 로그에 다시 찍지 않는다.
