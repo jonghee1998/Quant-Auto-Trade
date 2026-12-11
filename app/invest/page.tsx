@@ -9,7 +9,7 @@ export default function InvestPage() {
     <main className="page">
       <div className="head" style={{ display: 'block' }}>
         <h1>투자</h1>
-        <p className="sub" style={{ margin: '6px 0 0' }}>잃을 땐 조금, 벌 땐 많이. 기준은 S&amp;P 500 보유예요.</p>
+        <p className="sub" style={{ margin: '6px 0 0' }}>국내 상장 ETF로 S&amp;P 500 원화 보유보다 나은 규칙을 찾아요.</p>
       </div>
       <section className="card dark">
         <div className="sub">지금 기본 전략</div>

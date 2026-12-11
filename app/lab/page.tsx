@@ -50,12 +50,16 @@ function Exp({ e }: { e: LabExp }) {
 function RoundCard({ r, open }: { r: Round; open: boolean }) {
   const n = { 후보: 0, 보류: 0, 탈락: 0 } as Record<Verdict, number>;
   r.exps.forEach((e) => { n[e.v] += 1; });
+  const counts = r.measured && r.measured > r.exps.length
+    ? `잰 칸 ${r.measured}개, 아래는 그중 ${r.exps.length}개`
+    : r.exps.length === 0 ? '과거 자료로 잰 칸 없음' : `실험 ${r.exps.length}개`;
   return (
     <details className="card round" open={open}>
       <summary>
         <div>
           <h2>{r.round}차 {r.title}</h2>
-          <div className="sub" style={{ marginTop: 2 }}>실험 {r.exps.length}개{n.후보 ? `, 후보 ${n.후보}` : ''}{n.보류 ? `, 보류 ${n.보류}` : ''}</div>
+          <div className="sub" style={{ marginTop: 2 }}>기록: {r.doc}</div>
+          <div className="sub" style={{ marginTop: 2 }}>{counts}{n.후보 ? `, 후보 ${n.후보}` : ''}{n.보류 ? `, 보류 ${n.보류}` : ''}</div>
         </div>
         <span className="chev" aria-hidden="true">›</span>
       </summary>
@@ -92,7 +96,7 @@ export default function LabPage() {
           <span><i className="dot" style={{ background: '#E0A63A', marginRight: 5 }} />보류 {t.count.보류}</span>
           <span><i className="dot" style={{ background: '#3A3E47', marginRight: 5, outline: '1px solid var(--dark-line)' }} />탈락 {t.count.탈락}</span>
         </div>
-        <div className="sub" style={{ marginTop: 8 }}>칸 하나가 실험 하나. 1차부터 순서대로예요.</div>
+        <div className="sub" style={{ marginTop: 8 }}>칸 하나가 실험 하나. 1차부터 순서대로예요. 이름을 적지 않은 칸도 잰 실험이에요.</div>
       </section>
       <div className="sub" style={{ margin: '16px 16px 0', lineHeight: 1.55 }}>
         막대는 S&amp;P 500과의 차이예요. 오른쪽 초록이면 더 나아요.
