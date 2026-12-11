@@ -18,6 +18,7 @@ _마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만)
   - 계산: `quant/market.py`(추세 신호등·업종 폭·상대강도·평소 대비), `quant/news_features.py`(16:00 ET 경계·중복·건수 급증).
   - 스킬: `.claude/skills/`(quant-research, backtest-expert, residual-edge-analyzer). 리서치: `docs/research/`.
 - 엔진 Fable 지원(`model: "fable"`, `ORCH_FABLE`)은 AO #374·PD #136·Quant #3.
+- 2026-12-11: 엔진 2.24.0 호출 파일·공통 도구 맞춤(허브 `sync-engine`): .claude/agents/, .claude/skills/tdd-workflow, .claude/skills/verification-loop. 엔진 본문은 허브 @engine-stable.
 
 ## 장애·원인
 - 2026-12-11: `orchestrator`·`pm-merge`가 `pull_request_target`으로 깰 때마다 startup_failure(2026-12-03부터). 원인: GitHub이 2026-12-02부터 공개 저장소에서 이 이벤트를 막음. 조치: 허브 엔진 2.23.4에 맞춰 호출 파일에서 뺌(반영은 push(main)로 바로, 반영 없이 닫은 최종 PR은 다음 순찰이 취소). 재발 방지: 허브 `check-projects` E2가 이 트리거를 쓰면 ❌.
@@ -28,7 +29,7 @@ _마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만)
 
 ## 결정한 것 (사용자)
 - 2026-12-11: 허브 엔진 `@engine-stable` 전환 — 옛 복사본 `scripts/orch/` 삭제, 호출 파일 13개(허브 `sync-engine`), CI의 doc-sync·pii-scan·screens-needed와 `brief`·`lab-fable`·`lab-idea`의 관문(gate)은 허브 엔진 액션. `impact-map.json`에 `uiPaths`(화면 파일, impeccable 필수)·`screensSkipPaths`(화면 무관 경로) 추가, 옛 '엔진 버전' 규칙 삭제. 동시 실행은 엔진 기본 2(변수 없음, 2.23.3). 토큰은 사용자가 모든 저장소·만료 없음 토큰 하나로 통일(BOT_PAT).
-- 2026-12-11: 엔진 2.23.7 호출 파일 맞춤 — `orchestrator.yml`이 Claude·Codex 비밀값의 **있음/없음만** 엔진에 넘김(`check_secrets: true`, 값은 안 넘김). 순찰(G5)이 빠진 비밀값·라벨·필수 검사·등록을 `[설정] 빠진 설정 점검` Issue 하나로 알림(허브 #496).
+- 2026-12-11: 엔진 2.23.7 호출 파일 맞춤 — `orchestrator.yml`이 Claude·Codex 비밀값을 엔진에 넘기고 엔진은 그 값을 쓰지 않고 **있음/없음만** 확인(`check_secrets: true`). 순찰(G5)이 빠진 비밀값·라벨·필수 검사·등록을 `[설정] 빠진 설정 점검` Issue 하나로 알림(허브 #496).
 - PM PR 자동 반영(2026-12-05, 엔진 2.11.0): PM이 올린 PR에는 라벨 `orch:pm`을 붙인다. CI 통과 + 그 커밋의 Codex 검수 지적 없음이면 엔진 `pm-merge`가 squash 반영한다. 운영 DB 마이그레이션·주문·매매 실행 코드가 든 PR은 건너뛰고 사람 반영 댓글을 남긴다.
 - 반영 권한(2026-12-03 확정, 11-25 결정 반영): PM이 올린 PR(보호 경로·엔진 포함)은 CI 통과 + Codex(불가 시 Opus) 검수 지적 없음이면 **PM이 직접 반영**한다. 사용자가 반영하는 경우는 (1) 세션 권한 설정이 반영을 막을 때(PM이 링크 제공), (2) 실전 매매·주문 코드 변경, (3) 운영 DB 적용·운영 배포 되돌리기처럼 저장소 밖 운영 작업뿐이다. PR에 커밋을 더 올리기 전에 이미 반영됐는지 먼저 확인한다.
 - 기준선은 미국 상장 S&P 500 ETF 보유(세후·원화). 개별주·ETF 둘 다 검증. 2026-11-27: 국내 시장도 실험 대상(양도세 없음), 세금·계좌 구조 묶음은 닫고 '자동으로 돌아가는 수익 로직'만 설계한다.
