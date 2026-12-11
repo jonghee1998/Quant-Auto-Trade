@@ -1,6 +1,6 @@
 # PM 인수인계
 
-_마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만 · 한국 뉴스 거래일 배정·감성 사전·공시 건수 특성)_
+_마지막 갱신: 2026-12-12 (CI 검사 시간 줄이기 · 합격 기준: 3년 구간 판정 뺌, 보고만 · 한국 뉴스 거래일 배정·감성 사전·공시 건수 특성)_
 
 ## 다음 세션 시작점(2026-12-07 저녁, PM이 멈춘 자리)
 - **19차(설계 #348, 그릇의 반기 계절성)는 S0에서 탈락해 본 측정 없이 닫음**(시도 0, 누적 N 673 그대로). 자료 관문 G0~G5는 통과, 국내 실행 그릇이 7→5개로 줄어 S1 μ* 2.18% > c 1.87%. 근거·고치지 않은 것: `docs/LAB_RESULTS.md` 19차 '관문·S0 결과'. `R19`·`R19C`는 돌리지 않는다.
@@ -11,7 +11,7 @@ _마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만 
 
 ## 현재 상태
 - 엔진 가동 전에는 PM이 직접 PR로 만들었다. 엔진은 실행 #186을 최종 PR #193까지 완주했다(근거: 커밋 ebe45a6 · PR #193 본문 orch-final:186 표시 · 이슈 #186 완료 기록):
-  - 수집: `quant/ingest/`(Tiingo·FRED·공공데이터포털·네이버·Finnhub·SEC EDGAR), 매일 `ingest.yml`(키 없는 소스 건너뜀) → `quant.snapshot`이 화면 요약을 `daily_brief`에 저장. 비밀값 이름: `docs/DATA_SOURCES.md`.
+  - 수집: `quant/ingest/`(Tiingo·FRED·공공데이터포털·네이버·Finnhub·SEC EDGAR), 매일 `ingest.yml`(키 없는 소스 건너뜀, 입력값 days·sources는 env로 넘김 — 2026-12-12 보안 점검) → `quant.snapshot`이 화면 요약을 `daily_brief`에 저장. 비밀값 이름: `docs/DATA_SOURCES.md`.
   - DB: `db/migrations/0001_init.sql`, `0002_fundamentals.sql` + CI Postgres 테스트.
   - 화면: 시안(https://claude.ai/artifact/EX1zt5fa8FBmd3D58fzob5) 그대로 Next.js 프로토타입. `lib/source.ts`가 DB 있으면 실데이터, 아니면 빈 데이터 + 이유(DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두) · DB 읽기 오류 → DB 연결 실패, 화면은 "데이터 연결 중"). 시장(오늘·트렌드)·투자(실험실·백테스트·투자) 2탭.
   - 실험실: `quant/lab/`(백테스트·포착률·회복·DSR·DB 기록), `quant/strategies/`(trend_filter, sector_momentum), `lab-run.yml`, 아이디어 흐름 `lab-idea.yml`(사용법 `docs/LAB_RUN.md`, 원칙 `docs/LAB.md`).
@@ -21,6 +21,7 @@ _마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만 
 - 2026-12-11: 엔진 2.24.0 호출 파일·공통 도구 맞춤(허브 `sync-engine`): .claude/agents/, .claude/skills/tdd-workflow, .claude/skills/verification-loop. 엔진 본문은 허브 @engine-stable.
 
 ## 장애·원인
+- 2026-12-12: CI test 작업 약 10분 중 pytest가 8분 17초(1388개를 순서대로), pip 설치 39초(캐시 없음) → 조치: pytest 병렬(`-n auto`, `pytest-xdist`)·pip 캐시. 로컬(4코어) 11분 52초 → 3분 42초, 1425 통과·156 건너뜀으로 같음. 첫 CI: pytest 497초 → 355초, test 작업 약 10분 → 7분 43초(pip 캐시 첫 저장 전). CI 4코어에선 작업끼리 수학 라이브러리 스레드 다툼이 커서 `npm test`에 스레드 1개(OMP·OPENBLAS·MKL_NUM_THREADS=1) 추가(로컬 222초 → 196초). 테스트는 빼거나 건너뛰지 않음. 재발 방지: `tests/ci-speed.test.mjs`(병렬 옵션·패키지·캐시가 빠지거나 테스트를 좁히면 실패).
 - 2026-12-11: `orchestrator`·`pm-merge`가 `pull_request_target`으로 깰 때마다 startup_failure(2026-12-03부터). 원인: GitHub이 2026-12-02부터 공개 저장소에서 이 이벤트를 막음. 조치: 허브 엔진 2.23.4에 맞춰 호출 파일에서 뺌(반영은 push(main)로 바로, 반영 없이 닫은 최종 PR은 다음 순찰이 취소). 재발 방지: 허브 `check-projects` E2가 이 트리거를 쓰면 ❌.
 - 2026-12-03: 실험실 PR 몇 개를 CI만 보고 반영(반영 권한의 'Codex 지적 없음' 확인 빠짐) → 지적을 모두 다시 읽어 정리(`docs/LAB_RESULTS.md` 'Codex 검수 정리'). 재발 방지: 반영 전 `pulls/<n>/comments`·`reviews`와 Codex 👍를 확인, 고친 커밋은 '@codex review'로 다시 받는다. 같은 날 CI test 작업이 8~13분이라 문턱을 15 → 25분으로.
 - 2026-12-01: #186 최종 PR #193이 main과 `docs/DATA_SOURCES.md`에서 충돌해 중단 → 원인: run 도중 #194가 같은 문서 줄을 바꿈. 조치: PM이 병합 해결·`orch:go` → #193 반영(엔진 첫 완료 run). 재발 방지: 허브 매뉴얼 11장 + CI `doc-sync`.
