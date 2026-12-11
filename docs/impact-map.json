@@ -129,5 +129,16 @@
     ".github/workflows/kr-*.yml",
     ".github/workflows/lab-*.yml",
     ".github/workflows/ledger.yml"
-  ]
+  ],
+  "skillPaths": {
+    "quant-research": [
+      "quant/forecast/**",
+      "quant/lab/**",
+      "quant/news_features.py"
+    ],
+    "backtest-expert": [
+      "quant/lab/**",
+      "quant/strategies/**"
+    ]
+  }
 }
