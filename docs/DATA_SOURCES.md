@@ -92,7 +92,7 @@
 - 키가 없어 한 번도 안 돈 소스는 기록이 없어 필수에서 빠진다. 필요한 키가 빠졌는지는 사람이 위 표로 확인한다. 일부러 영구히 뺀 소스는 사람이 판단한다.
 - 로드맵 phase 1 상태는 사람이 화면을 보고 바꾼다. 자동으로 바꾸지 않는다.
 
-**수집 기록 점검**: `python -m quant.ingest.runs_check --days 7`(`quant/ingest/runs_check.py`, 읽기만)이 `ingest_runs`를 값·error 문구·dataset·rows 값 없이 읽어, 화면과 같은 SQL(`lib/streak.ts`의 STREAK_DAYS_SQL·REQUIRED_SOURCES_SQL을 글자 그대로, 자리표시자만 다름)과 같은 규칙(위 목록)으로 필수 소스마다 '연속 N일[ 이상][(2주 달성)]' 한 줄과 '1단계 2주 연속: 달성/미달' 한 줄을 쓴다.
+**수집 기록 점검**: `python -m quant.ingest.runs_check --days 7`(`quant/ingest/runs_check.py`, 읽기만)이 `ingest_runs`를 값·error 문구·dataset·rows 값 없이 읽어, 화면과 같은 SQL(`lib/streak.ts`의 STREAK_DAYS_SQL·REQUIRED_SOURCES_SQL을 글자 그대로, 자리표시자만 다름)과 같은 규칙(위 목록)으로 필수 소스마다 '연속 N일[ 이상][(2주 달성)]' 한 줄과 '1단계 2주 연속: 달성/미달' 한 줄을 쓴다. 규칙 일치는 tests/fixtures/streak_cases.json 공용 예시로 확인한다(`tests/streak-parity.test.mjs`와 `tests/test_runs_check.py`가 같은 파일을 읽는다).
 - 화면과 같은 판정의 전제: 같은 KST 기준일과 같은 `ingest_runs` 기록, 기록 날짜를 ISO(YYYY-MM-DD)로 읽었을 때, 같은 (source, dataset, started_at) 완료 행이 상태가 다르게 둘 이상 없을 때(동률 started_at은 distinct on이 순서를 정하지 않는다 — 화면 SQL을 바꾸지 않아 타이브레이커를 더하지 않았다). 화면(`lib/status.ts`)은 세션 DateStyle을 고정하지 않고 날짜 문자열을 그대로 판정에 넘기므로, ISO가 아닌 세션(예: 'SQL, DMY')에서는 화면 쪽이 다르게 보일 수 있다. 이 명령은 읽기 트랜잭션 안에서 `set local datestyle to ISO, YMD`로 날짜를 ISO로 받는다(트랜잭션이 끝나면 사라져 세션 설정은 그대로). 그래도 형식 밖 날짜가 있으면 그 행을 버리고 세지 않는다 — 그 소스는 '연속 확인 못 함', 1단계는 '판정 보류(날짜 형식 밖)'(어느 소스에도 '(2주 달성)'을 붙이지 않음), '날짜 형식 밖(k건)'은 점검이다.
 - 시각 경계는 지금 시각을 UTC로 바꾼 뒤 계산한다(지역 시간대에서 바로 빼면 서머타임 전환 때 실제 경과 시간과 어긋난다). KST 오늘은 같은 순간 + 9시간.
 - 출력은 허용 목록의 고정 소스 이름(수집 코드가 쓰는 tiingo·fred·westmetall·data.go.kr·google_news·naver·finnhub·opendart·sec·ecos·opendart_filings·sec_filings, 목록 밖 이름은 '(등록 밖 소스)'로 가리되 개수에는 센다)·건수·날짜·예외 종류 이름뿐이다.

@@ -1,4 +1,5 @@
 """quant/ingest/runs_check.py 규칙·SQL 상수·순수 함수·명령 테스트(인터넷·DB 없음, 합성 값만)."""
+import json
 import os
 import re
 import socket
@@ -585,5 +586,115 @@ def test_data_sources_doc_mentions_runs_check():
     head = doc.index("## 수집 연속 판정(1단계 완료 조건)")
     para = doc[head:doc.index("**순이익 계정 이름", head)]
     for word in ("python -m quant.ingest.runs_check", "6시간", "10분", "ISO", "(등록 밖 소스)", "판정 보류",
-                 "연속 확인 못 함", "UTC", "DateStyle", "started_at", "오래 멈춘", "아직 연결하지 않았다"):
+                 "연속 확인 못 함", "UTC", "DateStyle", "started_at", "오래 멈춘", "아직 연결하지 않았다",
+                 "tests/fixtures/streak_cases.json"):
         assert word in para, word
+
+
+# ---- 공용 예시(tests/fixtures/streak_cases.json) — lib/streak.ts와 같은 기대값 ---------------
+
+CASES_PATH = ROOT / "tests" / "fixtures" / "streak_cases.json"
+CASES = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+
+
+def _expand(c: dict) -> list:
+    """days 뒤에 ranges(from~to 양끝 포함)를 펼쳐 붙인다(tests/streak-parity.test.mjs와 같은 순서)."""
+    out = [(d["day"], d["ok"]) for d in c.get("days", [])]
+    for r in c.get("ranges", []):
+        d = r["from"]
+        while d <= r["to"]:
+            out.append((d, r["ok"]))
+            d = rc.add_days(d, 1)
+    return out
+
+
+def test_cases_constants():
+    assert (CASES["goal"], CASES["window"]) == (rc.STREAK_GOAL, rc.STREAK_WINDOW)
+
+
+@pytest.mark.parametrize("c", CASES["collectStreak"], ids=lambda c: c["name"])
+def test_cases_collect_streak(c):
+    n, capped = rc.collect_streak(_expand(c), c["today"], c["since"])
+    assert {"n": n, "capped": capped} == c["expect"]
+
+
+@pytest.mark.parametrize("c", CASES["dayOk"], ids=lambda c: c["name"])
+def test_cases_day_ok(c):
+    assert rc.day_ok(c["statuses"]) is c["expect"]
+
+
+@pytest.mark.parametrize("c", CASES["judgePhase1"], ids=lambda c: c["name"])
+def test_cases_judge_phase1(c):
+    days = {s: _expand(v) for s, v in c["sources"].items()}
+    assert rc.judge_phase1(c["required"], days, c["today"]) == c["expect"]
+
+
+def test_cases_streak_label():
+    for c in CASES["streakLabel"]:
+        assert rc.streak_label(c["n"], c["capped"]) == c["expect"]
+
+
+def test_cases_streak_window_and_add_days():
+    for c in CASES["streakWindow"]:
+        assert rc.streak_window(c["today"]) == c["expect"], c["today"]
+    for c in CASES["addDays"]:
+        assert rc.add_days(c["day"], c["n"]) == c["expect"], (c["day"], c["n"])
+
+
+def test_cases_kst_today():
+    for c in CASES["kstToday"]:
+        assert rc.kst_today(datetime.fromisoformat(c["utc"])) == c["expect"], c["utc"]
+
+
+def test_cases_cover_required_kinds():
+    names = {c["name"] for c in CASES["collectStreak"]}
+    for want in ("오늘 성공", "오늘 빈 날이면 어제부터", "오늘 실패면 0", "창 첫날까지 끊김 없음(capped)",
+                 "창 밖 날짜는 세지 않음", "오늘 뒤 날짜는 무시", "중간 null에서 끊김"):
+        assert want in names, want
+    assert any(c["expect"]["capped"] for c in CASES["collectStreak"])
+    assert any(c["n"] is None for c in CASES["streakLabel"])
+    assert {c["utc"][11:16] for c in CASES["kstToday"]} >= {"14:59", "15:00"}
+
+
+def test_cases_fake_values_only():
+    """소스 이름은 소문자 가짜 이름, 날짜는 2029~2030 합성 날짜만."""
+    text = CASES_PATH.read_text(encoding="utf-8")
+    for s in re.findall(r'"(fake_[^"]*)"', text):
+        assert re.fullmatch(r"fake_[a-z_]+", s), s
+    sources = {s for c in CASES["judgePhase1"] for s in [*c["required"], *c["sources"]]}
+    assert sources and all(s.startswith("fake_src_") for s in sources)
+    assert not sources & rc.KNOWN_SOURCES
+    for y in re.findall(r"\b(\d{4})-\d{2}-\d{2}", text):
+        assert y in ("2029", "2030"), y
+
+
+def test_both_parity_tests_read_shared_cases():
+    for p in ("tests/streak-parity.test.mjs", "tests/test_runs_check.py"):
+        assert "streak_cases.json" in (ROOT / p).read_text(encoding="utf-8"), p
+
+
+# ---- SQL 글자 일치(lib/streak.ts 따옴표 조각 ↔ Python 상수) -------------------------------
+
+def _ts_fragments(name: str) -> str:
+    """lib/streak.ts의 `export const NAME = '…' + "…";`에서 따옴표 조각만 이어 붙인다.
+    조각 사이가 + 와 공백뿐이 아니면(템플릿 리터럴·변수 연결 등) 실패한다."""
+    src = (ROOT / "lib" / "streak.ts").read_text(encoding="utf-8")
+    start = src.index(f"export const {name} =") + len(f"export const {name} =")
+    body = src[start:src.index(";", start)]
+    pat = r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\''
+    assert "`" not in body, f"{name}: 템플릿 리터럴"
+    rest = re.sub(pat, "", body)
+    assert re.fullmatch(r"[\s+]*", rest), f"{name}: 문자열 조각이 아닌 부분 {rest.strip()!r}"
+    return "".join(a or b for a, b in re.findall(pat, body))
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def test_sql_text_matches_lib_streak_fragments():
+    ts_days = _ts_fragments("STREAK_DAYS_SQL")
+    py_days = rc.STREAK_DAYS_SQL.replace("%(since)s", "$1").replace("%(today)s", "$2")
+    assert "%(" not in py_days
+    assert _squash(py_days) == _squash(ts_days)
+    assert _squash(rc.REQUIRED_SOURCES_SQL) == _squash(_ts_fragments("REQUIRED_SOURCES_SQL"))
