@@ -21,6 +21,7 @@ _마지막 갱신: 2026-12-11 (합격 기준: 3년 구간 판정 뺌, 보고만 
 - 2026-12-11: 엔진 2.24.0 호출 파일·공통 도구 맞춤(허브 `sync-engine`): .claude/agents/, .claude/skills/tdd-workflow, .claude/skills/verification-loop. 엔진 본문은 허브 @engine-stable.
 
 ## 장애·원인
+- 2026-12-11: CI 테스트 잡이 8~12분(파이썬 테스트 1,445개를 하나씩)이라 계획 스텝마다 기다림이 길었음. 조치: `pytest-xdist`로 파일 단위 동시 실행(로컬 4코어에서 결과 개수 그대로, CI 약 3분 예상). 재발 방지: `tests/test-speed.test.mjs`(빼면 실패).
 - 2026-12-11: `orchestrator`·`pm-merge`가 `pull_request_target`으로 깰 때마다 startup_failure(2026-12-03부터). 원인: GitHub이 2026-12-02부터 공개 저장소에서 이 이벤트를 막음. 조치: 허브 엔진 2.23.4에 맞춰 호출 파일에서 뺌(반영은 push(main)로 바로, 반영 없이 닫은 최종 PR은 다음 순찰이 취소). 재발 방지: 허브 `check-projects` E2가 이 트리거를 쓰면 ❌.
 - 2026-12-03: 실험실 PR 몇 개를 CI만 보고 반영(반영 권한의 'Codex 지적 없음' 확인 빠짐) → 지적을 모두 다시 읽어 정리(`docs/LAB_RESULTS.md` 'Codex 검수 정리'). 재발 방지: 반영 전 `pulls/<n>/comments`·`reviews`와 Codex 👍를 확인, 고친 커밋은 '@codex review'로 다시 받는다. 같은 날 CI test 작업이 8~13분이라 문턱을 15 → 25분으로.
 - 2026-12-01: #186 최종 PR #193이 main과 `docs/DATA_SOURCES.md`에서 충돌해 중단 → 원인: run 도중 #194가 같은 문서 줄을 바꿈. 조치: PM이 병합 해결·`orch:go` → #193 반영(엔진 첫 완료 run). 재발 방지: 허브 매뉴얼 11장 + CI `doc-sync`.

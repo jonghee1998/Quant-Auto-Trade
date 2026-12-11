@@ -3,7 +3,7 @@
 이 저장소는 orchestrator가 Claude에게 스텝 단위로 일을 맡깁니다. 지시(prompt)에 적힌 작업 규칙이 이 파일보다 우선합니다.
 
 - 지시받은 스텝만 구현합니다. 범위 밖 리팩터링은 하지 않습니다.
-- 코드를 바꾸면 `npm run typecheck`와 `npm test`로 확인하고, 새 동작에는 테스트를 추가합니다 (CI는 `npm run build`와 개인정보 검사도 실행합니다). `npm test`는 Node 테스트와 `pytest`를 함께 돌립니다.
+- 코드를 바꾸면 `npm run typecheck`와 `npm test`로 확인하고, 새 동작에는 테스트를 추가합니다 (CI는 `npm run build`와 개인정보 검사도 실행합니다). `npm test`는 Node 테스트와 `pytest`를 함께 돌립니다. `pytest-xdist`가 설치돼 있으면 파이썬 테스트는 파일 단위로 나눠 동시에 돌므로, 테스트끼리 같은 파일·폴더에 쓰지 말고 `tmp_path`를 씁니다.
 - `.github/`와 `scripts/orch/`는 수정하지 않습니다(엔진 본문은 허브에만 있고, `scripts/orch/`를 새로 만들지도 않습니다). 수정하면 오케스트레이터가 푸시를 거부합니다.
 - git push, 브랜치 생성, PR 생성은 하지 않습니다.
 - 끝나면 `.orch/SUMMARY.md`에 변경 요약과 완료 기준 확인 결과를 적습니다.
