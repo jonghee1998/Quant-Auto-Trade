@@ -356,3 +356,22 @@ test('수집 연속 판정 문서·화면이 lib/streak.ts 상수와 맞다', as
   const page = read('app/data/page.tsx');
   for (const w of ['streakLabel(', '1단계 2주 연속', '미달(완료 기록 없음)', '최근 7일 수집 기록이 없어요.']) assert.ok(page.includes(w), w);
 });
+
+test('지표 최신 날짜(멈춤 점검) 문서가 lib/macroFresh.ts 상수와 맞다', async () => {
+  const { FRESH_WINDOW_DAYS, FRESH_MIN_LIMIT_DAYS, FRESH_GAP_MULT } = await import('../lib/macroFresh.ts');
+  const doc = read('docs/DATA_SOURCES.md');
+  const start = doc.indexOf('## 지표 최신 날짜(멈춤 점검)');
+  assert.ok(start >= 0, '절이 있어야 한다');
+  assert.ok(start > doc.indexOf('## 수집 연속 판정'), '수집 연속 판정 절 뒤에 있어야 한다');
+  const rest = doc.slice(start + 3);
+  const next = rest.indexOf('\n## ');
+  const sec = next < 0 ? rest : rest.slice(0, next);
+  for (const w of ['400', '14', '3 ×', 'lib/macroFresh.ts', 'ref_date', '중앙값', '주기 모름']) assert.ok(sec.includes(w), w);
+  const win = sec.match(/오늘 − (\d+)일 ~ 오늘/);
+  assert.ok(win, '창 줄이 있어야 한다');
+  assert.equal(Number(win[1]), FRESH_WINDOW_DAYS);
+  const lim = sec.match(/max\((\d+), (\d+) × 평소 간격\)/);
+  assert.ok(lim, '멈춤 한도 줄이 있어야 한다');
+  assert.equal(Number(lim[1]), FRESH_MIN_LIMIT_DAYS);
+  assert.equal(Number(lim[2]), FRESH_GAP_MULT);
+});

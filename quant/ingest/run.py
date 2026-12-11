@@ -38,6 +38,8 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
     if env.get("FRED_API_KEY"):
         for s in U.FRED_SERIES:
             jobs.append(("fred", s, lambda f, s=s: S.fred_series(f, s, start, env["FRED_API_KEY"]), "macro"))
+    for y in range(start.year, today.year + 1):  # 구리(LME 현금가): 키 없는 공개 표, 해마다 한 번 요청
+        jobs.append(("westmetall", f"LME_CU:{y}", lambda f, y=y: S.westmetall_cu(f, y), "macro"))
     if env.get("DATA_GO_KR_KEY"):
         for code in S.KR_INDEXES:  # 지수는 기간 한 번에(날짜당 호출 아님)
             jobs.append(("data.go.kr", f"index:{code}", lambda f, code=code: S.kr_index(f, code, start, today, env["DATA_GO_KR_KEY"]), "prices"))
@@ -141,6 +143,8 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                     if err is not None:
                         raise err
                     issues = check_prices(rows) if kind == "prices" else []
+                    if source == "westmetall" and not rows and dataset == f"LME_CU:{today.year}" and today.timetuple().tm_yday > 10:
+                        issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
                     n = SAVE[kind](conn, rows) if conn and rows else len(rows)
                     if conn:
                         store.finish_run(conn, run_id, "partial" if issues else "success", n, "; ".join(issues[:20]) or None)
@@ -166,13 +170,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=5)
     ap.add_argument("--budget-min", type=float, default=20, help="수집에 쓸 최대 분(Actions 제한 30분보다 작게)")
-    ap.add_argument("--sources", default="", help="쉼표 구분: tiingo,fred,data.go.kr,google_news,naver,finnhub,sec (빈칸=전부)")
+    ap.add_argument("--sources", default="", help="쉼표 구분: tiingo,fred,westmetall,data.go.kr,google_news,naver,finnhub,sec (빈칸=전부)")
     a = ap.parse_args()
     env = dict(os.environ)
     conn = None
     if env.get("DATABASE_URL"):
-        import psycopg
-        conn = psycopg.connect(env["DATABASE_URL"])
+        from quant import dbconn
+        conn = dbconn.connect(env["DATABASE_URL"])
     else:
         print("DATABASE_URL 없음 → 저장 없이 건수만 확인")
     sources = {x.strip() for x in a.sources.split(",") if x.strip()} or None
