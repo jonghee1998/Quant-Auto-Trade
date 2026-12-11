@@ -213,9 +213,12 @@ def stop_pair(stop_w: pd.Series, nostop_w: pd.Series) -> dict:
             "win_rate": float((j["r"] > j["b"]).mean())}
 
 
-def verdict(rule_w: pd.Series, bench_w: pd.Series, dsr: float, *, rule_w3: pd.Series | None = None,
-            bench_w3: pd.Series | None = None, judge_long: bool = False, stop: dict | None = None) -> dict:
-    """합격 판정. rule_w·bench_w: 1년 구간 수익, rule_w3·bench_w3: 3년 구간 수익(window_returns(months=36)).
+def verdict(rule_w: pd.Series, bench_w: pd.Series, dsr: float, *, judge_long: bool, rule_w3: pd.Series | None = None,
+            bench_w3: pd.Series | None = None, rule_w5: pd.Series | None = None, bench_w5: pd.Series | None = None,
+            stop: dict | None = None) -> dict:
+    """합격 판정. rule_w·bench_w: 1년 구간 수익, rule_w3·bench_w3: 3년 구간 수익(window_returns(months=36)),
+    rule_w5·bench_w5: 5년 구간 수익(보고만). judge_long은 기본값이 없다 — 발견 자료면 True, 국내·확인 자료면 False를
+    부르는 쪽이 꼭 적는다(빠뜨려서 ⓓ가 조용히 빠지는 일을 막음).
 
     판정: ⓐ 1년 이긴 비율 ≥ 55% ⓑ 1년 사슬 연복리 > 기준선 ⓒ DSR ≥ 0.5
           ⓓ judge_long(발견 자료)일 때만 3년 이긴 비율 ≥ 55%. 국내·확인 자료는 3년을 보고만 한다.
@@ -238,6 +241,8 @@ def verdict(rule_w: pd.Series, bench_w: pd.Series, dsr: float, *, rule_w3: pd.Se
                        "chain_diff_3y": chain_mean_n(j3["r"], LONG_HOLD) - chain_mean_n(j3["b"], LONG_HOLD) if len(j3) else float("nan")})
         if judge_long:
             checks["d_win_3y"] = bool(len(j3)) and wr3 >= WIN_RATE_MIN
+    if rule_w5 is not None and bench_w5 is not None:
+        report.update({"win_5y": win_rate(rule_w5, bench_w5), "tail_5y": excess_tail(rule_w5, bench_w5, 60)})
     passed = all(checks.values())
     out = {"checks": checks, "passed": passed, "judge_long": judge_long, "report": report}
     if stop is not None:

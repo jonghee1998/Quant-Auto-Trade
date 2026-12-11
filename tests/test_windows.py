@@ -117,18 +117,18 @@ def test_chain_n_matches_one_year_chain():
 def test_verdict_three_conditions():
     b = _w([0.10] * 40)
     good = _w([0.12] * 40)
-    v = W.verdict(good, b, dsr=0.6)
+    v = W.verdict(good, b, dsr=0.6, judge_long=False)
     assert v["passed"] and v["checks"] == {"a_win_1y": True, "b_chain_1y": True, "c_dsr": True}
-    assert not W.verdict(good, b, dsr=0.49)["passed"]                     # ⓒ
-    assert not W.verdict(good, b, dsr=float("nan"))["passed"]
+    assert not W.verdict(good, b, dsr=0.49, judge_long=False)["passed"]                     # ⓒ
+    assert not W.verdict(good, b, dsr=float("nan"), judge_long=False)["passed"]
     tie = _w([0.10] * 40)
-    assert not W.verdict(tie, b, dsr=0.9)["checks"]["a_win_1y"]           # 같으면 짐
+    assert not W.verdict(tie, b, dsr=0.9, judge_long=False)["checks"]["a_win_1y"]           # 같으면 짐
     r = _w([0.12] * 22 + [0.08] * 18)                                     # 22/40 = 55% → 통과선
-    assert W.verdict(r, b, dsr=0.9)["checks"]["a_win_1y"]
+    assert W.verdict(r, b, dsr=0.9, judge_long=False)["checks"]["a_win_1y"]
     r = _w([0.12] * 21 + [0.08] * 19)                                     # 52.5%
-    assert not W.verdict(r, b, dsr=0.9)["checks"]["a_win_1y"]
+    assert not W.verdict(r, b, dsr=0.9, judge_long=False)["checks"]["a_win_1y"]
     big_loss = _w([0.12] * 30 + [-0.60] * 10)                             # 이긴 비율 75%지만 사슬은 짐
-    v = W.verdict(big_loss, b, dsr=0.9)
+    v = W.verdict(big_loss, b, dsr=0.9, judge_long=False)
     assert v["checks"]["a_win_1y"] and not v["checks"]["b_chain_1y"] and not v["passed"]
 
 
@@ -141,12 +141,17 @@ def test_verdict_three_year_judged_only_on_discovery():
     assert "d_win_3y" not in v["checks"] and v["passed"] and v["report"]["win_3y"] == 0.0   # 국내: 보고만
     with pytest.raises(ValueError):
         W.verdict(r, b, 0.9, judge_long=True)
+    with pytest.raises(TypeError):
+        W.verdict(r, b, 0.9)                                              # 자료 종류를 꼭 적는다(기본값 없음)
+    b5, r5 = _w([0.60] * 10), _w([0.70] * 10)
+    v = W.verdict(r, b, 0.9, judge_long=False, rule_w5=r5, bench_w5=b5)
+    assert v["report"]["win_5y"] == 1.0 and v["report"]["tail_5y"]["months"] == 60 and v["passed"]
 
 
 def test_bottom_tail_reported_but_no_threshold():
     b = _w([0.10] * 40)
     r = _w([0.13] * 30 + [-0.20] * 4 + [0.40] * 6)                       # 나쁜 시작 시점이 있어도
-    v = W.verdict(r, b, 0.9)
+    v = W.verdict(r, b, 0.9, judge_long=False)
     assert v["passed"]                                                    # 하위 분위에 문턱 없음(결정 2)
     t = v["report"]["tail_1y"]
     assert t["worst"] == pytest.approx(-0.30) and t["worst_start"] == "1992-07-01" and t["q10"] < 0 < t["median"]
@@ -168,8 +173,18 @@ def test_stop_pair_keeps_stop_only_when_it_adds():
     worse_stop = _w([0.12] * 40)                                          # 기준은 넘지만 손절 뺀 판보다 못함
     p = W.stop_pair(worse_stop, nostop)
     assert p["chain_diff"] < 0 and p["n"] == 40
-    v = W.verdict(worse_stop, b, 0.9, stop=p)
+    v = W.verdict(worse_stop, b, 0.9, stop=p, judge_long=False)
     assert v["passed"] and not v["keep_stop"]
     better = W.stop_pair(_w([0.15] * 40), nostop)
-    assert W.verdict(_w([0.15] * 40), b, 0.9, stop=better)["keep_stop"]
-    assert not W.verdict(_w([0.15] * 40), b, 0.1, stop=better)["keep_stop"]   # ⓐⓑⓒ를 못 넘으면 손절도 안 남김
+    assert W.verdict(_w([0.15] * 40), b, 0.9, stop=better, judge_long=False)["keep_stop"]
+    assert not W.verdict(_w([0.15] * 40), b, 0.1, stop=better, judge_long=False)["keep_stop"]   # ⓐⓑⓒ를 못 넘으면 손절도 안 남김
+
+
+def test_chain_36_links_windows_36_months_apart():
+    rng = np.random.default_rng(7)
+    w = _w(rng.normal(0.3, 0.2, 80), "1990-01-01")
+    c = W.chain_cagr_n(w, 36)
+    assert len(c) == 36
+    k0 = (1990 * 12 + 0) % 36
+    expect = np.prod(1 + w.iloc[[0, 36, 72]].to_numpy()) ** (12 / (36 * 3)) - 1
+    assert c[k0] == pytest.approx(expect)
