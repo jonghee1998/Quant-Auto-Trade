@@ -140,5 +140,10 @@
       "quant/lab/**",
       "quant/strategies/**"
     ]
-  }
+  },
+  "structureRoots": [
+    "quant/*/",
+    "app/*/",
+    "db/*/"
+  ]
 }
