@@ -4,7 +4,7 @@
 그 뒤 주말·KRX 휴장일을 건너뛴 첫 거래일(quant/kr_calendar.next_kr_session)에 배정한다.
 한국 달력 지원 연도(2024~2027) 밖이면 ValueError.
 
-감성 점수는 주입식(score_fn). 기본은 없음(NaN) — Loughran–McDonald 사전 등은 라이선스 확인 후 따로 넣는다.
+감성 점수는 주입식(score_fn). 기본은 없음(NaN) — 사전 점수는 quant/news_sentiment.py(LM 형식 읽기 + 한국어 자체 사전)의 make_score_fn을 넘긴다.
 미국 정규장 휴장일 반영(quant/market_calendar.py), 조기 폐장은 미반영.
 """
 from __future__ import annotations
