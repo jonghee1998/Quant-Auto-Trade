@@ -12,10 +12,14 @@ from quant.forecast import round19 as R19
 from quant.lab import s0 as S0
 from quant.lab import s2 as S2
 
-BDAYS = pd.bdate_range("2024-01-01", "2025-06-30")
-LAST60 = list(BDAYS[-60:])
+# 날짜는 필요한 만큼만: 상장 1년 경계 앞의 영업일 몇 개 + 경계 줄(TEST11·TEST12) + 마지막 72영업일(60일 창 + 069500 빠지는 날 6일 + 여유).
+EARLY = [pd.Timestamp(d) for d in ("2024-01-02", "2024-03-04", "2024-06-03")]
+RECENT = list(pd.bdate_range(end="2025-06-30", periods=72))
+LAST60 = RECENT[-60:]
+B_ON = pd.Timestamp("2024-06-30")     # LAST − 1년(일요일) — TEST11의 첫 줄
+B_AFTER = pd.Timestamp("2024-07-01")  # TEST12의 첫 줄
 
-# 코드 → (이름, 기초지수)
+# 코드 → 이름
 NAMES = {
     "TEST01": "가짜 미국나스닥100",            # HITEC
     "TEST02": "가짜 필라델피아반도체",          # CHIPS
@@ -32,28 +36,20 @@ NAMES = {
 }
 
 
-def make(*, ref069500: bool, weak=(), value_override=None, future=False) -> pd.DataFrame:
+def _build(ref069500: bool) -> pd.DataFrame:
     rows = []
     for code, name in NAMES.items():
-        if code == "TEST11":
-            dates = [pd.Timestamp("2024-06-30")] + [d for d in BDAYS if d >= pd.Timestamp("2024-07-01")]
-        elif code == "TEST12":
-            dates = [d for d in BDAYS if d >= pd.Timestamp("2024-07-01")]
-        else:
-            dates = list(BDAYS)
-        val = 1e6 if code in weak else 1e8
-        if value_override and code in value_override:
-            val = value_override[code]
+        dates = [B_ON] + RECENT if code == "TEST11" else [B_AFTER] + RECENT if code == "TEST12" else EARLY + RECENT
         gap = 0.0005 if code == "TEST08" else 0.001
         for i, d in enumerate(dates):
             close = 10000.0 + (i % 7)
             rows.append({"date": d, "code": code, "name": name, "index_name": "", "close": close,
-                         "nav": close / (1 + gap), "value": val, "net_assets": 5e10 if code == "TEST08" else 1e9})
+                         "nav": close / (1 + gap), "value": 1e8, "net_assets": 5e10 if code == "TEST08" else 1e9})
     if ref069500:
-        rep = set(LAST60[5:8]) | {LAST60[20]}      # 앞 날 되풀이
+        rep = set(LAST60[5:8]) | {LAST60[20]}      # 휴장일처럼 앞 날 종가·거래대금 되풀이
         zero = {LAST60[30], LAST60[45]}            # 거래대금 0
         prev = None
-        for i, d in enumerate(BDAYS):
+        for i, d in enumerate(EARLY + RECENT):
             close, value = 30000.0 + i, 1e9 + i
             if d in rep and prev:
                 close, value = prev
@@ -62,12 +58,23 @@ def make(*, ref069500: bool, weak=(), value_override=None, future=False) -> pd.D
             prev = (close, value)
             rows.append({"date": d, "code": "069500", "name": "가짜 기준지수ETF", "index_name": "", "close": close,
                          "nav": close, "value": value, "net_assets": 1e10})
-    if future:
-        for d in pd.bdate_range("2025-07-01", "2025-08-29"):
-            for code in ("TEST01", "TEST02", "TEST08"):
-                rows.append({"date": d, "code": code, "name": NAMES[code], "index_name": "", "close": 99999.0,
-                             "nav": 1.0, "value": 1.0, "net_assets": 1.0})
     return pd.DataFrame(rows)
+
+
+# 기본 표 두 벌과 LAST 뒤 줄은 모듈을 읽을 때 한 번만 만든다.
+BASE = {False: _build(False), True: _build(True)}
+FUTURE = pd.DataFrame([{"date": d, "code": c, "name": NAMES[c], "index_name": "", "close": 99999.0, "nav": 1.0,
+                        "value": 1.0, "net_assets": 1.0}
+                       for d in pd.bdate_range("2025-07-01", periods=10) for c in ("TEST01", "TEST02", "TEST08")])
+
+
+def make(*, ref069500: bool, weak=(), value_override=None, future=False) -> pd.DataFrame:
+    """기본 표를 복사해 거래대금만 바꾸거나(weak = 1백만 원) LAST 뒤 줄을 붙인다."""
+    kr = BASE[ref069500].copy()
+    vals = {c: 1e6 for c in weak} | dict(value_override or {})
+    for c, v in vals.items():
+        kr.loc[kr["code"] == c, "value"] = v
+    return pd.concat([kr, FUTURE], ignore_index=True) if future else kr
 
 
 def run(kr, **kw):
@@ -79,7 +86,8 @@ def test_defaults_match_prior_rounds():
     assert S2.MIN_VALUE == R17.S2_VALUE
     assert S2.GAP_MEAN == R18.S2P_MEAN
     assert S2.GAP_ADD == R18.S2P_ADD
-    assert S2.REF_EXCLUDE == R17.S2_EXCLUDE
+    assert S2.REF_EXCLUDE is R17.S2_EXCLUDE      # 복제가 아니라 19차가 쓰는 그 값
+    assert S2._norm is R17._norm
     assert S0.MIN_VESSELS == R19.S2_MIN_BOWLS
     for s in ["미국 S&P500 TR", " a b\tc", None, "가짜 (H)"]:
         assert S2._norm(s) == R17._norm(s)
@@ -114,6 +122,9 @@ def test_vessel_counts_and_ir_cap():
 
 
 def test_listing_one_year_boundary():
+    first = BASE[False].groupby("code")["date"].min()
+    assert first["TEST11"] == B_ON == R19.LAST - pd.DateOffset(years=1) and B_ON.dayofweek == 6
+    assert first["TEST12"] == B_AFTER
     c = run(make(ref069500=False))["vessels"]["CHIPS"]
     # TEST02(처음부터)·TEST11(2024-06-30 첫 줄) 상장1년, TEST12(2024-07-01 첫 줄)는 빠짐
     assert (c["후보"], c["상장1년"], c["자격"]) == (3, 2, 2)

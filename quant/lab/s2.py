@@ -10,19 +10,21 @@ from typing import Callable
 
 import pandas as pd
 
+from quant.forecast import round10 as R10
+from quant.forecast import round17 as R17
+from quant.forecast import round18 as R18
 from quant.lab import s0 as S0
 
-WINDOW = 60                 # round17.S2_WIN
-MIN_VALUE = 5e7             # round17.S2_VALUE
-GAP_MEAN = 0.003            # round18.S2P_MEAN
-GAP_ADD = 0.0025            # round18.S2P_ADD
+# 19차와 같은 규칙을 쓰도록 앞 라운드의 상수·함수를 그대로 가져다 쓴다(복제하지 않음).
+# quant.forecast.round10·17·18은 quant.lab.multitest·windows만 가져오므로 순환 import가 없다.
+WINDOW = R17.S2_WIN
+MIN_VALUE = R17.S2_VALUE
+GAP_MEAN = R18.S2P_MEAN
+GAP_ADD = R18.S2P_ADD
 REF_NAME_RE = r"미국S&P500(TR)?(\(합성\))?$"
-REF_EXCLUDE = ("(H)", "커버드", "레버리지", "인버스", "액티브", "TOP", "동일가중", "2X", "3X")  # round17.S2_EXCLUDE
+REF_EXCLUDE = R17.S2_EXCLUDE
 KEYS = ("후보", "상장1년", "거래대금", "S2′", "자격")
-
-
-def _norm(s) -> str:
-    return re.sub(r"\s+", "", str(s or "")).upper()    # round17._norm과 같다(테스트로 확인)
+_norm = R17._norm
 
 
 def _fail(why: str) -> dict:
@@ -39,7 +41,6 @@ def count(kr, classify: Callable, vessels, last, *, window: int = WINDOW, min_va
     df = df[df["date"] <= last]
     first_seen = df.groupby("code")["date"].min()
     if (df["code"] == "069500").any():
-        from quant.forecast import round10 as R10     # 늦은 import(순환 방지)
         cal = R10.etf_trading_days(df)
     else:
         cal = pd.DatetimeIndex(sorted(df["date"].unique()))
