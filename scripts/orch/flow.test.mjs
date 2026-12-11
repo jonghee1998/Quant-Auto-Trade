@@ -1278,5 +1278,58 @@ test("after 대기 중인 계획에 orch:cancel → 대기 라벨이 빠지고 �
   assert.deepEqual(labels(b.number), []);
   assert.match(db.comments[b.number].at(-1).body, /취소/);
   await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
-  assert.equal(state(b.number), null, "취소된 대기 계획은 선행이 끝나도 시작하지 않음");
+  assert.equal(state(b.number)?.status, "cancelled", "취소된 대기 계획은 선행이 끝나도 시작하지 않음");
+});
+
+test("after 대기 중인 B를 취소하면 B를 기다리던 C가 시작 (2.15.1)", async () => {
+  const a = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+  const b = db.newIssue(plan(1, { after: [a.number] }));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+  const c = db.newIssue(plan(1, { after: [b.number] }));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: c });
+  assert.deepEqual(labels(c.number), ["orch:wait"]);
+  db.issues[b.number].labels.push({ name: "orch:cancel" });
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[b.number] });
+  assert.equal(state(b.number).status, "cancelled", "취소 상태를 남김");
+  assert.deepEqual(labels(b.number), []);
+  assert.equal(state(c.number)?.status, "implementing", "취소된 선행 계획을 기다리던 C가 시작");
+  assert.deepEqual(labels(c.number), ["orch:run"]);
+});
+
+test("auto mode: 취소했던 계획에 다시 orch:go → 대기했다가 진행 중인 계획이 끝나면 시작 (2.15.1)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const x = db.newIssue(plan(1));
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: x });
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[x.number] });
+    assert.equal(state(x.number).status, "cancelled");
+    const a = db.newIssue(plan(1));
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+    assert.equal(state(a.number).status, "implementing");
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[x.number] });
+    assert.deepEqual(labels(x.number), ["orch:wait"]);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+    assert.equal(state(x.number).status, "implementing", "다시 시작한 계획이 대기열에서 시작");
+    assert.deepEqual(labels(x.number), ["orch:run"]);
+  });
+});
+
+test("취소했던 B(after A)를 다시 orch:go로 대기열에 넣으면 C(after B)는 B가 실제로 돌기 전에 시작하지 않음 (2.15.1)", async () => {
+  const a = db.newIssue(plan(1));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
+  const b = db.newIssue(plan(1, { after: [a.number] }));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: b });
+  db.issues[b.number].labels.push({ name: "orch:cancel" });
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[b.number] });
+  assert.equal(state(b.number).status, "cancelled");
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[b.number] });
+  assert.deepEqual(labels(b.number), ["orch:wait"], "A가 진행 중이라 B는 다시 대기");
+  const c = db.newIssue(plan(1, { after: [b.number] }));
+  await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: c });
+  assert.deepEqual(labels(c.number), ["orch:wait"], "대기열의 B는 끝난 것이 아님");
+  assert.notEqual(state(c.number)?.status, "implementing");
+  await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[a.number] });
+  assert.equal(state(b.number).status, "implementing", "A가 끝나면 B가 시작");
+  assert.deepEqual(labels(c.number), ["orch:wait"], "C는 B가 끝날 때까지 계속 대기");
 });

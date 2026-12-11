@@ -237,7 +237,8 @@ async function start(run, sender) {
     await comment(run.n, `❌ 계획을 읽을 수 없어 시작하지 않았습니다: ${run.planError}`);
     return;
   }
-  const st = run.state;
+  // 2.15.1: 취소·완료된 상태는 새 시작과 같다(다시 orch:go를 붙인 계획). 선행 계획 확인·대기열도 처음처럼 거친다.
+  const st = liveState(run.state);
   // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
   if (!st && run.plan.after?.length) {
     if (run.plan.after.includes(run.n)) {
@@ -358,10 +359,13 @@ async function freshStart(run) {
 async function cancel(run, sender, why) {
   if (sender && sender !== OWNER) return;
   const st = run.state;
-  // 선행 계획을 기다리던(orch:wait, run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
-  if (!st && (run.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait)) {
+  // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
+  // 2.15.1: 취소 상태를 남기고 기다리던 다른 계획을 깨운다. 상태가 없으면 pendingDeps()가 이 계획을 계속 '안 끝남'으로 봐
+  // after로 이 계획을 기다리던 계획이 영영 시작하지 않았다.
+  if (!liveState(st) && (run.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait)) {
+    await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
     await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.cancel]);
-    await comment(run.n, `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)`);
+    await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
     return;
   }
   if (!st || ["cancelled", "done"].includes(st.status)) return;
@@ -706,13 +710,18 @@ async function finishRun(run, line) {
   await dispatchNextPlan("run 완료");
 }
 
+/** 진행 중인 run 상태만 돌려준다. 취소·완료된 상태는 '시작 전'과 같게 본다(2.15.1). */
+const liveState = (st) => (st && !["cancelled", "done"].includes(st.status) ? st : null);
+
 /** plan.after 중 아직 끝나지 않은 Issue 번호. 닫혔거나 run이 완료·취소된 것은 끝난 것으로 본다(없는 번호도 막지 않음). */
 async function pendingDeps(after) {
   const open = [];
   for (const d of after ?? []) {
     const r = await loadRun(d);
     if (!r || r.issue.state !== "open") continue;
-    if (["done", "cancelled"].includes(r.state?.status)) continue;
+    // 다시 orch:go를 받아 대기열(orch:wait)에 있는 계획은 저장된 상태가 취소·완료여도 아직 안 끝난 것으로 본다(2.15.1).
+    const queued = (r.issue.labels ?? []).some((l) => (l.name ?? l) === C.LABELS.wait);
+    if (!queued && ["done", "cancelled"].includes(r.state?.status)) continue;
     open.push(d);
   }
   return open;
@@ -725,7 +734,7 @@ async function startWaiting(doneN) {
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
-    if (!w?.plan || w.state) continue;
+    if (!w?.plan || liveState(w.state)) continue; // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다
     if (w.plan.after?.length) {
       if ((await pendingDeps(w.plan.after)).length) continue;
       await comment(w.n, `▶️ 선행 계획 #${doneN}이 끝나 시작합니다.`);
