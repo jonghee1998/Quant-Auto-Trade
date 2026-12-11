@@ -107,5 +107,5 @@ def test_copper_quote_has_unit_and_note():
     macro = {"LME_CU": pd.Series(np.linspace(1000, 1100, 300), index=idx)}  # 합성 값
     p = SN.build_payload(_px(), macro, [], as_of="2024-02-23")
     q = {x["id"]: x for x in p["quotes"]}["copper"]
-    assert q["unit"] == "달러/톤" and q["value"] == 1100.0 and "Westmetall" in q["note"]
+    assert q["searchOnly"] is True and q["unit"] == "달러/톤" and q["value"] == 1100.0 and "Westmetall" in q["note"]
     assert q["m1"] > 0 and q["y1"] > 0

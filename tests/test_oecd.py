@@ -60,3 +60,16 @@ def test_probe_saves_nothing():
     st = St()
     res = O.run(fake(missing=()), st, "가짜키", log=lambda *_: None, sleep=lambda s: None, probe=True, only=["DEXJPUS"])
     assert res["받음"] == ["DEXJPUS"] and st.j == {} and st.f == {}
+
+
+def test_exports_use_first_existing_candidate_and_record_name():
+    st = St()
+    # 한국 수출은 달러 원계열이 없고 자국 통화 원계열만 있는 경우 → 두 번째 후보, 일본은 계절 조정만 있는 경우 → 마지막 후보
+    miss = {"XTEXVA01KRM667N", "XTEXVA01JPM667N", "XTEXVA01JPM664N"}
+    allm = set(O.RATES) | set(sum(O.CPI_CANDIDATES.values(), [])) | set(O.FX)
+    O.run(fake(missing=tuple(miss)), st, "가짜키", log=lambda m: None, sleep=lambda s: None, today="2026-12-07", only=["EXP_KR", "EXP_JP", "EXP_US"])
+    m = st.j["macro/manifest.json"]
+    assert m["EXP_KR"]["series_id"] == "XTEXVA01KRM664N" and m["EXP_JP"]["series_id"] == "XTEXVA01JPM667S"
+    assert m["EXP_US"]["series_id"] == "XTEXVA01USM667N" and m["EXP_US"]["kind"] == "oecd"
+    assert "macro/oecd/EXP_KR.parquet" in st.f and "macro/raw/2026-12-07/EXP_JP.csv" in st.b
+    assert len(O.EXPS) == 17 and allm  # 17개국

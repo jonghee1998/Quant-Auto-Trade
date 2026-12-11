@@ -58,6 +58,7 @@ def quote(qid: str, name: str, s: pd.Series) -> dict:
         q["note"] = "VIX의 한국판(코스피200 옵션 기준)"
     if qid == "copper":
         q["unit"] = "달러/톤"
+        q["searchOnly"] = True  # 시장 화면 목록에는 안 넣고 트렌드 검색·상세로만 본다
         q["note"] = "LME 현금가 · 출처 Westmetall · 참고용(다음 날 반영)"
     return q
 
