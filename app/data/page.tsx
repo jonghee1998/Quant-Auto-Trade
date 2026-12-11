@@ -1,10 +1,12 @@
 import { Back, Connecting } from '../../components/ui';
 import { getStatus, sourceName } from '../../lib/status';
 import { streakLabel } from '../../lib/streak';
+import { FREE_DB_BYTES } from '../../lib/storage';
 
 export const dynamic = 'force-dynamic';
 
-const FREE_DB = 512 * 1024 * 1024; // Neon 무료 저장 공간
+const mb = (b: number) => `${(b / 1048576).toFixed(1)}MB`;
+const pctOfFree = (b: number) => `${((b / FREE_DB_BYTES) * 100).toFixed(1)}%`;
 
 export default async function DataPage() {
   const s = await getStatus();
@@ -18,7 +20,7 @@ export default async function DataPage() {
             <div><div className="sub">화면 데이터</div><div className="b">{s.briefDate ?? '—'}</div></div>
             <div><div className="sub">AI 글</div><div className="b">{s.aiAt ? s.aiAt.slice(5, 16).replace('T', ' ') : '아직'}</div></div>
             <div><div className="sub">저장 공간</div><div className="b">{s.dbBytes == null ? '—' : `${Math.round(s.dbBytes / 1048576)}MB`}</div>
-              <div className="sub">무료 512MB 중 {s.dbBytes == null ? '—' : `${Math.round((s.dbBytes / FREE_DB) * 100)}%`}</div></div>
+              <div className="sub">무료 512MB 중 {s.dbBytes == null ? '—' : `${Math.round((s.dbBytes / FREE_DB_BYTES) * 100)}%`}</div></div>
           </div>
         </section>
         <section className="card">
@@ -63,6 +65,24 @@ export default async function DataPage() {
               <div className="sub" style={{ marginTop: 3, wordBreak: 'break-all' }}>
                 마지막 {m.lastRef} ({m.ageDays}일 전) · {m.cadence}{m.limitDays != null ? ` · 기준 ${m.limitDays}일` : ''}
                 {m.stale && <> · <span style={{ color: 'var(--up)' }}>멈춤</span></>}
+              </div>
+            </div>
+          ))}
+        </section>
+        <section className="card">
+          <h2>표별 저장 공간</h2>
+          <div className="sub" style={{ marginTop: 2, lineHeight: 1.5 }}>
+            {s.tables === null ? '표 크기 확인 못 함'
+              : s.tables.top.length === 0 ? '표 기록이 없어요.'
+              : <>합계 {mb(s.tables.totalBytes)} · 무료 한도의 {pctOfFree(s.tables.totalBytes)}
+                {s.tables.warn && <> · <span style={{ color: 'var(--up)' }}>{s.tables.over ? '무료 한도 넘음' : '무료 한도의 80% 이상'}</span></>}</>}
+            {' · 무료 512MB의 80%를 넘으면 경고 · 큰 표 5개(색인 포함)'}
+          </div>
+          {(s.tables?.top ?? []).map((t) => (
+            <div key={t.name} className="row" style={{ display: 'block' }}>
+              <div style={{ fontSize: 14, wordBreak: 'break-all' }}>{t.name}</div>
+              <div className="sub" style={{ marginTop: 3 }}>
+                {mb(t.bytes)} · 무료 한도의 {pctOfFree(t.bytes)} · {t.rows === null ? '행 수 모름' : `행 약 ${t.rows.toLocaleString()}`}
               </div>
             </div>
           ))}

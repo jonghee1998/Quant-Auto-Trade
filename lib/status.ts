@@ -5,9 +5,13 @@ import {
   type Day, type Phase1, type RunRow, type SourceStatus,
 } from './streak';
 import { MACRO_FRESH_SQL, buildMacroFresh, type MacroFresh, type MacroFreshRow } from './macroFresh';
+import { TABLE_SIZES_SQL, buildTableSizes, type TableSizeRow, type TableSizes } from './storage';
 
 export type { SourceStatus } from './streak';
-export type DataStatus = { sources: SourceStatus[]; dbBytes: number | null; briefDate: string | null; aiAt: string | null; phase1: Phase1 | null; macro: MacroFresh[] | null };
+export type DataStatus = {
+  sources: SourceStatus[]; dbBytes: number | null; briefDate: string | null; aiAt: string | null; phase1: Phase1 | null; macro: MacroFresh[] | null;
+  tables: TableSizes | null;
+};
 
 const NAMES: Record<string, string> = {
   tiingo: '미국 시세 (Tiingo)', fred: '미국 경제 지표 (FRED)', 'data.go.kr': '한국 시세·지수 (data.go.kr)',
@@ -76,9 +80,15 @@ async function readStatus(today: string): Promise<DataStatus | null> {
       const rows = (await sql.query(MACRO_FRESH_SQL, [today])) as MacroFreshRow[];
       macro = buildMacroFresh(rows, today);
     } catch (e) { console.error('getStatus: 지표 날짜 조회 실패', e instanceof Error ? e.name : 'unknown'); macro = null; }
+    // 표별 저장 공간: 문장은 lib/storage.ts 상수를 그대로 실행한다(카탈로그만, 값 열은 읽지 않는다).
+    let tables: TableSizes | null = null;
+    try {
+      const rows = (await sql.query(TABLE_SIZES_SQL, [])) as TableSizeRow[];
+      tables = buildTableSizes(rows);
+    } catch (e) { console.error('getStatus: 표 크기 조회 실패', e instanceof Error ? e.name : 'unknown'); tables = null; }
     const sources = buildSources(runs, streakDays, today);
     const phase1 = streakDays && required ? judgePhase1(required, streakDays, today) : null;
-    return { sources, dbBytes, briefDate: brief?.d ?? null, aiAt: brief?.ai ?? null, phase1, macro };
+    return { sources, dbBytes, briefDate: brief?.d ?? null, aiAt: brief?.ai ?? null, phase1, macro, tables };
   } catch (e) {
     console.error('getStatus: DB 읽기 실패', e instanceof Error ? e.name : 'unknown');
     return null;
