@@ -126,6 +126,56 @@ def test_every_specific_entry_is_well_formed():
             assert kind != "quote" or src in ids and src != qid
 
 
+def _collected():
+    from quant.ingest import ecos, universe
+    return set(universe.FRED_SERIES) | set(ecos.SERIES) | {"LME_CU"}
+
+
+def test_macro_series_in_lists_are_all_collected():
+    ok = _collected()
+    used = {src for rows in DT.SPECIFIC.values() for kind, src, _n, _w in rows if kind == "macro"}
+    used |= {src for kind, src, _n in DT.POOL if kind == "macro"}
+    used |= {sid for sid, _n, _f in DT.RELATED}
+    assert used <= ok, used - ok
+
+
+def test_ecos_usdkrw_and_cpi_are_not_used():
+    every = {src for rows in DT.SPECIFIC.values() for _k, src, _n, _w in rows}
+    every |= {src for _k, src, _n in DT.POOL} | {sid for sid, _n, _f in DT.RELATED}
+    assert "KR_USDKRW" not in every and "KR_CPI" not in every
+    assert "KR_BASE_RATE" not in DT.PRICE_LIKE and "KR_KTB3Y" not in DT.PRICE_LIKE  # 금리는 차이로 본다
+
+
+def test_korea_shows_ktb3y_as_base_line_in_diff():
+    ktb = _s(3.0 + np.cumsum(np.random.default_rng(50).normal(0, 0.02, 400)))  # 합성 금리
+    out = DT.specific("korea", _walk(51), True, {"KR_KTB3Y": ktb}, pd.DataFrame(), pd.DataFrame(), {})
+    row = next(x for x in out if x["id"] == "KR_KTB3Y")
+    assert row["tags"][0] == "정석 지표" and row["m1Kind"] == "diff" and row["m1"] is not None
+
+
+def test_specific_order_for_usdkrw_and_korea():
+    assert [x[1] for x in DT.SPECIFIC["usdkrw"]] == ["DTWEXBGS", "DGS2", "KR_BASE_RATE", "korea", "KR_KTB3Y"]
+    assert [x[1] for x in DT.SPECIFIC["korea"]] == ["usdkrw", "SOXX", "ndx", "KR_KTB3Y", "vkospi"]
+    assert [x[1] for x in DT.SPECIFIC["kosdaq"]][-1] == "KR_KTB3Y" and len(DT.SPECIFIC["kosdaq"]) == 5
+
+
+def test_usdkrw_without_ecos_series_drops_those_lines():
+    fx = _walk(52)
+    out = DT.specific("usdkrw", fx, True, {"DTWEXBGS": _walk(53), "DGS2": _walk(54)}, pd.DataFrame(), pd.DataFrame(), {})
+    assert [x["id"] for x in out if x["tags"][0] == "정석 지표"] == ["DTWEXBGS", "DGS2"]
+
+
+def test_flat_base_rate_gives_no_corr_and_no_error():
+    flat = _s([3.5] * 400)  # 합성: 변동 0
+    fx = _walk(55)
+    c = DT.weekly_corr(fx, True, flat, False)
+    assert c is None or np.isfinite(c)
+    out = DT.specific("usdkrw", fx, True, {"KR_BASE_RATE": flat}, pd.DataFrame(), pd.DataFrame(), {})
+    row = next(x for x in out if x["id"] == "KR_BASE_RATE")
+    assert row["m1Kind"] == "diff" and row["m1"] == 0
+    json.dumps(out, allow_nan=False)
+
+
 def test_price_like_macro_uses_percent_and_stale_corr_is_hidden():
     oil = _walk(10)
     out = DT.specific("copper", _walk(11), True, {"DCOILWTICO": oil}, pd.DataFrame(), pd.DataFrame(), {})
