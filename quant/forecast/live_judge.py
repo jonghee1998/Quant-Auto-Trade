@@ -13,6 +13,10 @@ import math
 import numpy as np
 import pandas as pd
 
+from quant.forecast import ledger10 as L10
+from quant.forecast import ledger16 as L16
+from quant.forecast import ledger18 as L18
+from quant.forecast import ledger_cand as LC
 from quant.forecast import round10 as R10
 from quant.lab import metrics as M
 from quant.lab import windows as W
@@ -324,3 +328,188 @@ def nav_p1_mix(navs5: dict, cost: float):
         vals.append(v)
     out_days = days[s0:]
     return pd.Series(vals, index=out_days, dtype=float), {'채운 날': int(gaps.loc[out_days[1:]].sum()), '건너뛴 날': 0}
+
+
+# ---------------------------------------------------------------- 잠긴 명령: 기록(R2) → 평가액 → 판정 → ledger/judge/v1/<as_of>.json
+# 날짜 관문 '기록만'에서는 가격 표를 읽지도 평가액을 만들지도 않는다(줄마다 기록 날 수·첫 날·마지막 날만).
+# 공개 로그에는 단계·줄별 상태 단어·건수·날짜만(수익·승률·DSR·ETF 코드·비중 숫자 없음). 주문 코드 없음.
+
+JUDGE_ROOT = 'ledger/judge/v1'
+ST_NODATA = '자료 없음'
+START_COST_K1 = 0.0015                                                # K1_ABN 1년 구간 시작 편도(round18 COST_K 0.15%) — 평가액엔 체결 비용이 이미 들어 있음
+BOOKS = {'r10': (L10.ROOT, ('B_8020', 'C1_RM12')),
+         'cand': (LC.ROOT, ('E2_QUAL', 'C1_JAN', 'D1_HDIV', 'D2_NDX', 'B1_TILT')),
+         'r16': (L16.ROOT, ('P2_TRNDX', 'P3_RIDGE', 'P4_HGB')),
+         'r18': (L18.ROOT, ('K1_ABN',))}
+BOOK_OF = {ln: b for b, (_, lines) in BOOKS.items() for ln in lines} | {'P1_MIX': 'cand'}
+
+
+def etf_table(etf: pd.DataFrame, cal, picks: dict) -> pd.DataFrame:
+    """후보 장부 picks의 모든 ETF 코드 열(C1_JAN 소형주 ETF 포함) + 16차 그릇 열 U/NDX/HDIV/QUAL. 빠진 줄의 코드는 넣지 않는다."""
+    picks = {k: v for k, v in (picks or {}).items() if v}
+    codes = {c: c for c in picks.values()}
+    codes |= {s: picks[r] for s, r in L16.SLEEVE_OF.items() if r in picks}
+    return L16.closes(etf, codes, pd.DatetimeIndex(cal))
+
+
+def r10_table(inp: R10.Inputs, as_of) -> pd.DataFrame | None:
+    """10차 표 U/K/C(ledger10.signals_on과 같은 길: KODEX 200 NAV + 분배금, end = as_of). K가 없으면 None."""
+    k, _ = R10.kodex_k(inp.idx, inp.etf)
+    if k is None:
+        return None
+    a = R10.build_assets(k, inp.spy, inp.fx, inp.rate, end=pd.Timestamp(as_of), k_kind=R10.K_NAV)
+    return pd.DataFrame({'U': a.level['U'], 'K': a.level['K'], 'C': a.level['C']})
+
+
+def read_book(store, root: str, as_of) -> list[dict]:
+    """index.json의 날 가운데 as_of까지만 읽는다(뒤 날짜 파일은 열지 않음)."""
+    as_of = pd.Timestamp(as_of)
+    index = store.get_json(f'{root}/index.json', {}) or {}
+    out = []
+    for d in sorted(set(index.get('days') or [])):
+        if pd.Timestamp(d) > as_of:
+            continue
+        rec = store.get_json(f'{root}/{d}.json', None)
+        if rec:
+            out.append({**rec, 'date': str(pd.Timestamp(rec.get('date') or d).date())})
+    return out
+
+
+def _line_days(books: dict, line: str) -> list:
+    recs = books.get(BOOK_OF[line]) or []
+    if line == 'K1_ABN':
+        ok = recs
+    elif line == 'P1_MIX':
+        ok = [r for r in recs if all(_rule(r, p) is not None for p in P1_PARTS)]
+    else:
+        ok = [r for r in recs if _rule(r, line) is not None]
+    return sorted({pd.Timestamp(r['date']) for r in ok})
+
+
+def _head(st: str, ds: list, status: str) -> dict:
+    return {'단계': st, '상태': status, '첫 날': _day(ds[0]) if ds else None,
+            '마지막 날': _day(ds[-1]) if ds else None, '기록 날 수': len(ds)}
+
+
+def _single_needs(recs, line: str) -> set:
+    return {_rule(r, line)['오늘'] for r in recs if _rule(r, line) is not None} - {CASH}
+
+
+def build_navs(books: dict, prices: dict, picks: dict) -> tuple[dict, dict, dict, dict]:
+    """가격 표가 있는 줄만 평가액·기준·시작 비용·채운/건너뛴 날. 없으면 그 줄은 빠진다(→ '자료 없음')."""
+    navs, benches, sc, cnt = {}, {}, {}, {}
+    r10, etf, spx = prices.get('r10'), prices.get('etf'), picks.get('B_SPX')
+    b_r10 = r10['U'].astype(float).ffill() if r10 is not None and 'U' in r10.columns else None
+    b_cand = etf[spx].astype(float).ffill() if etf is not None and spx and spx in etf.columns else None
+
+    def put(line, res, held=None):
+        nav, c = res
+        bench = b_r10 if BENCH_SOURCE[line] == 'r10' else b_cand
+        if not len(nav) or bench is None:
+            return
+        navs[line], benches[line], cnt[line] = nav, bench, c
+        sc[line] = start_cost(nav, START_COST_K1 if line == 'K1_ABN' else COST[line], held)
+
+    rec10, recc = books.get('r10') or [], books.get('cand') or []
+    if r10 is not None:
+        if {'U', 'K'} <= set(r10.columns):
+            put('B_8020', nav_8020(rec10, r10, COST['B_8020']))
+            put('B1_TILT', nav_tilt(recc, r10, COST['B1_TILT']))
+        if _single_needs(rec10, 'C1_RM12') <= set(r10.columns):
+            put('C1_RM12', nav_single(rec10, 'C1_RM12', r10, COST['C1_RM12']), held_series(rec10, 'C1_RM12'))
+    if etf is not None:
+        for book, lines in (('cand', ('E2_QUAL', 'C1_JAN', 'D1_HDIV', 'D2_NDX')), ('r16', BOOKS['r16'][1])):
+            recs = books.get(book) or []
+            for line in lines:
+                if _single_needs(recs, line) <= set(etf.columns):
+                    put(line, nav_single(recs, line, etf, COST[line]), held_series(recs, line))
+    put('K1_ABN', nav_recorded(books.get('r18') or []))
+    if all(p in navs for p in P1_PARTS):
+        put('P1_MIX', nav_p1_mix({p: navs[p] for p in P1_PARTS}, COST['P1_MIX']))
+    return navs, benches, sc, cnt
+
+
+def _plain(x):
+    """JSON에 NaN 대신 None."""
+    if isinstance(x, dict):
+        return {k: _plain(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_plain(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        return None if math.isnan(float(x)) else float(x)
+    if isinstance(x, np.integer):
+        return int(x)
+    return x
+
+
+def _picks(store) -> dict:
+    return {k: v for k, v in ((store.get_json(f'{LC.ROOT}/index.json', {}) or {}).get('picks') or {}).items() if v}
+
+
+def run(store, prices: dict | None, as_of, log=print) -> dict:
+    """as_of까지의 장부 기록으로 12줄 판정. '기록만'이면 prices를 보지 않는다. 결과는 ledger/judge/v1/<as_of>.json에 한 번만 적는다."""
+    as_of = pd.Timestamp(as_of).normalize()
+    st = stage(as_of)
+    books = {b: read_book(store, root, as_of) for b, (root, _) in BOOKS.items()}
+    days = {ln: _line_days(books, ln) for ln in LIVE_LINES}
+    lines = {ln: _head(st, days[ln], S_RECORD if days[ln] else ST_NODATA) for ln in LIVE_LINES}
+    counts: dict = {}
+    if st != S_RECORD:                                                 # '기록만'에서는 이 아래(수익 계산)에 들어가지 않는다
+        navs, benches, sc, counts = build_navs(books, prices, _picks(store)) if prices else ({}, {}, {}, {})
+        res = judge_all(navs, benches, as_of, sc)
+        for ln in LIVE_LINES:
+            lines[ln] = res[ln] if ln in navs else _head(st, days[ln], ST_NODATA)
+    out = {'as_of': _day(as_of), '단계': st, 'N': N_TRIALS, '줄': lines,
+           '자료': {ln: counts.get(ln, {'채운 날': 0, '건너뛴 날': 0}) for ln in LIVE_LINES}}
+    path = f'{JUDGE_ROOT}/{_day(as_of)}.json'
+    saved = store.get_json(path, None) is None
+    if saved:
+        store.put_json(path, _plain(out))
+    log(f'실시간 줄 판정(주문 없음): {_day(as_of)} 단계 {st}, 줄 {len(LIVE_LINES)}개, 시도 수 N {N_TRIALS}')
+    for ln in LIVE_LINES:
+        log(f'  {ln}: {lines[ln]["상태"]} · 기록 {len(days[ln])}일')
+    log(f'판정 파일: {path} ' + ('저장' if saved else '이미 있음 → 덮어쓰지 않음'))
+    return {**out, '경로': path, '저장': saved}
+
+
+def _etf_prices(store, picks: dict) -> pd.DataFrame | None:
+    """ledger16.load_prices와 같은 자료 길(kr/etf_all + kr/etf, (date, code) 중복은 마지막), 열은 etf_table."""
+    from quant.kr import krx_index as KI
+    if not picks:
+        return None
+    etf = pd.concat([KI.load(store, 'etf_all'), KI.load(store, 'etf')], ignore_index=True)
+    etf['date'] = pd.to_datetime(etf['date'])
+    etf = etf.drop_duplicates(['date', 'code'], keep='last')
+    cal = R10.kr_calendar(KI.load(store, 'idx'), etf)
+    return etf_table(etf, cal, picks)
+
+
+def main() -> int:
+    import os
+    from quant.dl.store import R2, configured
+    if not configured():
+        print('R2 키 없음 → 건너뜀')
+        return 0
+    store = R2()
+    as_of = pd.Timestamp.now(tz='Asia/Seoul').tz_localize(None).normalize()
+    prices = None
+    if stage(as_of) != S_RECORD:                                       # '기록만'이면 가격을 읽지 않는다
+        prices = {}
+        etf = _etf_prices(store, _picks(store))
+        if etf is not None:
+            prices['etf'] = etf
+        if os.environ.get('DATABASE_URL'):
+            import psycopg
+            with psycopg.connect(os.environ['DATABASE_URL']) as conn:
+                inp = R10.load_inputs(conn, store)
+            t = r10_table(inp, as_of)
+            if t is not None:
+                prices['r10'] = t
+        else:
+            print('DATABASE_URL 없음 → 10차 표 없이(10차 두 줄·B1_TILT·P1_MIX 자료 없음)')
+    run(store, prices, as_of)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

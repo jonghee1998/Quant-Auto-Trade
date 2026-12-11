@@ -357,3 +357,195 @@ def test_no_network_imports_at_top():
     top = [ln for ln in pathlib.Path(J.__file__).read_text(encoding='utf-8').splitlines()
            if ln.startswith(('import ', 'from '))]
     assert not [ln for ln in top if any(m in ln for m in ('requests', 'urllib', 'psycopg', 'boto3'))]
+
+
+# ---------------------------------------------------------------- 잠긴 명령 run / etf_table / r10_table (가짜 store·가짜 코드·합성 가격)
+FAKE = {'B_SPX': 'TEST01', 'E2_QUAL': 'TEST02', 'C1_JAN': 'TEST03', 'D1_HDIV': 'TEST04', 'D2_NDX': 'TEST05'}
+PROFIT_KEYS = {'이긴 비율', '줄 사슬', '기준 사슬', '사슬 차이', 'DSR', '구간 수'}
+FOUR = ('B_8020', 'C1_RM12', 'B1_TILT', 'P1_MIX')
+LDAYS = pd.bdate_range('2026-12-07', '2029-02-28')
+
+
+class MemStore:
+    def __init__(self):
+        self.j, self.reads = {}, []
+
+    def get_json(self, name, default=None):
+        self.reads.append(name)
+        return self.j.get(name, default)
+
+    def put_json(self, name, obj):
+        self.j[name] = __import__('json').loads(__import__('json').dumps(obj))
+
+
+def _walk(seed, n, mu=0.0003, sd=0.01):
+    return 100 * np.cumprod(1 + np.random.default_rng(seed).normal(mu, sd, n))
+
+
+def fake_prices(idx=LDAYS):
+    n = len(idx)
+    etf = pd.DataFrame({c: _walk(i + 10, n) for i, c in enumerate(FAKE.values())}, index=idx)
+    for s, ln in J.L16.SLEEVE_OF.items():
+        etf[s] = etf[FAKE[ln]]
+    r10 = pd.DataFrame({'U': _walk(31, n), 'K': _walk(32, n), 'C': np.cumprod(np.full(n, 1.0001))}, index=idx)
+    return {'r10': r10, 'etf': etf}
+
+
+def fake_store(idx=LDAYS):
+    st = MemStore()
+    ds = [str(d.date()) for d in idx]
+    for root, extra in ((J.L10.ROOT, {}), (J.LC.ROOT, {'picks': FAKE}), (J.L16.ROOT, {}), (J.L18.ROOT, {})):
+        st.j[f'{root}/index.json'] = {'days': ds, **extra}
+    k1 = _walk(41, len(idx))
+    for i, d in enumerate(idx):
+        day = ds[i]
+        rm = 'K' if (i // 60) % 2 else 'U'
+        st.j[f'{J.L10.ROOT}/{day}.json'] = {'date': day, 'rules': {
+            'B_SPX': {'오늘': 'U', '내일': 'U'}, 'C1_RM12': {'오늘': rm, '내일': rm},
+            'B_8020': {'한국 몫': 0.2, '내일 다시 맞춤': False}}}
+        jan = FAKE['C1_JAN'] if d.month == 1 else FAKE['B_SPX']
+        st.j[f'{J.LC.ROOT}/{day}.json'] = {'date': day, 'picks': FAKE, 'rules': {
+            **{ln: {'오늘': FAKE[ln], '내일': FAKE[ln]} for ln in ('B_SPX', 'E2_QUAL', 'D1_HDIV', 'D2_NDX')},
+            'C1_JAN': {'오늘': jan, '내일': jan},
+            'B1_TILT': {'오늘 K 몫': 0.5, '내일 K 몫': 0.5, '내일 맞춤': False}}}
+        st.j[f'{J.L16.ROOT}/{day}.json'] = {'date': day, 'lines': {
+            'P2_TRNDX': {'오늘': 'U', '내일': 'U'}, 'P3_RIDGE': {'오늘': 'NDX', '내일': 'NDX'}, 'P4_HGB': {'오늘': 'QUAL', '내일': 'QUAL'}}}
+        st.j[f'{J.L18.ROOT}/{day}.json'] = {'date': day, 'nav': None if i < 3 else float(k1[i])}
+    return st
+
+
+def _log():
+    lines = []
+    return lines, lines.append
+
+
+def _no_secret_in_log(lines):
+    text = '\n'.join(lines)
+    assert '%' not in text
+    assert not any(c in text for c in FAKE.values())
+    assert not any(k in text for k in ('이긴', '사슬', 'DSR', '몫'))
+
+
+def test_record_only_stage_no_prices_no_profit(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError('수익 계산 경로에 들어감')
+    for f in ('build_navs', 'judge_all', 'nav_single', 'nav_8020', 'nav_tilt', 'nav_recorded', 'nav_p1_mix'):
+        monkeypatch.setattr(J, f, boom)
+    st = fake_store()
+    lines, log = _log()
+    r = J.run(st, None, '2027-06-01', log=log)
+    assert r['단계'] == '기록만' and r['N'] == 12
+    for ln in J.LIVE_LINES:
+        x = r['줄'][ln]
+        assert not (set(x) & PROFIT_KEYS)
+        assert x['상태'] == '기록만' and x['첫 날'] == '2026-12-07' and x['마지막 날'] == '2027-06-01'
+        assert x['기록 날 수'] == len(pd.bdate_range('2026-12-07', '2027-06-01'))
+    saved = st.j['ledger/judge/v1/2027-06-01.json']
+    assert not any(set(v) & PROFIT_KEYS for v in saved['줄'].values())
+    _no_secret_in_log(lines)
+    assert any('기록만' in ln for ln in lines)
+
+
+def test_judge_stage_saves_statuses():
+    st = fake_store()
+    lines, log = _log()
+    r = J.run(st, fake_prices(), '2029-01-15', log=log)
+    assert r['단계'] == '판정 가능' and r['N'] == 12 and r['저장'] is True
+    path = 'ledger/judge/v1/2029-01-15.json'
+    assert r['경로'] == path and path in st.j
+    ok = {'통과', '미달', '탈락(기록 멈춤)', '판정 안 함(앞 단계 미통과)', '보고만'}
+    for ln in J.LIVE_LINES:
+        assert r['줄'][ln]['상태'] in ok, ln
+        assert st.j[path]['줄'][ln]['상태'] == r['줄'][ln]['상태']
+    assert r['줄']['C1_JAN']['구간 수'] >= 13
+    _no_secret_in_log(lines)
+
+
+def test_existing_judge_file_not_overwritten():
+    st = fake_store()
+    st.j['ledger/judge/v1/2029-01-15.json'] = {'old': 1}
+    lines, log = _log()
+    r = J.run(st, fake_prices(), '2029-01-15', log=log)
+    assert r['저장'] is False and st.j['ledger/judge/v1/2029-01-15.json'] == {'old': 1}
+    assert any('덮어쓰지 않음' in ln for ln in lines)
+
+
+def test_records_after_as_of_ignored():
+    as_of = '2028-12-15'
+    base = J.run(fake_store(pd.bdate_range('2026-12-07', as_of)), fake_prices(), as_of, log=lambda *_: None)
+    st = fake_store()
+    for k in list(st.j):                                                # 뒤 날짜 기록을 망가뜨려도 결과 같음
+        if k[-15:-5] > as_of and not k.endswith('index.json'):
+            st.j[k] = {'date': k[-15:-5], 'rules': {'C1_RM12': {'오늘': 'ZZZ'}}, 'nav': -1}
+    r = J.run(st, fake_prices(), as_of, log=lambda *_: None)
+    assert not [n for n in st.reads if n.endswith('.json') and not n.endswith('index.json') and n[-15:-5] > as_of]
+    assert repr(r['줄']) == repr(base['줄'])
+
+
+def test_no_r10_prices_four_lines_no_data():
+    p = fake_prices()
+    del p['r10']
+    lines, log = _log()
+    r = J.run(fake_store(), p, '2029-01-15', log=log)
+    assert r['N'] == 12
+    for ln in FOUR:
+        assert r['줄'][ln]['상태'] == '자료 없음'
+        assert r['줄'][ln]['기록 날 수'] > 0
+    for ln in set(J.LIVE_LINES) - set(FOUR):
+        assert r['줄'][ln]['상태'] != '자료 없음', ln
+    _no_secret_in_log(lines)
+
+
+def test_report_stage_without_prices_all_no_data():
+    r = J.run(fake_store(), None, '2028-01-14', log=lambda *_: None)
+    assert r['단계'] == '보고만' and all(r['줄'][ln]['상태'] == '자료 없음' for ln in J.LIVE_LINES)
+
+
+def test_empty_store_no_data_not_stopped():
+    r = J.run(MemStore(), fake_prices(), '2029-01-15', log=lambda *_: None)
+    assert r['N'] == 12 and all(r['줄'][ln]['상태'] == '자료 없음' for ln in J.LIVE_LINES)
+
+
+def test_etf_table_has_all_pick_codes_and_sleeves():
+    cal = pd.bdate_range('2027-01-04', periods=6)
+    rows = [{'date': d, 'code': c, 'close': 100.0 + i + 10 * j} for i, d in enumerate(cal) for j, c in enumerate(FAKE.values())]
+    rows.append({'date': cal[0], 'code': 'TEST99', 'close': 1.0})
+    t = J.etf_table(pd.DataFrame(rows), cal, FAKE)
+    assert set(t.columns) == set(FAKE.values()) | {'U', 'NDX', 'HDIV', 'QUAL'}
+    assert 'TEST03' in t.columns                                        # C1_JAN 소형주 ETF
+    assert t['U'].tolist() == t['TEST01'].tolist()
+    assert t['NDX'].tolist() == t['TEST05'].tolist()
+    part = J.etf_table(pd.DataFrame(rows), cal, {k: v for k, v in FAKE.items() if k != 'D2_NDX'})
+    assert 'NDX' not in part.columns and 'TEST05' not in part.columns and 'U' in part.columns
+
+
+def test_r10_table_uses_kodex_nav_and_as_of(monkeypatch):
+    seen = {}
+    idx = pd.bdate_range('2027-01-04', periods=4)
+    lvl = {'U': pd.Series(1.0, index=idx), 'K': pd.Series(2.0, index=idx), 'C': pd.Series(3.0, index=idx), 'X': pd.Series(9.0, index=idx)}
+
+    def fake_build(k, spy, fx, rate, **kw):
+        seen.update(kw, k=k)
+        return type('A', (), {'level': lvl})()
+    monkeypatch.setattr(J.R10, 'kodex_k', lambda i, e: (pd.Series(1.0, index=idx), {}))
+    monkeypatch.setattr(J.R10, 'build_assets', fake_build)
+    inp = J.R10.Inputs(idx=pd.DataFrame(), etf=pd.DataFrame(), spy=pd.Series(dtype=float), fx=pd.Series(dtype=float), rate=pd.Series(dtype=float))
+    t = J.r10_table(inp, '2027-01-07')
+    assert list(t.columns) == ['U', 'K', 'C'] and t['K'].tolist() == [2.0] * 4
+    assert seen['end'] == pd.Timestamp('2027-01-07') and seen['k_kind'] == J.R10.K_NAV
+    monkeypatch.setattr(J.R10, 'kodex_k', lambda i, e: (None, {}))
+    assert J.r10_table(inp, '2027-01-07') is None
+
+
+def test_main_without_r2_keys(monkeypatch, capsys):
+    for k in ('R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ENDPOINT', 'R2_BUCKET'):
+        monkeypatch.delenv(k, raising=False)
+    assert J.main() == 0
+    assert 'R2 키 없음' in capsys.readouterr().out
+
+
+def test_psycopg_import_only_inside_main():
+    import pathlib
+    src = pathlib.Path(J.__file__).read_text(encoding='utf-8').splitlines()
+    hits = [ln for ln in src if 'import psycopg' in ln]
+    assert hits and all(ln.startswith('    ') for ln in hits)
