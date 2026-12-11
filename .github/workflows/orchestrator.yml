@@ -9,8 +9,8 @@ on:
   workflow_run:
     workflows: [ci, claude-work, claude-review]
     types: [completed]
-  pull_request_target:
-    types: [closed]                   # owner merged/closed a final PR -> finish the run now (no checkout of PR code)
+  # pull_request_target 없음: 공개 저장소에서는 2026-12-02부터 GitHub이 막아 startup_failure만 남김.
+  # 최종 PR 반영은 아래 push(main)가, 반영 없이 닫힘은 순찰(schedule)이 챙긴다.
   push:
     branches: [main]                # any merge to main wakes the watchdog (GitHub drops schedules for hours)
   schedule:

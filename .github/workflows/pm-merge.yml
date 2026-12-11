@@ -7,8 +7,7 @@ on:
     types: [completed]
   issue_comment:
     types: [created, edited]       # Codex 검수 요약 댓글이 갱신될 때
-  pull_request_target:
-    types: [labeled]
+  # pull_request_target(라벨 붙임) 없음: 공개 저장소에서는 2026-12-02부터 막힘. CI 완료·Codex 댓글·순찰(G3)이 챙긴다.
   workflow_dispatch:
     inputs:
       review_pr: { required: false, type: string, description: "Claude 대체 검수할 PR 번호 (pm-merge가 스스로 부름)" }
