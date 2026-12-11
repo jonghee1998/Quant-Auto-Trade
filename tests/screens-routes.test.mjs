@@ -1,7 +1,7 @@
 // 화면 테스트(scripts/screens)가 app/ 아래 모든 화면을 여는지. 새 화면을 만들고 목록에 안 넣으면 실패한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROUTES, serverErrorIn, overflowed } from '../scripts/screens/routes.mjs';
 
@@ -28,4 +28,10 @@ test('서버 오류 화면·가로 넘침 판정', () => {
   assert.equal(serverErrorIn('...404: This page could not be found....'), false, 'Next 404 틀은 늘 들어 있음');
   assert.equal(overflowed({ scrollWidth: 391, clientWidth: 390 }), false);
   assert.equal(overflowed({ scrollWidth: 392, clientWidth: 390 }), true);
+});
+
+test("CI가 부르는 npm run screens가 화면 테스트를 실행한다", () => {
+  // 재발 방지: CI(ci.yml screens 잡)는 `npm run screens`를 부른다. 스크립트가 빠지면 잡이 "Missing script"로 실패했다(#468 첫 CI).
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(pkg.scripts?.screens ?? "", /scripts\/screens\/run\.mjs/);
 });

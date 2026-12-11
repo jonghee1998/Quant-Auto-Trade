@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
+    "screens": "node scripts/screens/run.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.mjs && python3 -m pytest -q -n auto tests",
     "cf:build": "opennextjs-cloudflare build",
     "cf:deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
