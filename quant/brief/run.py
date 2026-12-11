@@ -4,6 +4,7 @@ python -m quant.brief.run prepare --dir brief-io
 python -m quant.brief.run save --dir brief-io
 python -m quant.brief.run backfill-scores      # 뉴스 점수 장부로 옛 기록 옮기기(한 번, 여러 번 돌려도 같다)
 python -m quant.brief.run score-counts         # 장부 건수만(가격을 읽지 않는다)
+python -m quant.brief.run score-eval [--reason 이유]   # 뉴스 점수 평가(2027-06-15부터, 창·항목마다 한 번 — docs/NEWS_SCORE_EVAL.md)
 """
 from __future__ import annotations
 
@@ -181,6 +182,130 @@ def counts(conn, out=print) -> dict:
     return c
 
 
+# ── score-eval: 사전 등록(docs/NEWS_SCORE_EVAL.md) 평가를 창마다 한 번 ─────────
+LEDGER_COLS = ("id", "saved_at", "generated_at", "brief_date", "kind", "key", "market", "item_kind", "score", "confidence", "fresh", "side",
+               "rules_version", "model")
+EVAL_PERIOD = "oos"     # 실험 장부 구간(앞으로 쌓인 자료라 밖 표본) — final은 쓰지 않는다(홀드아웃 최종 평가용)
+
+
+def load_index_days(conn) -> dict[str, list]:
+    """기본 거래일 로더: 시장 기준 시세(SPY·KOSPI·069500)가 있는 **날짜만**(가격은 돌려주지 않는다)."""
+    with conn.cursor() as cur:
+        cur.execute("""select i.code, p.date from prices_daily p join instruments i on i.id = p.instrument_id
+                       where (i.market = 'US' and i.code = 'SPY') or (i.market = 'KR' and i.code in ('KOSPI', '069500'))
+                       order by p.date""")
+        out: dict[str, list] = {"SPY": [], "KOSPI": [], "069500": []}
+        for code, d in cur.fetchall():
+            out.setdefault(code, []).append(d)
+    return out
+
+
+def load_eval_prices(conn, keys: list[str], kr_index: str):
+    """기본 시세 로더 자리. 한국 종목은 '포털 등락률 이어 붙이기'(quant/kr/panel.py 방식)로 읽어야 하는데,
+    이 명령에서 그 자료(R2 kr/px)를 점수 받은 종목에 맞춰 읽는 연결이 아직 확인되지 않아 만들지 않았다."""
+    raise NotImplementedError("score-eval 기본 시세 로더 없음 — 한국 종목 이어 붙인 시세 연결을 사람이 확인한 뒤 만든다")
+
+
+def _sha() -> str:
+    import subprocess
+    try:
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
+def _prior_results(conn) -> list[dict]:
+    with conn.cursor() as cur:
+        cur.execute("select strategy, metrics from experiments where strategy like 'NSE%!_RESULT' escape '!' order by id")
+        return [{"strategy": s, "metrics": m if isinstance(m, dict) else json.loads(m or "{}")} for s, m in cur.fetchall()]
+
+
+def _ledger(conn) -> list[dict]:
+    with conn.cursor() as cur:
+        cur.execute(f"select {', '.join(LEDGER_COLS)} from brief_scores")
+        return [dict(zip(LEDGER_COLS, r)) for r in cur.fetchall()]
+
+
+def _record_result(conn, todo: dict, verdict: str, result: dict, reason, sha: str, out) -> dict:
+    """결과 줄 하나(final=False). 시도 수는 문서 기준(335)과 장부 기준(이 줄 포함)을 따로 적는다."""
+    from quant.kr.experiments2 import _db_trials
+    from quant.lab.registry import DbRegistry, Experiment
+
+    from . import score_eval as E
+    ledger = _db_trials(conn) + 1
+    metrics = {"mode": todo["mode"], "start": todo["start"], "end": todo["end"], "t_min": todo["t_min"], "verdict": verdict, "result": result,
+               "누적 시도(문서 기준)": E.TRIALS_BEFORE + E.TRIALS_ADDED, "장부 기준 시도 수": ledger}
+    DbRegistry(conn).add(Experiment(f"NSE{todo['window']}_{todo['item']}_RESULT", f"뉴스 점수 평가 {todo['item']}(docs/NEWS_SCORE_EVAL.md)",
+                                    {"rerun_reason": reason}, EVAL_PERIOD, "brief_scores", sha, metrics, False))
+    out(f"{todo['item']} {todo['mode']}({todo['start']}~{todo['end']}, t ≥ {todo['t_min']}): 판정 {verdict} · "
+        f"누적 시도(문서 기준) {E.TRIALS_BEFORE + E.TRIALS_ADDED} · 장부 기준 시도 수 {ledger}")
+    return metrics
+
+
+def score_eval(conn, *, today=None, load_days=None, load_prices=None, reason=None, out=print, n_shuffle=None) -> int:
+    """창마다 한 번: 날짜 확인 → 계획 → 기록 고르기 → 거래일만으로 건수 관문 → (넘은 항목만) 잠금 → 시세 → 평가 → 결과 줄.
+    출력에는 건수·평균·t·p·판정만 쓴다(종목 코드·이름·뉴스 id 없음). 주문 코드 없음. 0이 아닌 반환값 = 멈춤."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from quant.kr import oneshot
+
+    from . import score_eval as E
+    day = E._d(today) if today is not None else datetime.now(ZoneInfo("Asia/Seoul")).date()
+    if day < E._d(E.FIRST_EVAL):
+        out(f"평가 전({E.FIRST_EVAL}부터) — 건수 확인만 허용(score-counts)")
+        return 2
+    plan = E.plan_window(day, _prior_results(conn))
+    todos = [t for t in plan["items"].values() if "skip" not in t]
+    for t in plan["items"].values():
+        if "skip" in t:
+            out(f"{t['item']}: 건너뜀 — {t['skip']}")
+    if not todos:
+        out(f"{plan['window']} 창: 할 일 없음")
+        return 0
+    ledger = _ledger(conn)
+    recs = {}
+    for t in todos:
+        span = (t["start"], t["end"])
+        if span not in recs:
+            recs[span] = E.select_records(ledger, *span)
+        _, c = recs[span]
+        if c.get("rules_changed_from"):
+            n = {k: v for k, v in c.items() if k != "rules_version"}
+            out(f"지침 버전이 {c['rules_changed_from']}에 바뀜 — 수익을 계산하지 않고 멈춤. 건수: {json.dumps(n, ensure_ascii=False)}")
+            return 3
+    days = (load_days or load_index_days)(conn)
+    sha = _sha()
+    for t in todos:
+        records, sel = recs[(t["start"], t["end"])]
+        kr = E.pick_kr_index(days.get(E.KR_INDEX, []), days.get(E.KR_INDEX_ALT, []), t["start"], t["end"])
+        td = {"미국": sorted(E._d(x) for x in days.get(E.US_INDEX, [])), "한국": sorted(E._d(x) for x in days.get(kr, []))}
+        counts = E.gate_counts(records, td)
+        g = E.gate(counts)[t["item"]]
+        base = {"건수": counts, "기록 고르기": {k: v for k, v in sel.items() if k != "rules_version"}, "한국 기준": kr}
+        out(f"{t['item']} {t['mode']} 건수: {json.dumps(counts, ensure_ascii=False)}")
+        if g["결정"] != "열기":
+            nxt = E.next_window_date(t["window"]) if t["on_short"] == E.DEFER else None
+            _record_result(conn, t, t["on_short"], {**base, "관문": g["결정"], "이유": g["이유"], "비고": "관문 미달 — 수익을 계산하지 않음"}, reason, sha, out)
+            out(f"{t['item']}: 관문 미달({'; '.join(g['이유'])}) — " + (f"다음 날짜 {nxt}" if nxt else "닫음"))
+            continue
+        if load_prices is None:
+            out(f"{t['item']}: 기본 시세 로더가 아직 없어 잠그지 않고 멈춤(load_eval_prices)")
+            return 4
+        oneshot.acquire(conn, f"NSE{t['window']}_{t['item']}", plan=None, period=EVAL_PERIOD, sha=sha,
+                        data_version=f"brief_scores:{t['start']}~{t['end']}", reason=reason)     # 숫자를 계산하기 **전에** 잠근다
+        keys = sorted({r["key"] for r in records if r["kind"] == "종목"})
+        prices, index = load_prices(conn, keys, kr)
+        res = E.evaluate(records, prices, index, td, items=(t["item"],), t_min=t["t_min"], window=(t["start"], t["end"]),
+                         **({"n_shuffle": n_shuffle} if n_shuffle else {}))
+        r = res["항목"][t["item"]]
+        v = r["판정"] if r.get("관문") == "열기" else t["on_short"]
+        _record_result(conn, t, v, {**base, **r, "제외": res.get("제외", {}), "탐색": res.get("탐색", {})}, reason, sha, out)
+        brief = {k: r.get(k) for k in ("관문", "일수", "평균", "t", "p", "적중률", "최소 효과", "판정") if k in r}
+        out(f"{t['item']} 결과: {json.dumps(brief, ensure_ascii=False)}")
+    return 0
+
+
 def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
     day, payload = _latest(conn)
     parts, status, inputs = {}, {}, {}
@@ -220,12 +345,15 @@ def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["prepare", "save", "backfill-scores", "score-counts"])
+    ap.add_argument("cmd", choices=["prepare", "save", "backfill-scores", "score-counts", "score-eval"])
     ap.add_argument("--dir", default="brief-io")
     ap.add_argument("--skip-if-done", action="store_true", help="이 날짜 데이터로 이미 썼으면 건너뜀(예약 실행)")
+    ap.add_argument("--reason", default=None, help="score-eval: 잠금이 이미 있는데 다시 돌려야 할 때 사람이 적는 이유(장부에 남는다)")
     a = ap.parse_args()
     import psycopg
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        if a.cmd == "score-eval":
+            return score_eval(conn, reason=a.reason)
         if a.cmd == "prepare":
             sizes = prepare(conn, Path(a.dir), force=not a.skip_if_done)
             print("입력:", sizes or "이미 이 날짜 데이터로 씀 — 건너뜀")
