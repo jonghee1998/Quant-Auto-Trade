@@ -11,3 +11,4 @@
 - 월 실험 계획 상한: 변수 `LAB_MONTHLY_PLANS`(기본 10). 시도 수는 `experiments` 표에 쌓이고 우연 보정(DSR)에 쓰인다.
 - 홀드아웃(최종)은 `lab-run`으로 돌리지 않는다. 사람이 따로 승인한다.
 - 등록 전략: `quant/strategies/__init__.py`의 `REGISTRY` (지금: trend_filter, sector_momentum, buy_and_hold).
+- 설계 S0 표: `python -m quant.lab.s0 <칸.json>` — 수익 없이 S0 문턱 표, S2 자격 그릇 수는 `quant.lab.s2.count`
