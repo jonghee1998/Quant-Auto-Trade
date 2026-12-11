@@ -276,7 +276,7 @@ def test_kr_jobs_fetch_in_parallel_and_report_in_order():
             {"basDt": d, "srtnCd": "TEST01", "itmsNm": "가짜종목A", "clpr": "100"}]}}}}
         return Response(200, json.dumps(body))
     out = []
-    s = run({"DATA_GO_KR_KEY": "FAKE"}, fetch, None, today=date(2024, 1, 5), days=2, out=out.append)
+    s = run({"DATA_GO_KR_KEY": "FAKE"}, fetch, None, today=date(2024, 1, 5), days=2, out=out.append, sources={"data.go.kr"})  # 병렬은 data.go.kr만 본다
     assert s["ok"] == 8 and peak[0] == 4
     lines = [o.split(":")[0] + ":" + o.split(":")[1] for o in out if o.startswith("data.go.kr") and "index:" not in o]
     assert [x.split()[1] for x in lines] == ["stock:2024-01-04", "etf:2024-01-04", "stock:2024-01-03", "etf:2024-01-03"]
@@ -456,3 +456,42 @@ def test_plan_skips_weekends_but_requests_weekday_holiday():
     assert not any("2024-01-06" in x or "2024-01-07" in x for x in d)
     h = [x for s, x, _, _ in plan(env, date(2024, 9, 20), 3) if s == "data.go.kr" and x.startswith(("stock:", "etf:"))]
     assert "stock:2024-09-17" in h and "etf:2024-09-17" in h
+
+
+def _cu_page(rows):
+    head = "<tr><th>date</th><th>LME Copper Cash-Settlement</th><th>LME Copper 3-month</th><th>LME Copper stock</th></tr>"
+    body = "".join(f"<tr><td>{d}</td><td>{c}</td><td>{m}</td><td>{k}</td></tr>" for d, c, m, k in rows)
+    return f"<html><table>{head}{body}{head}</table></html>"
+
+
+def test_westmetall_cu_parses_table_with_synthetic_values():
+    page = _cu_page([("04. December 2026", "1,000.50", "1,010.00", "100"), ("03.&nbsp;December 2026", "2,000.00", "2,010.00", "200"),
+                     ("02. December 2026", "-", "3,010.00", "300"), ("bad date", "5.00", "5.00", "5")])
+    f = FakeFetch((200, page))
+    rows = S.westmetall_cu(f, 2026)
+    assert rows == [
+        {"series": "LME_CU", "ref_date": "2026-12-03", "release_date": "2026-12-04", "value": 2000.0, "source": "westmetall"},
+        {"series": "LME_CU", "ref_date": "2026-12-04", "release_date": "2026-12-05", "value": 1000.5, "source": "westmetall"}]
+    assert f.calls[0][1] == {"action": "table", "field": "LME_Cu_cash", "year": 2026}  # 키·로그인 없음
+
+
+def test_westmetall_cu_empty_or_changed_page_gives_no_rows():
+    assert S.westmetall_cu(FakeFetch((200, "<html>구조 바뀜</html>")), 2026) == []
+
+
+def test_plan_has_copper_job_per_year_without_any_key():
+    from quant.ingest import run as R
+    jobs = R.plan({}, date(2026, 1, 15), 400)
+    cu = [j for j in jobs if j[0] == "westmetall"]
+    assert [j[1] for j in cu] == ["LME_CU:2024", "LME_CU:2025", "LME_CU:2026"] and all(j[3] == "macro" for j in cu)
+
+
+def test_run_flags_empty_copper_table_as_issue():
+    from quant.ingest.run import run
+    page = _cu_page([("04. March 2026", "1,000.50", "1,010.00", "100")])
+    ok = run({}, lambda url, params=None, headers=None: Response(200, page), None, today=date(2026, 3, 5), days=1,
+             out=lambda m: None, sources={"westmetall"})
+    assert ok["issues"] == 0 and ok["rows"] == 1
+    bad = run({}, lambda url, params=None, headers=None: Response(200, "<html>구조 바뀜</html>"), None, today=date(2026, 3, 5),
+              days=1, out=lambda m: None, sources={"westmetall"})
+    assert bad["issues"] == 1 and bad["rows"] == 0

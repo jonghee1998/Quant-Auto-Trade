@@ -3,6 +3,7 @@
 - 금리 `IR3TIB01{CC}M156N`(월평균, %), 환율 `DEX*`(일 — 관문 Q2 맞춰 보기용).
 - CPI: FRED가 OECD 시리즈 이름을 바꿨다(`CPALTT01{CC}M661N`은 없어짐, 2026-12-03 확인) → 나라마다 후보를 차례로 받아 처음 있는 것을
   `CPI_{CC}`로 저장한다: `{ISO3}CPALTT01IXNBM`(계절 조정 안 함, 원 기준) → `CPALTT01{CC}M661S`(계절 조정) → `CPALTT01{CC}M661N`. 쓴 이름은 manifest에.
+- 수출(20차): `EXP_{CC}` ← `XTEXVA01{CC}M667N`(달러 원계열) → `M664N`(자국 통화) → `M667S`·`M664S`(계절 조정, 마지막 예비). 쓴 이름은 manifest에.
 - 발표 시점 늦춤(금리 t−1달, CPI 2달)은 쓰는 쪽(`quant/forecast/round14.py`)이 한다. 여기서는 기준 달 그대로 둔다.
 - 원자료는 R2에만: `macro/raw/<받은 날>/<시리즈>.csv` + `macro/<oecd|fx>/<시리즈>.parquet`(date, series, value)
   + `macro/manifest.json`(SHA-256·기간). 없는 시리즈(예: 월 CPI가 없는 나라)는 건너뛰고 적는다. 로그에는 건수·기간만.
@@ -26,6 +27,11 @@ ISO3 = {"AU": "AUS", "AT": "AUT", "BE": "BEL", "CA": "CAN", "DK": "DNK", "FR": "
         "NO": "NOR", "ES": "ESP", "SE": "SWE", "CH": "CHE", "GB": "GBR", "US": "USA", "KR": "KOR"}
 CPIS = [f"CPI_{c}" for c in CCS]                      # 저장 이름(실제 시리즈는 CPI_CANDIDATES 가운데 처음 있는 것)
 CPI_CANDIDATES = {f"CPI_{c}": [f"{ISO3[c]}CPALTT01IXNBM", f"CPALTT01{c}M661S", f"CPALTT01{c}M661N"] for c in CCS}
+# 20차(설계 #380): 월 상품 수출 금액. FRED가 OECD 시리즈 이름을 바꾸기도 해서 CPI처럼 후보를 차례로 시도해 처음 있는 것을 `EXP_{CC}`로 저장한다.
+# 순서(PM 구현 결정, 수익을 보기 전): 달러 원계열 → 자국 통화 원계열 → 달러 계절조정 → 자국 통화 계절조정(설계 '원계열 먼저, 계절 조정판은 마지막 예비').
+EXPS = [f"EXP_{c}" for c in CCS]
+EXP_CANDIDATES = {f"EXP_{c}": [f"XTEXVA01{c}M667N", f"XTEXVA01{c}M664N", f"XTEXVA01{c}M667S", f"XTEXVA01{c}M664S"] for c in CCS}
+CANDIDATES = {**CPI_CANDIDATES, **EXP_CANDIDATES}
 FX = ["DEXJPUS", "DEXUSUK", "DEXSZUS", "DEXCAUS", "DEXUSAL", "DEXSDUS", "DEXNOUS", "DEXDNUS", "DEXGEUS", "DEXFRUS", "DEXITUS",
       "DEXSPUS", "DEXBEUS", "DEXNEUS", "DEXUSEU", "DEXKOUS"]
 START = "1955-01-01"
@@ -47,12 +53,12 @@ def run(fetch: Fetch, store, api_key: str, *, log=print, sleep=time.sleep, today
     today = today or pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
     man = (store.get_json("macro/manifest.json", {}) or {}) if store is not None else {}
     got, bad = [], []
-    for kind, names in (("oecd", RATES + CPIS), ("fx", FX)):
+    for kind, names in (("oecd", RATES + CPIS + EXPS), ("fx", FX)):
         for s in names:
             if only and s not in only:
                 continue
             df, used = None, None
-            for sid in CPI_CANDIDATES.get(s, [s]):
+            for sid in CANDIDATES.get(s, [s]):
                 try:
                     df = fred_obs(fetch, sid, api_key, sleep)
                 except HttpError as e:
