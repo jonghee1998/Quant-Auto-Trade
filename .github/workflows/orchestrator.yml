@@ -15,6 +15,8 @@ on:
     branches: [main]                # any merge to main wakes the watchdog (GitHub drops schedules for hours)
   schedule:
     - cron: "7,27,47 * * * *"         # watchdog: missed events, Codex nudge, idle timeout, final merge (off :00/:20/:40, which GitHub drops under load)
+  repository_dispatch:
+    types: [orch-patrol]            # 2.26.0: 허브 지킴이(keeper.yml)가 20분마다 깨움 — GitHub cron이 하루 72번 중 1~3번만 돌던 것 보강
   workflow_dispatch:
     inputs:
       pr:
