@@ -1,0 +1,87 @@
+name: lab-data
+# 대규모 탐색(사람 지시 2026-12-03)용 무료 공개 자료 받기. 원자료는 R2에만, 로그에는 건수·기간만.
+# task=french-list(자료실 파일 이름 목록, files=정규식 거르기) · french-probe(파일 하나 형식 확인, 저장 안 함) → task=french(켄 프렌치 자료실 전부, 없는 파일은 건너뜀)
+# task=shiller(-probe)(실러 ie_data.xls 1871~) · fred-long(FRED 월 시장 금리 AAA·BAA 1919~, TB3MS, GS10 — 12차 발견용) · jst(-probe)(JST Macrohistory 연 1870~, 13차)
+# task=oecd(-probe)(FRED의 OECD 월 3개월 금리·CPI 17개국 + 일 환율 DEX — 14차 설계 #314)
+# task=etf-shares(-probe)(미국 ETF 좌수 이력: SSGA 엑셀·ProShares CSV, 키 없음 — 17차 설계 #335. probe는 files에 쉼표 티커, 저장 안 함)
+# task=etf-px(17차 M 학습 패널: DB 목록에 없는 SSGA ETF 일별 가격을 Tiingo로 한 번 — files 빈칸 = 전부, TIINGO_TOKEN)
+# 필요한 Secrets: R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET, fred-long·oecd는 FRED_API_KEY, etf-px는 TIINGO_TOKEN
+run-name: "lab-data ${{ inputs.task }}"
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: '할 일'
+        type: choice
+        default: french-probe
+        options: [french-list, french-probe, french-bundle-probe, french-bundles, french, shiller-probe, shiller, fred-long, jst-probe, jst, oecd-probe, oecd, etf-shares-probe, etf-shares, etf-px]
+      files: { description: 'french: 파일 고르기(쉼표, 빈칸=전부) · french-probe: 파일 하나', default: '' }
+permissions:
+  contents: read
+concurrency:
+  group: lab-data
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q requests pandas pyarrow boto3 xlrd openpyxl
+      - name: Run
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          FRED_API_KEY: ${{ (inputs.task == 'fred-long' || inputs.task == 'oecd' || inputs.task == 'oecd-probe') && secrets.FRED_API_KEY || '' }}
+          TIINGO_TOKEN: ${{ inputs.task == 'etf-px' && secrets.TIINGO_TOKEN || '' }}
+          TASK: ${{ inputs.task }}
+          FILES: ${{ inputs.files }}
+        run: |
+          set -o pipefail
+          case "$TASK" in
+            french-list)
+              [[ -z "$FILES" || "$FILES" =~ ^(page:[A-Za-z0-9_./-]+)?[A-Za-z0-9_|.-]*$ ]] || { echo "files 는 거를 이름 조각(| 로 여럿) 또는 page:<자료실 html>"; exit 1; }
+              python -u -m quant.ingest.french --list "$FILES" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            french-bundle-probe)
+              [[ "$FILES" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "files 는 묶음 이름 하나"; exit 1; }
+              python -u -m quant.ingest.french --bundle-probe "$FILES" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            french-bundles)
+              # 묶음 zip(나라별 .Dat) 받기. 빈칸 = 나라별 수익 두 판(배당 포함·미포함, 13차 설계 #300)
+              b="${FILES:-all}"
+              [[ "$b" =~ ^[A-Za-z0-9_.,-]+$ ]] || { echo "files 는 쉼표로 나눈 묶음 이름 또는 all"; exit 1; }
+              python -u -m quant.ingest.french --bundles "$b" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            french-probe)
+              f="${FILES:-F-F_Research_Data_Factors}"
+              [[ "$f" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "files 는 파일 이름 하나"; exit 1; }
+              python -u -m quant.ingest.french --probe "$f" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            french)
+              [[ -z "$FILES" || "$FILES" =~ ^[A-Za-z0-9_.,-]+$ ]] || { echo "files 는 쉼표로 나눈 파일 이름"; exit 1; }
+              python -u -m quant.ingest.french --files "$FILES" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            shiller-probe) python -u -m quant.ingest.longrun --what shiller --probe | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            shiller) python -u -m quant.ingest.longrun --what shiller | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            fred-long) python -u -m quant.ingest.longrun --what fred | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            oecd-probe) python -u -m quant.ingest.oecd --probe | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            oecd) python -u -m quant.ingest.oecd | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            jst-probe) python -u -m quant.ingest.longrun --what jst --probe | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            jst) python -u -m quant.ingest.longrun --what jst | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            etf-shares-probe)
+              t="${FILES:-XLK,SPY,XLRE,XBI,SSO,SDS}"
+              [[ "$t" =~ ^[A-Za-z,]+$ ]] || { echo "files 는 쉼표로 나눈 티커"; exit 1; }
+              python -u -m quant.ingest.etf_shares --probe "$t" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            etf-shares)
+              if [[ -z "$FILES" ]]; then python -u -m quant.ingest.etf_shares --all | tee -a "$GITHUB_STEP_SUMMARY"
+              else [[ "$FILES" =~ ^[A-Za-z,]+$ ]] || { echo "files 는 쉼표로 나눈 티커"; exit 1; }
+                python -u -m quant.ingest.etf_shares --tickers "$FILES" | tee -a "$GITHUB_STEP_SUMMARY"; fi ;;
+            etf-px)
+              t="${FILES:-extra}"
+              [[ "$t" =~ ^[A-Za-z,]+$ ]] || { echo "files 는 쉼표로 나눈 티커(빈칸 = extra)"; exit 1; }
+              python -u -m quant.ingest.etf_shares --px "$t" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "모르는 task: $TASK"; exit 1 ;;
+          esac

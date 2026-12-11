@@ -1,0 +1,145 @@
+name: ci
+# 엔진(orchestrator.yml)은 이름이 정확히 'ci'인 이 워크플로가 끝날 때 깨어난다. 이름을 바꾸지 않는다.
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25   # 실험실 테스트가 늘어 CI에서 8~13분(2026-12-03) — 15분 문턱에 가까워 늘림
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # doc-sync가 base와 비교
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+      - name: 구조 변경 ↔ 문서 정합성 (허브 매뉴얼 11장)
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: node "$RUNNER_TEMP/orch/doc-sync.mjs" "$BASE"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  # 공개 저장소 개인정보 검사: 추가된 줄만 본다. 값은 로그에 다시 찍지 않는다.
+  pii:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+      - name: Scan added lines
+        env:
+          PII_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: node "$RUNNER_TEMP/orch/pii-scan.mjs" "$PII_BASE"
+
+  # 결과 화면 테스트: scripts/screens/run.mjs 가 생기면 자동으로 돈다(없으면 건너뜀).
+  # 가짜 데이터만 쓰므로 비밀값이 필요 없다.
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # 엔진 2.18.0(S2): 바뀐 파일로 화면 테스트가 필요한지 판단
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+      # 화면과 무관한 파일만 바뀐 PR은 단계만 건너뛴다(잡은 성공으로 남아 필수 검사 'screens'가 통과). 기준: docs/impact-map.json screensSkipPaths
+      - name: 화면 테스트가 필요한지
+        id: need
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: |
+          if [ ! -f scripts/screens/run.mjs ]; then echo "화면 테스트 없음 — 건너뜀"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          node "$RUNNER_TEMP/orch/screens-needed.mjs" "$BASE"
+      - uses: actions/setup-node@v4
+        if: steps.need.outputs.run != 'false'
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.need.outputs.run != 'false'
+        run: npm ci
+      - name: Playwright 브라우저 캐시
+        if: steps.need.outputs.run != 'false'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.need.outputs.run != 'false'
+        run: npx playwright install --with-deps chromium
+      - if: steps.need.outputs.run != 'false'
+        run: npm run build
+      - if: steps.need.outputs.run != 'false'
+        run: npm run screens
+        env:
+          SCREENS_DIR: .screens
+      - name: Keep screenshots
+        if: always() && steps.need.outputs.run != 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: .screens/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # DB 연동 테스트: 실제 PostgreSQL(가짜 데이터)에 db/migrations 를 순서대로 적용하고 tests/db/*.test.sql 을 실행한다.
+  # tests/db 가 없으면 잡 전체를 건너뛴다. 비밀값 없음. 운영 DB(Neon)에는 접근하지 않는다.
+  db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d app_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Migrations + DB tests
+        env:
+          PGPASSWORD: postgres
+          PGHOST: localhost
+          PGUSER: postgres
+          PGDATABASE: app_test
+        run: |
+          if [ ! -d tests/db ]; then echo "DB 테스트 없음 — 건너뜀"; exit 0; fi
+          for f in $(ls db/migrations/*.sql | sort); do echo "apply $f"; psql -v ON_ERROR_STOP=1 -q -f "$f"; done
+          [ -f db/seed.sql ] && psql -v ON_ERROR_STOP=1 -q -f db/seed.sql
+          for t in $(ls tests/db/*.test.sql 2>/dev/null | sort); do echo "test $t"; psql -v ON_ERROR_STOP=1 -q -f "$t"; done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python DB tests (store upsert)
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_test
+        run: |
+          if [ ! -d tests/integration ]; then echo "없음 — 건너뜀"; exit 0; fi
+          python -m pip install -q -r requirements.txt
+          python -m pytest -q tests/integration
