@@ -55,8 +55,10 @@ export function evidenceProblems(roadmap) {
   const p0 = (roadmap.phases ?? []).find((p) => p.id === '0');
   if (!p0) out.push('phase 0: 항목 없음');
   else {
-    if (!String(p0.note ?? '').includes('0.18')) out.push('phase 0: note에 0.18 남은 일 표시가 없음');
-    if (p0.status === 'done') {
+    if (p0.status !== 'done') {
+      if (!String(p0.note ?? '').includes('0.18')) out.push('phase 0: note에 0.18 남은 일 표시가 없음');
+    } else {
+      if (!setup.some((s) => s.id === '0.18')) out.push('phase 0: setup 0.18 항목 없음');
       for (const s of setup) {
         if (s.status !== 'done' && s.status !== 'na') out.push(`${s.id}: phase 0이 done인데 ${s.status}로 남음`);
       }
@@ -75,14 +77,27 @@ export function evidenceProblems(roadmap) {
 }
 
 const P0_OK = { id: '0', title: 't', status: 'doing', note: '남은 것: 0.18 보안 검증' };
-const fake = (items, p0 = P0_OK) => ({
+// opts.no018: true면 setup에서 0.18 항목을 뺀다(기본은 todo 0.18 포함)
+const fake = (items, p0 = P0_OK, opts = {}) => ({
   version: 1,
   phases: [p0],
-  setup: ['0.7', '0.8', '0.9'].map((id) => ({ id, title: 't', status: 'todo', note: '', ...(items[id] ?? {}) })),
+  setup: (opts.no018 ? ['0.7', '0.8', '0.9'] : ['0.7', '0.8', '0.9', '0.18']).map((id) => ({
+    id,
+    title: 't',
+    status: 'todo',
+    note: '',
+    ...(items[id] ?? {}),
+  })),
 });
 const done = (note) => ({ status: 'done', note });
+const P0_DONE = { ...P0_OK, status: 'done', note: '완료' };
+const EV_DONE = {
+  '0.7': done('토큰 인증 실행 99999'),
+  '0.8': done('BOT_PAT PR #999'),
+  '0.9': done('Codex 리뷰 PR #999 · codex-login 실행 99999'),
+};
 
-test('완료 근거 검사: 경계 경우 ①~⑫', () => {
+test('완료 근거 검사: 경계 경우 ①~⑯', () => {
   const cases = [
     ['① phase 0 done + setup todo', fake({}, { ...P0_OK, status: 'done' }), false],
     ['② 0.8 done 근거 없음', fake({ '0.8': done('BOT_PAT 등록') }), false],
@@ -112,10 +127,22 @@ test('완료 근거 검사: 경계 경우 ①~⑫', () => {
   assert.ok(evidenceProblems(cases[9][1]).includes('0.8: BOT_PAT PR 근거 없음'));
   assert.deepEqual(evidenceProblems(cases[10][1]), ['0.8: 확인 실패·예시 표시가 있음']);
   assert.deepEqual(evidenceProblems(cases[11][1]), ['0.7: 확인 실패·예시 표시가 있음']);
-  // phase 0 note에 0.18이 없으면 실패
+  // ⑭ phase 0 doing + note에 0.18이 없으면 실패
   assert.deepEqual(evidenceProblems(fake({}, { ...P0_OK, note: '남은 것 없음' })), [
     'phase 0: note에 0.18 남은 일 표시가 없음',
   ]);
+  // ⑬ phase 0 done + 0.7~0.9 근거 done + 0.18 done + note에 0.18 없음
+  assert.deepEqual(evidenceProblems(fake({ ...EV_DONE, '0.18': done('완료') }, P0_DONE)), []);
+  // ⑮ phase 0 done + 0.18 doing
+  assert.ok(
+    evidenceProblems(fake({ ...EV_DONE, '0.18': { status: 'doing' } }, P0_DONE)).includes(
+      '0.18: phase 0이 done인데 doing로 남음',
+    ),
+  );
+  // ⑯ phase 0 done + 0.18 항목 없음
+  assert.ok(
+    evidenceProblems(fake(EV_DONE, P0_DONE, { no018: true })).includes('phase 0: setup 0.18 항목 없음'),
+  );
 });
 
 test('roadmap.json: phase 0이 done이면 setup 전부 done 또는 na', () => {
@@ -133,6 +160,7 @@ test('roadmap.json: setup 0.7·0.8·0.9 중 done 항목은 note에 항목별 근
 
 test('roadmap.json: phase 0 note에 0.18 남은 일이 있고 근거 검사 전체가 빈 배열', () => {
   const p0 = r.phases.find((p) => p.id === '0');
-  assert.ok(p0.note.includes('0.18'), `phase 0 note "${p0.note}"에 0.18이 없다`);
+  if (p0.status !== 'done') assert.ok(p0.note.includes('0.18'), `phase 0 note "${p0.note}"에 0.18이 없다`);
+  else assert.ok(r.setup.some((s) => s.id === '0.18'), 'setup에 0.18 항목이 없다');
   assert.deepEqual(evidenceProblems(r), []);
 });

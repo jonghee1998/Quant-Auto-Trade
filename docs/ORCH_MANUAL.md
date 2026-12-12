@@ -2,7 +2,13 @@
 
 이 저장소는 [ai-orchestrator](https://github.com/jonghee1998/ai-orchestrator) 엔진을 그대로 씁니다. 운영 방법(계획 Issue, `orch:go`, ON/OFF, 승인, 멈췄을 때)은 원본 매뉴얼을 따릅니다: https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md
 
-이 저장소만의 차이: 공개 저장소라 실데이터·비밀값 금지(CLAUDE.md), CI에 개인정보 검사(`scripts/orch/pii-scan.mjs`), Python 패키지(`requirements.txt`)를 구현·검수·CI 환경이 설치합니다. 사용량 측정·아이디어함은 ai-orchestrator에서만 합니다.
+이 저장소만의 차이: 공개 저장소라 실데이터·비밀값 금지(CLAUDE.md), CI에 개인정보 검사(허브 엔진 `pii-scan`), Python 패키지(`requirements.txt`)를 구현·검수·CI 환경이 설치합니다. CI는 pip 내려받기를 캐시하고(`setup-python` `cache: pip`), `npm test`의 pytest는 CPU 수만큼 나눠 돌립니다(`-n auto`, `pytest-xdist` — 2026-12-12, 내 컴퓨터 4코어 기준 11분 52초 → 3분 42초, 테스트 수 그대로). 지킴이: `tests/ci-speed.test.mjs`. 사용량 측정·아이디어함은 ai-orchestrator에서만 합니다.
+
+엔진 전환(2026-12-11, 허브 엔진 2.23.2): 옛 엔진 복사본 `scripts/orch/`를 지우고 허브 엔진을 `@engine-stable` 호출 파일로 부릅니다(허브 카나리를 통과한 엔진만 옵니다). CI의 `doc-sync`·`pii-scan`·`screens-needed`는 허브 엔진 액션으로 받습니다. 화면 파일 경로는 `docs/impact-map.json` `uiPaths`(바꾼 스텝은 impeccable 필수, 엔진 2.20.0), 화면과 무관한 경로는 `screensSkipPaths`(그것만 바뀐 PR은 화면 테스트를 건너뜀, 엔진 2.18.0). 동시 실행은 엔진 기본 2라 이 저장소에 변수를 넣지 않습니다(끄려면 Variable `ORCH_PARALLEL`=1, 엔진 2.23.3 — 허브 매뉴얼 8장). 토큰 점검은 순찰이 함(엔진 2.23.2).
+
+엔진 2.15.1(2026-12-11): 선행 계획을 기다리던(`orch:wait`) 계획을 취소하면 취소 상태를 남겨, 그 계획을 `after`로 기다리던 계획이 바로 시작합니다. 취소했던 계획에 `orch:go`를 다시 붙이면 처음 시작과 똑같이 선행 계획 확인과 대기 순서를 거칩니다.
+
+엔진 2.15.0(2026-12-11): 대체 검수가 판정 없이 끝나면 한 번 자동으로 다시 요청하고(일시정지·작업 시간대 밖이면 기다림), 재개(`orch:go`) 뒤에는 이번 요청 이후의 판정만 읽어 예전 오류로 바로 다시 멈추지 않습니다. 자동 모드에서 새 계획은 저장소마다 하나씩 시작합니다(저장소 잠금 `refs/orch-lock/start`). 검수 워크플로가 엔진을 깨울 때 실행 번호(`review_run`)를 넘겨, 오래된 실패 알림은 무시합니다. 자세한 내용은 [허브 매뉴얼](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md)의 '대체 검수가 판정 없이 끝났을 때'.
 
 ## 자동 모드 (`ORCH_AUTO`)
 
@@ -16,6 +22,8 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 - 로그인 승인(디바이스) 승인 코드
 - 외부 응답 본문 — 배포 smoke 실패 때에도 경로와 HTTP 상태만 남깁니다
 - 실데이터(계좌·잔고·보유)
+- DB 접속 오류 원문(호스트·사용자 이름) — 종류만 남깁니다(quant/dbconn.py)
+- Python 수집 HTTP 실패의 응답 본문 — 소스·HTTP 상태·대문자 오류 코드만(quant/ingest/http.py)
 
 실패 진단에 남겨도 되는 것은 경로, HTTP 상태, 성공/실패/시간 초과 같은 상태 값입니다.
 
@@ -34,16 +42,26 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | 이름 | 종류 · 설정 위치 | 쓰는 곳 | 없거나 틀리면 |
 | --- | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN`·`BOT_PAT`·`CODEX_AUTH_KEY` | Secret · 이 저장소 | 엔진, `brief`·`lab-fable`·`lab-idea` | 허브 8장 |
-| `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_DAILY_PLANS` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`) | 허브 4장 기본값 |
+| `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_DAILY_PLANS` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(허브 엔진 액션이 받아 둔 `$RUNNER_TEMP/orch/gate.mjs` — `brief`·`lab-fable`·`lab-idea`) | 허브 4장 기본값 |
+| `ORCH_PARALLEL` | Variable · 선택(넣지 않음 — 엔진 기본 2, 끄려면 1) | 엔진(동시 실행 스텝 수) | 허브 8장 |
 | `LAB_AUTO` | Variable · 선택 | `lab-idea` 주간 자동 아이디어(`on`일 때만) | 자동 아이디어 없음 |
 | `LAB_MONTHLY_PLANS` | Variable · 선택 | `lab-idea` 월 실험 계획 상한(기본 10) | 기본값 |
 | `DATABASE_URL` | Secret(Actions) + Cloudflare Worker 비밀값 · Neon | 수집·브리프·실험실 저장, 화면 조회(`lib/source.ts`) | 화면 '데이터 연결 중', 수집은 건수만 |
 | `TIINGO_TOKEN`·`FRED_API_KEY`·`DATA_GO_KR_KEY`·`FINNHUB_TOKEN`·`SEC_USER_AGENT`·`OPENDART_KEY`·`KRX_API_KEY` | Secret · 이 저장소 | `ingest`·`kr-*`·`dl-*` 수집(`quant/ingest`, `quant/kr`), `lab-data`의 `fred-long`·`oecd`는 `FRED_API_KEY`만, `etf-px`(17차 M 학습 패널 가격)는 `TIINGO_TOKEN`만 | 그 소스만 건너뜀 |
 | `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET` | Secret · 이 저장소 | 뉴스 수집, 브리프 종목 뉴스 보강 | 건너뜀 |
-| `R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`·`R2_ENDPOINT`·`R2_BUCKET` | Secret · 이 저장소 (Cloudflare R2) | 실험실·한국 자료 파일 보관, `ledger`의 주문 없는 장부(`ledger/r10/v1/`·`ledger/cand/v1/`·`ledger/r16/v1/`, 16차 얼린 모델 `ledger/r16/models/`) | 해당 작업 실패 |
-| `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID` | Secret · 이 저장소 | `deploy-cf`(화면 → Cloudflare Workers) | 배포 실패 |
+| `R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`·`R2_ENDPOINT`·`R2_BUCKET` | Secret · 이 저장소 (Cloudflare R2) | 실험실·한국 자료 파일 보관, `ledger`의 주문 없는 장부(`ledger/r10/v1/`·`ledger/cand/v1/`·`ledger/r16/v1/`·`ledger/r18/v1/`(18차 K1), 16차 얼린 모델 `ledger/r16/models/`) | 해당 작업 실패 |
+| `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID` | Secret · 이 저장소 | `deploy-cf`(화면 → Cloudflare Workers) | 없으면 배포 건너뜀(로그 "Cloudflare 키 없음 — 건너뜀"), 틀리면 배포 실패 |
 | `K5_RERUN`·`K6_RERUN`·`K7_RERUN`·`K8_RERUN`·`K9_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 5~9차 실험 잠금 해제(`quant/kr/experiments5.py`~`experiments9.py`) | 잠금 유지(정상) |
 | `R10_RERUN`·`R11_RERUN`·`R12_RERUN`·`R13_RERUN`·`R14_RERUN`·`R15_RERUN`·`R17_RERUN`·`R18_RERUN`·`R19_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 10~15·17~19차 측정 잠금 해제(`quant/forecast/round10.py`~`round15.py`, `round17.py`~`round19.py` — 확인 R17C·R18C·R19C 포함) — 사람이 이유를 적을 때만, 다시 재면 누적 시도가 는다 | 잠금 유지(정상) |
+| `ECOS_API_KEY` | Secret · 이 저장소 | 한국은행 ECOS 인증키 — `python -m quant.ingest.ecos`(기준금리·국고채 3년·원/달러·소비자물가 → `macro_series`) | 건너뜀 |
 
-연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
+연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4, 18차 실시간 줄 K1의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
 
+## 보안 헤더 (2026-12-12)
+
+`next.config.ts`의 `headers()`가 모든 경로(`/:path*`)에 기본 보안 헤더 네 가지를 붙입니다: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`(같은 사이트만 틀(iframe)에 넣을 수 있음), `Permissions-Policy: camera=(), microphone=(), geolocation=()`. 허브와 같은 목록이고, 허브 매일 점검 S3가 이 네 이름을 확인하며 `tests/security-headers.test.mjs`가 값을 확인합니다. 화면을 깨뜨릴 수 있는 콘텐츠 보안 정책(CSP)은 쓰는 외부 주소를 확인한 뒤 사람이 정합니다.
+
+## 화면 테스트 (2026-12-12)
+
+`npm run build` 뒤 `npm run screens`(= `node scripts/screens/run.mjs`, CI `screens` 잡이 이 이름으로 부름)가 앱을 DB 없이(`DATABASE_URL` 지움) 띄우고 `scripts/screens/routes.mjs`의 모든 화면(지금 9개)을 엽니다. 확인: 응답 200·서버 오류 화면 아님·화면 글자, 서버 로그 오류 없음, 390폭 브라우저에서 페이지 오류·가로 넘침 없음과 스크린샷(`.screens/`). DB가 없으니 모든 화면은 '데이터 연결 중' 상태로 뜨는 것이 정상이고, 운영 DB에 닿지 않으며 비밀값이 필요 없습니다. CI `screens` 잡이 이 파일이 있으면 자동으로 돌립니다.
+새 화면(`app/**/page.tsx`)을 만들면 `routes.mjs`에 한 줄을 더합니다. 빠지면 `tests/screens-routes.test.mjs`가 실패하고, 허브 doc-sync와 매일 점검 U3도 잡습니다. 데이터가 채워진 화면 확인(가짜 데이터)은 아직 없습니다.

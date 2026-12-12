@@ -4,7 +4,7 @@
 
 - 지시받은 스텝만 구현합니다. 범위 밖 리팩터링은 하지 않습니다.
 - 코드를 바꾸면 `npm run typecheck`와 `npm test`로 확인하고, 새 동작에는 테스트를 추가합니다 (CI는 `npm run build`와 개인정보 검사도 실행합니다). `npm test`는 Node 테스트와 `pytest`를 함께 돌립니다.
-- `.github/`와 `scripts/orch/`는 수정하지 않습니다. 수정하면 오케스트레이터가 푸시를 거부합니다.
+- `.github/`와 `scripts/orch/`는 수정하지 않습니다(엔진 본문은 허브에만 있고, `scripts/orch/`를 새로 만들지도 않습니다). 수정하면 오케스트레이터가 푸시를 거부합니다.
 - git push, 브랜치 생성, PR 생성은 하지 않습니다.
 - 끝나면 `.orch/SUMMARY.md`에 변경 요약과 완료 기준 확인 결과를 적습니다.
 - 진행할 수 없으면 `.orch/BLOCKED.md`에 이유를 적고 멈춥니다.
@@ -23,8 +23,8 @@
 ## 구조 변경 (모든 프로젝트 공통)
 
 - 구조·스택·인증·환경변수·AI 팀 연결·디자인·배포·운영 정책을 바꾸는 스텝은 지시에 적힌 영향 문서(`docs/architecture.json`·`docs/roadmap.json`·이 파일·`docs/ORCH_MANUAL.md`·`docs/DATA_SOURCES.md`·디자인 문서·`docs/PM_HANDOFF.md`·테스트)도 함께 고칩니다. 규칙은 `docs/impact-map.json`과 [허브 매뉴얼 11장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업).
-- 새 환경변수를 읽는 코드를 넣으면 `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표에 이름·위치·쓰는 곳을 더합니다(값은 쓰지 않음). CI의 `scripts/orch/doc-sync.mjs`가 확인합니다.
-- AI를 부르는 워크플로를 새로 만들면 AI 단계 앞에 `scripts/orch/gate.mjs`(상황판 스위치 관문)를 둡니다 — 워크플로는 보호 경로라 PM이 PR로 올립니다.
+- 새 환경변수를 읽는 코드를 넣으면 `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표에 이름·위치·쓰는 곳을 더합니다(값은 쓰지 않음). CI의 엔진 `doc-sync`가 확인합니다.
+- AI를 부르는 워크플로를 새로 만들면 AI 단계 앞에 허브 엔진 액션(`orch-engine@engine-stable`)과 `node "$RUNNER_TEMP/orch/gate.mjs"`(상황판 스위치 관문)를 둡니다 — 워크플로는 보호 경로라 PM이 PR로 올립니다.
 - 정말 문서 영향이 없으면 그 커밋 메시지에 `Docs-Impact: none - 이유`를 남기고 SUMMARY에도 적습니다(면제는 그 커밋이 바꾼 파일에만 적용).
 
 ## 디자인 스킬 Impeccable (허브와 같은 내용)

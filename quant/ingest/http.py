@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol
@@ -54,6 +55,46 @@ def redact(text: str, secrets) -> str:
     return out
 
 
+_ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{5,}")
+_MAX_CODES = 3
+
+
+def _secret_candidates(params, headers) -> list[str]:
+    """그 호출의 params·headers 값 전체와 공백으로 나눈 조각('Token <값>'의 <값>). 8자 미만은 버린다."""
+    out: list[str] = []
+    for m in (params, headers):
+        if not m:
+            continue
+        for v in m.values():
+            if v is None:
+                continue
+            s = str(v)
+            for c in [s, *s.split()]:
+                if len(c) >= 8 and c not in out:
+                    out.append(c)
+    return out
+
+
+def error_codes(text, secrets) -> list[str]:
+    """응답 본문에서 대문자 오류 코드 낱말만 뽑는다(본문의 다른 글자는 버림).
+    ㉠ 본문 전체를 먼저 가리고 ㉡ 코드 낱말을 순서대로 뽑아 ㉢ 비밀값(원문·인코딩 형태)의 조각이면 버리고 ㉣ 앞에서 3개까지."""
+    from urllib.parse import quote, quote_plus
+    masked = redact(str(text or ""), secrets)
+    forms = [f for v in secrets for f in {v, quote(v, safe=""), quote_plus(v)}]
+    codes: list[str] = []
+    for w in _ERROR_CODE.findall(masked):
+        if w in codes or any(w in f for f in forms):
+            continue
+        codes.append(w)
+        if len(codes) >= _MAX_CODES:
+            break
+    return codes
+
+
+def _code_suffix(text, secrets) -> str:
+    return "".join(f" · {c}" for c in error_codes(text, secrets))
+
+
 def get_json(fetch: Fetch, url: str, params=None, headers=None, *, source: str,
              retries: int = 2, sleep: Callable[[float], None] = time.sleep) -> Any:
     """429·5xx는 잠깐 쉬고 재시도, 그 외 실패는 HttpError.
@@ -66,8 +107,9 @@ def get_json(fetch: Fetch, url: str, params=None, headers=None, *, source: str,
             if attempt < retries:
                 sleep(3.0 * (attempt + 1))
                 continue
-            snippet = " ".join(str(r.text or "").split())[:160]
-            raise HttpError(f"{source}: 200인데 JSON이 아니다 · {snippet}") from None
+            secrets = _secret_candidates(params, headers)
+            msg = f"{source}: 200인데 JSON이 아니다" + _code_suffix(r.text, secrets)
+            raise HttpError(redact(msg, secrets)) from None
     raise HttpError(f"{source}: 재시도 초과")  # pragma: no cover
 
 
@@ -92,7 +134,8 @@ def _get(fetch: Fetch, url: str, params, headers, *, source: str, retries: int, 
             continue
         if r.status == NETWORK_ERROR:
             raise HttpError(f"{source}: 연결 실패({r.text[:40]})")
-        # 원인 파악용 응답 앞부분(키가 섞일 수 있어 호출한 쪽에서 redact 후 기록)
-        snippet = " ".join(str(r.text or "").split())[:160]
-        raise HttpError(f"{source}: HTTP {r.status}" + (f" · {snippet}" if snippet else ""))
+        # 공개 로그 규칙: 응답 본문은 넣지 않고 대문자 오류 코드 낱말만(키 조각은 빼고) 붙인다
+        secrets = _secret_candidates(params, headers)
+        msg = f"{source}: HTTP {r.status}" + _code_suffix(r.text, secrets)
+        raise HttpError(redact(msg, secrets))
     raise HttpError(f"{source}: 재시도 초과")  # pragma: no cover

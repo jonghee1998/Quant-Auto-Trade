@@ -442,7 +442,7 @@ def test_kr_holiday_and_gap_order():
 
 
 def test_kr_calendar_out_of_range_and_bad_dates_no_error():
-    assert check_prices(_kr("TEST01", "2023-12-29", "2027-01-04", "2024-13-45", "2024-1-2")) == []
+    assert check_prices(_kr("TEST01", "2023-12-29", "2028-01-04", "2024-13-45", "2024-1-2")) == []
 
 
 def test_kr_index_range_skips_chuseok():

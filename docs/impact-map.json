@@ -10,19 +10,6 @@
   "envExternal": [],
   "rules": [
     {
-      "id": "엔진 버전",
-      "when": [
-        "scripts/orch/**"
-      ],
-      "except": [
-        "scripts/orch/*.test.mjs"
-      ],
-      "must": [
-        "scripts/orch/VERSION"
-      ],
-      "why": "허브 엔진과 같은 버전으로만 바뀜(sync-engine)"
-    },
-    {
       "id": "워크플로·운영",
       "when": [
         ".github/workflows/**"
@@ -114,5 +101,49 @@
       ],
       "why": "디자인 규격 문서"
     }
+  ],
+  "uiPaths": [
+    "app/**/*.tsx",
+    "app/**/*.css",
+    "components/**"
+  ],
+  "screensSkipPaths": [
+    "docs/**",
+    "*.md",
+    ".claude/**",
+    "db/**",
+    "quant/**",
+    "tests/**",
+    "requirements.txt",
+    ".github/workflows/claude-*.yml",
+    ".github/workflows/plan-*.yml",
+    ".github/workflows/orchestrator.yml",
+    ".github/workflows/pm-*.yml",
+    ".github/workflows/codex-*.yml",
+    ".github/workflows/final-sync.yml",
+    ".github/workflows/wait.yml",
+    ".github/workflows/cleanup-branches.yml",
+    ".github/workflows/brief.yml",
+    ".github/workflows/dl-*.yml",
+    ".github/workflows/ingest.yml",
+    ".github/workflows/kr-*.yml",
+    ".github/workflows/lab-*.yml",
+    ".github/workflows/ledger.yml"
+  ],
+  "skillPaths": {
+    "quant-research": [
+      "quant/forecast/**",
+      "quant/lab/**",
+      "quant/news_features.py"
+    ],
+    "backtest-expert": [
+      "quant/lab/**",
+      "quant/strategies/**"
+    ]
+  },
+  "structureRoots": [
+    "quant/*/",
+    "app/*/",
+    "db/*/"
   ]
 }

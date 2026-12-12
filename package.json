@@ -7,8 +7,8 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/*.test.mjs scripts/orch/*.test.mjs && python3 -m pytest -q tests",
-    "pii-scan": "node scripts/orch/pii-scan.mjs",
+    "screens": "node scripts/screens/run.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs && python3 -m pytest -q -n auto tests",
     "cf:build": "opennextjs-cloudflare build",
     "cf:deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
   },
@@ -22,6 +22,7 @@
     "server-only": "^0.0.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/node": "^22.13.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
