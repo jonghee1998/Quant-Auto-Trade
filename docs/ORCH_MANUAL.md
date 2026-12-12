@@ -42,7 +42,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | 이름 | 종류 · 설정 위치 | 쓰는 곳 | 없거나 틀리면 |
 | --- | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN`·`BOT_PAT`·`CODEX_AUTH_KEY` | Secret · 이 저장소 | 엔진, `brief`·`lab-fable`·`lab-idea` | 허브 8장 |
-| `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_DAILY_PLANS` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(`scripts/orch/gate.mjs`) | 허브 4장 기본값 |
+| `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_DAILY_PLANS` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(허브 엔진 액션이 받아 둔 `$RUNNER_TEMP/orch/gate.mjs` — `brief`·`lab-fable`·`lab-idea`) | 허브 4장 기본값 |
 | `ORCH_PARALLEL` | Variable · 선택(넣지 않음 — 엔진 기본 2, 끄려면 1) | 엔진(동시 실행 스텝 수) | 허브 8장 |
 | `LAB_AUTO` | Variable · 선택 | `lab-idea` 주간 자동 아이디어(`on`일 때만) | 자동 아이디어 없음 |
 | `LAB_MONTHLY_PLANS` | Variable · 선택 | `lab-idea` 월 실험 계획 상한(기본 10) | 기본값 |
@@ -50,7 +50,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | `TIINGO_TOKEN`·`FRED_API_KEY`·`DATA_GO_KR_KEY`·`FINNHUB_TOKEN`·`SEC_USER_AGENT`·`OPENDART_KEY`·`KRX_API_KEY` | Secret · 이 저장소 | `ingest`·`kr-*`·`dl-*` 수집(`quant/ingest`, `quant/kr`), `lab-data`의 `fred-long`·`oecd`는 `FRED_API_KEY`만, `etf-px`(17차 M 학습 패널 가격)는 `TIINGO_TOKEN`만 | 그 소스만 건너뜀 |
 | `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET` | Secret · 이 저장소 | 뉴스 수집, 브리프 종목 뉴스 보강 | 건너뜀 |
 | `R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`·`R2_ENDPOINT`·`R2_BUCKET` | Secret · 이 저장소 (Cloudflare R2) | 실험실·한국 자료 파일 보관, `ledger`의 주문 없는 장부(`ledger/r10/v1/`·`ledger/cand/v1/`·`ledger/r16/v1/`, 16차 얼린 모델 `ledger/r16/models/`) | 해당 작업 실패 |
-| `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID` | Secret · 이 저장소 | `deploy-cf`(화면 → Cloudflare Workers) | 배포 실패 |
+| `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID` | Secret · 이 저장소 | `deploy-cf`(화면 → Cloudflare Workers) | 없으면 배포 건너뜀(로그 "Cloudflare 키 없음 — 건너뜀"), 틀리면 배포 실패 |
 | `K5_RERUN`·`K6_RERUN`·`K7_RERUN`·`K8_RERUN`·`K9_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 5~9차 실험 잠금 해제(`quant/kr/experiments5.py`~`experiments9.py`) | 잠금 유지(정상) |
 | `R10_RERUN`·`R11_RERUN`·`R12_RERUN`·`R13_RERUN`·`R14_RERUN`·`R15_RERUN`·`R17_RERUN`·`R18_RERUN`·`R19_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 10~15·17~19차 측정 잠금 해제(`quant/forecast/round10.py`~`round15.py`, `round17.py`~`round19.py` — 확인 R17C·R18C·R19C 포함) — 사람이 이유를 적을 때만, 다시 재면 누적 시도가 는다 | 잠금 유지(정상) |
 | `ECOS_API_KEY` | Secret · 이 저장소 | 한국은행 ECOS 인증키 — `python -m quant.ingest.ecos`(기준금리·국고채 3년·원/달러·소비자물가 → `macro_series`) | 건너뜀 |
