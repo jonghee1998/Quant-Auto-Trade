@@ -24,7 +24,9 @@ export const PENDING_PM_PR = [
 //    줄 번호는 파이프라인 첫 낱말이 든 줄 — 그 줄이 \ 로 앞줄에 이어진 줄이면 이어지기 시작한 원래 줄이다. ${{ }} 식은 평가하지 않고, 문자열 리터럴('…') 밖의 공백·대소문자만 맞춘 글자 그대로를 한 낱말 조각으로 둔다.
 // 3) 셸 구조: $(...)·`...`·<(...)·변수 참조(실제로 펼쳐지는 것만)를 읽어
 //    ; && || | 줄바꿈과 if/then/for/do 같은 예약어로 명령을 나누고, 리다이렉트(< > >> >& <<< <<)를 따로 둔다.
-//    ( … )·{ …; } 그룹은 끊지 않고 한 명령으로 두어 바깥 리다이렉트·양쪽 파이프와 잇는다.
+//    ( … )·{ …; } 그룹과 if…fi·while/until/for…done·case…esac 복합 명령은 끊지 않고 한 명령으로 두어 바깥 리다이렉트·양쪽 파이프와 잇는다.
+//    |&는 명령 자신의 리다이렉트 뒤에 표준 오류도 파이프로 보낸다. 그룹 안쪽 파이프와 바깥 출력(stream)은 서로 다른 곳이다.
+//    명령이 둘 이상인 파이프라인의 각 명령은 하위 셸이라 그 안의 대입은 밖에 남지 않는다. b+=값은 이전 값에 붙인다.
 // 4) 평가: curl -o/--output 파일(/dev/null 제외)을 응답 파일로 모은다(워크플로 전체, 줄 순서 무관 — 고정점).
 //    변수는 run마다 비우고 명령 순서대로 그 시점 값으로 본다(확정 대입은 교체, if·반복·&& 뒤 대입은 더함, 하위 셸 대입은 밖에 안 남음).
 //    명령마다 옵션값(head -n 5의 5)·스크립트(sed·awk·grep의 첫 인자, -e/-f 값)를 입력 파일과 구분하고, 표준 입력('-'·/dev/stdin)도 함께 따라
@@ -601,10 +603,15 @@ function subWord(w, off) {
   return { t: 'w', v: w.v.slice(off), subs: w.subs.slice(subsBefore), refs, quoted: w.quoted, proc: null };
 }
 
-// 결과: 파이프라인 목록. 파이프라인 = 명령 목록(+ p: 첫 낱말 위치), 명령 = { words, assigns, redirs, cond }.
+// 결과: 파이프라인 목록. 파이프라인 = 명령 목록(+ p: 첫 낱말 위치), 명령 = { words, assigns, redirs, cond, errPipe }.
 // cond: if/while/until/for/case 안이거나 && || 뒤라서 실행이 확정되지 않은 명령(그 대입은 이전 값을 덮어쓰지 않는다).
-// 그룹 ( … )·{ …; }은 끊지 않고 한 명령 { group: '(' | '{', body: 파이프라인 목록, redirs }으로 둔다 —
+// errPipe: 뒤가 |& — 명령 자신의 리다이렉트를 다 적용한 뒤 표준 오류도 파이프로 보낸다(2>&1이 맨 끝).
+// assigns: { name, words, append } — append는 b+=값(이전 값 뒤에 붙임).
+// 그룹 ( … )·{ …; }과 복합 명령 if…fi·while/until/for/select…done·case…esac는 끊지 않고 한 명령
+// { group: '(' | '{' | 'if' | 'while' | …, body: 파이프라인 목록, redirs }으로 둔다 —
 // 바깥 리다이렉트는 그룹 전체에, 양쪽 파이프는 그룹의 표준 입력·출력에 이어진다.
+const COMPOUND = { if: 'fi', while: 'done', until: 'done', for: 'done', select: 'done', case: 'esac' };
+const LOOPS = new Set(['while', 'until', 'for', 'select']);
 function parse(tokens) {
   let pipes = [];
   const newCmd = () => ({ words: [], assigns: [], redirs: [], cond: false });
@@ -652,7 +659,7 @@ function parse(tokens) {
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.t === 'op') {
-      if (t.v === '|' || t.v === '|&') { endCmd(); continue; }
+      if (t.v === '|' || t.v === '|&') { if (t.v === '|&') cmd.errPipe = true; endCmd(); continue; }
       if (/[<>]/.test(t.v)) {
         const target = tokens[k + 1]?.t === 'w' ? tokens[++k] : null;
         const r = { op: t.v, target };
@@ -664,8 +671,10 @@ function parse(tokens) {
       if (t.v === ')' && frames.at(-1)?.kind === '(') { closeGroup(); continue; }
       endPipe();
       andor = t.v === '&&' || t.v === '||';
+      if (t.v === ';;' && frames.at(-1)?.kind === 'case') mode = 'case'; // 다음 패턴(…)까지 건너뜀
       continue;
     }
+    if (mode === 'case' && !t.quoted && t.v === 'esac' && frames.at(-1)?.kind === 'case') { depth = Math.max(0, depth - 1); closeGroup(); continue; }
     if (mode === 'case') continue;
     if (mode) {
       if (!mode.name) mode.name = t.v;
@@ -676,14 +685,18 @@ function parse(tokens) {
     if (!t.quoted && t.v === '{' && atCommand()) { openGroup('{', t); continue; }
     if (!t.quoted && t.v === '}' && !cmd.words.length && frames.at(-1)?.kind === '{') { closeGroup(); continue; }
     if (!cmd.words.length) {
-      const a = /^([A-Za-z_]\w*)\+?=/.exec(t.v);
-      if (a) { mark(t); cmd.assigns.push({ name: a[1], words: [subWord(t, a[0].length)] }); continue; }
+      const a = /^([A-Za-z_]\w*)(\+?)=/.exec(t.v);
+      if (a) { mark(t); cmd.assigns.push({ name: a[1], words: [subWord(t, a[0].length)], append: !!a[2] }); continue; }
       if (!t.quoted) {
-        if (t.v === 'if' || t.v === 'while' || t.v === 'until') depth++;
-        else if (t.v === 'fi' || t.v === 'done' || t.v === 'esac') depth = Math.max(0, depth - 1);
+        if (COMPOUND[t.v] && atCommand()) {
+          openGroup(t.v, t);
+          depth++;
+          if (t.v === 'for' || t.v === 'select') { mark(t); mode = { name: '', words: [] }; }
+          else if (t.v === 'case') mode = 'case';
+          continue;
+        }
+        if (atCommand() && COMPOUND[frames.at(-1)?.kind] === t.v) { depth = Math.max(0, depth - 1); closeGroup(); continue; }
         if (KEYWORDS.has(t.v)) continue;
-        if (t.v === 'for' || t.v === 'select') { depth++; mark(t); mode = { name: '', words: [] }; continue; }
-        if (t.v === 'case') { depth++; mode = 'case'; continue; }
       }
     }
     mark(t);
@@ -742,10 +755,14 @@ function leak(ctx, line, files) {
 }
 
 // stdin: 파이프 첫 명령의 입력(null = 입력 없음, 그룹 안이면 그룹의 표준 입력).
-// 마지막 명령의 표준 출력은 ctx.fd1(맨 위·명령 치환은 stream, 그룹 안은 그룹의 출력 대상)을 따른다.
+// 마지막 명령의 표준 출력은 ctx.fd1(맨 위는 로그, 명령 치환은 stream, 그룹 안은 그룹의 출력 대상)을 따른다.
+// 명령이 둘 이상인 파이프라인의 각 명령은 하위 셸에서 돈다(bash 기본값, lastpipe 꺼짐) — 그 안의 대입은 밖에 남지 않는다.
 function evalPipe(pipe, ctx, line, stdin = null) {
   let stream = stdin;
-  pipe.forEach((cmd, k) => { stream = evalCmd(cmd, stream, ctx, line, k === pipe.length - 1); });
+  pipe.forEach((cmd, k) => {
+    const run = () => evalCmd(cmd, stream, ctx, line, k === pipe.length - 1);
+    stream = pipe.length > 1 ? subshell(ctx, run) : run();
+  });
   return stream;
 }
 
@@ -766,15 +783,27 @@ function withFds(ctx, fd1, fd2, fn) {
   try { return fn(); } finally { [ctx.fd1, ctx.fd2] = saved; }
 }
 
-// 그룹 ( … )·{ …; }: 안의 파이프라인들은 그룹의 표준 입력을 함께 읽고, 출력은 그룹에 붙은 리다이렉트(fds)를 따른다.
-// stream 쪽으로 간 것만 돌려준다(바깥 파이프의 다음 명령 또는 로그). ( )는 하위 셸이라 대입이 밖에 남지 않는다.
+// 안쪽 명령들(그룹·bash -c·eval)을 바깥 출력 대상(fds)으로 돌린다. 바깥의 stream(다음 파이프 단계·명령 치환)은
+// 안쪽 파이프의 stream과 다른 것이므로 따로 모으는 곳(sink)으로 바꿔 두고, 거기 모인 것을 돌려준다.
+// (예: '{ cat body >&2 | wc -c; } 2>&1' — 안쪽 cat의 표준 오류는 안쪽 wc가 아니라 바깥 출력으로 간다.)
+function nested(ctx, fds, fn) {
+  const sink = new Set();
+  const to = (ds) => ds.map((d) => (d.k === 'stream' ? { k: 'sink', set: sink } : d));
+  return withFds(ctx, to(fds.fd1), to(fds.fd2), () => union(sink, fn()));
+}
+
+// 그룹 ( … )·{ …; }·if·반복·case: 안의 파이프라인들은 그룹의 표준 입력을 함께 읽고, 출력은 그룹에 붙은 리다이렉트(fds)를 따른다.
+// stream 쪽으로 간 것만 돌려준다(바깥 파이프의 다음 명령). ( )는 하위 셸이라 대입이 밖에 남지 않는다.
+// 반복문 본문은 두 번 본다(뒤쪽 대입이 다음 반복의 앞 명령에 닿는다).
 function evalGroup(cmd, stdin, fds, ctx, line) {
-  const run = () => withFds(ctx, fds.fd1, fds.fd2, () => {
+  const run = () => nested(ctx, fds, () => {
     const saved = ctx.forceCond;
     ctx.forceCond = saved || !!cmd.cond;
     try {
       const out = new Set();
-      for (const ip of cmd.body) union(out, evalPipe(ip, ctx, ip.line ?? line, stdin));
+      for (let n = LOOPS.has(cmd.group) ? 2 : 1; n > 0; n--) {
+        for (const ip of cmd.body) union(out, evalPipe(ip, ctx, ip.line ?? line, stdin));
+      }
       return out;
     } finally { ctx.forceCond = saved; }
   });
@@ -822,12 +851,19 @@ function setVar(ctx, name, taint, strs, dyn, cond) {
   else ctx.dyn.delete(name);
 }
 
-function assign(ctx, name, words, line, cond) {
+// append(b+=값): 이전 값 뒤에 붙인다 — 이전 본문 정보는 남고, 경로 후보는 이전 값 × 붙인 값.
+function assign(ctx, name, words, line, cond, append = false) {
   const taint = new Set();
   for (const w of words) union(taint, wordBody(w, ctx, line));
-  const dyn = words.some((w) => w.subs.length || w.proc);
-  const strs = new Set();
+  let dyn = words.some((w) => w.subs.length || w.proc);
+  let strs = new Set();
   if (!dyn) for (const w of words) for (const p of wordPaths(w, ctx)) strs.add(p);
+  if (append) {
+    union(taint, ctx.vars.get(name));
+    const old = ctx.strs.get(name) ?? (ctx.dyn.has(name) ? new Set() : new Set(['']));
+    strs = new Set([...old].flatMap((o) => [...strs].map((s) => normPath(o + s))));
+    dyn = dyn || ctx.dyn.has(name);
+  }
   setVar(ctx, name, taint, strs, dyn, cond);
 }
 
@@ -874,6 +910,7 @@ function send(files, dests, ctx, line) {
   if (!files.size) return ret;
   for (const d of dests) {
     if (d.k === 'stream') union(ret, files);
+    else if (d.k === 'sink') union(d.set, files);
     else if (d.k === 'log') leak(ctx, line, files);
     else if (d.k === 'file') ctx.files.add(d.f);
   }
@@ -999,7 +1036,7 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
     return out;
   }
   if (name === 'read' || name === 'mapfile' || name === 'readarray') {
-    const src = stdin ?? ctx.loopStdin;
+    const src = stdin;
     const ops = operandsOf(args, name === 'read' ? 'adinNptu' : 'dnOsuCc');
     const names = name === 'read' ? ops.map((w) => w.v) : [ops.at(-1)?.v ?? 'MAPFILE'];
     args.forEach((a, k) => { if (name === 'read' && /^-\w*a$/.test(a.v)) names.push(args[k + 1]?.v); });
@@ -1008,8 +1045,8 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
   }
   if (DECLARE.has(name)) {
     for (const w of args) {
-      const a = /^([A-Za-z_]\w*)\+?=/.exec(w.v);
-      if (a) assign(ctx, a[1], [subWord(w, a[0].length)], line, ctx.cond);
+      const a = /^([A-Za-z_]\w*)(\+?)=/.exec(w.v);
+      if (a) assign(ctx, a[1], [subWord(w, a[0].length)], line, ctx.cond, !!a[2]);
     }
     return new Set();
   }
@@ -1026,8 +1063,9 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
   if (SHELLS.has(name) || name === 'eval') {
     const c = name === 'eval' ? 0 : args.findIndex((w) => /^-\w*c\w*$/.test(w.v));
     if (c < 0 || (name !== 'eval' && !args[c + 1])) return new Set(sin);
-    if (name === 'eval') return withFds(ctx, STREAM, fds.fd2, () => evalText(args.map((w) => w.v).join(' '), ctx, line));
-    return subshell(ctx, () => withFds(ctx, STREAM, fds.fd2, () => evalText(args[c + 1].v, ctx, line)));
+    // 안쪽 명령이 바깥 출력 대상으로 직접 보낸다(direct: 이미 갈 곳으로 보냈고, 바깥 stream 쪽 몫만 남음).
+    if (name === 'eval') return { direct: nested(ctx, fds, () => evalText(args.map((w) => w.v).join(' '), ctx, line)) };
+    return { direct: subshell(ctx, () => nested(ctx, fds, () => evalText(args[c + 1].v, ctx, line))) };
   }
   if (SILENT.has(name)) return new Set();
   if (name === 'tee') {
@@ -1082,45 +1120,45 @@ function evalCmd(cmd, streamIn, ctx, line, last = true) {
   // 조건부 그룹(if·&& 뒤) 안의 명령은 모두 조건부다.
   const cond = !!cmd.cond || !!ctx.forceCond;
   // 'X=1 cmd'의 X는 그 명령에만 붙는다 — 이전 값을 지우지 않도록 조건부처럼 더한다(보수적).
-  for (const a of cmd.assigns) assign(ctx, a.name, a.words, line, cond || cmd.words.length > 0);
+  for (const a of cmd.assigns) assign(ctx, a.name, a.words, line, cond || cmd.words.length > 0, a.append);
   const argBodies = cmd.words.map((w) => wordBody(w, ctx, line));
   // 표준 입력: < 파일·heredoc·<<< 가 있으면 그것, 없으면 파이프 앞 단계(첫 명령이면 null).
   let stdin = streamIn;
-  let redirIn = false;
   for (const r of cmd.redirs) {
     const fd = /^(\d*)/.exec(r.op)[1];
     if (fd && fd !== '0') { if (r.target) wordBody(r.target, ctx, line); continue; }
-    if (/^\d*<$/.test(r.op) && r.target) { stdin = fileTaint(r.target, ctx, line); redirIn = true; }
+    if (/^\d*<$/.test(r.op) && r.target) stdin = fileTaint(r.target, ctx, line);
     else if (/^\d*<<-?$/.test(r.op)) stdin = r.heredoc && !r.heredoc.quoted ? wordBody(expandText(r.heredoc.body), ctx, line) : new Set();
     else if (r.op === '<<<' && r.target) stdin = wordBody(r.target, ctx, line);
     else if (r.target) wordBody(r.target, ctx, line);
   }
   // 파이프 마지막 명령의 표준 출력은 바깥(ctx.fd1)으로, 중간 명령은 다음 명령으로 간다.
   const base = { fd1: last ? ctx.fd1 : STREAM, fd2: ctx.fd2 };
-  if (cmd.group) return evalGroup(cmd, stdin, resolveFds(cmd.redirs, ctx, base), ctx, line);
-  // 'done < 파일'·'done < <(...)': 반복문 안의 read가 읽는다.
-  if (!cmd.words.length) { if (redirIn && stdin.size) union(ctx.loopStdin, stdin); return new Set(); }
   const fds = resolveFds(cmd.redirs, ctx, base);
+  // |& : 명령 자신의 리다이렉트를 다 적용한 뒤 표준 오류를 표준 출력(파이프)과 같은 곳으로.
+  if (cmd.errPipe) fds.fd2 = fds.fd1;
+  // 'done < 파일'·'cat x | while …': 반복문·if 그룹 안의 명령(read 포함)이 그룹의 표준 입력을 읽는다.
+  if (cmd.group) return evalGroup(cmd, stdin, fds, ctx, line);
+  if (!cmd.words.length) return new Set();
   ctx.cond = cond;
   const out = runWords(cmd.words, argBodies, stdin, fds, ctx, line);
-  return send(out, fds.fd1, ctx, line);
+  return out.direct ?? send(out, fds.fd1, ctx, line);
 }
 
 // 응답 파일(ctx.files)은 워크플로 전체에서 줄 순서와 무관하게 모은다(고정점 반복).
 // 변수는 run마다 새 셸이라 비우고 시작해, 명령 순서대로 그 시점의 값으로 평가한다(뒤의 대입이 앞 명령에 거슬러 가지 않음).
 function checkWorkflow(body) {
   const scripts = yamlScripts(body).map(shellPipes);
-  const ctx = { files: new Set(), problems: new Set(), cond: false, forceCond: false, fd1: STREAM, fd2: [{ k: 'log' }] };
-  // 'while read …; do …; done < 파일'은 read가 먼저 평가되므로 반복문 입력만 run별로 반복 사이에 남긴다.
-  const loops = scripts.map(() => new Set());
-  const size = () => ctx.files.size + ctx.problems.size + loops.reduce((n, s) => n + s.size, 0);
+  // 맨 위 표준 출력·표준 오류는 공개 로그다(그룹 안에서 로그에 닿으면 그 안쪽 명령의 줄로 기록된다).
+  const LOG = [{ k: 'log' }];
+  const ctx = { files: new Set(), problems: new Set(), cond: false, forceCond: false, fd1: LOG, fd2: LOG };
+  const size = () => ctx.files.size + ctx.problems.size;
   for (let pass = 0; pass < 50; pass++) {
     const before = size();
-    scripts.forEach((pipes, k) => {
+    scripts.forEach((pipes) => {
       ctx.vars = new Map();
       ctx.strs = new Map();
       ctx.dyn = new Set();
-      ctx.loopStdin = loops[k];
       for (const pipe of pipes) leak(ctx, pipe.line, evalPipe(pipe, ctx, pipe.line));
     });
     if (size() === before) break;
@@ -1706,6 +1744,139 @@ test('반례: ()·{} 그룹의 출력은 바깥 리다이렉션·파이프를 �
   // 하위 셸 ( ) 안 대입은 밖에 남지 않고, { } 안 대입은 남는다
   assert.deepEqual(check(CURL, '( v=$(cat body.html) )', 'echo "$v"'), []);
   assert.deepEqual(check(CURL, '{ v=$(cat body.html); }', 'echo "$v"'), [body(3)]);
+});
+
+// ---- 검수 반례(수정 4회차) ① b+=값은 이전 값(본문 정보·경로)에 붙인다 ----
+
+test('반례: += 대입은 이전 값의 본문 정보를 지우지 않는다(일반·선언 대입)', () => {
+  const one = (s) => publicLogProblems({ 't.yml': wf(s) });
+  const B = `t.yml:${L(1)} 응답 본문 출력 (body.html)`;
+  assert.deepEqual(one('curl -o body.html "$u"; b=$(cat body.html); b+=ok; echo "$b"'), [B]);
+  assert.deepEqual(check(CURL, 'b=$(cat body.html)', 'export b+=ok', 'echo "$b"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'b=$(cat body.html)', 'declare b+=ok', 'echo "$b"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'b=ok', 'b+=$(head body.html)', 'echo "$b"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'f=body', 'f+=.html', 'cat "$f"'), [body(4)]); // 경로도 이어 붙인다
+  assert.deepEqual(check(CURL, 'b=$(cat body.html)', 'if true; then b+=ok; fi', 'echo "$b"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'b=$(cat body.html)', 'local b+=ok', 'echo "$b"'), [body(4)]);
+  // 짝: = 는 교체, 붙인 결과가 다른 파일이면 통과
+  assert.deepEqual(check(CURL, 'b=$(cat body.html)', 'b=ok', 'echo "$b"'), []);
+  assert.deepEqual(check(CURL, 'b=$(cat body.html)', 'export b=ok', 'echo "$b"'), []);
+  assert.deepEqual(check(CURL, 'f=body', 'f+=.txt', 'cat "$f"'), []);
+  assert.deepEqual(check(CURL, 'b=ok', 'b+=done', 'echo "$b"'), []);
+});
+
+// ---- ② |&: 명령 자신의 리다이렉트 뒤에 표준 오류도 파이프로 ----
+
+test('반례: |&는 표준 오류도 파이프로 보낸다(명시 리다이렉트 뒤에 적용)', () => {
+  // 통과: 표준 오류까지 wc가 받는다
+  for (const cmd of [
+    '{ cat body.html >&2; } |& wc -c',
+    '( head body.html >&2 ) |& wc -c',
+    'cat body.html > /dev/null |& cat', // 2>&1이 나중이라 표준 오류도 /dev/null
+    'cat body.html 2>/dev/null >&2 |& cat',
+    "bash -c 'cat body.html >&2' |& wc -c",
+    '{ cat body.html >&2; } |& wc -c | cat', // wc는 크기만 낸다
+  ]) assert.deepEqual(check(CURL, cmd), [], cmd);
+  assert.deepEqual(check(CURL, '{ cat body.html >&2; } |&', '  wc -c'), []);
+  // 위반: 파이프 뒤가 본문을 내보내거나, |&가 붙지 않은 단계의 표준 오류
+  for (const cmd of [
+    '{ cat body.html >&2; } 2>/dev/null |& cat',
+    '{ cat body.html >&2; } |& head -c 100',
+    '( cat body.html >&2 ) |& cat',
+    'cat body.html >&2 |& wc -c', // >&2가 먼저라 표준 출력은 원래 표준 오류(로그)로
+  ]) assert.deepEqual(check(CURL, cmd), [body(2)], cmd);
+  assert.deepEqual(check(CURL, 'echo x |& { cat body.html >&2; } | wc -c'), [body(2)]);
+  assert.deepEqual(check(CURL, '{ cat body.html >&2; } | wc -c'), [body(2)]); // | 는 표준 오류를 잇지 않는다
+});
+
+// ---- ③ 그룹 안쪽 파이프와 바깥 출력은 다른 stream ----
+
+test('반례: 그룹 2>&1로 바깥 출력에 이어진 안쪽 표준 오류는 안쪽 wc가 아니라 바깥으로 간다', () => {
+  for (const cmd of [
+    '{ cat body.html >&2 | wc -c; } 2>&1',
+    '( head body.html >&2 | wc -c ) 2>&1',
+    '{ cat body.html >&2 | wc -c; } 2>&1 | cat',
+    '{ { cat body.html >&2 | wc -c; } 2>&1; } | cat',
+    "bash -c 'cat body.html >&2 | wc -c' 2>&1 | cat",
+    "bash -c 'cat body.html >&2' 2>&1 > /dev/null", // 표준 오류는 원래 표준 출력(로그)으로
+    '( head body.html >&2 | wc -c ) 2>&1 > /dev/null', // 순서: 2>&1이 먼저
+  ]) assert.deepEqual(check(CURL, cmd), [body(2)], cmd);
+  assert.deepEqual(check(CURL, 'x=$({ cat body.html >&2 | wc -c; } 2>&1)', 'echo "$x"'), [body(3)]);
+  // 짝: 바깥이 폐기·크기 측정이면 통과
+  for (const cmd of [
+    '{ cat body.html >&2 | wc -c; } 2>&1 | wc -c',
+    '{ cat body.html >&2 | wc -c; } 2>/dev/null',
+    '( head body.html >&2 | wc -c ) > /dev/null 2>&1',
+    '{ { cat body.html >&2 | wc -c; } 2>&1; } | wc -c',
+    "bash -c 'cat body.html >&2 | wc -c' 2>&1 | wc -c",
+    '{ cat body.html | wc -c; } 2>&1',
+  ]) assert.deepEqual(check(CURL, cmd), [], cmd);
+  assert.deepEqual(check(CURL, 'x=$({ cat body.html >&2 | wc -c; } 2>/dev/null)', 'echo "$x"'), []);
+});
+
+// ---- ④ if·for·while·case 복합 명령의 파이프·리다이렉션은 명령 전체에 ----
+
+test('반례: 복합 명령(if·for·while·until·case)은 바깥 파이프·리다이렉션과 이어진다', () => {
+  // 위반: 파이프로 본문이 들어와 안에서 출력, 안의 출력이 파이프 뒤에서 출력
+  for (const cmd of [
+    'cat body.html | if true; then cat; fi',
+    'cat body.html | while true; do head -c 100; done',
+    'cat body.html | for x in a; do cat; done',
+    'cat body.html | case "$x" in a) cat;; esac',
+    'if true; then cat body.html; fi | cat',
+    'for x in a; do cat body.html; done | head',
+    'if true; then cat body.html; fi >> "$GITHUB_STEP_SUMMARY"',
+    'if true; then cat body.html; fi >&2 | wc -c',
+    'until false; do cat body.html; done 2>/dev/null | cat',
+    'if cat body.html; then :; fi', // 조건 명령의 출력도 공개
+    'while read -r l; do echo "$l"; done < body.html',
+  ]) assert.deepEqual(check(CURL, cmd), [body(2)], cmd);
+  assert.deepEqual(check(CURL, 'for x in a; do', '  cat body.html', 'done | cat'), [body(2)]);
+  assert.deepEqual(check(CURL, 'if true; then', '  cat body.html', 'fi'), [body(3)]); // 로그에 바로 닿으면 안쪽 줄
+  // 통과: 명령 전체의 폐기·크기 측정
+  for (const cmd of [
+    'if true; then cat body.html; fi > /dev/null',
+    'for x in a; do cat body.html; done | wc -c',
+    'while true; do head body.html; done &> /dev/null',
+    'until false; do cat body.html; done | wc -c',
+    'case "$x" in a) cat body.html;; b) head body.html;; esac > /dev/null',
+    'cat body.html | if true; then wc -c; fi',
+    'cat body.html | while read -r l; do n=1; done',
+    'if true; then cat body.html; else head body.html; fi | wc -c',
+    'if true; then cat body.html; fi > copy.txt',
+  ]) assert.deepEqual(check(CURL, cmd), [], cmd);
+  assert.deepEqual(check(CURL, 'for x in a; do', '  cat body.html', 'done | wc -c'), []);
+  assert.deepEqual(check(CURL, 'if true; then', '  cat body.html', 'fi > /dev/null'), []);
+  assert.deepEqual(check(CURL, 'if true; then cat body.html; fi > copy.txt', 'cat copy.txt'), [body(3, 'copy.txt')]);
+  // 명령 치환 안의 복합 명령
+  assert.deepEqual(check(CURL, 'x=$(if true; then cat body.html; fi)', 'echo "$x"'), [body(3)]);
+  assert.deepEqual(check(CURL, 'x=$(for f in a; do cat body.html; done | wc -c)', 'echo "$x"'), []);
+  assert.deepEqual(check(CURL, 'x=$(if true; then cat body.html; fi > /dev/null)', 'echo "$x"'), []);
+  // 중첩: 안쪽 if의 출력도 바깥 반복문의 파이프를 따른다
+  assert.deepEqual(check(CURL, 'for x in a; do if true; then cat body.html; fi; done | wc -c'), []);
+  assert.deepEqual(check(CURL, 'for x in a; do if true; then cat body.html; fi; done | cat'), [body(2)]);
+  // 반복문: 뒤쪽 대입이 다음 반복의 앞 명령에 닿는다
+  assert.deepEqual(check(CURL, 'for i in 1 2; do', '  echo "$v"', '  v=$(cat body.html)', 'done'), [body(3)]);
+});
+
+// ---- ⑤ 파이프라인의 각 명령은 하위 셸: 그 안의 대입은 밖에 남지 않는다 ----
+
+test('반례: 파이프에 참여한 그룹·명령의 변수 변경은 바깥에 남지 않는다', () => {
+  // 위반: 원래 본문 값이 그대로 남는다
+  assert.deepEqual(check(CURL, 'v=$(cat body.html)', '{ v=safe; } | wc -c', 'echo "$v"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'v=$(cat body.html)', 'echo x | { v=safe; }', 'echo "$v"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'v=$(cat body.html)', 'echo x | while read -r v; do :; done', 'echo "$v"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'v=$(cat body.html)', 'echo x | v=safe', 'echo "$v"'), [body(4)]);
+  // 통과: 파이프 안의 대입은 밖에서 보이지 않는다
+  assert.deepEqual(check(CURL, '{ v=$(cat body.html); } | wc -c', 'echo "$v"'), []);
+  assert.deepEqual(check(CURL, 'cat body.html | while read -r l; do v="$l"; done', 'echo "$v"'), []);
+  assert.deepEqual(check(CURL, 'cat body.html | { read -r v; }', 'echo "$v"'), []);
+  // 짝: 독립 중괄호 그룹·반복문의 대입은 바깥에 남는다
+  assert.deepEqual(check(CURL, 'v=$(cat body.html)', '{ v=safe; }', 'echo "$v"'), []);
+  assert.deepEqual(check(CURL, '{ v=$(cat body.html); }', 'echo "$v"'), [body(3)]);
+  assert.deepEqual(check(CURL, 'while read -r l; do v="$l"; done < body.html', 'echo "$v"'), [body(3)]);
+  // 파이프 안에서 받은 파일은 하위 셸이어도 남는다(파일 시스템)
+  assert.deepEqual(check('curl -s -o body.html "$u" | wc -c', 'cat body.html'), [body(2)]);
 });
 
 // ---- 실제 워크플로 ----
