@@ -10,6 +10,7 @@ _마지막 갱신: 2026-12-12 (CI 검사 시간 줄이기 · 합격 기준: 3년
 - **사용자 상시 지시**: 찾을 때까지 계속(규칙·ML·DL·미국 자료 등), 특이 계좌·레버리지 없음, S&P500 원화 보유는 기준선일 뿐 답이 아님. 한 번 재기는 상시 승인. 짧은 진행 메시지, 요청엔 링크.
 
 ## 현재 상태
+- 2026-12-12 리뷰 지적 손질: 실험실 화면 17차(골든크로스) 결론의 숫자 방향을 LAB_RESULTS와 맞춤(S&P 혼자 11.7%·11.8%가 80/20 9.7%·10.2%보다 높음). `tests/lab.test.mjs`가 "보다 … 대 …로 높았/낮았" 숫자 방향(모든 라운드)과 17차 숫자=LAB_RESULTS를 확인. `tests/manual-workflow-sync.test.mjs` 검사를 조임(줄 끝 주석·step name 무시, `-W ignore` 같은 옵션 값·`a && b` 두 번째 모듈도 셈, 엔진은 `uses:` 값만, gate는 node 스크립트 인자로 판단).
 - 2026-12-12 보안 헤더: `next.config.ts` `headers()`로 모든 경로에 기본 네 가지(허브 상황판 2.41.0·점검 S3와 같음). 테스트 `tests/security-headers.test.mjs`. CSP는 사람이 정함.
 - 2026-12-12 화면 테스트 추가: `scripts/screens/run.mjs`가 DB 없이 화면 9개를 열어 확인(응답·서버 오류·390폭 넘침·스크린샷). 목록은 `scripts/screens/routes.mjs`, 빠진 화면은 `tests/screens-routes.test.mjs`가 잡음. 개발용 `@playwright/test` 추가.
 - 엔진 가동 전에는 PM이 직접 PR로 만들었다. 엔진은 실행 #186을 최종 PR #193까지 완주했다(근거: 커밋 ebe45a6 · PR #193 본문 orch-final:186 표시 · 이슈 #186 완료 기록):

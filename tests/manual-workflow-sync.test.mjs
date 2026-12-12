@@ -12,15 +12,48 @@ import { join } from "node:path";
 const OLD_GATE = "scripts/orch/gate.mjs";
 const NEW_GATE = "$RUNNER_TEMP/orch/gate.mjs";
 const ENGINE_ACTION = "orch-engine@engine-stable";
-const GATE_RUN_RE = /\bnode\s+\S*gate\.mjs/;
 const CF_SKIP = "Cloudflare 키 없음 — 건너뜀";
 
-// 주석 줄·step name 줄은 실행 줄이 아니다.
+// 줄 끝 주석(# …)을 뗀다. 따옴표 안의 #과 단어 중간의 #(a#b)은 주석이 아니다.
+export function stripComment(line) {
+  let q = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (q) {
+      if (c === q) q = null;
+      continue;
+    }
+    if (c === '"' || c === "'") q = c;
+    else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  }
+  return line;
+}
+
+// 실행 줄로 셀 부분: 주석을 뗀 본문. step name 줄은 이름일 뿐 실행 줄이 아니다(null).
+function codePart(line) {
+  const code = stripComment(line);
+  if (/^\s*(-\s*)?name\s*:/.test(code)) return null;
+  return code;
+}
+
+// node 실행에서 스크립트 인자(옵션 뒤 첫 인자, 따옴표 벗김)를 모두 꺼낸다.
+const NODE_RE = /\bnode(?:\s+--?[A-Za-z][\w-]*(?:=\S+)?)*\s+(?:"([^"]*)"|'([^']*)'|([^\s;&|]+))/g;
+export function gateScripts(line) {
+  const code = codePart(line);
+  if (code === null) return [];
+  return [...code.matchAll(NODE_RE)].map((m) => m[1] ?? m[2] ?? m[3]).filter((a) => /(^|\/)gate\.mjs$/.test(a));
+}
+
 function isGateRunLine(line) {
-  const t = line.trim();
-  if (t.startsWith("#")) return false;
-  if (/^(-\s*)?name\s*:/.test(t)) return false;
-  return GATE_RUN_RE.test(line);
+  return gateScripts(line).length > 0;
+}
+
+// step의 `uses:` 값이 허브 엔진 액션일 때만 엔진 단계로 센다(name·run 줄의 같은 글자는 안 셈).
+export function isEngineStep(line) {
+  const code = codePart(line);
+  if (code === null) return false;
+  const m = /^\s*(?:-\s+)?uses\s*:\s*["']?([^"'\s]+)["']?\s*$/.exec(code);
+  return Boolean(m) && m[1].endsWith(`/${ENGINE_ACTION}`);
 }
 
 // 워크플로 본문을 job 단위로 나눈다. `jobs:` 아래 들여쓰기 2칸 `이름:` 줄이 새 job의 시작.
@@ -71,10 +104,11 @@ export function manualWorkflowProblems(manualText, workflows) {
       let engineSeen = false;
       for (const line of job.lines) {
         const t = line.trim();
-        if (!t.startsWith("#") && line.includes(ENGINE_ACTION)) engineSeen = true;
-        if (!isGateRunLine(line)) continue;
+        if (isEngineStep(line)) engineSeen = true;
+        const scripts = gateScripts(line);
+        if (scripts.length === 0) continue;
         gateRuns += 1;
-        if (!line.includes(NEW_GATE)) {
+        if (scripts.some((a) => a !== NEW_GATE)) {
           problems.push(`${file} job ${job.name}: gate 실행 줄이 ${NEW_GATE}가 아님 (${t})`);
         }
         if (!engineSeen) {
@@ -103,15 +137,16 @@ export function manualWorkflowProblems(manualText, workflows) {
   return problems;
 }
 
-const LEDGER_RUN_RE = /\bpython\S*(?:\s+-\S+)*\s+-m\s+quant\.forecast\.([A-Za-z0-9_]+)/;
+// python [옵션 [값]]… -m quant.forecast.<모듈>. 옵션 값(-W ignore, -X dev)도 건너뛴다.
+const LEDGER_RUN_RE = /\bpython[\w.]*(?:\s+-(?!m\b)[A-Za-z]\S*(?:\s+(?!-)[^\s;&|]+)?)*\s+-m\s+quant\.forecast\.([A-Za-z0-9_]+)/g;
 
-/** ledger 워크플로 본문에서 주석이 아닌 실행 줄의 quant.forecast.<모듈> 이름을 모은다. */
+/** ledger 워크플로 본문에서 실행 줄(주석·step name 제외)의 quant.forecast.<모듈> 이름을 모두 모은다. */
 export function ledgerModules(ledgerWorkflowText) {
   const mods = [];
   for (const line of ledgerWorkflowText.split(/\r?\n/)) {
-    if (line.trim().startsWith("#")) continue;
-    const m = LEDGER_RUN_RE.exec(line);
-    if (m && !mods.includes(m[1])) mods.push(m[1]);
+    const code = codePart(line);
+    if (code === null) continue;
+    for (const m of code.matchAll(LEDGER_RUN_RE)) if (!mods.includes(m[1])) mods.push(m[1]);
   }
   return mods;
 }
@@ -331,4 +366,65 @@ test("(f) quant.forecast. 아닌 모듈 실행 줄은 검사하지 않음", () =
   const wf = FAKE_WF + "\n      - run: python -u -m quant.kr.krx_index --what both";
   assert.deepEqual(ledgerModules(wf), ["ledger10", "ledger18"]);
   assert.deepEqual(ledgerManualProblems(FAKE_MANUAL, wf, FAKE_SOURCES), []);
+});
+
+// ---- 빠져나가던 구멍(리뷰 지적) ----
+
+test("(g) 줄 끝 주석·step name 줄의 모듈은 세지 않음", () => {
+  const wf = FAKE_WF + "\n      - run: true # python -m quant.forecast.ledger99\n      - name: python -m quant.forecast.ledger98";
+  assert.deepEqual(ledgerModules(wf), ["ledger10", "ledger18"]);
+});
+
+test("(h) 값 있는 옵션(-W ignore) 뒤의 -m 모듈도 셈", () => {
+  const wf = FAKE_WF + "\n      - run: python -W ignore -X dev -m quant.forecast.ledger16";
+  assert.deepEqual(ledgerModules(wf), ["ledger10", "ledger18", "ledger16"]);
+  const p = ledgerManualProblems(FAKE_MANUAL, wf, { ...FAKE_SOURCES, ledger16: fakeSrc("r16") });
+  assert.deepEqual(p, ["ledger16: 매뉴얼에 ledger/r16/v1/ 없음"]);
+});
+
+test("(i) 한 줄에 a && b면 두 번째 모듈도 셈", () => {
+  const wf = "jobs:\n  run:\n    steps:\n      - run: python -m quant.forecast.ledger10 && python3 -u -m quant.forecast.ledger18";
+  assert.deepEqual(ledgerModules(wf), ["ledger10", "ledger18"]);
+});
+
+test("step name에만 엔진 액션 글자가 있으면 엔진 단계로 안 셈", () => {
+  const fakeEngine = "      - name: orch-engine@engine-stable 흉내";
+  const p = manualWorkflowProblems(GOOD_MANUAL, { "n.yml": wf(job("a", [fakeEngine, GATE_NEW])) });
+  assert.equal(p.length, 1);
+  assert.match(p[0], /n\.yml job a: gate 실행 줄 앞에/);
+});
+
+test("run 줄·주석에만 엔진 액션 글자가 있어도 엔진 단계로 안 셈", () => {
+  const inRun = "        run: echo jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable";
+  const inComment = "      - run: true # uses: x/orch-engine@engine-stable";
+  for (const fake of [inRun, inComment]) {
+    const p = manualWorkflowProblems(GOOD_MANUAL, { "r.yml": wf(job("a", [fake, GATE_NEW])) });
+    assert.equal(p.length, 1, fake);
+    assert.match(p[0], /앞에/);
+  }
+});
+
+test("옛 경로 실행 + 주석에 새 경로를 적어도 잡힘", () => {
+  const sneaky = '        run: node scripts/orch/gate.mjs fable # $RUNNER_TEMP/orch/gate.mjs';
+  const p = manualWorkflowProblems(GOOD_MANUAL, { "s.yml": wf(job("a", [ENGINE, sneaky])) });
+  assert.equal(p.length, 1);
+  assert.match(p[0], /s\.yml job a: gate 실행 줄이/);
+});
+
+test("옛 경로 실행 + 인자에 새 경로 글자를 넣어도 잡힘", () => {
+  const sneaky = '        run: node scripts/orch/gate.mjs "$RUNNER_TEMP/orch/gate.mjs"';
+  const p = manualWorkflowProblems(GOOD_MANUAL, { "s.yml": wf(job("a", [ENGINE, sneaky])) });
+  assert.equal(p.length, 1);
+  assert.match(p[0], /gate 실행 줄이/);
+});
+
+test("새 경로: 따옴표 있음·없음·uses 따옴표 모두 통과", () => {
+  const quotedUses = '      - uses: "jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable"';
+  const bare = "        run: node $RUNNER_TEMP/orch/gate.mjs opus";
+  assert.deepEqual(manualWorkflowProblems(GOOD_MANUAL, { "ok.yml": wf(job("a", [quotedUses, GATE_NAME, bare])) }), []);
+});
+
+test("stripComment: 따옴표 안 #과 단어 중간 #은 남김", () => {
+  assert.equal(stripComment('run: echo "a # b" # 주석'), 'run: echo "a # b" ');
+  assert.equal(stripComment("run: echo a#b"), "run: echo a#b");
 });
