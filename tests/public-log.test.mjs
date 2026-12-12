@@ -13,23 +13,28 @@ export const PENDING_PM_PR = [
 ];
 
 // 처리 순서(워크플로마다)
-// 1) YAML: 실행되는 'run' 값만 셸 스크립트로 꺼낸다(name·env·with 같은 표시용 값은 셸이 아님). 원래 줄 번호를 붙인다.
-//    블록(|·>, 접기 규칙 포함)·따옴표 값(\n 같은 이스케이프·줄 접기)·여러 줄 일반 값·따옴표 키('"run":값')·
+// 1) YAML: 실행되는 'run' 값만 셸 스크립트로 꺼낸다. 부모 경로를 따라 'steps' 시퀀스 항목(또는 맨 위 '- run:' 조각)의 run만 실행으로 보고,
+//    env·with·matrix 아래 run 키와 name 같은 표시용 값은 셸이 아니다. 원래 줄 번호를 붙인다.
+//    블록(|·>, 접기 규칙 포함 — 표시자가 다음 줄에 와도)·따옴표 값(\n 같은 이스케이프·줄 접기)·여러 줄 일반 값·따옴표 키('"run":값')·
 //    인라인 매핑/시퀀스('- { run: … }'·'steps: [{run: …}]', 중첩·여러 줄)를 읽고, 'jobs: # test'처럼 값이 주석뿐인 키 아래도 계속 본다.
-// 2) 줄: 셸 주석 줄은 건너뛰고, 줄 끝 백슬래시로 이어진 줄은 한 줄로 합친다(줄 번호는 시작 줄). heredoc 본문은 그 명령의 입력이다.
-//    ${{ }} 식은 평가하지 않고, 문자열 리터럴('…') 밖의 공백·대소문자만 맞춘 글자 그대로를 한 낱말 조각으로 둔다.
-// 3) 셸: 따옴표·이스케이프·$(...)·`...`·<(...)·변수 참조(실제로 펼쳐지는 것만)를 읽어
+// 2) 셸 글자: run 본문 전체를 한 번에 읽어 따옴표·이스케이프·주석(# 이후, 주석 속 \ 포함)을 먼저 가른 뒤
+//    줄 잇기(\ + 줄바꿈)와 줄 끝 | |& && || (다음 빈 줄·주석 줄 건너뜀)를 처리한다. heredoc 본문은 그 명령의 입력이다.
+//    줄 번호는 파이프라인 첫 낱말의 원래 줄이다. ${{ }} 식은 평가하지 않고, 문자열 리터럴('…') 밖의 공백·대소문자만 맞춘 글자 그대로를 한 낱말 조각으로 둔다.
+// 3) 셸 구조: $(...)·`...`·<(...)·변수 참조(실제로 펼쳐지는 것만)를 읽어
 //    ; && || | ( ) 줄바꿈과 if/then/for/do 같은 예약어로 명령을 나누고, 리다이렉트(< > >> >& <<< <<)를 따로 둔다.
 // 4) 평가: curl -o/--output 파일(/dev/null 제외)을 응답 파일로 모은다(워크플로 전체, 줄 순서 무관 — 고정점).
+//    변수는 run마다 비우고 명령 순서대로 그 시점 값으로 본다(확정 대입은 교체, if·반복·&& 뒤 대입은 더함, 하위 셸 대입은 밖에 안 남음).
 //    명령마다 옵션값(head -n 5의 5)·스크립트(sed·awk·grep의 첫 인자, -e/-f 값)를 입력 파일과 구분하고, 표준 입력('-'·/dev/stdin)도 함께 따라
 //    응답 내용이 로그(표준 출력·표준 오류·$GITHUB_STEP_SUMMARY)에 닿으면 위반이다. 공개 경로에 쓰는 순간(> 리다이렉트·tee·cp) 바로 기록한다.
-//    wc·rm 같은 조용한 명령, > /dev/null·> 파일로 보낸 출력은 로그에 닿지 않는다(> 파일은 그 파일이 응답 파일이 됨).
+//    wc·rm 같은 조용한 명령, sed -i 같은 제자리 편집, sort -o·uniq 입력 출력처럼 파일로 내는 결과,
+//    > /dev/null·> 파일로 보낸 출력은 로그에 닿지 않는다(> 파일·출력 파일은 그 파일이 응답 파일이 됨).
 const OLD_EMPTY_WORDING = '예시 ' + '값';
 const MSG_BODY = '응답 본문 출력';
 const MSG_OLD = '옛 빈 데이터 문구';
 
 // 명령별 인자 규칙. short/long: 값을 하나 받는 옵션. script: 스크립트를 주는 옵션(있으면 첫 인자가 스크립트가 아님).
 // scriptFirst: 첫 인자가 스크립트(파일 아님). quiet: 내용 없이 결과만 내는 옵션.
+// inplace·inplaceArg: 제자리 편집(표준 출력 없음). out: 출력 파일 옵션. outOperand: 두 번째 피연산자가 출력 파일.
 const READ = {
   head: { short: 'nc', long: ['--lines', '--bytes'] },
   tail: { short: 'ncs', long: ['--lines', '--bytes', '--sleep-interval', '--pid', '--max-unchanged-stats'] },
@@ -40,17 +45,29 @@ const READ = {
   more: { short: 'n' },
   strings: { short: 'nte' },
   base64: { short: 'w' },
-  xxd: { short: 'cglso' },
+  xxd: { short: 'cglso', outOperand: true },
   od: { short: 'AjNStw' },
-  sort: { short: 'ktoST' },
-  uniq: { short: 'fsw' },
+  sort: { short: 'ktoST', long: ['--key', '--field-separator', '--output', '--buffer-size', '--temporary-directory'], out: { short: 'o', long: ['--output'] } },
+  uniq: { short: 'fsw', outOperand: true },
   cut: { short: 'bcdf' },
   fold: { short: 'w' },
   fmt: { short: 'w' },
   rev: {},
   paste: { short: 'd' },
-  sed: { short: 'efl', long: ['--expression', '--file', '--line-length'], script: { short: 'ef', long: ['--expression', '--file'] }, scriptFirst: true },
-  awk: { short: 'fvF', long: ['--file', '--assign', '--field-separator'], script: { short: 'f', long: ['--file'] }, scriptFirst: true },
+  sed: {
+    short: 'efl',
+    long: ['--expression', '--file', '--line-length'],
+    script: { short: 'ef', long: ['--expression', '--file'] },
+    scriptFirst: true,
+    inplace: { short: 'i', long: ['--in-place'] },
+  },
+  awk: {
+    short: 'fvFi',
+    long: ['--file', '--assign', '--field-separator', '--include'],
+    script: { short: 'f', long: ['--file'] },
+    scriptFirst: true,
+    inplaceArg: { short: 'i', long: ['--include'] },
+  },
   grep: {
     short: 'efmABC',
     long: ['--regexp', '--file', '--max-count', '--after-context', '--before-context', '--context'],
@@ -186,7 +203,15 @@ function keyMatch(rest) {
   return m ? { key: m[1], len: m[0].length } : null;
 }
 
-// 인라인(flow) 컬렉션 파서. onPair(key, 값|null, 키 위치)
+// YAML 경로: 키 이름(문자열)과 시퀀스 항목(ITEM)의 목록.
+// 실행되는 run = 'steps' 시퀀스 항목(또는 맨 위 시퀀스 항목 — '- run: …' 조각) 매핑의 run. env·with·matrix 아래 run은 데이터다.
+const ITEM = Symbol('item');
+function isStepRun(path) {
+  const n = path.length;
+  return n >= 1 && path[n - 1] === ITEM && (n === 1 || path[n - 2] === 'steps');
+}
+
+// 인라인(flow) 컬렉션 파서. onPair(key, 값|null, 키 위치, 그 매핑의 경로)
 function flowWs(p) {
   for (;;) {
     while (p.k < p.s.length && /\s/.test(p.s[p.k])) p.k++;
@@ -194,10 +219,10 @@ function flowWs(p) {
     return;
   }
 }
-function flowNode(p, onPair) {
+function flowNode(p, onPair, path) {
   flowWs(p);
   const c = p.s[p.k];
-  if (c === '{' || c === '[') { p.k++; flowEntries(p, c === '{' ? '}' : ']', onPair); return null; }
+  if (c === '{' || c === '[') { p.k++; flowEntries(p, c === '{' ? '}' : ']', onPair, path); return null; }
   if (c === '"' || c === "'") {
     const rest = p.s.slice(p.k + 1);
     const e = closeQuote(rest, c);
@@ -214,7 +239,9 @@ function flowNode(p, onPair) {
   }
   return foldLines(p.s.slice(start, p.k).split('\n'));
 }
-function flowEntries(p, close, onPair) {
+function flowEntries(p, close, onPair, path) {
+  // 매핑({)의 쌍은 그 매핑 경로에, 시퀀스([)의 항목(한 쌍짜리 매핑 포함)은 경로 + ITEM에 있다.
+  const at = close === ']' ? [...path, ITEM] : path;
   for (;;) {
     flowWs(p);
     if (p.k >= p.s.length) return;
@@ -222,13 +249,13 @@ function flowEntries(p, close, onPair) {
     if (c === close) { p.k++; return; }
     if (c === ',' || c === '}' || c === ']') { p.k++; continue; }
     const off = p.k;
-    const key = flowNode(p, onPair);
+    const key = flowNode(p, onPair, at);
     flowWs(p);
     if (p.s[p.k] === ':') {
       p.k++;
       flowWs(p);
-      const val = p.k < p.s.length && !',}]'.includes(p.s[p.k]) ? flowNode(p, onPair) : '';
-      if (typeof key === 'string') onPair(key, val, off);
+      const val = p.k < p.s.length && !',}]'.includes(p.s[p.k]) ? flowNode(p, onPair, [...at, key]) : '';
+      if (typeof key === 'string') onPair(key, val, off, at);
     }
     if (p.k === off) p.k++;
   }
@@ -249,13 +276,15 @@ function yamlScripts(body) {
   const phys = body.replace(/\r/g, '').split('\n');
   const scripts = [];
 
-  const flowAt = (i, col) => {
+  const flowAt = (i, col, path) => {
     let src = phys[i].slice(col);
     const starts = [0];
     let j = i;
     while (!flowClosed(src) && j + 1 < phys.length) { src += '\n'; starts.push(src.length); src += phys[++j]; }
     const lineAt = (off) => { let k = 0; while (k + 1 < starts.length && starts[k + 1] <= off) k++; return i + 1 + k; };
-    flowNode({ s: src, k: 0 }, (key, val, off) => { if (key === 'run' && typeof val === 'string') scripts.push(textLines(val, lineAt(off))); });
+    flowNode({ s: src, k: 0 }, (key, val, off, at) => {
+      if (key === 'run' && typeof val === 'string' && isStepRun(at)) scripts.push(textLines(val, lineAt(off)));
+    }, path);
     return j + 1;
   };
 
@@ -319,6 +348,8 @@ function yamlScripts(body) {
     return j + 1;
   };
 
+  // 블록 구조의 부모 경로: { col, el: 키 이름 | ITEM }. 같은 열의 '- '는 그 위 키의 시퀀스(steps:\n- run)일 수 있다.
+  const stack = [];
   let i = 0;
   while (i < phys.length) {
     const raw = phys[i];
@@ -326,22 +357,31 @@ function yamlScripts(body) {
     if (!t || t.startsWith('#')) { i++; continue; }
     let col = indentOf(raw);
     let rest = raw.slice(col);
-    for (let m; (m = /^-(?:[ \t]+|$)/.exec(rest)) && rest; ) { col += m[0].length; rest = rest.slice(m[0].length); }
+    const dash = /^-(?:[ \t]|$)/.test(rest);
+    while (stack.length) {
+      const top = stack.at(-1);
+      if (top.col > col || (top.col === col && !(dash && top.el !== ITEM))) stack.pop();
+      else break;
+    }
+    for (let m; (m = /^-(?:[ \t]+|$)/.exec(rest)) && rest; ) { stack.push({ col, el: ITEM }); col += m[0].length; rest = rest.slice(m[0].length); }
     if (!rest) { i++; continue; }
-    if (rest[0] === '{' || rest[0] === '[') { i = flowAt(i, col); continue; }
+    const path = stack.map((e) => e.el);
+    if (rest[0] === '{' || rest[0] === '[') { i = flowAt(i, col, path); continue; }
     const km = keyMatch(rest);
     if (!km) { i++; continue; }
-    const isRun = km.key === 'run';
+    const isRun = km.key === 'run' && isStepRun(path);
+    stack.push({ col, el: km.key });
     const vcol = col + km.len;
     const v = raw.slice(vcol);
     const vt = v.trim();
     if (!vt || vt.startsWith('#')) {
-      // 값이 다음 줄(더 들여 씀)에 오는 일반·따옴표 값
+      // 값이 다음 줄(더 들여 씀)에 오는 블록(| > |- >-)·일반·따옴표 값. 키·시퀀스·인라인 컬렉션이면 아래 줄에서 계속 본다.
       let j = i + 1;
       while (j < phys.length && (!phys[j].trim() || phys[j].trim().startsWith('#'))) j++;
       if (j < phys.length && indentOf(phys[j]) > col) {
         const r = phys[j].trim();
-        if (!/^-(?:\s|$)/.test(r) && !keyMatch(r) && r[0] !== '{' && r[0] !== '[' && r[0] !== '|' && r[0] !== '>') {
+        if (r[0] === '|' || r[0] === '>') { i = blockAt(j, col, r, isRun); continue; }
+        if (!/^-(?:\s|$)/.test(r) && !keyMatch(r) && r[0] !== '{' && r[0] !== '[') {
           i = scalarAt(j, indentOf(phys[j]), col, isRun);
           continue;
         }
@@ -351,7 +391,7 @@ function yamlScripts(body) {
     }
     const off = vcol + (v.length - v.trimStart().length);
     if (/^[|>]/.test(vt)) i = blockAt(i, col, vt, isRun);
-    else if (vt[0] === '{' || vt[0] === '[') i = flowAt(i, off);
+    else if (vt[0] === '{' || vt[0] === '[') i = flowAt(i, off, [...path, km.key]);
     else i = scalarAt(i, off, col, isRun);
   }
   return scripts;
@@ -421,17 +461,47 @@ function expandText(s) {
 
 const OP = /^(?:&>>|&>|\d*>>|\d*>&|\d*>\||\d*>|\d*<<<|\d*<<-|\d*<<|\d*<&|\d*<|\|\||\|&|\||&&|;;|;|&|\(|\))/;
 
+// 줄 끝에 오면 명령이 다음 줄로 이어지는 연산자(사이의 빈 줄·주석 줄도 건너뜀).
+const CONTINUES = new Set(['|', '|&', '&&', '||']);
+
+// heredoc 본문: i(다음 줄 첫 글자)부터 구분자 줄까지 읽고, 구분자 줄 다음 위치를 돌려준다.
+function readHeredoc(s, i, h) {
+  const body = [];
+  while (i < s.length) {
+    const nl = s.indexOf('\n', i);
+    let l = s.slice(i, nl < 0 ? s.length : nl);
+    i = nl < 0 ? s.length : nl + 1;
+    if (h.strip) l = l.replace(/^\t+/, '');
+    if (l.trimEnd() === h.delim) break;
+    body.push(l);
+  }
+  h.op.heredoc = { body: body.join('\n'), quoted: h.quoted };
+  return i;
+}
+
+// 스크립트 전체를 한 번에 읽는다: 따옴표·이스케이프·주석을 먼저 가르고 나서 줄 잇기(\)·줄 끝 연산자를 처리한다.
+// 주석 속 백슬래시는 줄 잇기가 아니다. 낱말·연산자에는 시작 위치 p를 붙인다.
 function tokenize(s) {
   const toks = [];
+  const pending = []; // 구분자를 읽었지만 본문을 아직 못 읽은 heredoc
   let i = 0;
   while (i < s.length) {
     const c = s[i];
-    if (c === '\n') { toks.push({ t: 'op', v: ';' }); i++; continue; } // 따옴표 밖 줄바꿈은 명령 구분
+    if (c === '\n') {
+      // 따옴표 밖 줄바꿈은 명령 구분. 단 | && || 로 끝난 줄은 다음 줄로 이어진다.
+      const last = toks.at(-1);
+      if (!(last && last.t === 'op' && CONTINUES.has(last.v))) toks.push({ t: 'op', v: ';', p: i });
+      i++;
+      while (pending.length) i = readHeredoc(s, i, pending.shift());
+      continue;
+    }
     if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
+    if (c === '\\' && s[i + 1] === '\n') { i += 2; continue; } // 낱말 사이의 줄 잇기
     if (c === '#') { while (i < s.length && s[i] !== '\n') i++; continue; } // 낱말 첫 글자의 # 부터는 주석
     if ((c === '<' || c === '>') && s[i + 1] === '(') {
       const e = matchParen(s, i + 1);
       const w = newWord();
+      w.p = i;
       w.subs.push(s.slice(i + 2, e - 1));
       w.v = SUB;
       w.proc = c;
@@ -440,11 +510,18 @@ function tokenize(s) {
       continue;
     }
     const op = OP.exec(s.slice(i));
-    if (op) { toks.push({ t: 'op', v: op[0] }); i += op[0].length; continue; }
+    if (op) { toks.push({ t: 'op', v: op[0], p: i }); i += op[0].length; continue; }
     const w = newWord();
+    w.p = i;
     while (i < s.length) {
       const ch = s[i];
-      if (ch === '\\') { w.quoted = true; if (s[i + 1] !== '\n') w.v += s[i + 1] ?? ''; i += 2; continue; }
+      if (ch === '\\') {
+        if (s[i + 1] === '\n') { i += 2; continue; } // 낱말 안의 줄 잇기
+        w.quoted = true;
+        w.v += s[i + 1] ?? '';
+        i += 2;
+        continue;
+      }
       if (ch === "'") { w.quoted = true; const j = s.indexOf("'", i + 1); const e = j < 0 ? s.length : j; w.v += s.slice(i + 1, e); i = e + 1; continue; }
       if (ch === '"') {
         w.quoted = true;
@@ -466,6 +543,8 @@ function tokenize(s) {
       w.v += ch;
       i++;
     }
+    const prev = toks.at(-1);
+    if (prev && prev.t === 'op' && /^\d*<<-?$/.test(prev.v)) pending.push({ op: prev, delim: w.v, quoted: w.quoted, strip: prev.v.endsWith('-') });
     toks.push(w);
   }
   return toks;
@@ -478,23 +557,33 @@ function subWord(w, off) {
   return { t: 'w', v: w.v.slice(off), subs: w.subs.slice(subsBefore), refs, quoted: w.quoted, proc: null };
 }
 
-// 결과: 파이프라인 목록. 파이프라인 = 명령 목록, 명령 = { words, assigns, redirs }.
-function parse(tokens, heredocs = []) {
+// 결과: 파이프라인 목록. 파이프라인 = 명령 목록(+ p: 첫 낱말 위치), 명령 = { words, assigns, redirs, cond }.
+// cond: if/while/until/for/case 안이거나 && || 뒤라서 실행이 확정되지 않은 명령(그 대입은 이전 값을 덮어쓰지 않는다).
+function parse(tokens) {
   const pipes = [];
+  const newCmd = () => ({ words: [], assigns: [], redirs: [], cond: false });
   let pipe = [];
-  let cmd = { words: [], assigns: [], redirs: [] };
+  let cmd = newCmd();
   let mode = null; // null | 'case' | { name, words } (for/select)
-  let hd = 0;
+  let depth = 0;
+  let andor = false;
+  let start = -1;
+  const mark = (t) => { if (start < 0 && t.p !== undefined) start = t.p; };
   const endCmd = () => {
-    if (cmd.words.length || cmd.assigns.length || cmd.redirs.length) pipe.push(cmd);
-    cmd = { words: [], assigns: [], redirs: [] };
+    if (cmd.words.length || cmd.assigns.length || cmd.redirs.length) { cmd.cond = depth > 0 || andor; pipe.push(cmd); }
+    cmd = newCmd();
   };
   const endPipe = () => {
     endCmd();
-    if (pipe.length) pipes.push(pipe);
+    if (pipe.length) { pipe.p = start; pipes.push(pipe); }
     pipe = [];
-    if (mode && mode !== 'case' && mode.name) pipes.push([{ words: [], redirs: [], assigns: [{ name: mode.name, words: mode.words }] }]);
+    if (mode && mode !== 'case' && mode.name) {
+      const loopVar = [{ words: [], redirs: [], assigns: [{ name: mode.name, words: mode.words }], cond: true }];
+      loopVar.p = start;
+      pipes.push(loopVar);
+    }
     mode = null;
+    start = -1;
   };
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
@@ -503,11 +592,12 @@ function parse(tokens, heredocs = []) {
       if (/[<>]/.test(t.v)) {
         const target = tokens[k + 1]?.t === 'w' ? tokens[++k] : null;
         const r = { op: t.v, target };
-        if (/^\d*<<-?$/.test(t.v)) r.heredoc = heredocs[hd++];
-        if (!mode) cmd.redirs.push(r);
+        if (/^\d*<<-?$/.test(t.v)) r.heredoc = t.heredoc;
+        if (!mode) { mark(t); cmd.redirs.push(r); }
         continue;
       }
       endPipe();
+      andor = t.v === '&&' || t.v === '||';
       continue;
     }
     if (mode === 'case') continue;
@@ -519,45 +609,31 @@ function parse(tokens, heredocs = []) {
     }
     if (!cmd.words.length) {
       const a = /^([A-Za-z_]\w*)\+?=/.exec(t.v);
-      if (a) { cmd.assigns.push({ name: a[1], words: [subWord(t, a[0].length)] }); continue; }
-      if (KEYWORDS.has(t.v) && !t.quoted) continue;
-      if ((t.v === 'for' || t.v === 'select') && !t.quoted) { mode = { name: '', words: [] }; continue; }
-      if (t.v === 'case' && !t.quoted) { mode = 'case'; continue; }
+      if (a) { mark(t); cmd.assigns.push({ name: a[1], words: [subWord(t, a[0].length)] }); continue; }
+      if (!t.quoted) {
+        if (t.v === 'if' || t.v === 'while' || t.v === 'until') depth++;
+        else if (t.v === 'fi' || t.v === 'done' || t.v === 'esac') depth = Math.max(0, depth - 1);
+        if (KEYWORDS.has(t.v)) continue;
+        if (t.v === 'for' || t.v === 'select') { depth++; mark(t); mode = { name: '', words: [] }; continue; }
+        if (t.v === 'case') { depth++; mode = 'case'; continue; }
+      }
     }
+    mark(t);
     cmd.words.push(t);
   }
   endPipe();
   return pipes;
 }
 
-// 셸 스크립트(줄 목록) → 단위(논리 줄) 목록. 주석 줄을 빼고, \ 줄 잇기를 합치고, heredoc 본문을 떼어 둔다.
-function shellUnits(lines) {
-  const units = [];
-  let i = 0;
-  while (i < lines.length) {
-    const first = lines[i];
-    if (first.text.trim().startsWith('#')) { i++; continue; }
-    let text = replaceExprs(first.text);
-    while (/(?:^|[^\\])(?:\\\\)*\\$/.test(text) && i + 1 < lines.length) text = text.slice(0, -1) + replaceExprs(lines[++i].text);
-    i++;
-    const toks = tokenize(text);
-    const heredocs = [];
-    for (let k = 0; k < toks.length; k++) {
-      const t = toks[k];
-      if (t.t !== 'op' || !/^\d*<<-?$/.test(t.v) || toks[k + 1]?.t !== 'w') continue;
-      const delim = toks[k + 1].v;
-      const body = [];
-      while (i < lines.length) {
-        let l = lines[i++].text;
-        if (t.v.endsWith('-')) l = l.replace(/^\t+/, '');
-        if (l.trimEnd() === delim) break;
-        body.push(replaceExprs(l));
-      }
-      heredocs.push({ body: body.join('\n'), quoted: toks[k + 1].quoted });
-    }
-    units.push({ line: first.line, toks, heredocs });
-  }
-  return units;
+// 셸 스크립트(줄 목록) → 파이프라인 목록. 파이프라인마다 첫 낱말의 원래 줄 번호(line)를 붙인다.
+function shellPipes(lines) {
+  const starts = [];
+  let text = '';
+  lines.forEach((l, k) => { if (k) text += '\n'; starts.push(text.length); text += replaceExprs(l.text); });
+  const lineOf = (p) => { let k = 0; while (k + 1 < starts.length && starts[k + 1] <= p) k++; return lines[k]?.line ?? 0; };
+  const pipes = parse(tokenize(text));
+  for (const pipe of pipes) pipe.line = lineOf(Math.max(0, pipe.p));
+  return pipes;
 }
 
 // ---- 3) 평가 ----
@@ -589,18 +665,27 @@ function evalPipe(pipe, ctx, line) {
   return stream;
 }
 
-function evalTokens(toks, ctx, line, heredocs) {
+function evalTokens(toks, ctx, line) {
   const out = new Set();
-  for (const pipe of parse(toks, heredocs)) union(out, evalPipe(pipe, ctx, line));
+  for (const pipe of parse(toks)) union(out, evalPipe(pipe, ctx, line));
   return out;
 }
 
 const evalText = (text, ctx, line) => evalTokens(tokenize(text), ctx, line);
 
+// 하위 셸($(...)·bash -c): 안에서 바꾼 변수는 밖으로 나오지 않는다. (변수 값 Set은 바꾸지 않고 새로 만들어 넣으므로 얕은 복사로 충분)
+function subshell(ctx, fn) {
+  const saved = [ctx.vars, ctx.strs, ctx.dyn];
+  ctx.vars = new Map(saved[0]);
+  ctx.strs = new Map(saved[1]);
+  ctx.dyn = new Set(saved[2]);
+  try { return fn(); } finally { [ctx.vars, ctx.strs, ctx.dyn] = saved; }
+}
+
 // 낱말을 펼친 값에 실린 응답 파일(명령 치환 출력 + 실제로 펼쳐지는 변수).
 function wordBody(w, ctx, line) {
   const out = new Set();
-  for (const inner of w.subs) union(out, evalText(/^\s*<(?![<(])/.test(inner) ? `cat ${inner}` : inner, ctx, line));
+  for (const inner of w.subs) union(out, subshell(ctx, () => evalText(/^\s*<(?![<(])/.test(inner) ? `cat ${inner}` : inner, ctx, line)));
   for (const r of w.refs) union(out, ctx.vars.get(r.name));
   return out;
 }
@@ -611,22 +696,28 @@ function fileTaint(w, ctx, line) {
   return new Set(wordPaths(w, ctx).filter((f) => ctx.files.has(f)));
 }
 
-function addVar(ctx, name, files) {
-  if (!files.size) return;
-  if (!ctx.vars.has(name)) ctx.vars.set(name, new Set());
-  union(ctx.vars.get(name), files);
+// 변수 값을 그 명령 시점에 정한다. 확정 대입은 이전 경로·본문 정보를 바꾸고, 조건부(cond) 대입은 이전 값에 더한다.
+// taint: 값에 실린 응답 내용, strs: 글자 그대로의 경로 후보, dyn: 값을 다 모름(명령 치환·read).
+function setVar(ctx, name, taint, strs, dyn, cond) {
+  if (cond) {
+    taint = union(new Set(ctx.vars.get(name)), taint);
+    strs = union(new Set(ctx.strs.get(name)), strs);
+    dyn = dyn || ctx.dyn.has(name);
+  }
+  if (strs.size > 8) dyn = true;
+  ctx.vars.set(name, taint);
+  ctx.strs.set(name, strs);
+  if (dyn) ctx.dyn.add(name);
+  else ctx.dyn.delete(name);
 }
 
-function assign(ctx, name, words, line) {
+function assign(ctx, name, words, line, cond) {
   const taint = new Set();
   for (const w of words) union(taint, wordBody(w, ctx, line));
-  addVar(ctx, name, taint);
-  if (ctx.dyn.has(name)) return;
-  if (words.some((w) => w.subs.length || w.proc)) { ctx.dyn.add(name); return; }
-  if (!ctx.strs.has(name)) ctx.strs.set(name, new Set());
-  const vals = ctx.strs.get(name);
-  for (const w of words) for (const p of wordPaths(w, ctx)) vals.add(p);
-  if (vals.size > 8) ctx.dyn.add(name);
+  const dyn = words.some((w) => w.subs.length || w.proc);
+  const strs = new Set();
+  if (!dyn) for (const w of words) for (const p of wordPaths(w, ctx)) strs.add(p);
+  setVar(ctx, name, taint, strs, dyn, cond);
 }
 
 // 출력 대상: stream(표준 출력 = 파이프·명령 치환·로그로 이어짐) | log(공개 로그) | null | file
@@ -687,33 +778,55 @@ function parseArgs(spec, args) {
   const sLong = spec.script?.long ?? [];
   const qShort = spec.quiet?.short ?? '';
   const qLong = spec.quiet?.long ?? [];
+  // inplace: 제자리 편집 플래그(sed -i[접미사]·--in-place[=접미사]) — 같은 낱말의 나머지 글자는 백업 접미사.
+  const iShort = spec.inplace?.short ?? '';
+  const iLong = spec.inplace?.long ?? [];
+  // inplaceArg: 값이 'inplace'일 때 제자리 편집(gawk -i inplace). out: 결과를 쓸 파일(sort -o).
+  const iaShort = spec.inplaceArg?.short ?? '';
+  const iaLong = spec.inplaceArg?.long ?? [];
+  const oShort = spec.out?.short ?? '';
+  const oLong = spec.out?.long ?? [];
   const operands = [];
   let scriptGiven = false;
   let quiet = false;
+  let inplace = false;
+  let out = null;
   let opts = true;
   for (let k = 0; k < args.length; k++) {
     const a = args[k].v;
     if (opts && a === '--') { opts = false; continue; }
     if (opts && a.startsWith('--')) {
       const name = a.split('=')[0];
+      const eq = a.includes('=');
+      const val = eq ? subWord(args[k], name.length + 1) : args[k + 1];
       if (sLong.includes(name)) scriptGiven = true;
       if (qLong.includes(name)) quiet = true;
-      if (!a.includes('=')) { if (long.includes(name)) k++; else if (long2.includes(name)) k += 2; }
+      if (iLong.includes(name)) inplace = true;
+      if (iaLong.includes(name) && val?.v === 'inplace') inplace = true;
+      if (oLong.includes(name) && val) out = val;
+      if (!eq) { if (long.includes(name)) k++; else if (long2.includes(name)) k += 2; }
       continue;
     }
     if (opts && a.length > 1 && a.startsWith('-') && !args[k].proc) {
       for (let j = 1; j < a.length; j++) {
         const ch = a[j];
+        if (iShort.includes(ch)) { inplace = true; break; }
         if (sShort.includes(ch)) scriptGiven = true;
         if (qShort.includes(ch)) quiet = true;
-        if (short.includes(ch)) { if (j === a.length - 1) k++; break; }
+        if (short.includes(ch)) {
+          const val = j < a.length - 1 ? subWord(args[k], j + 1) : args[k + 1];
+          if (iaShort.includes(ch) && val?.v === 'inplace') inplace = true;
+          if (oShort.includes(ch) && val) out = val;
+          if (j === a.length - 1) k++;
+          break;
+        }
       }
       continue;
     }
     operands.push(args[k]);
   }
   if (spec.scriptFirst && !scriptGiven) operands.shift();
-  return { operands, quiet };
+  return { operands, quiet, inplace, out };
 }
 
 const isStdin = (w) => !w.proc && (w.v === '-' || w.v === '/dev/stdin' || w.v === '/dev/fd/0');
@@ -780,13 +893,13 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
     const ops = operandsOf(args, name === 'read' ? 'adinNptu' : 'dnOsuCc');
     const names = name === 'read' ? ops.map((w) => w.v) : [ops.at(-1)?.v ?? 'MAPFILE'];
     args.forEach((a, k) => { if (name === 'read' && /^-\w*a$/.test(a.v)) names.push(args[k + 1]?.v); });
-    for (const n of names) if (n) { addVar(ctx, n, src); ctx.dyn.add(n); }
+    for (const n of names) if (n) setVar(ctx, n, new Set(src), new Set(), true, ctx.cond);
     return new Set();
   }
   if (DECLARE.has(name)) {
     for (const w of args) {
       const a = /^([A-Za-z_]\w*)\+?=/.exec(w.v);
-      if (a) assign(ctx, a[1], [subWord(w, a[0].length)], line);
+      if (a) assign(ctx, a[1], [subWord(w, a[0].length)], line, ctx.cond);
     }
     return new Set();
   }
@@ -803,8 +916,8 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
   if (SHELLS.has(name) || name === 'eval') {
     const c = name === 'eval' ? 0 : args.findIndex((w) => /^-\w*c\w*$/.test(w.v));
     if (c < 0 || (name !== 'eval' && !args[c + 1])) return new Set(sin);
-    const script = name === 'eval' ? args.map((w) => w.v).join(' ') : args[c + 1].v;
-    return evalText(script, ctx, line);
+    if (name === 'eval') return evalText(args.map((w) => w.v).join(' '), ctx, line);
+    return subshell(ctx, () => evalText(args[c + 1].v, ctx, line));
   }
   if (SILENT.has(name)) return new Set();
   if (name === 'tee') {
@@ -836,20 +949,28 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
   }
   if (FILTER.has(name)) return new Set(sin);
   if (READ[name]) {
-    const { operands, quiet } = parseArgs(READ[name], args);
+    const spec = READ[name];
+    const parsed = parseArgs(spec, args);
+    let { operands, out: outW } = parsed;
+    // uniq·xxd: 두 번째 피연산자는 출력 파일('-'면 표준 출력).
+    if (spec.outOperand && operands.length >= 2) { outW = operands[1]; operands = operands.slice(0, 1); }
     const out = new Set();
     const files = operands.filter((w) => !isStdin(w));
     // 피연산자가 없거나 '-'·/dev/stdin이 있으면 표준 입력도 읽는다(일반 파일과 함께여도).
     if (!files.length || operands.some(isStdin)) union(out, sin);
     for (const w of files) union(out, fileTaint(w, ctx, line));
-    return quiet ? new Set() : out;
+    // 제자리 편집(sed -i)은 결과를 그 파일에 다시 쓴다 — 표준 출력에는 아무것도 나오지 않는다(그 파일은 여전히 응답 파일).
+    if (parsed.quiet || parsed.inplace) return new Set();
+    if (outW && !isStdin(outW) && outW.v !== '-') return send(out, destOf(outW, fds.fd1, fds.fd2, ctx), ctx, line);
+    return out;
   }
   // 모르는 명령: 받은 입력과 <(...) 인자를 그대로 내보낼 수 있다고 본다(보수적).
   return union(new Set(sin), procIn());
 }
 
 function evalCmd(cmd, streamIn, ctx, line) {
-  for (const a of cmd.assigns) assign(ctx, a.name, a.words, line);
+  // 'X=1 cmd'의 X는 그 명령에만 붙는다 — 이전 값을 지우지 않도록 조건부처럼 더한다(보수적).
+  for (const a of cmd.assigns) assign(ctx, a.name, a.words, line, !!cmd.cond || cmd.words.length > 0);
   const argBodies = cmd.words.map((w) => wordBody(w, ctx, line));
   // 표준 입력: < 파일·heredoc·<<< 가 있으면 그것, 없으면 파이프 앞 단계(첫 명령이면 null).
   let stdin = streamIn;
@@ -865,18 +986,28 @@ function evalCmd(cmd, streamIn, ctx, line) {
   // 'done < 파일'·'done < <(...)': 반복문 안의 read가 읽는다.
   if (!cmd.words.length) { if (redirIn && stdin.size) union(ctx.loopStdin, stdin); return new Set(); }
   const fds = resolveFds(cmd.redirs, ctx);
+  ctx.cond = !!cmd.cond;
   const out = runWords(cmd.words, argBodies, stdin, fds, ctx, line);
   return send(out, fds.fd1, ctx, line);
 }
 
+// 응답 파일(ctx.files)은 워크플로 전체에서 줄 순서와 무관하게 모은다(고정점 반복).
+// 변수는 run마다 새 셸이라 비우고 시작해, 명령 순서대로 그 시점의 값으로 평가한다(뒤의 대입이 앞 명령에 거슬러 가지 않음).
 function checkWorkflow(body) {
-  const units = yamlScripts(body).flatMap(shellUnits);
-  const ctx = { files: new Set(), vars: new Map(), strs: new Map(), dyn: new Set(), loopStdin: new Set(), problems: new Set() };
-  const sum = (m) => [...m.values()].reduce((n, s) => n + s.size, 0);
-  const size = () => ctx.files.size + sum(ctx.vars) + sum(ctx.strs) + ctx.dyn.size + ctx.loopStdin.size + ctx.problems.size;
+  const scripts = yamlScripts(body).map(shellPipes);
+  const ctx = { files: new Set(), problems: new Set(), cond: false };
+  // 'while read …; do …; done < 파일'은 read가 먼저 평가되므로 반복문 입력만 run별로 반복 사이에 남긴다.
+  const loops = scripts.map(() => new Set());
+  const size = () => ctx.files.size + ctx.problems.size + loops.reduce((n, s) => n + s.size, 0);
   for (let pass = 0; pass < 50; pass++) {
     const before = size();
-    for (const u of units) leak(ctx, u.line, evalTokens(u.toks, ctx, u.line, u.heredocs));
+    scripts.forEach((pipes, k) => {
+      ctx.vars = new Map();
+      ctx.strs = new Map();
+      ctx.dyn = new Set();
+      ctx.loopStdin = loops[k];
+      for (const pipe of pipes) leak(ctx, pipe.line, evalPipe(pipe, ctx, pipe.line));
+    });
     if (size() === before) break;
   }
   return [...ctx.problems]
@@ -1240,6 +1371,137 @@ test('반례: 따옴표 run의 \\n·접힌 빈 줄은 명령 구분이다', () =
   assert.deepEqual(steps('      - run: "echo ok', '          cat body.html"'), []);
   assert.deepEqual(steps('      - run: echo ok', '          cat body.html'), []);
   assert.deepEqual(steps('      - run: >', '          echo ok', '          cat body.html'), []);
+});
+
+// ---- 검수 반례(수정 2회차) ① YAML: 다음 줄의 블록 표시자 ----
+
+test('반례: run: 다음 줄의 | > |- >- 블록 표시자도 본문을 꺼낸다(원래 줄 번호)', () => {
+  const B = 'y.yml:4 응답 본문 출력 (body)';
+  assert.deepEqual(yaml('- run:', '    |', '      curl -o body "$u"', '      cat body'), [B]);
+  assert.deepEqual(yaml('- run:', '    |-', '      curl -o body "$u"', '      head body'), [B]);
+  assert.deepEqual(yaml('- run: # 설명', '    |', '      curl -o body "$u"', '      cat body'), [B]);
+  assert.deepEqual(yaml('- run:', '    # 설명', '    |', '      curl -o body "$u"', '      cat body'), ['y.yml:5 응답 본문 출력 (body)']);
+  assert.deepEqual(yaml('- run:', '    >', '      curl -o body "$u"', '', '      cat body'), ['y.yml:5 응답 본문 출력 (body)']);
+  assert.deepEqual(yaml('- run:', '    >-', '      curl -o body "$u"', '', '      cat body'), ['y.yml:5 응답 본문 출력 (body)']);
+  assert.deepEqual(
+    yaml('jobs:', '  t:', '    steps:', '      - run:', '          |', '            curl -o body "$u"', '            head body'),
+    ['y.yml:7 응답 본문 출력 (body)'],
+  );
+  // 짝: 같은 모양에서 크기만 재면 통과, > 로 접혀 curl 인자가 되면 통과
+  assert.deepEqual(yaml('- run:', '    |', '      curl -o body "$u"', '      wc -c body'), []);
+  assert.deepEqual(yaml('- run:', '    >', '      curl -o body "$u"', '      cat body'), []);
+});
+
+// ---- ② YAML: steps 항목의 run만 실행, env·with·matrix 아래 run은 데이터 ----
+
+test('반례: env·with·matrix 아래 run 키는 실행되지 않는다(블록·인라인 모두)', () => {
+  const steps = (...l) => yaml('jobs:', '  t:', '    steps:', '      - run: curl -s -o body.html "$u"', ...l);
+  assert.deepEqual(yaml('env:', `  run: echo "${OLD}"`), []);
+  assert.deepEqual(yaml(`env: { run: echo "${OLD}" }`), []);
+  assert.deepEqual(steps('      - uses: actions/x@v1', '        with:', '          run: cat body.html'), []);
+  assert.deepEqual(steps('      - name: x', '        env:', '          run: cat body.html', '        run: wc -c body.html'), []);
+  assert.deepEqual(steps('      - uses: actions/x@v1', '        with: { run: cat body.html }'), []);
+  assert.deepEqual(steps('      - { env: { run: cat body.html }, run: wc -c body.html }'), []);
+  assert.deepEqual(yaml('jobs:', '  t:', '    steps: [{run: curl -s -o body.html x}, {with: {run: cat body.html}}]'), []);
+  assert.deepEqual(
+    yaml('jobs:', '  t:', '    strategy:', '      matrix:', '        include:', '          - run: cat body.html', '    steps:', '      - run: curl -s -o body.html "$u"'),
+    [],
+  );
+  // 짝: 실제 steps 항목(맨 위 '- run:' 조각, 같은 열 시퀀스 포함)의 run은 실행
+  assert.deepEqual(yaml(`- run: echo "${OLD}"`), [`y.yml:1 옛 빈 데이터 문구`]);
+  assert.deepEqual(yaml('steps:', '- run: curl -s -o body.html "$u"', '- run: cat body.html'), ['y.yml:3 응답 본문 출력 (body.html)']);
+  assert.deepEqual(steps('      - { env: { run: wc -c body.html }, run: cat body.html }'), ['y.yml:5 응답 본문 출력 (body.html)']);
+  assert.deepEqual(steps('      - name: x', '        env:', '          X: "1"', '        run: cat body.html'), ['y.yml:8 응답 본문 출력 (body.html)']);
+});
+
+// ---- ③ 셸: 주석 속 백슬래시는 줄 잇기가 아니다 ----
+
+test('반례: 주석 끝의 \\ 다음 줄은 독립 명령이고, 따옴표 안 #은 주석이 아니다', () => {
+  assert.deepEqual(check(CURL, 'echo ok # test \\', 'cat body.html'), [body(3)]);
+  assert.deepEqual(check(CURL, 'echo ok # test \\', 'head body.html'), [body(3)]);
+  assert.deepEqual(check(CURL, '# 설명 \\', 'cat body.html'), [body(3)]);
+  assert.deepEqual(check(CURL, 'echo ok \\\\', 'cat body.html'), [body(3)]); // \\ 는 백슬래시 글자
+  assert.deepEqual(check(CURL, 'echo "# 제목"; cat body.html'), [body(2)]);
+  assert.deepEqual(check(CURL, "echo 'a # b' \\", '  && cat body.html'), [body(3)]);
+  // 짝: 진짜 줄 잇기면 다음 줄은 echo의 인자, 따옴표 안의 줄바꿈도 명령 구분이 아니다
+  assert.deepEqual(check(CURL, 'echo "a # b" \\', '  cat body.html'), []);
+  assert.deepEqual(check(CURL, 'echo "a', 'cat body.html"'), []);
+  assert.deepEqual(check(CURL, 'echo "a', 'b"', 'cat body.html'), [body(4)]);
+  assert.deepEqual(check(CURL, 'cat <<EOF', 'x', 'EOF', 'cat body.html'), [body(5)]);
+});
+
+// ---- ④ 셸: 줄 끝 | && || 는 다음 줄로 이어진다 ----
+
+test('반례: 줄 끝 파이프는 다음 줄(빈 줄·주석 건너뜀)까지 한 파이프라인으로 본다', () => {
+  assert.deepEqual(check(CURL, 'cat body.html |', 'wc -c'), []);
+  assert.deepEqual(check(CURL, 'cat body.html |', '', '  # 크기만', '  wc -c'), []);
+  assert.deepEqual(check(CURL, 'cat body.html | # 크기만', '  wc -c'), []);
+  assert.deepEqual(check(CURL, 'head body.html |&', '  wc -c'), []);
+  assert.deepEqual(check(CURL, 'test -s body.html ||', '  wc -c body.html'), []);
+  // 짝: 이어진 다음 명령이 내용을 내보내면 파이프라인 시작 줄로 위반
+  assert.deepEqual(check(CURL, 'cat body.html |', '  cat'), [body(2)]);
+  assert.deepEqual(check(CURL, 'cat body.html |', '', '  # 앞부분', '  head -c 100'), [body(2)]);
+  assert.deepEqual(check(CURL, 'cat body.html |', '  tee /dev/stderr |', '  wc -c'), [body(2)]);
+  assert.deepEqual(check(CURL, 'test -s body.html &&', '  cat body.html'), [body(3)]);
+});
+
+// ---- ⑤ 변수: 명령 시점의 값, 재대입은 교체, run 사이 누출 없음 ----
+
+test('반례: 변수 재대입은 그 뒤 명령에만, 이전 curl 경로로 거슬러 가지 않는다', () => {
+  const one = (s) => publicLogProblems({ 't.yml': wf(s) });
+  assert.deepEqual(one('curl -o body "$u"; f=body; f=notes; head "$f"'), []);
+  assert.deepEqual(one('f=body; curl -o "$f" "$u"; f=notes; cat "$f"'), []);
+  assert.deepEqual(check(CURL, 'f=body.html', 'f=notes.txt', 'head "$f"'), []);
+  assert.deepEqual(check('f=notes.txt', 'curl -s -o "$f" "$u"', 'f=body.html', 'cat "$f"'), []);
+  assert.deepEqual(check(CURL, 'v=$(cat body.html)', 'v=ok', 'echo $v'), []);
+  assert.deepEqual(check(CURL, 'x=$(v=$(cat body.html); echo ok)', 'echo "$v"'), []); // 하위 셸 안 대입
+  // 짝: 반대 순서·조건부 대입·같은 run 안이면 위반
+  assert.deepEqual(one('f=notes; f=body; curl -o "$f" "$u"; cat "$f"'), [`t.yml:${L(1)} 응답 본문 출력 (body)`]);
+  assert.deepEqual(check(CURL, 'f=notes.txt', 'f=body.html', 'cat "$f"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'v=ok', 'v=$(cat body.html)', 'echo $v'), [body(4)]);
+  assert.deepEqual(check(CURL, 'f=body.html', 'if [ -n "$x" ]; then f=notes.txt; fi', 'cat "$f"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'f=notes.txt', 'if [ -n "$x" ]; then', '  f=body.html', 'fi', 'cat "$f"'), [body(6)]);
+  assert.deepEqual(check(CURL, 'v=$(cat body.html)', '[ -n "$x" ] && v=ok', 'echo "$v"'), [body(4)]);
+  assert.deepEqual(check(CURL, 'x=$(v=$(cat body.html); echo "$v")', 'echo "$x"'), [body(3)]);
+});
+
+test('반례: 서로 다른 run 사이에는 셸 변수가 이어지지 않는다(응답 파일은 워크플로 전체)', () => {
+  const steps = (...l) => yaml('jobs:', '  t:', '    steps:', '      - run: curl -s -o body.html "$u"; v=$(cat body.html); f=body.html', ...l);
+  assert.deepEqual(steps('      - run: echo "$v"'), []);
+  assert.deepEqual(steps('      - run: f=notes.txt; cat "$f"'), []);
+  // 짝: 파일 자체는 다음 run에서도 응답 파일
+  assert.deepEqual(steps('      - run: cat body.html'), ['y.yml:5 응답 본문 출력 (body.html)']);
+  assert.deepEqual(steps('      - run: |', '          v=$(head body.html)', '          echo "$v"'), ['y.yml:7 응답 본문 출력 (body.html)']);
+});
+
+// ---- ⑥ 출력 대상: 제자리 편집·출력 파일 옵션 ----
+
+test('반례: sed -i·--in-place(백업 접미사·결합 옵션)는 표준 출력이 없다', () => {
+  for (const cmd of [
+    'sed -i s/a/b/ body.html',
+    'sed --in-place s/a/b/ body.html',
+    'sed -i.bak s/a/b/ body.html',
+    "sed -i'' -e s/a/b/ body.html",
+    'sed -ni s/a/b/p body.html',
+    'sed --in-place=.bak -e s/a/b/ body.html',
+    'sed -E -i s/a/b/ body.html',
+    'sed -e s/a/b/ -i body.html',
+    "gawk -i inplace '{print}' body.html",
+    'sort -o sorted.txt body.html',
+    'sort --output=sorted.txt body.html',
+    'uniq body.html out.txt',
+  ]) assert.deepEqual(check(CURL, cmd), [], cmd);
+  // 짝: 일반 출력은 위반, 제자리 편집 뒤 따로 찍으면 그 줄, 출력 파일을 찍으면 그 파일
+  assert.deepEqual(check(CURL, 'sed -i s/a/b/ body.html', 'cat body.html'), [body(3)]);
+  assert.deepEqual(check(CURL, "sed -n '/-i/p' body.html"), [body(2)]); // 스크립트 속 -i
+  assert.deepEqual(check(CURL, 'sed -e -i body.html'), [body(2)]); // -e의 값(스크립트)인 -i
+  assert.deepEqual(check(CURL, 'sed -- -i body.html'), [body(2)]); // -- 뒤의 -i는 스크립트
+  assert.deepEqual(check(CURL, 'sed -i s/a/b/ notes.txt; sed -n 1p body.html'), [body(2)]);
+  assert.deepEqual(check(CURL, "awk -i lib '{print}' body.html"), [body(2)]);
+  assert.deepEqual(check(CURL, 'sort -o sorted.txt body.html', 'cat sorted.txt'), [body(3, 'sorted.txt')]);
+  assert.deepEqual(check(CURL, 'sort -o /dev/stderr body.html'), [body(2)]);
+  assert.deepEqual(check(CURL, 'uniq body.html'), [body(2)]);
+  assert.deepEqual(check(CURL, 'uniq body.html -'), [body(2)]);
 });
 
 // ---- 실제 워크플로 ----
