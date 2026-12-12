@@ -10,6 +10,7 @@ _마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사
 - **사용자 상시 지시**: 찾을 때까지 계속(규칙·ML·DL·미국 자료 등), 특이 계좌·레버리지 없음, S&P500 원화 보유는 기준선일 뿐 답이 아님. 한 번 재기는 상시 승인. 짧은 진행 메시지, 요청엔 링크.
 
 ## 현재 상태
+- 2026-12-12 뉴스·공시 특성 코드: `quant/text_panel.py`(DB 읽기 전용 → 종목×거래일 표)와 `quant/forecast/text_feats.py`(실험실 날짜×종목 특성 dict, `with_text`로 넣고 빼기 비교). 매일 워크플로 연결은 사람·PM이 PR로 결정하고, 평가는 자료가 쌓인 뒤 설계로 한다. 실험 아님(시도 0).
 - 2026-12-12 보안 알림(Dependabot) 10건 고침: ws·postcss·glob·minimatch·terser 모두 간접 의존성. `npm audit fix`로 wrangler 4.173·@opennextjs/cloudflare 1.21(같은 큰 버전 안)을 올려 ws·glob·minimatch 해결, Next가 묶은 postcss 8.4.31·@node-minify/terser가 묶은 terser 5.46.0은 `package.json` `overrides`로 올림. `npm audit` 0건. 테스트 `tests/dependency-floor.test.mjs`(허브와 같은 방식)가 옛 버전·overrides 빠짐을 막음. Next 16으로 올리는 큰 변경은 하지 않음.
 - 2026-12-12 리뷰 지적 손질: 실험실 화면 17차(골든크로스) 결론의 숫자 방향을 LAB_RESULTS와 맞춤(S&P 혼자 11.7%·11.8%가 80/20 9.7%·10.2%보다 높음). `tests/lab.test.mjs`가 "보다 … 대 …로 높았/낮았" 숫자 방향(모든 라운드)과 17차 숫자=LAB_RESULTS를 확인. `tests/manual-workflow-sync.test.mjs` 검사를 조임(줄 끝 주석·step name 무시, `-W ignore` 같은 옵션 값·`a && b` 두 번째 모듈도 셈, 엔진은 `uses:` 값만, gate는 node 스크립트 인자로 판단).
 - 2026-12-12 보안 헤더: `next.config.ts` `headers()`로 모든 경로에 기본 네 가지(허브 상황판 2.41.0·점검 S3와 같음). 테스트 `tests/security-headers.test.mjs`. CSP는 사람이 정함.
