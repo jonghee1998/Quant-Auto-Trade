@@ -922,7 +922,110 @@ const CLOSED = { k: 'closed' };
 const ASSIGN_RE = /^([A-Za-z_]\w*)(\[[^\]]*\])?(\+?)=/;
 // 입력 스트림. 다 읽었는지(소진)는 경로마다 다르므로 Shell.used(경로 상태)에 둔다.
 const inStream = (taints) => ({ k: 'in', st: { taints } });
-const ALTS = 16; // 낱말 글자 후보 최대 개수
+// 낱말 경로 후보 최대 개수(경로 비교용). 옛 문구 검사는 후보를 자르지 않는 seq(조각별 후보 열)로 한다.
+const ALTS = 256;
+const OLD = '예시 값';
+const uniq = (xs) => [...new Set(xs)];
+// 조각별 글자 후보 열(pieces)을 이어 붙인 어느 조합이든 needle을 만들 수 있는가.
+// 상태 = 지금까지 글자의 끝이 needle 앞부분과 겹치는 최대 길이(KMP). 조합 수와 무관하게 정확하다.
+function mayContain(pieces, needle = OLD) {
+  let states = new Set([0]);
+  for (const alts of pieces) {
+    const next = new Set();
+    for (const k of states)
+      for (const a of uniq(alts)) {
+        const s = needle.slice(0, k) + a;
+        if (s.includes(needle)) return true;
+        let m = Math.min(needle.length - 1, s.length);
+        while (m > 0 && !s.endsWith(needle.slice(0, m))) m--;
+        next.add(m);
+      }
+    states = next;
+  }
+  return false;
+}
+const seqOf = (w) => w.seq ?? [w.alts ?? [w.text]];
+// 낱말들을 공백 하나로 이은 조각 열(echo 출력)
+const joinSeq = (ws) => ws.flatMap((w, i) => (i ? [[' '], ...seqOf(w)] : seqOf(w)));
+// 미설정·모르는 값의 자리 글자(파일 이름·옛 문구와 겹치지 않음)
+const holdOf = (name) => `\${${name}}`;
+
+// sed 스크립트에 q·Q(남은 입력을 읽지 않고 끝냄)가 있을 수 있는가. 해석할 수 없으면 true(소진 미확정).
+function sedMayQuit(s) {
+  let i = 0;
+  const n = s.length;
+  const skipTo = (chs) => {
+    while (i < n && !chs.includes(s[i])) i++;
+  };
+  const delimited = (d) => {
+    while (i < n) {
+      if (s[i] === '\\') i += 2;
+      else if (s[i++] === d) return;
+    }
+    throw new Error('sed');
+  };
+  const digits = () => {
+    while (i < n && /\d/.test(s[i])) i++;
+  };
+  const addr = () => {
+    if (/\d/.test(s[i])) {
+      digits();
+      if (s[i] === '~') {
+        i++;
+        digits();
+      }
+    } else if (s[i] === '$') i++;
+    else if (s[i] === '+' || s[i] === '~') {
+      i++;
+      digits();
+    } else if (s[i] === '/' || s[i] === '\\') {
+      const d = s[i] === '/' ? '/' : s[i + 1];
+      i += s[i] === '/' ? 1 : 2;
+      delimited(d);
+      while (i < n && 'IM'.includes(s[i])) i++;
+    } else return false;
+    return true;
+  };
+  const sp = () => {
+    while (i < n && ' \t'.includes(s[i])) i++;
+  };
+  try {
+    while (i < n) {
+      if (' \t\n;}'.includes(s[i])) {
+        i++;
+        continue;
+      }
+      if (addr()) {
+        sp();
+        if (s[i] === ',') {
+          i++;
+          sp();
+          addr();
+        }
+      }
+      sp();
+      while (s[i] === '!') {
+        i++;
+        sp();
+      }
+      const c = s[i++];
+      if (c === undefined) break;
+      if (c === 'q' || c === 'Q') return true;
+      if (c === '{') continue;
+      if (c === 's' || c === 'y') {
+        const d = s[i++];
+        delimited(d);
+        delimited(d);
+        if (c === 's') skipTo(';\n}');
+      } else if ('aic#'.includes(c)) skipTo('\n');
+      else if ('rRwWe:btTvlL'.includes(c)) skipTo(c === ':' || 'rRwW'.includes(c) ? '\n' : ';\n}');
+      else if (!'=dDgGhHnNpPxzF'.includes(c)) return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
 const fresh = (taints) => taints.map((x) => ({ file: x.file, line: null })); // 변수·캡처에 담기면 찍는 줄에서 보고
 const baseName = (x) => (x ?? '').split('/').pop();
 const isSummary = (p) => /GITHUB_STEP_SUMMARY|github\.step_summary/.test(p);
@@ -1070,7 +1173,7 @@ class Shell {
     this.strs = new Map(s.strs);
     this.used = new Set(s.used);
   }
-  // 합치기: 본문 오염은 어느 경로든 있으면 남기고(합집합), 글자 값은 모두 같을 때만,
+  // 합치기: 본문 오염과 글자 후보는 어느 경로든 있으면 남기고(합집합),
   // 입력 소진은 모든 경로가 소진했을 때만 인정한다.
   join(states) {
     const vars = new Map();
@@ -1079,13 +1182,11 @@ class Shell {
         const seen = new Set();
         vars.set(k, [...(vars.get(k) ?? []), ...v].filter((x) => !seen.has(`${x.file}\0${x.line}`) && seen.add(`${x.file}\0${x.line}`)));
       }
-    // 글자 값은 모든 경로에서 알 때만 남기고, 경로마다 다르면 후보 목록(최대 ALTS개)으로 합친다
+    // 글자 후보: 어느 경로에서든 알 수 있는 값은 모두 남기고, 그 변수가 미설정·모르는 값인 경로는
+    // 자리 글자(${이름})를 후보에 더한다. 후보 수 때문에 알려진 값을 버리지 않는다.
     const strs = new Map();
-    for (const [k] of states[0].strs) {
-      if (!states.every((s) => s.strs.has(k))) continue;
-      const vs = [...new Set(states.flatMap((s) => s.strs.get(k)))];
-      if (vs.length <= ALTS) strs.set(k, vs);
-    }
+    const keys = new Set(states.flatMap((s) => [...s.strs.keys()]));
+    for (const k of keys) strs.set(k, uniq(states.flatMap((s) => (s.strs.has(k) ? s.strs.get(k) : [holdOf(k)]))));
     const used = new Set([...states[0].used].filter((x) => states.every((s) => s.used.has(x))));
     return { vars, strs, used };
   }
@@ -1114,14 +1215,20 @@ class Shell {
     let alts = [''];
     let known = true;
     const taints = [];
+    const seq = []; // 조각별 글자 후보 열(자르지 않음)
+    const cat = (opts) => {
+      alts = uniq(alts.flatMap((a) => [opts].flat().map((o) => a + o))).slice(0, ALTS);
+    };
     const add = (opts) => {
-      alts = alts.flatMap((a) => [opts].flat().map((o) => a + o)).slice(0, ALTS);
+      cat(opts);
+      seq.push([opts].flat());
     };
     for (const x of parts) {
       if (x.t === 'lit') add(x.v);
       else if (x.t === 'dq') {
         const v = this.val(x.parts, t);
-        add(v.alts);
+        cat(v.alts);
+        seq.push(...v.seq);
         known &&= v.known;
         taints.push(...v.taints);
       } else if (x.t === 'var') {
@@ -1138,10 +1245,12 @@ class Shell {
             known = false;
           } else if (x.name === '#') add(String(this.args.length));
           else if (a.length === 1) {
-            add(a[0].alts ?? a[0].text);
+            cat(a[0].alts ?? a[0].text);
+            seq.push(...seqOf(a[0]));
             known &&= a[0].known;
           } else {
-            add(a.map((e) => e.text).join(' '));
+            cat(a.map((e) => e.text).join(' '));
+            seq.push(...joinSeq(a));
             known &&= a.every((e) => e.known);
           }
           continue;
@@ -1177,7 +1286,7 @@ class Shell {
         }
       }
     }
-    return { text: alts[0], alts, taints, known };
+    return { text: alts[0], alts, taints, known, seq };
   }
   capture(body, t) {
     const buf = [];
@@ -1384,12 +1493,23 @@ class Shell {
     if (!known || (append && !this.strs.has(name))) this.strs.delete(name);
     else this.strs.set(name, append ? this.strs.get(name).flatMap((a) => alts.map((b) => a + b)).slice(0, ALTS) : alts);
   }
+  // 값 전체를 알 수 없어도 옛 문구가 될 수 있으면 그 후보는 버리지 않는다
+  keepOld(name) {
+    this.strs.set(name, [OLD, holdOf(name)]);
+  }
   assign(w) {
     const m = ASSIGN_RE.exec(w.text);
     if (!m) return;
     this.setVar(m[1], fresh(w.taints), m[3] === '+');
     const alts = (w.alts ?? [w.text]).filter((a) => a.startsWith(m[0])).map((a) => a.slice(m[0].length));
-    this.setStr(m[1], alts, w.known && !m[2] && alts.length > 0, m[3] === '+');
+    const ok = w.known && !m[2] && alts.length > 0;
+    if (!ok || (m[3] === '+' && !this.strs.has(m[1]))) {
+      // 이름(ASCII)과 = 는 옛 문구의 글자와 겹치지 않으므로 낱말 전체 조각 열로 본다
+      if (mayContain(seqOf(w))) this.keepOld(m[1]);
+      else if (!(m[3] === '+' && this.strs.get(m[1])?.some((x) => x.includes(OLD)))) this.strs.delete(m[1]);
+      return;
+    }
+    this.setStr(m[1], alts, true, m[3] === '+');
   }
   simple(node, t, ref, amp = false) {
     const ws = [];
@@ -1433,11 +1553,10 @@ class Shell {
   run(name, rest, t, line) {
     const out = (taints) => this.emit(t.get(1), taints, line);
     const fileIn = (ws, all = true) => ws.flatMap((w) => (w.text === '-' ? this.readIn(t, 0, all) : this.fileTaint(w.alts ?? w.text)));
-    const argOf = (w) => ({ text: w.text, alts: w.alts, taints: w.taints, known: w.known });
-    const OLD = '예시 값';
+    const argOf = (w) => ({ text: w.text, alts: w.alts, taints: w.taints, known: w.known, seq: w.seq });
     if (name === 'echo') {
-      // echo 는 인자를 공백 하나로 이어 찍는다
-      if (rest.map((w) => w.text).join(' ').includes(OLD)) this.report(line, null);
+      // echo 는 인자를 공백 하나로 이어 찍는다. 갈래마다 다른 값은 어느 조합이든 옛 문구가 되면 잡는다.
+      if (mayContain(joinSeq(rest))) this.report(line, null);
       out(rest.flatMap((w) => w.taints));
       return;
     }
@@ -1445,12 +1564,24 @@ class Shell {
       const r = opts(rest, 'v');
       const v = lastOpt(r.o, '-v');
       const taints = r.pos.flatMap((w) => w.taints);
-      const text = printfText(r.pos.map((w) => w.text));
+      // 인자별 글자 후보의 모든 조합으로 서식을 채운다. 조합이 너무 많으면 인자를 이어 붙인 조각 열로도 본다.
+      const choices = r.pos.map((w) => uniq(w.alts ?? [w.text]));
+      const n = choices.reduce((a, c) => a * c.length, 1);
+      let texts = null;
+      if (n <= 4096) {
+        texts = [[]];
+        for (const c of choices) texts = texts.flatMap((p) => c.map((x) => [...p, x]));
+        texts = uniq(texts.map(printfText));
+      }
+      const bad = texts ? texts.some((x) => x.includes(OLD)) : mayContain(joinSeq(r.pos));
       if (v) {
         this.setVar(v.v, fresh(taints));
-        this.setStr(v.v, [text], r.pos.every((w) => w.known));
+        // 후보를 다 셀 수 없어도 옛 문구가 될 수 있으면 그 후보는 남긴다
+        if (texts && r.pos.every((w) => w.known)) this.strs.set(v.v, texts);
+        else if (bad) this.keepOld(v.v);
+        else this.strs.delete(v.v);
       } else {
-        if (text.includes(OLD)) this.report(line, null);
+        if (bad) this.report(line, null);
         out(taints);
       }
       return;
@@ -1559,8 +1690,23 @@ class Shell {
     if (SCRIPTED[name]) {
       const [short, long, scriptOpts] = SCRIPTED[name];
       const r = opts(rest, short, long);
-      const files = r.o.some((x) => scriptOpts.includes(x.n)) ? r.pos : r.pos.slice(1);
-      const taints = files.length ? fileIn(files) : this.readIn(t, 0, true);
+      const given = r.o.filter((x) => scriptOpts.includes(x.n));
+      const files = given.length ? r.pos : r.pos.slice(1);
+      // 스크립트 글자 후보(파일로 준 스크립트는 내용을 모름 → null)
+      const scripts = given.length
+        ? given.map((x) => (['-f', '--file', '--from-file'].includes(x.n) ? null : { alts: x.va ?? [x.v ?? ''], known: true }))
+        : r.pos.length
+          ? [{ alts: r.pos[0].alts ?? [r.pos[0].text], known: r.pos[0].known }]
+          : [];
+      const unknownScript = (s) => !s || !s.known || s.alts.some((a) => a.includes('${') || a.includes('$('));
+      // 조기 종료할 수 있으면(남은 입력을 안 읽을 수 있으면) 입력 소진을 확정하지 않는다.
+      let early = false;
+      if (name === 'grep') early = r.o.some((x) => ['-m', '--max-count', '-q', '--quiet', '--silent', '-l', '--files-with-matches', '-L', '--files-without-match'].includes(x.n));
+      else if (name === 'sed') early = !scripts.length || scripts.some((s) => unknownScript(s) || s.alts.some(sedMayQuit));
+      else if (name === 'awk') early = scripts.some((s) => unknownScript(s) || s.alts.some((a) => /\b(exit|nextfile)\b/.test(a)));
+      else if (name === 'jq')
+        early = r.o.some((x) => x.n === '-n' || x.n === '--null-input') || scripts.some((s) => unknownScript(s) || s.alts.some((a) => /\b(input|halt|halt_error)\b/.test(a)));
+      const taints = files.length ? fileIn(files, !early) : this.readIn(t, 0, !early);
       if (name === 'sed' && r.o.some((x) => x.n === '-i' || x.n === '--in-place')) return;
       if (name === 'grep' && r.o.some((x) => QUIET_GREP.has(x.n))) return;
       out(taints);
@@ -1577,7 +1723,9 @@ class Shell {
       return;
     }
     if (COUNT_ONLY.has(name)) {
-      if (!opts(rest).pos.length) this.readIn(t, 0, true);
+      // 피연산자가 없거나 - 가 있으면 표준 입력을 읽는다. cmp 는 처음 다른 곳에서 멈출 수 있어 소진을 확정하지 않는다.
+      const pos = opts(rest).pos;
+      if (!pos.length || pos.some((w) => w.text === '-') || (name === 'cmp' && pos.length < 2)) this.readIn(t, 0, name !== 'cmp');
       return;
     }
     if (SILENT.has(name)) return;
@@ -1706,6 +1854,39 @@ const PASS = [
     'cat body.html > "$d"',
   ]],
   ['예시·값이 따로 떨어진 출력은 옛 문구가 아님', ['echo 예시', 'echo 값', 'echo "예시값"', "printf '%s\\n' 예시 값"]],
+  // 입력 소진: 끝까지 읽는 것이 확실하면 뒤 cat에 남는 것이 없다(명시적 - 도 표준 입력)
+  ['grep·sed·awk·wc·md5sum이 표준 입력을 끝까지 읽음', [
+    GET,
+    '{ grep ok >/dev/null; cat; } <body.html',
+    '{ grep -c ok; cat; } < body.html',
+    '{ grep -e ok - >/dev/null; cat; } < body.html',
+    '{ sed -n p >/dev/null; cat; } < body.html',
+    "{ sed 's/q/Q/;y/q/Q/' >/dev/null; cat; } < body.html",
+    "{ sed -n '/quit/p' >/dev/null; cat; } < body.html",
+    "{ awk '{n++} END {print n}' >/dev/null; cat; } < body.html",
+    '{ wc -c -; cat; } < body.html',
+    '{ wc -c notes.txt -; cat; } < body.html',
+    '{ wc -l - notes.txt; cat; } < body.html',
+    '{ md5sum -; cat; } < body.html',
+  ]],
+  ['한 갈래에서만 설정한 파일 이름이 본문 파일이 아님', [
+    GET,
+    'if test "$x"; then f=notes.txt; fi',
+    'cat "$f"',
+    'test "$x" && g=notes.txt',
+    'head "$g"',
+    'case "$m" in a) h=notes.txt ;; esac',
+    'cat < "$h"',
+  ]],
+  ['한 갈래에서만 설정한 저장 경로가 다른 파일', ['test "$x" && o=x.html', 'curl -s -o "$o" "$u"', 'cat notes.txt']],
+  ['분기 어느 쪽도 옛 문구가 아님', ['if test "$x"; then m=ok; else m=fine; fi', 'echo "$m"', 'if a; then n=예시; fi', 'echo "$n"', 'printf "%s\\n" "$m"']],
+  ['함수 호출 뒤 위치 인자 복원(본문 파일이 아님)', [
+    GET,
+    'f() { :; }',
+    'g() { f body.html; cat "$1"; }',
+    'g notes.txt',
+    'cat "$1"',
+  ]],
 ];
 
 for (const [name, lines] of PASS) {
@@ -1812,6 +1993,73 @@ const FAIL = [
   // 값 없는 옵션 뒤 파일
   ['hexdump -C 뒤 파일', [GET, 'hexdump -C body.html', 'hexdump -Cv body.html'], [body(2), body(3)]],
   ['column -t·od -c·dd if=', [GET, 'column -t body.html', 'od -An -c body.html', 'dd if=body.html', 'dd if=body.html of=/dev/stderr'], [body(2), body(3), body(4), body(5)]],
+  // 한 갈래에서만 설정한 파일 이름: 실행될 수 있는 갈래의 후보를 남긴다
+  ['then 한 갈래에서만 파일 이름 설정', [GET, 'if test "$x"; then f=body.html; fi', 'cat "$f"'], [body(3)]],
+  ['&& 로만 파일 이름 설정', [GET, 'test "$x" && f=body.html', 'head "$f"'], [body(3)]],
+  ['|| 로만 파일 이름 설정', [GET, 'test "$x" || f=./body.html', 'cat < "$f"'], [body(3)]],
+  ['기본 갈래 없는 case에서만 파일 이름 설정', [GET, 'case "$m" in a) f=body.html ;; esac', 'tail "$f"'], [body(3)]],
+  ['미리 아는 값이 있고 한 갈래에서만 바꿈', [GET, 'f=notes.txt', 'if a; then f=body.html; fi', 'cat "$f"', 'g=body.html', 'test "$x" && g=notes.txt', 'cat "$g"'], [body(4), body(7)]],
+  ['조건부 저장 경로 뒤 같은 파일 출력', ['test "$x" && o=body.html', 'curl -s -o "$o" "$u"', 'head body.html', 'if a; then p=x.html; fi', 'curl -s --output "$p" "$u"', 'cat x.html'], [body(3), body(6, 'x.html')]],
+  // 조기 종료할 수 있는 명령은 입력을 다 읽었다고 보지 않는다
+  ['grep -m·--max-count·-q·-l 뒤 cat이 나머지 출력', [
+    GET,
+    '{ grep -m 1 ok >/dev/null; cat; } <body.html',
+    '{ grep -m1 ok >/dev/null; cat; } <body.html',
+    '{ grep --max-count=1 ok >/dev/null; cat; } <body.html',
+    '{ grep --max-count 1 ok >/dev/null; cat; } <body.html',
+    '{ grep -q ok; cat; } <body.html',
+    '{ grep -l ok; cat; } <body.html',
+    '{ grep -m 1 ok - >/dev/null; cat; } <body.html',
+    '{ egrep -qm1 ok; cat; } <body.html',
+  ], [body(2), body(3), body(4), body(5), body(6), body(7), body(8), body(9)]],
+  ['sed q·Q 뒤 cat이 나머지 출력', [
+    GET,
+    "{ sed 1q >/dev/null; cat; } < body.html",
+    "{ sed -n '3Q' >/dev/null; cat; } < body.html",
+    "{ sed -e p -e '/x/q' >/dev/null; cat; } < body.html",
+    "{ sed -n '1{p;q}' >/dev/null; cat; } < body.html",
+    "{ sed 's/a/b/;2q' - >/dev/null; cat; } < body.html",
+    '{ sed -f prog.sed >/dev/null; cat; } < body.html',
+  ], [body(2), body(3), body(4), body(5), body(6), body(7)]],
+  ['awk exit·jq -n 뒤 cat이 나머지 출력', [
+    GET,
+    "{ awk 'NR==1{exit}' >/dev/null; cat; } < body.html",
+    "{ jq -n 'input' >/dev/null; cat; } < body.html",
+  ], [body(2), body(3)]],
+  ['wc가 다른 파일만 읽으면 뒤 cat이 출력', [GET, '{ wc -c notes.txt; cat; } < body.html', '{ md5sum notes.txt; cat; } < body.html'], [body(2), body(3)]],
+  // 옛 문구: 갈래 순서와 무관하게 어느 후보든 출력될 수 있으면 잡음
+  ['분기 어느 쪽이든 옛 문구면 echo 잡음(순서 무관)', [
+    'if test "$x"; then msg=ok; else msg="예시 값"; fi',
+    'echo "$msg"',
+    'if test "$x"; then msg2="예시 값"; else msg2=ok; fi',
+    'echo "$msg2"',
+    '[ -n "$y" ] && m3=예시',
+    'echo "$m3 값"',
+    'case "$k" in a) m4=no ;; b) m4="예시" ;; esac',
+    'echo "$m4" 값',
+  ], [old(2), old(4), old(6), old(8)]],
+  ['분기 후보로 만든 printf·printf -v 옛 문구', [
+    'if test "$x"; then msg=ok; else msg="예시 값"; fi',
+    'printf "%s\\n" "$msg"',
+    'printf -v z "[%s]" "$msg"',
+    'echo "$z"',
+    'if a; then w=x; else w=예시; fi',
+    'printf "%s 값\\n" "$w"',
+  ], [old(2), old(4), old(6)]],
+  // 함수: 중첩 호출과 호출 뒤 위치 인자 복원
+  ['중첩 함수에 파일 이름 전달', [GET, 'inner() { cat "$1"; }', 'outer() { inner "$1"; }', 'outer body.html'], [body(2)]],
+  ['중첩 함수에 본문 전달', [GET, 'p() { echo "$1"; }', 'q() { p "$2"; }', 'q ok "$(cat body.html)"'], [body(2)]],
+  ['반복 몸통에서만 파일 이름 설정', [GET, 'while read -r l; do f=body.html; done < notes.txt', 'cat "$f"', 'for x in $list; do g=body.html; done', 'head "$g"'], [body(3), body(5)]],
+  ['값 일부를 몰라도 옛 문구가 들어간 변수·printf -v', [
+    'msg="$(date) 예시 값"',
+    'echo "$msg"',
+    'printf -v z "%s 예시 값" "$(date)"',
+    'echo "$z"',
+    'a="예시"; a+=" 값"',
+    'echo "$a"',
+  ], [old(2), old(4), old(6)]],
+  ['cmp는 처음 다른 곳에서 멈출 수 있어 뒤 cat이 출력', [GET, '{ cmp - notes.txt; cat; } < body.html', '{ sha256sum; cat; } < body.html'], [body(2)]],
+  ['다른 함수 호출 뒤 바깥 함수의 $1이 복원됨',[GET, 'f() { :; }', 'g() { f notes.txt; cat "$1"; }', 'g body.html'], [body(3)]],
 ];
 
 for (const [name, lines, want] of FAIL) {
