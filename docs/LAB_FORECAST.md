@@ -343,3 +343,4 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 - **점검 범위 테스트**: `quant/forecast/ledger*.py`(ledger_health 제외)를 소스 글자로 읽어 `ROOT = f"ledger/<이름>/{VERSION}"`을 가진 모듈이 모두 `LEDGERS`에 있는지 `tests/test_ledger_health.py`가 확인한다. 새 장부 모듈을 만들면 `LEDGERS`에 넣지 않으면 테스트가 실패한다.
 - **점검 범위 테스트의 한계**: `quant/forecast/ledger*.py` 이름과 `ROOT = f"ledger/<이름>/{VERSION}"` 형식만 본다. 다른 디렉터리(`quant/kr/` 등)나 다른 파일 이름·형식으로 생긴 장부는 잡지 못한다 — 그런 장부를 만들면 점검에 직접 더해야 한다.
 - 수익·신호·보유·state 값은 읽지도 찍지도 않는다. 주문 없음.
+- 뉴스·공시 특성 연결 도구(실험 아님, 새 라운드 아님): `quant/text_panel.py` → `quant/forecast/text_feats.py`(`wide`·`with_text`) → `features.stack`. 쓰는 법은 `docs/LAB.md` 규칙 절 아래.
