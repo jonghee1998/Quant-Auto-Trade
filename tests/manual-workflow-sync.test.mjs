@@ -2,6 +2,7 @@
 // - 매뉴얼에 옛 관문 경로(scripts/orch/gate.mjs)가 남아 있으면 안 된다(2026-12-11 허브 엔진 전환 때 지워짐).
 // - 워크플로의 gate 실행 줄은 job마다 허브 엔진 액션 뒤에서 $RUNNER_TEMP/orch/gate.mjs를 불러야 한다.
 // - deploy-cf가 키 없을 때 건너뛰면 매뉴얼의 Cloudflare 줄도 '건너뜀'이라고 적어야 한다.
+// - ledger.yml이 실행하는 quant.forecast.<모듈>의 R2 경로(ledger/…/<VERSION>/)가 매뉴얼에 적혀 있어야 한다.
 // 인터넷 없이 파일만 읽는다(.github/workflows는 읽기만).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -99,6 +100,41 @@ export function manualWorkflowProblems(manualText, workflows) {
     }
   }
 
+  return problems;
+}
+
+const LEDGER_RUN_RE = /\bpython\S*(?:\s+-\S+)*\s+-m\s+quant\.forecast\.([A-Za-z0-9_]+)/;
+
+/** ledger 워크플로 본문에서 주석이 아닌 실행 줄의 quant.forecast.<모듈> 이름을 모은다. */
+export function ledgerModules(ledgerWorkflowText) {
+  const mods = [];
+  for (const line of ledgerWorkflowText.split(/\r?\n/)) {
+    if (line.trim().startsWith("#")) continue;
+    const m = LEDGER_RUN_RE.exec(line);
+    if (m && !mods.includes(m[1])) mods.push(m[1]);
+  }
+  return mods;
+}
+
+/**
+ * @param {string} manualText docs/ORCH_MANUAL.md 본문
+ * @param {string} ledgerWorkflowText .github/workflows/ledger.yml 본문
+ * @param {Record<string, string>} moduleSources {모듈이름: .py 본문}
+ * @returns {string[]} 문제 문구(없으면 빈 배열)
+ */
+export function ledgerManualProblems(manualText, ledgerWorkflowText, moduleSources) {
+  const problems = [];
+  for (const mod of ledgerModules(ledgerWorkflowText)) {
+    const src = moduleSources[mod];
+    const ver = src && /^VERSION\s*=\s*"([^"]+)"/m.exec(src);
+    const root = src && /^ROOT\s*=\s*f"([^"{}]+)\/\{VERSION\}"/m.exec(src);
+    if (!ver || !root) {
+      problems.push(`${mod}: ROOT를 읽을 수 없음`);
+      continue;
+    }
+    const path = `${root[1]}/${ver[1]}/`;
+    if (!manualText.includes(path)) problems.push(`${mod}: 매뉴얼에 ${path} 없음`);
+  }
   return problems;
 }
 
@@ -228,4 +264,71 @@ test("gate.mjs를 쓰는 워크플로가 하나도 없으면 (2)는 건너뜀", 
   const wfs = { "plain.yml": wf(job("build", ["        run: npm test"])) };
   assert.deepEqual(manualWorkflowProblems(manual, wfs), []);
   assert.deepEqual(manualWorkflowProblems(manual, {}), []);
+});
+
+// ---- ledger 장부 모듈 ↔ 매뉴얼 R2 경로 ----
+
+const realLedgerWf = readFileSync(join(root, ".github/workflows/ledger.yml"), "utf8");
+const realModules = ledgerModules(realLedgerWf);
+const realSources = Object.fromEntries(
+  realModules.map((m) => [m, readFileSync(join(root, "quant/forecast", `${m}.py`), "utf8")]),
+);
+
+test("실제 ledger 워크플로 장부 모듈의 R2 경로가 매뉴얼에 있음", () => {
+  assert.ok(realModules.length >= 4, `찾은 모듈 ${realModules.length}개`);
+  for (const m of ["ledger10", "ledger_cand", "ledger16", "ledger18"]) {
+    assert.ok(realModules.includes(m), `${m} 없음`);
+  }
+  assert.deepEqual(ledgerManualProblems(realManual, realLedgerWf, realSources), []);
+});
+
+test("실제 매뉴얼에서 ledger/r18/v1/만 지우면 ledger18 문제 1건", () => {
+  assert.ok(realManual.includes("ledger/r18/v1/"));
+  const cut = realManual.split("ledger/r18/v1/").join("");
+  const p = ledgerManualProblems(cut, realLedgerWf, realSources);
+  assert.equal(p.length, 1);
+  assert.match(p[0], /^ledger18: 매뉴얼에 ledger\/r18\/v1\/ 없음/);
+});
+
+const FAKE_WF = [
+  "jobs:",
+  "  run:",
+  "    steps:",
+  "      - run: python -u -m quant.forecast.ledger10",
+  "      - run: python -u -m quant.forecast.ledger18",
+].join("\n");
+const fakeSrc = (dir, ver = "v1") => `VERSION = "${ver}"\nROOT = f"ledger/${dir}/{VERSION}"\n`;
+const FAKE_SOURCES = { ledger10: fakeSrc("r10"), ledger18: fakeSrc("r18") };
+const FAKE_MANUAL = "R2: ledger/r10/v1/ ledger/r18/v1/";
+
+test("(a) 정상 입력은 빈 배열", () => {
+  assert.deepEqual(ledgerManualProblems(FAKE_MANUAL, FAKE_WF, FAKE_SOURCES), []);
+});
+
+test("(b) 매뉴얼에서 r18 경로를 빼면 ledger18 문제 1건", () => {
+  const p = ledgerManualProblems("R2: ledger/r10/v1/", FAKE_WF, FAKE_SOURCES);
+  assert.deepEqual(p, ["ledger18: 매뉴얼에 ledger/r18/v1/ 없음"]);
+});
+
+test("(c) 주석 줄의 모듈은 무시", () => {
+  const wf = FAKE_WF + "\n      # run: python -m quant.forecast.ledger99";
+  assert.deepEqual(ledgerManualProblems(FAKE_MANUAL, wf, FAKE_SOURCES), []);
+});
+
+test("(d) 모듈 본문이 없거나 ROOT 줄이 없으면 ROOT를 읽을 수 없음", () => {
+  const noSrc = ledgerManualProblems(FAKE_MANUAL, FAKE_WF, { ledger10: FAKE_SOURCES.ledger10 });
+  assert.deepEqual(noSrc, ["ledger18: ROOT를 읽을 수 없음"]);
+  const noRoot = ledgerManualProblems(FAKE_MANUAL, FAKE_WF, { ...FAKE_SOURCES, ledger18: 'VERSION = "v1"\n' });
+  assert.deepEqual(noRoot, ["ledger18: ROOT를 읽을 수 없음"]);
+});
+
+test("(e) VERSION이 v2인데 매뉴얼에 v1 경로만 있으면 잡힘", () => {
+  const p = ledgerManualProblems(FAKE_MANUAL, FAKE_WF, { ...FAKE_SOURCES, ledger18: fakeSrc("r18", "v2") });
+  assert.deepEqual(p, ["ledger18: 매뉴얼에 ledger/r18/v2/ 없음"]);
+});
+
+test("(f) quant.forecast. 아닌 모듈 실행 줄은 검사하지 않음", () => {
+  const wf = FAKE_WF + "\n      - run: python -u -m quant.kr.krx_index --what both";
+  assert.deepEqual(ledgerModules(wf), ["ledger10", "ledger18"]);
+  assert.deepEqual(ledgerManualProblems(FAKE_MANUAL, wf, FAKE_SOURCES), []);
 });
