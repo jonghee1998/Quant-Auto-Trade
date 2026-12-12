@@ -9,7 +9,7 @@ export default function InvestPage() {
     <main className="page">
       <div className="head" style={{ display: 'block' }}>
         <h1>투자</h1>
-        <p className="sub" style={{ margin: '6px 0 0' }}>잃을 땐 조금, 벌 땐 많이. 기준은 S&amp;P 500 보유예요.</p>
+        <p className="sub" style={{ margin: '6px 0 0' }}>국내 상장 ETF로 S&amp;P 500 원화 보유보다 나은 규칙을 찾아요. 못 찾으면 S&amp;P 500 보유가 기본이에요.</p>
       </div>
       <section className="card dark">
         <div className="sub">지금 기본 전략</div>
@@ -32,7 +32,7 @@ export default function InvestPage() {
       <Planned title="모의투자·실제 투자" note="실제 투자는 기본으로 꺼져 있어요. 켜기 전에는 모의투자 기록을 보여줘요." />
       <section className="card">
         <h2>세금과 수수료</h2>
-        <div className="sub" style={{ marginTop: 2 }}>미국 상장 ETF·주식을 원화로 환전해 사는 기준이에요.</div>
+        <div className="sub" style={{ marginTop: 2 }}>아래는 미국 상장 ETF·주식을 원화로 환전해 살 때의 세금이에요. 실험 판정은 사고팔 때 세금이 없는 연금저축류 계좌 기준이고, 계좌는 전략이 나온 뒤 정해요.</div>
         <dl className="kv" style={{ margin: '10px 0 0', fontSize: 14, lineHeight: 1.55 }}>
           <dt>수익 세금</dt><dd>연 이익에서 250만 원을 빼고 22%. 다음 해 5월 신고, 손실 이월 없음.</dd>
           <dt>배당</dt><dd>15%를 떼고 들어와요.</dd>
