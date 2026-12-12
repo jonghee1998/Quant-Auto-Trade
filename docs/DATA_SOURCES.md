@@ -149,6 +149,16 @@ HTTP 실패 기록(로그·`ingest_runs.error`)에는 소스 이름·HTTP 상태
 - 점검 규칙(`quant/ingest/filings_check.py`, 읽기만): 시장별로 접수일 현지 23:59:59·출처(opendart/sec)·종류(KR 정기·주요사항·거래소, US 수집 서식)·코드(KR 6자리 영문·숫자)·접수번호(KR 14자리 숫자, US accession 형식) 위반 건수와, 현지 접수일이 그 시장 오늘보다 뒤인 미래 행을 센다(오늘 접수분의 23:59:59는 정상). 미래 행은 마지막 접수일·최근 건수에서 뺀다. 마지막 접수일 뒤 평일 3일이 넘으면 멈춤, 가장 최근에 시작한 ingest_runs(started_at·id 순)가 failed면 문제로 본다.
 - 점검 실행: `python -m quant.ingest.filings_check --days 7`(읽기만 — 시장별 전체·최근 건수, 마지막 접수일, 위 규칙의 위반 건수, 최근 ingest_runs 실패). 출력은 건수·날짜·항목 이름·예외 종류 이름뿐이고 인자 오류도 고정 문구만 쓴다(종료 코드 2). 쿼리 오류는 rollback 후 다음 시장을 계속하고, rollback까지 실패하면 남은 시장을 점검 실패로 센다. 점검이 있으면 종료 코드 1, DATABASE_URL이 없으면 건너뜀(0). 휴장일은 보지 않아 긴 연휴 뒤에는 멈춤으로 나올 수 있다.
 
+## 뉴스·공시 특성표(text_panel)
+
+- 코드 `quant/text_panel.py`(읽기만 — insert·update·delete·commit 없음). DB `news`·`filings`를 한 읽기 전용 스냅샷(`news_check.SNAPSHOT_SQL`, `repeatable read, read only`)에서 읽어 종목×거래일 특성표(인덱스 `(code, session_date)`)를 만든다. 예측 실험의 날짜×종목 특성 dict로 바꾸는 연결은 다음 스텝이다.
+- 출처 구분: `news` 표에는 시장 열이 없어 `quant/ingest/news_check.py`의 `RULES[market]['sources']`로 나눈다(KR `google_news`·`naver`, US `google_news_en`·`finnhub_market`·`finnhub`). 티커가 1개 이상인 뉴스(`cardinality(tickers) > 0`)만, 공시는 `market`이 같고 `code`가 있는 줄만 읽는다.
+- 경계(미래 데이터 금지): `published_at`·`filed_at` **< 그 시장 장 마감 시각**(US end일 16:00 America/New_York, KR 15:30 Asia/Seoul — 정각 줄은 다음 거래일 것이라 읽지 않음), 그리고 실행 시각(now) 이후 줄은 읽지 않는다. 워밍업으로 start보다 120일(달력일) 앞 00:00부터 읽되 달력 지원 시작일(KR 2024-01-01, US 2000-01-01)보다 앞으로는 내려가지 않는다 → 그 직후 구간은 `news_abn`(이전 60거래일 평균 대비)이 NaN일 수 있다. start가 달력 지원 시작일보다 앞이거나 start > end·범위 400일 초과면 거부한다. 거래일 배정은 기존 `news_features`·`filing_features` 규칙 그대로(공시는 수집기가 23:59:59로 저장하므로 다음 거래일).
+- 열 6개: `news_count`·`news_abn`·`news_sent`·`news_sent_decay`·`filing_count`·`filing_recent`. 뉴스·공시 표를 바깥 결합하고 count류(`news_count`·`filing_count`·`filing_recent`) 빈 칸은 0, `news_abn`·`news_sent`·`news_sent_decay` 빈 칸은 NaN. `news_sent`가 NaN인 행은 `news_sent_decay`도 NaN으로 둔다(영어 제목만 있는 종목은 둘 다 NaN). start~end 밖 행(워밍업·공시 window 뒤쪽 채우기)은 잘라낸다.
+- 한국 뉴스는 수집 출처(구글 뉴스·네이버)에 종목 티커가 붙지 않아 지금 한국 뉴스 특성은 비어 있는 것이 정상이다(티커는 사실상 미국 finnhub 회사 뉴스뿐). 감성은 `news_sentiment.make_score_fn()` — 한글 제목은 한국어 자체 사전, 영어 제목은 LM 영어 사전이 저장소에 없어(라이선스 확인 전) NaN이다.
+- 실행: `python -m quant.text_panel --market US --start 2026-01-02 --end 2026-03-31`. 성공하면 한 줄 `TEXT <시장> <start>~<end>: 행 N · 종목 K · 첫 날 · 마지막 날 · 값 있음 <열별 건수>`(행이 0이면 날짜는 '-'). 제목·URL·티커·종목 코드·접속 문자열·예외 메시지는 출력하지 않는다. 종료 코드: 성공·`DATABASE_URL` 없음(건너뜀) 0, DB 연결 실패·특성 계산 실패(예외 종류 이름만) 1, 인자 오류(고정 문구) 2.
+- 새 환경변수 없음(`DATABASE_URL`만 읽는다). **매일 워크플로에는 연결하지 않았다**(사람 결정).
+
 ## ECOS(한국은행)
 
 - 출처: 한국은행 ECOS Open API `StatisticSearch`(주소 형식 `…/StatisticSearch/{키}/json/kr/{시작번호}/{끝번호}/{통계표코드}/{주기}/{시작일}/{종료일}/{항목코드}`). 키 이름 `ECOS_API_KEY`(값은 비밀값에만). 코드 `quant/ingest/ecos.py`, 저장은 DB `macro_series` 표(source `ecos`, `store.upsert_macro`).
