@@ -99,3 +99,33 @@ test('labTally가 measured를 반영한다', async () => {
   assert.equal(t.count.탈락, 2);
   assert.equal(t.total, 3);
 });
+
+// "A가 B보다 … x% 대 y%…로 높았/낮았" 문장은 앞 숫자가 A, 뒤 숫자가 B다. 방향이 숫자와 맞아야 한다(모든 라운드).
+const pctPairs = (s) => [...s.matchAll(/([\d.]+)% 대 ([\d.]+)%/g)].map((m) => [Number(m[1]), Number(m[2])]);
+const compareClaims = (text) => [...text.matchAll(/보다 ([^']*?)로 (높|낮)았/g)].map((m) => ({ pairs: pctPairs(m[1]), dir: m[2] }));
+
+test('"보다 … 대 …로 높았/낮았" 문장의 숫자 방향이 맞다(모든 라운드)', () => {
+  for (const r of ROUNDS) for (const text of [r.conclusion, ...r.exps.map((e) => e.note)]) {
+    for (const { pairs, dir } of compareClaims(text ?? '')) for (const [a, b] of pairs)
+      assert.ok(dir === '높' ? a > b : a < b, `${r.round}차: '${a}% 대 ${b}%'인데 '${dir}았'`);
+  }
+});
+
+test('compareClaims가 거꾸로 적은 문장을 잡는다(옛 17차 문장)', () => {
+  const bad = '80/20이 S&P 혼자보다 구간 A 연 11.7% 대 9.7%, 구간 B 11.8% 대 10.2%로 낮았고';
+  const [c] = compareClaims(bad);
+  assert.equal(c.dir, '낮');
+  assert.ok(c.pairs.some(([a, b]) => !(a < b)), '옛 문장은 방향 검사에 걸려야 한다');
+});
+
+test('골든크로스 판단(17차) KB_MIX 숫자 = LAB_RESULTS(S&P 혼자 vs 80/20)', () => {
+  const kb = doc.split('\n').find((l) => l.includes('**KB_MIX(기준선)**'));
+  assert.ok(kb, 'LAB_RESULTS에 KB_MIX 줄 없음');
+  const m = kb.match(/구간 A[^)]*\) S&P 100% 세후 연 ([\d.]+)% vs 80\/20 ([\d.]+)%.*구간 B[^)]*\) ([\d.]+)% vs ([\d.]+)%/);
+  assert.ok(m, 'KB_MIX 줄 모양이 바뀜');
+  const [spA, mixA, spB, mixB] = m.slice(1).map(Number);
+  const r = ROUNDS.find((x) => x.doc === '골든크로스 판단');
+  const c = r.conclusion.match(/S&P 혼자가 80\/20보다 구간 A 연 ([\d.]+)% 대 ([\d.]+)%, 구간 B ([\d.]+)% 대 ([\d.]+)%로 높았/);
+  assert.ok(c, '17차 결론에 "S&P 혼자가 80/20보다 … 높았" 문장 없음');
+  assert.deepEqual(c.slice(1).map(Number), [spA, mixA, spB, mixB]);
+});
