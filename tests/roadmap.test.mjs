@@ -236,3 +236,61 @@ test('roadmap.json: phase 0 note에 0.18 남은 일이 있고 근거 검사 전�
   else assert.ok(r.setup.some((s) => s.id === '0.18'), 'setup에 0.18 항목이 없다');
   assert.deepEqual(evidenceProblems(r), []);
 });
+
+// phase 0 note의 '남은 것:' 뒤에 이미 done인 setup 항목의 낱말이 다시 적히지 않았는지 검사한다.
+// 0.7~0.9는 evidenceProblems가 맡으므로 여기에 넣지 않는다.
+const REMAIN_WORDS = {
+  '0.4': ['main 규칙'],
+  '0.13': ['Workers 배포'],
+  '0.14': ['데이터 키'],
+  '0.17': ['Neon'],
+  '0.18': ['0.18'],
+};
+const REMAIN_MARK = '남은 것:';
+
+// roadmap 객체 → 문제 문구 배열(빈 배열이면 통과)
+export function remainingNoteProblems(roadmap) {
+  const p0 = (roadmap?.phases ?? []).find((p) => p.id === '0');
+  const note = String(p0?.note ?? '');
+  const at = note.indexOf(REMAIN_MARK);
+  if (at < 0) return [];
+  const rest = note.slice(at + REMAIN_MARK.length);
+  const out = [];
+  for (const [id, words] of Object.entries(REMAIN_WORDS)) {
+    const s = (roadmap?.setup ?? []).find((x) => x.id === id);
+    if (!s || s.status !== 'done') continue;
+    for (const w of words) if (rest.includes(w)) out.push(`${id}: done인데 phase 0 남은 것에 ${w}`);
+  }
+  return out;
+}
+
+const fakeRemain = (status, id, note) => ({
+  version: 1,
+  phases: [{ id: '0', title: 't', status: 'doing', note }],
+  setup: [{ id, title: 't', status, note: '' }],
+});
+
+test('남은 것 재기재 검사: 경계 경우 ①~⑥', () => {
+  // ① 0.4 done인데 남은 것에 main 규칙
+  assert.deepEqual(remainingNoteProblems(fakeRemain('done', '0.4', '완료 · 남은 것: main 규칙, 인증')), [
+    '0.4: done인데 phase 0 남은 것에 main 규칙',
+  ]);
+  // ② '남은 것:' 앞부분에만 있음
+  assert.deepEqual(remainingNoteProblems(fakeRemain('done', '0.4', 'main 규칙 적용 · 남은 것: 인증')), []);
+  // ③ todo면 보지 않음
+  assert.deepEqual(remainingNoteProblems(fakeRemain('todo', '0.4', '남은 것: main 규칙')), []);
+  // ④ 0.13 done + Workers 배포
+  assert.deepEqual(remainingNoteProblems(fakeRemain('done', '0.13', '남은 것: Workers 배포')), [
+    '0.13: done인데 phase 0 남은 것에 Workers 배포',
+  ]);
+  // ⑤ '남은 것:' 없음
+  assert.deepEqual(remainingNoteProblems(fakeRemain('done', '0.4', 'main 규칙')), []);
+  // ⑥ phase 0 없음·note 없음
+  assert.doesNotThrow(() => remainingNoteProblems({ version: 1, phases: [], setup: [] }));
+  assert.deepEqual(remainingNoteProblems({ version: 1, phases: [], setup: [] }), []);
+  assert.deepEqual(remainingNoteProblems(fakeRemain('done', '0.4', undefined)), []);
+});
+
+test('roadmap.json: phase 0 남은 것에 이미 done인 항목이 다시 적히지 않았다', () => {
+  assert.deepEqual(remainingNoteProblems(r), []);
+});
