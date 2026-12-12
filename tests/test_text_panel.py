@@ -242,6 +242,65 @@ def test_point_in_time_cutoff_filtered_rows_match():
     assert_frame_equal(a, b)
 
 
+def _eod(d: date, tz) -> datetime:
+    return datetime.combine(d, time(23, 59, 59), tzinfo=tz)
+
+
+@pytest.mark.parametrize("market,tz", [("US", ET), ("KR", KST)])
+def test_future_filing_after_long_gap_adds_no_past_rows(market, tz):
+    """공시 간격이 window(5거래일)보다 길 때 뒤 공시가 과거 빈 행을 만들지 않는다(Codex 반례)."""
+    d = date(2026, 3, 3)
+    rows = [filing("FAKE-G1", "TEST01", _eod(date(2026, 2, 2), tz), market=market),
+            filing("FAKE-G2", "TEST01", _eod(date(2026, 3, 25), tz), market=market)]
+    cut = [r for r in rows if r["filed_at"] < tp.cutoff_ts(d, market)]
+    a = tp.build([], cut, market, date(2026, 1, 5), d)
+    b = tp.as_of(tp.build([], rows, market, date(2026, 1, 5), D30), d)
+    assert len(a) == 5  # 공시 다음 거래일 + window 4거래일
+    assert_frame_equal(a, b)
+    # 공시 사이 구간의 '건수 0·최근 0' 행은 없다
+    full = tp.build([], rows, market, date(2026, 1, 5), date(2026, 4, 10))
+    assert not ((full["filing_count"] == 0) & (full["filing_recent"] == 0)).any()
+    assert int(full["filing_count"].sum()) == 2 and len(full) == 10
+
+
+def _gappy_rows(market, tz, code_a, code_b):
+    """간격이 들쭉날쭉한 합성 뉴스·공시(긴 공백, 장중·마감 뒤·자정 공시, 뉴스 없는 공시 종목)."""
+    eod = [date(2026, 1, 6), date(2026, 1, 7), date(2026, 2, 3), date(2026, 3, 30), date(2026, 4, 20)]
+    fr = [filing(f"FAKE-A{i}", code_a, _eod(x, tz), market=market) for i, x in enumerate(eod)]
+    fr += [filing("FAKE-B1", code_b, datetime.combine(date(2026, 2, 10), time(10, 0), tzinfo=tz), market=market),
+           filing("FAKE-B2", code_b, datetime.combine(date(2026, 2, 24), time(0, 0), tzinfo=tz), market=market),
+           filing("FAKE-B3", code_b, datetime.combine(date(2026, 3, 16), time(18, 0), tzinfo=tz), market=market),
+           filing("FAKE-C1", "TEST09", _eod(date(2026, 3, 20), tz), market=market)]
+    news_days = [date(2026, 1, 8), date(2026, 1, 9), date(2026, 2, 26), date(2026, 3, 18), date(2026, 4, 15)]
+    nr = [news(i, f"합성 헤드라인 급등 {i}", datetime.combine(x, time(11, 0), tzinfo=tz), [code_a])
+          for i, x in enumerate(news_days)]
+    nr += [news(100 + i, f"Synthetic headline beta {i}", datetime.combine(x, time(20, 0), tzinfo=tz), [code_b])
+           for i, x in enumerate([date(2026, 2, 11), date(2026, 3, 27)])]
+    return nr, fr
+
+
+@pytest.mark.parametrize("market,tz,code_a,code_b", [("US", ET, "TEST01", "TEST02"),
+                                                     ("KR", KST, "000001", "000002")])
+def test_point_in_time_every_session_with_gaps(market, tz, code_a, code_b):
+    """범위 안 모든 거래일 D에서: < cutoff_ts(D) 줄만으로 만든 표 == 전체 표를 as_of(D)로 자른 것."""
+    from quant.kr_calendar import kr_sessions
+    nr, fr = _gappy_rows(market, tz, code_a, code_b)
+    start, late = date(2026, 1, 5), date(2026, 5, 15)
+    full = tp.build(nr, fr, market, start, late)
+    sessions = us_sessions if market == "US" else kr_sessions
+    checked = 0
+    for d in sessions(start, date(2026, 4, 30)):
+        cut = tp.cutoff_ts(d, market)
+        a = tp.build([r for r in nr if r["published_at"] < cut], [r for r in fr if r["filed_at"] < cut],
+                     market, start, d)
+        assert_frame_equal(a, tp.as_of(full, d), obj=f"D={d.isoformat()}")
+        b = tp.as_of(tp.build(nr, fr, market, start, d + timedelta(days=30)), d)
+        assert_frame_equal(a, tp.as_of(tp.build(nr, fr, market, start, d), d))
+        assert_frame_equal(a, b)
+        checked += 1
+    assert checked > 60
+
+
 def test_close_boundary_news_goes_to_next_session():
     nxt = date(2026, 3, 3)
     rows = [
@@ -407,6 +466,21 @@ def test_main_arg_errors_return_2(argv, capsys):
     assert called == []
     text = "".join(capsys.readouterr())
     assert "2026-13-01" not in text
+
+
+@pytest.mark.parametrize("bad", ["20260202", "2026-W06-1", "2026W061", "2026-2-2", "2026-02-2",
+                                 "２０２６-０２-０２", "2026-02-02T00:00", "2026-02-02 ", " 2026-02-02",
+                                 "2026-02-02\n", "2026/02/02", "+2026-02-02", ""])
+@pytest.mark.parametrize("which", ["--start", "--end"])
+def test_main_non_ymd_date_returns_2_before_db(bad, which, capsys):
+    """YYYY-MM-DD가 아닌 날짜(fromisoformat이 받는 다른 형식 포함)는 DB·환경 확인 전에 2."""
+    vals = {"--start": "2026-02-02", "--end": "2026-03-02", which: bad}
+    argv = ["--market", "US", "--start", vals["--start"], "--end", vals["--end"]]
+    called = []
+    assert tp.main(argv, environ={}, connector=lambda u: called.append(u)) == 2
+    assert tp.main(argv, environ={"DATABASE_URL": FAKE_DB}, connector=lambda u: called.append(u)) == 2
+    assert called == []
+    assert "건너뜀" not in capsys.readouterr().out
 
 
 def _fake_db_rows():

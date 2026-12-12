@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import functools
 import os
+import re
 import sys
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable, Iterable, Mapping
@@ -144,12 +145,19 @@ def build(news_rows: Iterable[dict], filing_rows: Iterable[dict], market: str, s
 
     count류(news_count·filing_count·filing_recent) 빈 칸은 0, news_abn·news_sent·news_sent_decay 빈 칸은 NaN.
     news_sent가 NaN인 행은 news_sent_decay도 NaN. 달력 밖 배정 ValueError는 그대로 올린다.
+    행은 뉴스가 있는 날, 공시가 있는 날, 공시 뒤 window 거래일 안(filing_recent 1)인 날만 — 행 유무와 값이
+    모두 그날 장 마감까지의 줄로만 정해진다(뒤 공시·뒤 뉴스가 과거 행을 만들거나 바꾸지 않음).
     """
     _check_market(market)
     if score_fn is None:
         score_fn = make_score_fn()
     news = daily_features(list(news_rows), score_fn, market=market)
     fil = filing_features(list(filing_rows), market)
+    # filing_features는 코드별 첫 공시~마지막 공시 사이 거래일을 모두 채운다. 그 사이의 '건수 0·최근 0' 행은
+    # 뒤 공시가 있어야만 생기므로(미래 공시가 과거 행을 만든다) 지운다. 남는 행(공시일, 공시 뒤 window 안)은
+    # 그날까지의 공시만으로 정해진다. 지운 칸은 결합 뒤 0으로 채워지니 값은 같고 행 유무만 시점 기준이 된다.
+    if len(fil):
+        fil = fil[(fil["filing_count"] > 0) | (fil["filing_recent"] > 0)]
     parts = [_norm_index(x) for x in (news, fil) if len(x)]
     if not parts:
         return _empty()
@@ -168,7 +176,10 @@ def build(news_rows: Iterable[dict], filing_rows: Iterable[dict], market: str, s
 def as_of(panel: pd.DataFrame, d: date) -> pd.DataFrame:
     """session_date ≤ d인 행만(새 DataFrame)."""
     days = panel.index.get_level_values("session_date")
-    return panel[days <= pd.Timestamp(d)].copy()
+    out = panel[days <= pd.Timestamp(d)].copy()
+    if out.empty and tuple(panel.columns) == COLS:
+        return _empty()  # build의 빈 표와 같은 모양(남은 인덱스 수준 정보 없이)
+    return out
 
 
 # ---- 독립 명령 ------------------------------------------------------------------
@@ -187,7 +198,13 @@ class _Parser(argparse.ArgumentParser):
         raise _ArgError()
 
 
+# 정확히 YYYY-MM-DD(ASCII 숫자). date.fromisoformat은 20260202·2026-W06-1·전각 숫자 등도 받아 먼저 거른다.
+_YMD = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+
+
 def _date_arg(s: str) -> date:
+    if not isinstance(s, str) or not _YMD.fullmatch(s):
+        raise argparse.ArgumentTypeError("날짜 아님")
     try:
         return date.fromisoformat(s)
     except (TypeError, ValueError):
