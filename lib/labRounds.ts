@@ -4,7 +4,7 @@
 export type Verdict = '후보' | '보류' | '탈락';
 export type Result = { ret: number; bench: number; mdd: number; benchMdd: number };
 export type LabExp = { id: string; name: string; approach: string; v: Verdict; dev?: Result; valid?: Result; note: string };
-export type Round = { round: number; doc: string; measured?: number; title: string; conclusion: string; basis: string; planIssue: number | null; judgeIssue: number; exps: LabExp[] };  // judgeIssue 0 = 판정 요청 중(링크 없음). doc = docs/LAB_RESULTS.md 절 제목 앞부분, measured = 실제로 잰 칸 수(적어 둔 exps보다 많을 때만)
+export type Round = { round: number; doc: string; measured?: number; title: string; conclusion: string; basis: string; planIssue: number | null; judgeIssue: number; judgeNote?: string; exps: LabExp[] };  // judgeIssue 0 = 판정 Issue 없음(링크 없음) — judgeNote가 있으면 그 이유를 보이고, 없으면 판정 요청 중. doc = docs/LAB_RESULTS.md 절 제목 앞부분, measured = 실제로 잰 칸 수(적어 둔 exps보다 많을 때만)
 
 const r = (ret: number, bench: number, mdd: number, benchMdd: number): Result => ({ ret, bench, mdd, benchMdd });
 const D2 = (ret: number, mdd: number) => r(ret, 10.3, mdd, -19); // 2차 개발: S&P 청산 세후 +10.3%, 최악 −19%
@@ -28,8 +28,13 @@ const K6 = (ret: number, mdd: number) => r(ret, 12.7, mdd, -13); // 한국 6차 
 
 export const ROUNDS: Round[] = [
   {
-    round: 26, doc: '18차', title: '18차: 돈의 흐름 둘째 라운드 — 국내 6개 업종 + 국내 ETF 좌수', planIssue: 341, judgeIssue: 343,
-    conclusion: '후보 없음. 잴 칸 0 — S0에서 9칸 모두 빠짐(6개 그릇에서 2개만 들어 자주 갈아타 회전 비용이 연 1.2~2.0%, 국내 ETF 좌수 K2는 자료 4.25년이라 우연 문턱 0.74). K1은 주문 없는 실시간 줄로 얼림. 미국 업종 좌수(F)는 닫음. 누적 시도 673 그대로.',
+    round: 27, doc: '19차', title: '19차: 그릇의 반기 계절성', planIssue: 348, judgeIssue: 0, judgeNote: '판정 없음 — 수익 계산 전 점검(S0)에서 닫음',
+    conclusion: '후보 없음. 잰 칸 0 — 자료 관문은 모두 통과했지만 국내 ETF로 살 수 있는 그릇이 7개에서 5개로 줄어(반도체·소형주 탈락) 정보비율 상한이 0.30이 됐고, S1_HALF가 수익 계산 전 점검(S0)에서 μ* 2.18% > c 1.87%로 빠졌다. M1·M2는 S1이 넘을 때만 재는 칸이라 함께 재지 않았다. 상한·비용 가정은 결과를 본 뒤 바꾸지 않는다. 누적 시도 673 그대로.',
+    basis: '설계 #348 · 관문 실행 R19_GATES #47783843840(잠금 없음) · 실행 그릇 5개(HITEC·ENRGY·MONEY·MANUF·BIGVAL) · S1_HALF N 4·53.2년·TE 6.2%·연 비용 0.62% · R19(잠금)·R19C 안 돌림 · 누적 시도 673 그대로',
+    exps: [],
+  },
+  {
+    round: 26, doc: '18차', title: '18차: 돈의 흐름 둘째 라운드 — 국내 6개 업종 + 국내 ETF 좌수', planIssue: 341, judgeIssue: 343,    conclusion: '후보 없음. 잴 칸 0 — S0에서 9칸 모두 빠짐(6개 그릇에서 2개만 들어 자주 갈아타 회전 비용이 연 1.2~2.0%, 국내 ETF 좌수 K2는 자료 4.25년이라 우연 문턱 0.74). K1은 주문 없는 실시간 줄로 얼림. 미국 업종 좌수(F)는 닫음. 누적 시도 673 그대로.',
     basis: '국내 6개 업종 F 4칸 + 조건부 M 3칸 + 국내 ETF 좌수 K 2칸 = 9칸 · 모두 수익 계산 전 점검(S0)에서 빠짐 · 17차 T1 진단(현금으로 쉬는 값이 타이밍 몫보다 큼)은 시도 0 · 누적 시도 673',
     exps: [],
   },
@@ -42,7 +47,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 24, doc: '16차', title: '16차: 과거 자료 칸 0, 새 날 실시간 줄', planIssue: 331, judgeIssue: 0,
+    round: 24, doc: '16차', title: '16차: 과거 자료 칸 0, 새 날 실시간 줄', planIssue: 331, judgeIssue: 0, judgeNote: '판정 없음 — 실시간 줄 첫 판정은 2028-12 뒤',
     conclusion: '과거 자료로 잰 칸 0, 실시간 줄 P1~P4는 2026-12-07부터 기록. 13개 구조를 수익 계산 전 점검(S0)에서 모두 못 넘어 과거로는 재지 않았다. 13차 C2(국제 1990~)와 원화 환헤지 비율은 닫음. 누적 시도 672 그대로.',
     basis: '설계 #331 · 과거 자료 칸 0 · 실시간 줄 P1_MIX·P2_TRNDX·P3_RIDGE·P4_HGB(주문 없음, 봉인 2025-07~도 열지 않음) · 누적 시도 672 그대로',
     exps: [],
