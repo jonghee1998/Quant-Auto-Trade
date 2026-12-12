@@ -20,4 +20,7 @@ test('실험실 화면: dev 있을 때만 Res, measured·doc 읽음', () => {
   assert.ok(s.includes('r.measured'));
   assert.ok(s.includes('r.doc'));
   assert.ok(s.includes('과거 자료로 잰 칸 없음'));
+  assert.ok(s.includes('r.judgeNote'));
+  assert.ok(s.includes('판정 요청 중'));
+  assert.ok(s.includes('r.judgeIssue > 0'));
 });
