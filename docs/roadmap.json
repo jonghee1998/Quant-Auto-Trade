@@ -23,13 +23,13 @@
       "id": "0.4",
       "title": "브랜치·권한·반영 정책",
       "status": "done",
-      "note": "main 규칙 확인(삭제·강제 push 금지, 필수 test) · pii·screens·db 추가 권장"
+      "note": "main 규칙 확인(삭제·강제 push 금지) · 필수 검사 test 확인 · pii·screens·db 추가 필수 검사는 권장(적용 여부 미확인, 사람)"
     },
     {
       "id": "0.5",
       "title": "엔진·워크플로 설치",
       "status": "done",
-      "note": "엔진 2.9.0(허브와 동일) · 스위치 관문·정합성 CI 포함"
+      "note": "허브 엔진을 @engine-stable 호출 파일로 부름(2026-12-11 전환, 옛 엔진 복사본 삭제) · 스위치 관문은 허브 엔진 액션이 받아 둔 gate.mjs · doc-sync·pii-scan·screens-needed는 허브 엔진 액션"
     },
     {
       "id": "0.6",

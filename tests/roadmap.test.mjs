@@ -158,6 +158,57 @@ test('roadmap.json: setup 0.7·0.8·0.9 중 done 항목은 note에 항목별 근
   assert.deepEqual(probs, [], probs.join('\n'));
 });
 
+// 엔진 표기 검사(engineNoteProblems): setup 0.5 note는 허브 엔진 @engine-stable 호출 구조를 적고,
+// 옛 고정 버전 표기('엔진 2.9.0' 같은 것)와 삭제된 옛 복사본 경로 문구는 쓰지 않는다.
+const ENGINE_VERSION = /엔진 \d+\.\d+\.\d+/;
+const OLD_ENGINE_PATH = 'scripts/orch/';
+
+// roadmap 객체 → 문제 문구 배열(빈 배열이면 통과)
+export function engineNoteProblems(roadmap) {
+  const s = (roadmap?.setup ?? []).find((x) => x.id === '0.5');
+  if (!s) return ['0.5: 항목 없음'];
+  const note = String(s.note ?? '');
+  const out = [];
+  if (!note.includes('engine-stable')) out.push('0.5: note에 engine-stable 호출 표기가 없음');
+  if (ENGINE_VERSION.test(note)) out.push('0.5: note에 옛 고정 엔진 버전 표기가 있음');
+  if (note.includes(OLD_ENGINE_PATH)) out.push('0.5: note에 삭제된 scripts/orch/ 경로 문구가 있음');
+  return out;
+}
+
+const fake05 = (note) => ({ version: 1, phases: [], setup: [{ id: '0.5', title: 't', status: 'done', note }] });
+
+test('엔진 표기 검사: 경계 경우 ①~⑥', () => {
+  // ① engine-stable 포함·버전 없음
+  assert.deepEqual(engineNoteProblems(fake05('허브 엔진을 @engine-stable 호출 파일로 부름')), []);
+  // ② 옛 고정 버전 표기
+  const p2 = engineNoteProblems(fake05('엔진 2.9.0(허브와 동일) · 스위치 관문·정합성 CI 포함'));
+  assert.ok(p2.includes('0.5: note에 옛 고정 엔진 버전 표기가 있음'));
+  assert.ok(p2.includes('0.5: note에 engine-stable 호출 표기가 없음'));
+  // ③ engine-stable과 고정 버전이 같이 있음
+  assert.deepEqual(engineNoteProblems(fake05('@engine-stable 호출 · 엔진 2.30.0')), [
+    '0.5: note에 옛 고정 엔진 버전 표기가 있음',
+  ]);
+  // ④ 옛 경로 문구
+  assert.deepEqual(engineNoteProblems(fake05('@engine-stable 호출 · 관문 scripts/orch/gate.mjs')), [
+    '0.5: note에 삭제된 scripts/orch/ 경로 문구가 있음',
+  ]);
+  // ⑤ 0.5 항목 없음
+  assert.deepEqual(engineNoteProblems({ version: 1, phases: [], setup: [{ id: '0.4', status: 'done' }] }), [
+    '0.5: 항목 없음',
+  ]);
+  assert.deepEqual(engineNoteProblems({}), ['0.5: 항목 없음']);
+  // ⑥ note 없음 → 예외 없이 실패
+  let p6;
+  assert.doesNotThrow(() => {
+    p6 = engineNoteProblems(fake05(undefined));
+  });
+  assert.deepEqual(p6, ['0.5: note에 engine-stable 호출 표기가 없음']);
+});
+
+test('roadmap.json: setup 0.5 note가 @engine-stable 호출 구조를 적고 옛 표기가 없다', () => {
+  assert.deepEqual(engineNoteProblems(r), []);
+});
+
 test('roadmap.json: phase 0 note에 0.18 남은 일이 있고 근거 검사 전체가 빈 배열', () => {
   const p0 = r.phases.find((p) => p.id === '0');
   if (p0.status !== 'done') assert.ok(p0.note.includes('0.18'), `phase 0 note "${p0.note}"에 0.18이 없다`);
