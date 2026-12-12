@@ -1,0 +1,256 @@
+import json
+import pytest
+
+from quant.brief import core as B
+
+
+def _n(title, pub, src="finnhub_market", at="2024-01-02T10:00:00+00:00", url=None):
+    return {"title": title, "publisher": pub, "source": src, "published_at": at, "url": url or f"https://e.example/{pub}/{title[:5]}"}
+
+
+def test_cluster_counts_outlets_and_ranks_hot_first():
+    rows = [_n("합성 연준 금리 동결 결정 발표", "통신A"), _n("합성 연준 금리 동결 결정", "통신B"),
+            _n("합성 연준, 금리 동결 결정 발표", "통신C"), _n("합성 유가 소폭 하락", "통신A", at="2024-01-02T11:00:00+00:00"),
+            _n("합성 코스피 하락 마감 외국인 매도", "합성일보", "google_news"), _n("Should You Buy 합성 Stock?", "Zacks")]
+    c = B.cluster_news(rows)
+    assert c[0]["outlets"] == 3 and len(c[0]["articles"]) == 3  # 3곳이 다룬 사건이 맨 위
+    assert {x["where"] for x in c} == {"미국", "한국"}
+    assert not any("Should You Buy" in t for x in c for t in x["titles"])  # 낚시형 제외
+
+
+def test_trend_targets_top_n_and_parts():
+    uni = [{"code": f"TEST{i:02d}", "name": f"가짜종목{i}", "market": "KR", "kind": "주식", "r": [i, -i, None]} for i in range(40)]
+    uni += [{"code": "FAKE1", "name": "가짜ETF", "market": "US", "kind": "업종", "r": [1, 2, 3]}]
+    p = B.trend_targets(uni, {"KR": [0, 0, 0], "US": [1, 1, 1]}, n=15)
+    kr = {e["code"] for e in p["why-kr-stock"]}
+    assert len(kr) == 30  # 1개월 강/약 15씩 = 3개월에서 뒤집혀 같은 종목
+    assert "TEST39" in kr and "TEST20" not in kr
+    assert p["why-us"][0]["key"] == "US:FAKE1"
+
+
+MAIN_IN = {"news": [{"id": "n1"}]}
+GOOD_MAIN = {
+    "today": {"what": "미국은 내렸어요.", "why": "물가가 높았어요.", "why_news": ["n1", "없는것"],
+              "next": [{"what": "고용 지표", "why": "강하면 금리 인하가 늦어져요."}]},
+    "market": {"us": "금리 걱정 장.", "kr": "환율 부담."},
+    "news": [{"id": "n1", "cat": "금리·연준", "title": "합성 제목", "summary": ["a", "b", "c"], "meaning": "의미",
+              "where": "미국", "outlets": 3, "links": [{"name": "통신A", "url": "https://e.example/a"}]}] * 3,
+}
+
+
+def test_check_main_ok_and_filters_unknown_ids():
+    m = B.check_main(GOOD_MAIN, MAIN_IN)
+    assert m["today"]["why_news"] == ["n1"] and len(m["news"]) == 3
+
+
+@pytest.mark.parametrize("bad", [
+    {**GOOD_MAIN, "today": {**GOOD_MAIN["today"], "next": []}},
+    {**GOOD_MAIN, "news": [{**GOOD_MAIN["news"][0], "cat": "엉뚱"}] * 3},
+    {**GOOD_MAIN, "news": [{**GOOD_MAIN["news"][0], "links": [{"name": "x", "url": "javascript:alert(1)"}]}] * 3},
+    {**GOOD_MAIN, "market": {"us": "", "kr": "x"}},
+])
+def test_check_main_rejects(bad):
+    with pytest.raises(B.BriefError):
+        B.check_main(bad, MAIN_IN)
+
+
+def test_check_why_keeps_good_items_only_and_merge():
+    inp = {"items": [{"key": "KR:TEST01"}, {"key": "KR:TEST02"}]}
+    out = {"items": {"KR:TEST01": {"line": "수주 공시", "text": "설명", "tags": ["공시"], "confidence": "높음",
+                                   "evidence": [{"type": "공시", "label": "합성 공시", "url": "https://e.example/d"}]},
+                     "KR:TEST02": {"line": "", "text": "x"}, "KR:NOPE": {"line": "x", "text": "y"}}}
+    w = B.check_why(out, inp)
+    assert list(w["items"]) == ["KR:TEST01"]
+    p = B.merge({"quotes": [], "ai": {"why": {"KR:OLD": {}}}}, {"why-kr-stock": w}, generated_at="t")
+    assert set(p["ai"]["why"]) == {"KR:OLD", "KR:TEST01"} and p["ai"]["generatedAt"] == "t" and p["quotes"] == []
+
+
+def test_cluster_korean_titles_despite_particles():
+    rows = [_n("코스피가 6% 급락하며 4700선 마감", "합성일보", "google_news"),
+            _n("코스피는 6% 급락, 4700선으로 마감", "합성경제", "google_news"),
+            _n("[속보] 코스피 6% 급락 4700선 마감", "합성뉴스", "google_news"),
+            _n("원달러 환율 10원 올라 1342원", "합성일보", "google_news")]
+    c = B.cluster_news(rows)
+    assert c[0]["outlets"] == 3 and c[0]["where"] == "한국"
+    assert len(c) == 2
+
+
+def test_merge_records_data_date():
+    p = B.merge({}, {"main": {"today": {}, "market": {}, "news": []}}, generated_at="t", data_date="2024-01-02")
+    assert p["ai"]["date"] == "2024-01-02"
+
+
+def test_split_parts_by_rank_into_chunks_of_22_or_less():
+    items = [{"key": f"KR:TEST{i:02d}", "lists": [f"1개월 강한 {i % 15 + 1}위", "3개월 약한 9위"]} for i in range(66)]
+    p = B.split_parts({"why-kr-stock": items, "why-us": items[:10]})
+    assert sorted(p) == ["why-kr-stock-1", "why-kr-stock-2", "why-kr-stock-3", "why-us"]
+    assert [len(p[f"why-kr-stock-{i}"]) for i in (1, 2, 3)] == [22, 22, 22]
+    assert {e["key"] for k in p if k.startswith("why-kr") for e in p[k]} == {e["key"] for e in items}   # 빠진 종목 없음
+    assert B.best_rank(p["why-kr-stock-1"][0]) == 1 and B.best_rank(p["why-kr-stock-3"][0]) == 1     # 조각마다 높은 순위부터
+    assert B.best_rank({"lists": []}) == 99
+
+
+def test_check_why_drops_copied_sentences_and_unsupported_low_confidence():
+    inp = {"items": [{"key": f"KR:TEST{i:02d}"} for i in range(6)]}
+    same = {"line": "뚜렷한 이유를 못 찾았어요", "text": "뚜렷한 이유를 못 찾았어요.", "confidence": "낮음", "evidence": []}
+    good = {"line": "수주 공시", "text": "합성 공시로 올랐어요.", "confidence": "보통", "evidence": [{"type": "공시", "label": "합성 공시", "url": "https://e.example/d"}]}
+    copy = dict(good, text="업종 전체가 올랐어요.")
+    out = {"items": {"KR:TEST00": same, "KR:TEST01": dict(same), "KR:TEST02": dict(same), "KR:TEST03": good,
+                     "KR:TEST04": {"line": "x", "text": "혼자만 근거 없이 낮음", "confidence": "낮음", "evidence": []}}}
+    w = B.check_why(out, inp)
+    assert list(w["items"]) == ["KR:TEST03"] and set(w["dropped"]) == {"KR:TEST00", "KR:TEST01", "KR:TEST02", "KR:TEST04"}
+    three = B.check_why({"items": {f"KR:TEST{i:02d}": dict(copy) for i in range(3)}}, inp)      # 근거가 있어도 같은 문장 3개면 복사로 본다
+    assert three["items"] == {} and len(three["dropped"]) == 3
+    p = B.merge({"ai": {"why": {"KR:TEST00": {"line": "어제 값"}, "KR:OLD": {}}}}, {"why-kr-stock-1": w}, generated_at="t")
+    assert set(p["ai"]["why"]) == {"KR:OLD", "KR:TEST03"}                                       # 버린 종목은 이전 값도 지운다
+
+
+def test_match_news_needs_name_in_title_and_recent_date():
+    rows = [{"title": "가짜종목A 대규모 수주", "url": "https://e.example/1", "publisher": None, "published_at": "2026-11-20T09:00:00+09:00"},
+            {"title": "가짜종목A 대규모 수주", "url": "https://e.example/2", "publisher": None, "published_at": "2026-11-19T09:00:00+09:00"},
+            {"title": "다른 회사 소식", "url": "https://e.example/3", "publisher": None, "published_at": "2026-11-21T09:00:00+09:00"},
+            {"title": "가짜종목A 옛날 기사", "url": "https://e.example/4", "publisher": None, "published_at": "2026-09-01T09:00:00+09:00"},
+            {"title": "가짜종목A 내일 기사", "url": "https://e.example/5", "publisher": None, "published_at": "2026-11-28T09:00:00+09:00"}]
+    got = B.match_news("가짜종목A", rows, "2026-11-27")
+    assert [g["url"] for g in got] == ["https://e.example/1"] and got[0]["at"] == "2026-11-20"   # 같은 제목은 한 번, 미래·옛 기사 제외
+
+
+def test_item_news_search_uses_naver_with_keys_else_google_news():
+    from quant.brief import run as R
+    from quant.ingest.http import Response
+    calls = []
+
+    def fetch(url, params=None, headers=None):
+        if "news.google.com" in url:
+            calls.append(("google", params["q"]))
+            name = params["q"].split('"')[1]
+            return Response(200, f"""<rss><channel><item><title>{name} 공장 증설 - 합성일보</title><link>https://e.example/g</link>
+                <pubDate>Thu, 26 Nov 2026 10:00:00 +0900</pubDate><source>합성일보</source></item></channel></rss>""")
+        calls.append(("naver", params["query"]))
+        return Response(200, json.dumps({"items": [{"title": f"{params['query']} 신제품 발표", "originallink": "https://e.example/n",
+                                                    "pubDate": "Thu, 26 Nov 2026 10:00:00 +0900"}]}))
+    items = [{"key": "KR:TEST01", "name": "가짜종목A", "market": "KR", "kind": "주식", "news": []},
+             {"key": "KR:TEST02", "name": "가짜종목B", "market": "KR", "kind": "주식", "news": [{"title": "t"}] * 3},
+             {"key": "US:FAKE1", "name": "Fake", "market": "US", "kind": "주식", "news": []}]
+    quiet = dict(log=lambda s: None, sleep=lambda s: None)
+    got = R._search_item_news(items, "2026-11-27", {"NAVER_CLIENT_ID": "FAKE-ID", "NAVER_CLIENT_SECRET": "FAKE-SECRET"}, fetch, **quiet)
+    assert calls == [("naver", "가짜종목A")] and got["KR:TEST01"][0]["title"] == "가짜종목A 신제품 발표"   # 뉴스 모자란 한국 주식만
+    calls.clear()
+    got = R._search_item_news(items, "2026-11-27", {}, fetch, **quiet)                                 # 키 없으면 구글 뉴스(최근 30일)
+    assert calls == [("google", '"가짜종목A" when:30d')] and got["KR:TEST01"][0] == {
+        "title": "가짜종목A 공장 증설", "url": "https://e.example/g", "publisher": "합성일보", "at": "2026-11-26"}
+
+    def broken(url, params=None, headers=None):
+        return Response(500, "x")
+    assert R._search_item_news(items * 4, "2026-11-27", {}, broken, **quiet) == {}                     # 실패해도 멈추지 않고 빈 값
+
+
+def test_next_new_shape_and_old_shape():
+    new = {"when": "12월 9일(수)", "what": "합성 금리 결정", "expect": "동결 예상", "good": "인하 신호면 좋아요", "bad": "인상 얘기면 나빠요"}
+    m = B.check_main({**GOOD_MAIN, "today": {**GOOD_MAIN["today"], "next": [new, GOOD_MAIN["today"]["next"][0]]}}, MAIN_IN)
+    assert m["today"]["next"][0] == new                       # 좋은/나쁜 경우가 있으면 why 없이도 통과
+    assert m["today"]["next"][1] == {"what": "고용 지표", "why": "강하면 금리 인하가 늦어져요."}
+    with pytest.raises(B.BriefError):                         # 좋은 경우만 있고 why도 없으면 거절
+        B.check_main({**GOOD_MAIN, "today": {**GOOD_MAIN["today"], "next": [{"what": "합성 일정", "good": "좋아요"}]}}, MAIN_IN)
+
+
+def test_quote_why_keeps_known_ids_with_evidence_only():
+    inp = {**MAIN_IN, "quotes": [{"id": "korea"}, {"id": "vix"}, {"id": "usdkrw"}]}
+    ok = {"line": "합성 이유", "text": "합성 설명이에요.", "evidence": [{"type": "뉴스", "label": "합성 기사", "url": "https://e.example/q"}]}
+    out = {**GOOD_MAIN, "quotes": {"korea": ok, "없는지표": ok, "vix": {**ok, "evidence": []}, "usdkrw": {**ok, "line": ""}}}
+    m = B.check_main(out, inp)
+    assert list(m["quoteWhy"]) == ["korea"] and m["quoteWhy"]["korea"]["evidence"][0]["url"] == "https://e.example/q"
+    assert B.check_main(GOOD_MAIN, inp)["quoteWhy"] == {}      # 안 쓰면 빈 값(어제 이유가 남지 않게 덮어쓴다)
+    merged = B.merge({"ai": {"quoteWhy": {"vix": ok}}}, {"main": B.check_main(GOOD_MAIN, inp)})
+    assert merged["ai"]["quoteWhy"] == {}
+
+
+def test_score_kept_only_when_minus1_0_plus1():
+    news = [{**GOOD_MAIN["news"][0], "score": v} for v in (1, 2, True)]
+    m = B.check_main({**GOOD_MAIN, "news": news}, MAIN_IN)
+    assert m["news"][0]["score"] == 1 and "score" not in m["news"][1] and "score" not in m["news"][2]
+    inp = {"items": [{"key": "KR:TEST01"}]}
+    ok = {"line": "합성 이유", "text": "합성 설명", "tags": [], "confidence": "보통", "score": -1,
+          "evidence": [{"type": "뉴스", "label": "합성 기사", "url": "https://e.example/w"}]}
+    assert B.check_why({"items": {"KR:TEST01": ok}}, inp)["items"]["KR:TEST01"]["score"] == -1
+
+
+def test_quote_skipped_reasons_not_saved():
+    inp = {**MAIN_IN, "quotes": [{"id": "korea"}]}
+    m = B.check_main({**GOOD_MAIN, "quotes": {"korea": {"line": "합성", "text": "가" * 401, "evidence": [{"type": "뉴스", "label": "합성"}]}}}, inp)
+    assert m["quoteWhy"] == {} and "400자" in m["quoteSkipped"][0]
+    assert "quoteSkipped" not in B.merge({}, {"main": m})["ai"]
+
+
+# ------------------------------------------------------------------ 뉴스 점수 장부(계획 #151)
+def test_score_rows_fresh_null_and_item_info():
+    from quant.brief.core import SCORE_COLS, rules_version, score_counts, score_rows
+    ai = {"generatedAt": "2026-12-01T16:10+09:00", "date": "2026-12-01",
+          "news": [{"id": "n1", "where": "미국", "cat": "거시", "outlets": 4, "score": 1}, {"id": "n2", "where": "한국", "cat": "기업", "outlets": 2}],
+          "why": {"KR:TEST01": {"score": -1, "confidence": "보통"}, "US:TEST02": {"score": 0, "confidence": "낮음"}, "KR:TEST03": {"confidence": "낮음"}}}
+    parts = {"main": {}, "why-kr-stock-1": {"items": {"KR:TEST01": {}, "KR:TEST03": {}}}}
+    inputs = {"why-kr-stock-1": {"items": [{"key": "KR:TEST01", "kind": "주식", "news": [{}, {}], "lists": ["1개월 강한 2위", "6개월 약한 1위"]},
+                                           {"key": "KR:TEST03", "kind": "주식", "news": [], "lists": ["3개월 약한 4위"]}]}}
+    rows = score_rows(ai, "2026-12-01", parts=parts, inputs=inputs, run_id="123", rules="abc", model="m")
+    by = {r["key"]: r for r in rows}
+    assert set(rows[0]) == set(SCORE_COLS) and len(rows) == 5
+    assert by["n1"]["score"] == 1 and by["n1"]["fresh"] is True and by["n1"]["market"] == "미국" and by["n1"]["outlets"] == 4
+    assert by["n2"]["score"] is None                                 # 점수 칸이 없으면 0이 아니라 빈칸
+    a = by["KR:TEST01"]
+    assert (a["fresh"], a["part"], a["item_kind"], a["n_news"], a["side"], a["market"]) == (True, "why-kr-stock-1", "주식", 2, "둘 다", "한국")
+    assert by["US:TEST02"]["fresh"] is False and by["US:TEST02"]["score"] == 0 and by["US:TEST02"]["part"] is None    # 이번에 안 쓴 종목 = 넘어온 값
+    assert by["KR:TEST03"]["score"] is None and by["KR:TEST03"]["side"] == "약한" and by["KR:TEST03"]["n_news"] == 0
+    old = score_rows(ai, "2026-12-01")                               # 옛 기록 옮기기: 새로 썼는지 모른다
+    assert all(r["fresh"] is None and r["rules_version"] is None for r in old)
+    c = score_counts(rows)
+    assert c["날짜 수"] == 1 and c["뉴스"] == {"+1": 1, "0": 0, "−1": 0, "빈칸": 1, "새로 쓴 것": 2, "넘어온 것": 0}
+    assert c["종목"]["−1"] == 1 and c["종목"]["0"] == 1 and c["종목"]["빈칸"] == 1 and c["종목"]["넘어온 것"] == 1
+    md = "## 앞\n글\n\n## 뉴스 점수(`score`) — 기록용\n규칙 1\n\n## 뒤\n다른 글\n"
+    assert rules_version(md) == rules_version(md.replace("다른 글", "바뀐 글")) != rules_version(md.replace("규칙 1", "규칙 2"))   # 그 절이 바뀔 때만 달라진다
+    assert len(rules_version(md)) == 12
+
+
+class _ScoreConn:
+    """가짜 DB: brief_scores에 들어간 줄과 daily_brief 조회만 흉내 낸다."""
+
+    def __init__(self, days, have=(), fail=False):
+        self.days, self.have, self.fail, self.rows, self.rolled = days, set(have), fail, [], False
+        self._last = None
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, q, args=None):
+        self._last = [(d,) for d in self.have] if "distinct brief_date" in q else list(self.days) if "from daily_brief" in q else []
+
+    def executemany(self, q, rows):
+        if self.fail:
+            raise RuntimeError("표 없음")
+        assert q.startswith("insert into brief_scores")              # 추가만 한다(update·delete 없음)
+        self.rows += rows
+
+    def fetchall(self):
+        return self._last
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        self.rolled = True
+
+
+def test_score_ledger_backfill_is_append_only_and_failure_is_harmless():
+    import datetime as dt
+    from quant.brief.run import _insert_scores, backfill_scores
+    ai = {"generatedAt": "2026-11-29T16:00+09:00", "news": [{"id": "n1", "where": "미국", "score": 1}], "why": {"KR:TEST01": {"score": 0}}}
+    d1, d2 = dt.date(2026, 11, 29), dt.date(2026, 11, 30)
+    conn = _ScoreConn([(d1, ai), (d2, ai)], have=[d1])
+    assert backfill_scores(conn, out=lambda s: None) == 2 and len(conn.rows) == 2          # 이미 옮긴 날은 건너뛴다
+    bad = _ScoreConn([], fail=True)
+    assert _insert_scores(bad, [{"kind": "뉴스", "key": "n", "brief_date": "2026-12-01"}]) == 0 and bad.rolled   # 장부 저장이 실패해도 예외를 내지 않는다

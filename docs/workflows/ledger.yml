@@ -1,0 +1,76 @@
+name: ledger
+# 주문 없는 실시간 장부(판정 #270 ②·#280 ⑧·#296): KRX 지수·ETF를 이어 받고(최근 7일의 '줄 0' 날은 다시 확인) 10차 규칙
+# B_SPX·B_8020·C1_RM12의 그날 종가 뒤 신호를 R2 ledger/r10/v1/에, 13·14차 후보 5줄(사람 결정 2026-12-03)을 ledger/cand/v1/에,
+# 16차 P2·P3·P4(설계 #331, 얼린 모델은 lab-kr R16_TRAIN이 한 번 만든 것)를 ledger/r16/v1/에 한국 거래일마다 한 번 적는다.
+# 18차 K1 장부(ledger/r18/v1/)도 같은 방식으로 적는다.
+# **주문 없음.** 로그에는 날짜·건수만.
+# 마지막 단계 '장부 빠진 날 점검'(quant.forecast.ledger_health)은 이 복사본에만 있다. 이 단계는 위 장부들과 한국 월 장부(kr/ledger/v1, 기록은 kr-backfill이 함)도 본다. 이 단계는 사람이 .github/workflows/ledger.yml에 옮긴다.
+# 필요한 Secrets: KRX_API_KEY, DATABASE_URL, R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET
+run-name: "ledger"
+on:
+  schedule:
+    - cron: '17 2 * * 2-6'      # 한국 시각 화~토 11:17(전날 한국 장 마감 뒤, KRX 일별 자료가 올라온 뒤)
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: ledger
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements.txt
+      - name: KRX 지수·ETF 이어 받기
+        env:
+          KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python -u -m quant.kr.krx_index --what both --calls 40 --recheck 7
+      - name: 장부 적기(주문 없음)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python -u -m quant.forecast.ledger10
+      - name: 후보 장부 적기(주문 없음)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python -u -m quant.forecast.ledger_cand
+      - name: 16차 장부 적기(주문 없음)
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python -u -m quant.forecast.ledger16
+      - name: 18차 K1 장부 적기(주문 없음)
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python -u -m quant.forecast.ledger18
+      - name: 장부 빠진 날 점검(주문 없음)
+        if: always()
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python -u -m quant.forecast.ledger_health

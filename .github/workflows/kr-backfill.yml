@@ -1,0 +1,39 @@
+name: kr-backfill
+# 한국 종목 트랙: 전 종목 일별 시세(2020-01~, 사라진 종목 포함)를 공공데이터포털에서 받아 Cloudflare R2에 달마다 파일로.
+# 이미 받은 달은 건너뛰고 이번 달만 다시 받는다. 로그에는 건수만 남긴다(종목 이름·코드 없음).
+# 필요한 Secrets: DATA_GO_KR_KEY, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT, R2_BUCKET (없으면 건너뜀)
+run-name: "kr-backfill months=${{ inputs.months || '2' }}"
+on:
+  schedule:
+    - cron: '41 22 * * 1-5'   # 평일 07:41 KST: 전날 치를 이번 달 파일에 더한다
+  workflow_dispatch:
+    inputs:
+      months: { description: '이번에 받을 달 수(처음에는 100)', default: '12' }
+permissions:
+  contents: read
+concurrency:
+  group: kr-backfill
+  cancel-in-progress: false
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q requests pandas pyarrow boto3
+      - name: Backfill
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          MONTHS: ${{ inputs.months || '2' }}
+        run: |
+          [[ "$MONTHS" =~ ^[0-9]+$ ]] || { echo "months 는 숫자"; exit 1; }
+          python -u -m quant.kr.backfill --months "$MONTHS" | tee -a "$GITHUB_STEP_SUMMARY"
