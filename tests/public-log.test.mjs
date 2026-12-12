@@ -11,7 +11,10 @@ import { readFileSync, readdirSync } from 'node:fs';
 //    curl -o/--output 으로 받은 파일(/dev/null 제외)을 '응답 본문'으로 표시하고, 그 내용이
 //    Actions 로그(표준 출력·오류)나 $GITHUB_STEP_SUMMARY 까지 흘러가면 그 줄을 보고한다.
 //    /dev/null 로 버리기, wc -c 로 크기만 재기, rm 은 위반이 아니다.
-// 3) echo/printf 인자에 '예시 값'이 있으면 옛 빈 데이터 문구로 보고한다.
+//    if/elif/else·case 갈래, && · || 뒤 명령, 0번 이상 도는 while/until/for 몸통은 같은 시작 상태에서
+//    따로 돌려 합친다: 본문 오염·변수 글자 후보는 합집합, 표준 입력 소진은 모든 경로가 소진했을 때만.
+//    함수 호출은 인자를 위치 인자($1·"$@"·shift)에 묶고, |& 의 2>&1 은 명시적 리다이렉션 뒤에 적용한다.
+// 3) echo 인자를 공백으로 이은 글자나 printf 서식 결과에 '예시 값'이 있으면 옛 빈 데이터 문구로 보고한다.
 // 줄 번호는 줄 끝 \ 로 합치기 전 원래 줄 기준 시작 줄이다.
 
 // ---------- YAML: run 값 꺼내기 ----------
@@ -458,8 +461,10 @@ class Parser {
     h.parts = h.quoted ? [{ t: 'lit', v: text }] : new Parser(text, this.ls.slice(a, b)).parts('heredoc');
   }
 
+  // && · || 뒤 파이프라인은 cond(실행되지 않을 수도 있음)로 표시한다.
   list(stops) {
     const items = [];
+    let cond = false;
     for (;;) {
       this.blanks();
       if (this.p >= this.s.length) break;
@@ -494,11 +499,16 @@ class Parser {
       }
       const start = this.p;
       const pl = this.pipeline(stops);
-      if (pl) items.push(pl);
+      if (pl) {
+        if (cond) pl.cond = true;
+        items.push(pl);
+      }
+      cond = false;
       this.blanks();
       if (this.at('&&') || this.at('||')) {
         this.p += 2;
         this.skipNl();
+        cond = true;
       }
       if (this.p === start) this.p++;
     }
@@ -550,38 +560,47 @@ class Parser {
       node = { type: 'group', body: [body] };
     } else if (k === 'if') {
       this.p += 2;
-      const parts = [this.list(S('then'))];
+      // clauses: [{ cond, body }] (if·elif 순서), els: else 몸통(없으면 null)
+      const clauses = [];
+      let els = null;
+      let cond = this.list(S('then'));
       for (;;) {
         const k2 = this.kw();
-        if (k2 === 'then' || k2 === 'else') {
-          this.p += k2.length;
-          parts.push(this.list(S('elif', 'else', 'fi')));
+        if (k2 === 'then') {
+          this.p += 4;
+          clauses.push({ cond: cond ?? [], body: this.list(S('elif', 'else', 'fi')) });
+          cond = null;
         } else if (k2 === 'elif') {
           this.p += 4;
-          parts.push(this.list(S('then')));
+          cond = this.list(S('then'));
+        } else if (k2 === 'else') {
+          this.p += 4;
+          els = [...(els ?? []), ...this.list(S('elif', 'else', 'fi'))];
         } else {
           if (k2 === 'fi') this.p += 2;
           break;
         }
       }
-      node = { type: 'group', body: parts };
+      if (cond) clauses.push({ cond, body: [] });
+      node = { type: 'if', clauses, els };
     } else if (k === 'while' || k === 'until') {
       this.p += k.length;
       const cond = this.list(S('do'));
       if (this.kw() === 'do') this.p += 2;
       const body = this.list(S('done'));
       if (this.kw() === 'done') this.p += 4;
-      node = { type: 'group', body: [cond, body], loop: true };
+      node = { type: 'while', cond, body };
     } else if (k === 'for' || k === 'select') {
       this.p += k.length;
       this.blanks();
       let name = '';
-      const words = [];
+      let words = null; // null: 낱말 목록을 알 수 없음("$@"·산술 for)
       if (this.at('((')) this.skipArith();
       else name = litText(this.word());
       this.sep();
       if (this.kw() === 'in') {
         this.p += 2;
+        words = [];
         for (;;) {
           this.blanks();
           const c = this.c;
@@ -603,6 +622,7 @@ class Parser {
       this.skipNl();
       if (this.kw() === 'in') this.p += 2;
       const arms = [];
+      let deflt = false; // 모든 값에 맞는 갈래(*)가 있으면 '어느 갈래도 안 탐' 경로가 없다
       for (;;) {
         this.skipNl();
         if (this.p >= this.s.length) break;
@@ -623,14 +643,15 @@ class Parser {
             continue;
           }
           const st = this.p;
-          this.word();
+          const w = this.word();
+          if (w.parts.length === 1 && w.parts[0].t === 'lit' && /^\*+$/.test(this.s.slice(st, this.p))) deflt = true;
           if (this.p === st) this.p++;
         }
         arms.push(this.list(S(';;', 'esac')));
         if (this.at(';;&')) this.p += 3;
         else if (this.at(';;') || this.at(';&')) this.p += 2;
       }
-      node = { type: 'group', body: arms, word };
+      node = { type: 'case', arms, word, deflt };
     } else if (k === 'function') {
       this.p += 8;
       this.blanks();
@@ -899,7 +920,9 @@ const LOG = { k: 'log' };
 const NUL = { k: 'null' };
 const CLOSED = { k: 'closed' };
 const ASSIGN_RE = /^([A-Za-z_]\w*)(\[[^\]]*\])?(\+?)=/;
-const inStream = (taints) => ({ k: 'in', st: { taints, used: false } });
+// 입력 스트림. 다 읽었는지(소진)는 경로마다 다르므로 Shell.used(경로 상태)에 둔다.
+const inStream = (taints) => ({ k: 'in', st: { taints } });
+const ALTS = 16; // 낱말 글자 후보 최대 개수
 const fresh = (taints) => taints.map((x) => ({ file: x.file, line: null })); // 변수·캡처에 담기면 찍는 줄에서 보고
 const baseName = (x) => (x ?? '').split('/').pop();
 const isSummary = (p) => /GITHUB_STEP_SUMMARY|github\.step_summary/.test(p);
@@ -928,13 +951,15 @@ function opts(ws, short = '', long = {}) {
       end = true;
       continue;
     }
+    // va: 옵션값의 글자 후보(갈래마다 다른 변수 값)
+    const tail = (from) => (w.alts ?? [x]).map((a) => a.slice(from));
     if (x.startsWith('--')) {
       const eq = x.indexOf('=');
       const n = eq < 0 ? x : x.slice(0, eq);
-      if (eq >= 0) o.push({ n, v: x.slice(eq + 1) });
+      if (eq >= 0) o.push({ n, v: x.slice(eq + 1), va: tail(eq + 1) });
       else {
         const cnt = long[n] ?? 0;
-        o.push({ n, v: ws[i]?.text });
+        o.push({ n, v: ws[i]?.text, va: ws[i]?.alts });
         i += cnt;
       }
       continue;
@@ -947,14 +972,36 @@ function opts(ws, short = '', long = {}) {
       const ch = x[k];
       if (short.includes(ch)) {
         let v = x.slice(k + 1);
-        if (v === '') v = ws[i++]?.text;
-        o.push({ n: `-${ch}`, v });
+        let va = tail(k + 1);
+        if (v === '') {
+          va = ws[i]?.alts;
+          v = ws[i++]?.text;
+        }
+        o.push({ n: `-${ch}`, v, va });
         break;
       }
       o.push({ n: `-${ch}` });
     }
   }
   return { o, pos };
+}
+// 같은 옵션을 여러 번 주면 셸 내장 명령(mapfile·read·printf)은 마지막 값을 쓴다.
+const lastOpt = (o, n) => o.findLast((x) => x.n === n);
+
+// printf 서식을 인자로 채운 출력 글자(옛 문구 검사용). 인자가 남으면 서식을 반복한다.
+function printfText(args) {
+  if (!args.length) return '';
+  const esc = (s) => s.replace(/\\([nt\\])/g, (_, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : '\\'));
+  const fmt = esc(args[0]);
+  let vals = args.slice(1);
+  let out = '';
+  for (let round = 0; round < 64; round++) {
+    let k = 0;
+    out += fmt.replace(/%(%|[-+ #0]*\d*(?:\.\d*)?[a-zA-Z])/g, (_, a) => (a === '%' ? '%' : esc(vals[k++] ?? '')));
+    vals = vals.slice(k);
+    if (!k || !vals.length) break;
+  }
+  return out;
 }
 
 const CURL_LONG = Object.fromEntries(
@@ -971,10 +1018,11 @@ const CURL_LONG = Object.fromEntries(
 const FILTER = {
   cat: [''], tac: ['s'], nl: ['bdfhilnsvw'], rev: [''], less: ['bhjkoOpPtTxyz'], more: ['n'],
   head: ['nc', { '--lines': 1, '--bytes': 1 }], tail: ['ncs', { '--lines': 1, '--bytes': 1, '--pid': 1, '--sleep-interval': 1 }],
-  base64: ['w', { '--wrap': 1 }], xxd: ['cglosn'], od: ['AjNStw'], hexdump: ['enfsC'], strings: ['nte'], fold: ['w', { '--width': 1 }],
-  fmt: ['wpg'], column: ['cstoNRHW'], iconv: ['ft'], cut: ['bcdf', { '--delimiter': 1, '--fields': 1, '--bytes': 1, '--characters': 1 }],
+  // hexdump -C·column -t 는 값 없는 옵션, od -w 는 붙여 쓸 때만 값을 받는다.
+  base64: ['w', { '--wrap': 1 }], xxd: ['cglosn'], od: ['AjNSt'], hexdump: ['efns'], hd: ['efns'], strings: ['nte'], fold: ['w', { '--width': 1 }],
+  fmt: ['wpg'], column: ['cosNRHWEl'], iconv: ['ft'], cut: ['bcdf', { '--delimiter': 1, '--fields': 1, '--bytes': 1, '--characters': 1 }],
   sort: ['kotST', { '--key': 1, '--output': 1, '--field-separator': 1 }], uniq: ['fsw'], paste: ['d'], expand: ['t'], unexpand: ['t'],
-  pr: ['hlwoN'], dd: [''],
+  pr: ['hlwoN'],
 };
 // 첫 위치 인자가 스크립트·패턴인 명령: [짧은, 긴, 스크립트를 주는 옵션]
 const SCRIPTED = {
@@ -1000,7 +1048,11 @@ class Shell {
     this.files = files; // 정규화 경로 → 처음 curl -o 로 받은 파일
     this.report = report;
     this.idx = idx;
+    // 경로 상태: vars(변수 → 담긴 본문), strs(변수 → 알 수 있는 글자 값), used(다 읽은 입력 스트림)
     this.vars = new Map();
+    this.strs = new Map();
+    this.used = new Set();
+    this.args = null; // 함수 안 위치 인자 [{ text, taints, known }] (밖에서는 null)
     this.funcs = new Map();
     this.procOut = new Map();
     this.nproc = 0;
@@ -1009,45 +1061,123 @@ class Shell {
   start(ast) {
     this.list(ast, new Map([[0, inStream([])], [1, LOG], [2, LOG]]));
   }
-  fileTaint(text) {
-    const p = canon(text);
-    return this.files.has(p) ? [{ file: this.files.get(p), line: null }] : [];
+  // ----- 갈래 경로: 같은 시작 상태에서 따로 돌리고, 가능한 결과를 합친다 -----
+  snap() {
+    return { vars: new Map(this.vars), strs: new Map(this.strs), used: new Set(this.used) };
   }
+  restore(s) {
+    this.vars = new Map(s.vars);
+    this.strs = new Map(s.strs);
+    this.used = new Set(s.used);
+  }
+  // 합치기: 본문 오염은 어느 경로든 있으면 남기고(합집합), 글자 값은 모두 같을 때만,
+  // 입력 소진은 모든 경로가 소진했을 때만 인정한다.
+  join(states) {
+    const vars = new Map();
+    for (const s of states)
+      for (const [k, v] of s.vars) {
+        const seen = new Set();
+        vars.set(k, [...(vars.get(k) ?? []), ...v].filter((x) => !seen.has(`${x.file}\0${x.line}`) && seen.add(`${x.file}\0${x.line}`)));
+      }
+    // 글자 값은 모든 경로에서 알 때만 남기고, 경로마다 다르면 후보 목록(최대 ALTS개)으로 합친다
+    const strs = new Map();
+    for (const [k] of states[0].strs) {
+      if (!states.every((s) => s.strs.has(k))) continue;
+      const vs = [...new Set(states.flatMap((s) => s.strs.get(k)))];
+      if (vs.length <= ALTS) strs.set(k, vs);
+    }
+    const used = new Set([...states[0].used].filter((x) => states.every((s) => s.used.has(x))));
+    return { vars, strs, used };
+  }
+  // 0번 이상 도는 몸통: 0·1·2회 결과를 합친다.
+  loop(fn) {
+    let acc = this.snap();
+    for (let k = 0; k < 2; k++) {
+      this.restore(acc);
+      fn();
+      acc = this.join([acc, this.snap()]);
+    }
+    this.restore(acc);
+  }
+  // 경로 글자(하나 또는 후보 목록) 가운데 받은 파일이 있으면 그 본문
+  fileTaint(texts) {
+    const out = [];
+    for (const x of [texts].flat()) {
+      const p = canon(x);
+      if (this.files.has(p) && !out.some((e) => e.file === this.files.get(p))) out.push({ file: this.files.get(p), line: null });
+    }
+    return out;
+  }
+  // 낱말 값: text(알 수 있는 글자, 모르는 변수는 ${이름} 그대로), alts(갈래마다 다를 수 있는 글자 후보, alts[0] === text),
+  // taints(담긴 본문), known(명령 치환·산술·변형 확장이 없어 글자를 그대로 믿을 수 있음)
   val(parts, t) {
-    let text = '';
+    let alts = [''];
+    let known = true;
     const taints = [];
+    const add = (opts) => {
+      alts = alts.flatMap((a) => [opts].flat().map((o) => a + o)).slice(0, ALTS);
+    };
     for (const x of parts) {
-      if (x.t === 'lit') text += x.v;
+      if (x.t === 'lit') add(x.v);
       else if (x.t === 'dq') {
         const v = this.val(x.parts, t);
-        text += v.text;
+        add(v.alts);
+        known &&= v.known;
         taints.push(...v.taints);
       } else if (x.t === 'var') {
-        const r = x.rest ? this.val(x.rest, t) : { text: '', taints: [] };
-        text += `\${${x.len ? '#' : ''}${x.name}${r.text}}`;
+        const r = x.rest ? this.val(x.rest, t) : { text: '', taints: [], known: true };
         taints.push(...r.taints);
+        const plain = !x.len && r.text === '';
+        const hold = `\${${x.len ? '#' : ''}${x.name}${r.text}}`;
+        if (this.args && /^([1-9]\d*|[@*#])$/.test(x.name)) {
+          // 함수 위치 인자
+          const a = x.name === '#' ? null : /\d/.test(x.name) ? this.args.slice(Number(x.name) - 1, Number(x.name)) : this.args;
+          if (a) for (const e of a) taints.push(...e.taints);
+          if (!plain) {
+            add(hold);
+            known = false;
+          } else if (x.name === '#') add(String(this.args.length));
+          else if (a.length === 1) {
+            add(a[0].alts ?? a[0].text);
+            known &&= a[0].known;
+          } else {
+            add(a.map((e) => e.text).join(' '));
+            known &&= a.every((e) => e.known);
+          }
+          continue;
+        }
         if (!x.len) taints.push(...(this.vars.get(x.name) ?? []));
+        if (plain && this.strs.has(x.name)) add(this.strs.get(x.name));
+        else {
+          add(hold);
+          if (!plain) known = false;
+        }
       } else if (x.t === 'cmd') {
         taints.push(...fresh(this.capture(x.body, t)));
-        text += '$(…)';
-      } else if (x.t === 'arith') text += '$((…))';
-      else if (x.t === 'expr') text += this.exprs.get(x.v) ?? '';
+        add('$(…)');
+        known = false;
+      } else if (x.t === 'arith') {
+        add('$((…))');
+        known = false;
+      } else if (x.t === 'expr') add(this.exprs.get(x.v) ?? '');
       else if (x.t === 'proc') {
+        known = false;
         const path = `/dev/fd/p${this.idx}_${++this.nproc}`;
         if (x.dir === '<') {
           const buf = this.capture(x.body, t);
           if (buf.length && !this.files.has(path)) this.files.set(path, buf[0].file);
         } else this.procOut.set(path, { body: x.body, t });
-        text += path;
+        add(path);
       } else if (x.t === 'arr') {
+        known = false;
         for (const w of x.words) {
           const v = this.val(w.parts, t);
-          text += `${v.text} `;
+          add(`${v.text} `);
           taints.push(...v.taints);
         }
       }
     }
-    return { text, taints };
+    return { text: alts[0], alts, taints, known };
   }
   capture(body, t) {
     const buf = [];
@@ -1055,6 +1185,14 @@ class Shell {
     g.set(1, { k: 'cap', buf });
     this.list(body, g);
     return buf;
+  }
+  // 경로 후보가 여럿이면 가장 새기 쉬운 곳(로그·파이프·캡처 > summary > 일반 파일 > 버림)을 고른다
+  outDestAny(texts, t) {
+    const rank = (d) => (d.k === 'null' || d.k === 'closed' ? 3 : d.k !== 'file' ? 0 : isSummary(d.path) ? 1 : 2);
+    return [texts]
+      .flat()
+      .map((x) => this.outDest(x, t))
+      .reduce((a, b) => (rank(b) < rank(a) ? b : a));
   }
   outDest(text, t) {
     const p = canon(text);
@@ -1087,10 +1225,9 @@ class Shell {
   }
   readIn(t, fd, all) {
     const d = t.get(fd);
-    if (!d || d.k !== 'in' || d.st.used) return [];
-    const out = d.st.taints.slice();
-    if (all) d.st.used = true;
-    return out;
+    if (!d || d.k !== 'in' || this.used.has(d.st)) return [];
+    if (all) this.used.add(d.st);
+    return d.st.taints.slice();
   }
   redirect(t, redirs) {
     if (!redirs?.length) return t;
@@ -1106,11 +1243,11 @@ class Shell {
         case '>':
         case '>>':
         case '>|':
-          g.set(r.fd ?? 1, this.outDest(x, g));
+          g.set(r.fd ?? 1, this.outDestAny(w.alts, g));
           break;
         case '&>':
         case '&>>': {
-          const d = this.outDest(x, g);
+          const d = this.outDestAny(w.alts, g);
           g.set(1, d);
           g.set(2, d);
           break;
@@ -1125,15 +1262,15 @@ class Shell {
             g.set(fd, g.get(n) ?? CLOSED);
             g.set(n, CLOSED);
           } else if (r.op === '>&' && r.fd === null) {
-            const d = this.outDest(x, g);
+            const d = this.outDestAny(w.alts, g);
             g.set(1, d);
             g.set(2, d);
-          } else g.set(fd, r.op === '<&' ? inStream(this.fileTaint(x)) : this.outDest(x, g));
+          } else g.set(fd, r.op === '<&' ? inStream(this.fileTaint(w.alts)) : this.outDestAny(w.alts, g));
           break;
         }
         case '<':
         case '<>':
-          g.set(r.fd ?? 0, canon(x) === '/dev/stdin' ? g.get(0) : inStream(this.fileTaint(x)));
+          g.set(r.fd ?? 0, canon(x) === '/dev/stdin' ? g.get(0) : inStream(this.fileTaint(w.alts)));
           break;
         case '<<<':
           g.set(r.fd ?? 0, inStream(fresh(w.taints)));
@@ -1144,7 +1281,16 @@ class Shell {
   }
   list(items, t) {
     const ref = { t };
-    for (const pl of items) this.pipe(pl, ref);
+    for (const pl of items) {
+      if (!pl.cond) {
+        this.pipe(pl, ref);
+        continue;
+      }
+      // && · || 뒤: 실행된 경로와 안 된 경로를 합친다
+      const s = this.snap();
+      this.pipe(pl, ref);
+      this.restore(this.join([s, this.snap()]));
+    }
   }
   pipe(pl, ref) {
     let prev = null;
@@ -1154,48 +1300,114 @@ class Shell {
       if (prev) t.set(0, { k: 'in', st: prev });
       let st = null;
       if (i < n - 1) {
-        st = { taints: [], used: false };
-        const d = { k: 'pipe', st };
-        t.set(1, d);
-        if (pl.amp[i]) t.set(2, d);
+        st = { taints: [] };
+        t.set(1, { k: 'pipe', st });
       }
-      this.cmd(pl.cmds[i], t, n === 1 ? ref : null);
+      // |& 의 암묵적 2>&1 은 그 명령의 명시적 리다이렉션 뒤에 적용된다(bash 매뉴얼 Pipelines).
+      this.cmd(pl.cmds[i], t, n === 1 ? ref : null, i < n - 1 && pl.amp[i]);
       prev = st;
     }
   }
-  cmd(node, t, ref) {
+  cmd(node, t, ref, amp = false) {
     if (node.type === 'noop') return;
     if (node.type === 'func') {
       this.funcs.set(node.name, node.body);
       return;
     }
     if (node.type === 'simple') {
-      this.simple(node, t, ref);
+      this.simple(node, t, ref, amp);
       return;
     }
     const g = this.redirect(t, node.redirs);
-    if (node.type === 'for') {
-      const ws = node.words.map((w) => this.val(w.parts, g));
-      this.vars.set(node.name, fresh(ws.flatMap((w) => w.taints)));
-      for (let k = 0; k < 2; k++) this.list(node.body, g);
+    if (amp) g.set(2, g.get(1));
+    if (node.type === 'group') {
+      for (const l of node.body) this.list(l, g);
       return;
     }
-    if (node.word) this.val(node.word.parts, g);
-    for (let k = 0; k < (node.loop ? 2 : 1); k++) for (const l of node.body) this.list(l, g);
+    if (node.type === 'if') {
+      // 조건은 차례로 돌고, 몸통은 갈래마다 따로 돈다. else가 없으면 '아무 몸통도 안 탐' 경로가 남는다.
+      const outs = [];
+      for (const c of node.clauses) {
+        this.list(c.cond, g);
+        const s = this.snap();
+        this.list(c.body, g);
+        outs.push(this.snap());
+        this.restore(s);
+      }
+      if (node.els) this.list(node.els, g);
+      outs.push(this.snap());
+      this.restore(this.join(outs));
+      return;
+    }
+    if (node.type === 'case') {
+      this.val(node.word.parts, g);
+      const s = this.snap();
+      const outs = node.arms.map((a) => {
+        this.restore(s);
+        this.list(a, g);
+        return this.snap();
+      });
+      if (!node.deflt || !outs.length) outs.push(s);
+      this.restore(this.join(outs));
+      return;
+    }
+    if (node.type === 'while') {
+      this.list(node.cond, g);
+      this.loop(() => {
+        this.list(node.body, g);
+        this.list(node.cond, g);
+      });
+      return;
+    }
+    if (node.type === 'for') {
+      const ws = (node.words ?? []).map((w) => this.val(w.parts, g));
+      if (node.words && ws.length && ws.length <= 16 && ws.every((w) => w.known && !w.text.includes('${'))) {
+        // 글자를 아는 낱말 목록: 낱말마다 차례로 한 번씩
+        for (const w of ws) {
+          this.setVar(node.name, fresh(w.taints));
+          this.strs.set(node.name, w.alts);
+          this.list(node.body, g);
+        }
+        return;
+      }
+      const all = node.words ? ws.flatMap((w) => w.taints) : (this.args ?? []).flatMap((e) => e.taints);
+      this.setVar(node.name, fresh(all));
+      this.strs.delete(node.name);
+      this.loop(() => this.list(node.body, g));
+    }
   }
   setVar(name, taints, append) {
     this.vars.set(name, append ? [...(this.vars.get(name) ?? []), ...taints] : taints);
   }
+  // 변수의 글자 후보 목록을 기록한다(모르면 지움)
+  setStr(name, alts, known, append = false) {
+    if (!known || (append && !this.strs.has(name))) this.strs.delete(name);
+    else this.strs.set(name, append ? this.strs.get(name).flatMap((a) => alts.map((b) => a + b)).slice(0, ALTS) : alts);
+  }
   assign(w) {
     const m = ASSIGN_RE.exec(w.text);
-    if (m) this.setVar(m[1], fresh(w.taints), m[3] === '+');
+    if (!m) return;
+    this.setVar(m[1], fresh(w.taints), m[3] === '+');
+    const alts = (w.alts ?? [w.text]).filter((a) => a.startsWith(m[0])).map((a) => a.slice(m[0].length));
+    this.setStr(m[1], alts, w.known && !m[2] && alts.length > 0, m[3] === '+');
   }
-  simple(node, t, ref) {
-    const ws = node.words.map((w) => ({ ...this.val(w.parts, t), line: w.line }));
+  simple(node, t, ref, amp = false) {
+    const ws = [];
+    for (const w of node.words) {
+      // 함수 안 "$@"·$@·$* 는 위치 인자 낱말들로 펼친다
+      const p = w.parts.length === 1 && w.parts[0].t === 'dq' && w.parts[0].parts.length === 1 ? w.parts[0].parts[0] : w.parts.length === 1 ? w.parts[0] : null;
+      if (this.args && p?.t === 'var' && (p.name === '@' || p.name === '*') && !p.len && !p.rest?.length) {
+        for (const e of this.args) ws.push({ ...e, line: w.line });
+        continue;
+      }
+      ws.push({ ...this.val(w.parts, t), line: w.line });
+    }
     let i = 0;
-    while (i < ws.length && node.words[i].parts[0]?.t === 'lit' && ASSIGN_RE.test(node.words[i].parts[0].v)) i++;
+    // 앞쪽 대입 낱말은 펼쳐지지 않으므로 node.words 와 ws 의 위치가 같다
+    while (i < node.words.length && node.words[i].parts[0]?.t === 'lit' && ASSIGN_RE.test(node.words[i].parts[0].v)) i++;
     for (const a of ws.slice(0, i)) this.assign(a);
     const g = this.redirect(t, node.redirs);
+    if (amp) g.set(2, g.get(1));
     let a = ws.slice(i);
     // 감싸는 명령 벗기기
     for (;;) {
@@ -1220,59 +1432,103 @@ class Shell {
   }
   run(name, rest, t, line) {
     const out = (taints) => this.emit(t.get(1), taints, line);
-    const fileIn = (ws, all = true) => ws.flatMap((w) => (w.text === '-' ? this.readIn(t, 0, all) : this.fileTaint(w.text)));
-    if (name === 'echo' || name === 'printf') {
-      if (rest.some((w) => w.text.includes('예시 값'))) this.report(line, null);
-      if (name === 'printf') {
-        const r = opts(rest, 'v');
-        const v = r.o.find((x) => x.n === '-v');
-        const taints = r.pos.flatMap((w) => w.taints);
-        if (v) this.setVar(v.v, fresh(taints));
-        else out(taints);
-        return;
-      }
+    const fileIn = (ws, all = true) => ws.flatMap((w) => (w.text === '-' ? this.readIn(t, 0, all) : this.fileTaint(w.alts ?? w.text)));
+    const argOf = (w) => ({ text: w.text, alts: w.alts, taints: w.taints, known: w.known });
+    const OLD = '예시 값';
+    if (name === 'echo') {
+      // echo 는 인자를 공백 하나로 이어 찍는다
+      if (rest.map((w) => w.text).join(' ').includes(OLD)) this.report(line, null);
       out(rest.flatMap((w) => w.taints));
+      return;
+    }
+    if (name === 'printf') {
+      const r = opts(rest, 'v');
+      const v = lastOpt(r.o, '-v');
+      const taints = r.pos.flatMap((w) => w.taints);
+      const text = printfText(r.pos.map((w) => w.text));
+      if (v) {
+        this.setVar(v.v, fresh(taints));
+        this.setStr(v.v, [text], r.pos.every((w) => w.known));
+      } else {
+        if (text.includes(OLD)) this.report(line, null);
+        out(taints);
+      }
       return;
     }
     const fn = this.funcs.get(name);
     if (fn) {
       if (this.depth < 8) {
+        // 위치 인자($1·"$@"…)에 넘긴 낱말을 묶고, 끝나면 되돌린다
+        const saved = this.args;
+        this.args = rest.map(argOf);
         this.depth++;
         this.cmd(fn, t, null);
         this.depth--;
+        this.args = saved;
       }
+      return;
+    }
+    if (name === 'shift') {
+      const k = rest.length ? Number(rest[0].text) : 1;
+      if (this.args && Number.isInteger(k) && k >= 0) this.args = this.args.slice(k);
+      return;
+    }
+    if (name === 'set') {
+      const k = rest.findIndex((w) => w.text === '--');
+      if (k >= 0) this.args = rest.slice(k + 1).map(argOf);
+      return;
+    }
+    if (name === 'dd') {
+      // dd if=입력 of=출력 (없으면 표준 입력·출력). 같은 피연산자는 마지막 값.
+      const op = (p) => {
+        const w = rest.findLast((x) => x.text.startsWith(p));
+        return w && (w.alts ?? [w.text]).map((a) => a.slice(p.length));
+      };
+      const src = op('if=');
+      const taints = src === undefined ? this.readIn(t, 0, true) : this.fileTaint(src);
+      const dst = op('of=');
+      if (dst === undefined) out(taints);
+      else this.emit(this.outDestAny(dst, t), taints, line);
       return;
     }
     if (name === 'curl') {
       const r = opts(rest, 'oHdXuAemxTFbcrYyzEKCDUQtPw', CURL_LONG);
-      const dir = r.o.find((x) => x.n === '--output-dir')?.v;
+      const dir = lastOpt(r.o, '--output-dir')?.v;
       for (const x of r.o) {
         if ((x.n !== '-o' && x.n !== '--output') || x.v == null) continue;
-        let p = canon(x.v);
-        if (p === '/dev/null' || p === '-' || p === '.') continue;
-        if (dir && !p.startsWith('/')) p = canon(`${dir}/${p}`);
-        if (!this.files.has(p)) this.files.set(p, p);
+        // 갈래마다 다른 저장 경로면 후보 모두를 받은 파일로 본다
+        for (const cand of x.va ?? [x.v]) {
+          let p = canon(cand);
+          if (p === '/dev/null' || p === '-' || p === '.') continue;
+          if (dir && !p.startsWith('/')) p = canon(`${dir}/${p}`);
+          if (!this.files.has(p)) this.files.set(p, p);
+        }
       }
       return;
     }
     if (name === 'read') {
       const r = opts(rest, 'adinNptu');
-      const u = r.o.find((x) => x.n === '-u');
+      const u = lastOpt(r.o, '-u');
       const taints = fresh(this.readIn(t, u ? Number(u.v) : 0, false));
       const names = r.pos.map((w) => w.text);
-      const arr = r.o.find((x) => x.n === '-a');
+      const arr = lastOpt(r.o, '-a');
       if (arr) names.push(arr.v);
       if (!names.length) names.push('REPLY');
-      for (const n of names) this.setVar(n, taints);
+      for (const n of names) {
+        this.setVar(n, taints);
+        this.strs.delete(n);
+      }
       return;
     }
     if (name === 'mapfile') {
       const r = opts(rest, 'dnOsuCc');
-      const u = r.o.find((x) => x.n === '-u');
-      const n = r.o.find((x) => x.n === '-n');
-      // -n 0 이나 없음 → 끝까지 읽어 소진, 양수(또는 알 수 없는 값) → 나머지가 남는다
-      const all = !n || n.v === '0';
-      this.setVar(r.pos[0]?.text ?? 'MAPFILE', fresh(this.readIn(t, u ? Number(u.v) : 0, all)));
+      const u = lastOpt(r.o, '-u');
+      const n = lastOpt(r.o, '-n');
+      // 마지막 -n 이 0 이거나 없음 → 끝까지 읽어 소진, 양수(또는 알 수 없는 값) → 나머지가 남는다
+      const all = !n || (/^\d+$/.test(n.v ?? '') && Number(n.v) === 0);
+      const v = r.pos[0]?.text ?? 'MAPFILE';
+      this.setVar(v, fresh(this.readIn(t, u ? Number(u.v) : 0, all)));
+      this.strs.delete(v);
       return;
     }
     if (DECL.has(name)) {
@@ -1282,11 +1538,10 @@ class Shell {
     if (name === 'cp' || name === 'mv' || name === 'install') {
       const r = opts(rest, 'tS', { '--target-directory': 1 });
       if (r.pos.length >= 2) {
-        const dst = canon(r.pos.at(-1).text);
-        for (const s of r.pos.slice(0, -1)) {
-          const o = this.files.get(canon(s.text));
-          if (o && !this.files.has(dst)) this.files.set(dst, o);
-        }
+        const last = r.pos.at(-1);
+        for (const s of r.pos.slice(0, -1))
+          for (const { file } of this.fileTaint(s.alts ?? s.text))
+            for (const d of last.alts ?? [last.text]) if (!this.files.has(canon(d))) this.files.set(canon(d), file);
       }
       return;
     }
@@ -1298,7 +1553,7 @@ class Shell {
       const r = opts(rest, '');
       const taints = this.readIn(t, 0, true);
       out(taints);
-      for (const w of r.pos) this.emit(this.outDest(w.text, t), taints, line);
+      for (const w of r.pos) this.emit(this.outDestAny(w.alts ?? w.text, t), taints, line);
       return;
     }
     if (SCRIPTED[name]) {
@@ -1315,7 +1570,10 @@ class Shell {
       const [short, long] = FILTER[name];
       const r = opts(rest, short, long);
       const part = name === 'head';
-      out(r.pos.length ? fileIn(r.pos, !part) : this.readIn(t, 0, !part));
+      const taints = r.pos.length ? fileIn(r.pos, !part) : this.readIn(t, 0, !part);
+      const o = name === 'sort' && (lastOpt(r.o, '-o') ?? lastOpt(r.o, '--output'));
+      if (o) this.emit(this.outDestAny(o.va ?? o.v, t), taints, line);
+      else out(taints);
       return;
     }
     if (COUNT_ONLY.has(name)) {
@@ -1324,7 +1582,7 @@ class Shell {
     }
     if (SILENT.has(name)) return;
     // 모르는 명령: 받은 본문(인자·파일·표준 입력)을 출력할 수 있다고 본다(표준 입력은 소진하지 않음).
-    out([...rest.flatMap((w) => w.taints), ...rest.flatMap((w) => this.fileTaint(w.text)), ...this.readIn(t, 0, false)]);
+    out([...rest.flatMap((w) => w.taints), ...rest.flatMap((w) => this.fileTaint(w.alts ?? w.text)), ...this.readIn(t, 0, false)]);
   }
 }
 
@@ -1409,6 +1667,45 @@ const PASS = [
     'cat "$RUNNER_TEMP/body"',
     'cat body',
   ]],
+  // 분기별 입력 상태: 모든 경로가 표준 입력을 소진하면 뒤 cat에는 남는 것이 없다
+  ['모든 분기가 표준 입력을 소진', [
+    GET,
+    '{ if [ "$d" = no ]; then wc -c; else mapfile x; fi; cat; } < body.html',
+    '{ case "$m" in a) wc -c ;; *) mapfile -n 0 x ;; esac; cat; } < body.html',
+    '{ if [ "$d" = no ]; then wc -c; elif [ "$e" = 1 ]; then readarray x; else cat > /dev/null; fi; cat; } < body.html',
+  ]],
+  ['분기에서 덮어쓴 변수라도 본문을 담은 경로가 없으면 통과', [GET, 'if true; then v=ok; else v=no; fi', 'echo "$v"']],
+  // |& 의 2>&1 은 명시적 리다이렉션 뒤에 붙는다
+  ['|& 앞 명령의 stderr가 summary로 간 뒤 2>&1 → 파이프 → wc -c', [
+    GET,
+    '{ cat body.html >&2; } 2>>"$GITHUB_STEP_SUMMARY" |& wc -c',
+    'cat body.html 2>/dev/null >&2 |& wc -c',
+    '{ cat body.html >&2; } 2>/dev/null | cat',
+  ]],
+  ['mapfile·readarray 반복 옵션은 마지막 값(-n 0·-u 0 → 소진)', [
+    GET,
+    '{ mapfile -n 1 -n 0 x; cat; } < body.html',
+    '{ readarray -n 1 -n 0 x; cat; } < body.html',
+    '{ mapfile -u 3 -u 0 x; cat; } < body.html 3< notes.txt',
+    '{ readarray -u 3 -u 0 x; cat; } < body.html 3< notes.txt',
+  ]],
+  ['값 받는 옵션의 값은 파일이 아님(hexdump -n·dd of=/dev/null)', [
+    'curl -s -o 16 "$u"',
+    'hexdump -n 16 notes.txt',
+    GET,
+    'dd if=body.html of=/dev/null',
+    'dd if=body.html of=copy.bin status=none',
+    'sort -o sorted.txt body.html',
+  ]],
+  ['함수가 받은 인자를 출력하지 않음', [GET, 'show() { echo "$#"; }', 'show "$(cat body.html)"', 'f() { shift; cat "$1"; }', 'f body.html notes.txt']],
+  ['분기마다 다른 파일 이름이 모두 본문 파일이 아님', [
+    'if a; then f=notes.txt; else f=other.txt; fi',
+    GET,
+    'cat "$f"',
+    'if a; then d=/dev/null; else d=/dev/null; fi',
+    'cat body.html > "$d"',
+  ]],
+  ['예시·값이 따로 떨어진 출력은 옛 문구가 아님', ['echo 예시', 'echo 값', 'echo "예시값"', "printf '%s\\n' 예시 값"]],
 ];
 
 for (const [name, lines] of PASS) {
@@ -1474,6 +1771,47 @@ const FAIL = [
   ['tmp/body로 저장하고 tmp/./body 출력', ['curl -s -o tmp/body "$u"', 'cat tmp/./body'], [body(2, 'tmp/body')]],
   ['./tmp/./body로 저장하고 tmp//body 출력', ['curl -s -o ./tmp/./body "$u"', 'cat tmp//body'], [body(2, 'tmp/body')]],
   ['복사본 출력', [GET, 'cp body.html copy.html', 'cat copy.html'], [body(3)]],
+  // 분기: 한 경로라도 본문을 담으면 뒤 출력이 위반(뒤 분기가 앞 분기의 오염을 지우지 않음)
+  ['if/else 한쪽에서만 본문을 담은 변수', [GET, 'if true; then v=$(cat body.html); else v=ok; fi', 'echo "$v"'], [body(3)]],
+  ['elif 가운데 분기에서 담은 변수', [GET, 'if a; then v=ok; elif b; then v=$(head body.html); else v=no; fi', 'echo "$v"'], [body(3)]],
+  ['case 한 갈래에서 담은 변수', [GET, 'case "$m" in a) v=$(cat body.html) ;; *) v=ok ;; esac', 'echo "$v"'], [body(3)]],
+  ['&&·|| 뒤 덮어쓰기는 일어나지 않을 수 있음', [GET, 'v=$(cat body.html)', '[ -n "$x" ] && v=ok', 'w=$(cat body.html)', 'true || w=ok', 'echo "$v $w"'], [body(6)]],
+  ['while·for 몸통의 덮어쓰기는 한 번도 안 돌 수 있음', [GET, 'v=$(cat body.html)', 'while false; do v=ok; done', 'w=$(cat body.html)', 'for x in $list; do w=ok; done', 'echo "$v"', 'echo "$w"'], [body(6), body(7)]],
+  ['until 몸통의 덮어쓰기도 안 돌 수 있음', [GET, 'v=$(cat body.html)', 'until true; do v=ok; done', 'echo "$v"'], [body(4)]],
+  ['sort -o 로 쓴 파일을 출력', [GET, 'sort -o sorted.txt body.html', 'cat sorted.txt'], [body(3)]],
+  ['for 낱말마다 따로 대입', [GET, 'for f in notes.txt body.html; do cat "$f"; done'], [body(2)]],
+  // 분기별 표준 입력: 한 경로라도 남기면 뒤 cat이 본문을 출력
+  ['if/else 한쪽만 표준 입력을 소진', [GET, '{ if [ "$debug" = no ]; then wc -c; else cat; fi; } < body.html'], [body(2)]],
+  ['then만 소진하고 else가 없으면 뒤 cat', [GET, '{ if [ "$d" = no ]; then mapfile x; fi; cat; } < body.html'], [body(2)]],
+  ['false && mapfile 뒤 cat', [GET, '{ false && mapfile x; cat; } < body.html'], [body(2)]],
+  ['|| readarray 뒤 cat', [GET, '{ [ -n "$q" ] || readarray x; cat; } < body.html'], [body(2)]],
+  ['case 갈래 하나만 소진하고 기본 갈래 없음', [GET, '{ case "$m" in a) mapfile x ;; esac; cat; } < body.html'], [body(2)]],
+  ['while 몸통에서만 소진', [GET, '{ while false; do mapfile x; done; cat; } < body.html'], [body(2)]],
+  // 함수 인자
+  ['함수에 본문을 인자로 넘겨 echo "$1"', [GET, 'dump() { echo "$1"; }', 'dump "$(cat body.html)"'], [body(2)]],
+  ['함수 안 "$@"·$*·${2}', [GET, 'a() { echo "$@"; }', 'b() { printf "%s" $*; }', 'c() { echo "${2}"; }', 'x=$(cat body.html)', 'a "$x"', 'b "$x"', 'c ok "$x"'], [body(2), body(3), body(4)]],
+  ['함수에 파일 이름을 넘겨 cat "$1"', [GET, 'show() { cat "$1"; }', 'show body.html'], [body(2)]],
+  ['함수 안 shift 뒤 $1', [GET, 'f() { shift; cat "$1"; }', 'f notes.txt body.html'], [body(2)]],
+  ['함수 안 "$@"로 파일 넘기기', [GET, 'g() { head "$@"; }', 'g -c 100 body.html'], [body(2)]],
+  ['변수에 담은 파일 이름', [GET, 'f=body.html', 'cat "$f"', 'd=.', 'head "$d/body.html"'], [body(3), body(5)]],
+  ['분기마다 다른 파일 이름: 한 갈래라도 본문 파일이면 잡음', [GET, 'if a; then f=body.html; else f=notes.txt; fi', 'cat "$f"', 'case "$m" in x) g=notes.txt ;; *) g=./body.html ;; esac', 'head < "$g"'], [body(3), body(5)]],
+  ['분기마다 다른 저장 경로: 어느 쪽이든 받은 파일', ['if a; then o=body.html; else o=x.html; fi', 'curl -s -o "$o" "$u"', 'cat x.html', 'p=y; [ -n "$k" ] && p=z', 'curl -s --output="$p.html" "$u"', 'cat z.html'], [body(3, 'x.html'), body(6, 'z.html')]],
+  ['분기마다 다른 출력 대상: 한 갈래라도 summary면 잡음', [GET, 'case "$m" in a) d=/dev/null ;; *) d="$GITHUB_STEP_SUMMARY" ;; esac', 'cat body.html > "$d"', 'if a; then e=/dev/null; else e=/dev/stderr; fi', 'tee "$e" < body.html > /dev/null'], [body(3), body(5)]],
+  // 옛 문구: 인자 사이 공백까지 합쳐 본다
+  ['echo 따옴표 없는 옛 문구', ['echo 예시 값으로 표시'], [old(1)]],
+  ['echo 낱말이 나뉜 옛 문구', ['echo "예시" "값"', "echo -n '예시' 값"], [old(1), old(2)]],
+  ['변수에 담은 옛 문구', ['msg="예시 값으로 표시"', 'echo "$msg"'], [old(2)]],
+  ['printf 서식으로 만든 옛 문구', ["printf '%s %s\\n' 예시 값", 'printf "예시 값\\n"', 'printf -v m "%s 값" 예시', 'echo "$m"'], [old(1), old(2), old(4)]],
+  // |& 는 명시적 리다이렉션 뒤 2>&1
+  ['|& 앞 2>/dev/null은 뒤 2>&1로 덮여 파이프로', [GET, '{ cat body.html >&2; } 2>/dev/null |& cat'], [body(2)]],
+  ['|& 앞 1>&2 뒤 2>/dev/null: stdout은 이미 로그', [GET, 'cat body.html 1>&2 2>/dev/null |& wc -c'], [body(2)]],
+  // 반복 옵션은 마지막 값
+  ['mapfile -n 0 -n 1이면 나머지가 남음', [GET, '{ mapfile -n 0 -n 1 x; cat; } < body.html'], [body(2)]],
+  ['readarray -n 0 -n 1이면 나머지가 남음', [GET, '{ readarray -n 0 -n 1 x; cat; } < body.html'], [body(2)]],
+  ['mapfile -u 0 -u 3이면 표준 입력이 남음', [GET, '{ mapfile -u 0 -u 3 x; cat; } < body.html 3< notes.txt'], [body(2)]],
+  // 값 없는 옵션 뒤 파일
+  ['hexdump -C 뒤 파일', [GET, 'hexdump -C body.html', 'hexdump -Cv body.html'], [body(2), body(3)]],
+  ['column -t·od -c·dd if=', [GET, 'column -t body.html', 'od -An -c body.html', 'dd if=body.html', 'dd if=body.html of=/dev/stderr'], [body(2), body(3), body(4), body(5)]],
 ];
 
 for (const [name, lines, want] of FAIL) {
