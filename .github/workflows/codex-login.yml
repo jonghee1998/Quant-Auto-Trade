@@ -1,0 +1,23 @@
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-codex-login.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
+name: codex-login
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: codex-login   # 2.17.0: Codex 로그인은 공유 동시 실행 그룹(orch-usage) 대신 Codex 스텝 앞뒤의 잠금(codex-lock.mjs)으로 순서를 지킨다
+  cancel-in-progress: false
+
+jobs:
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-codex-login.yml@engine-stable
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    secrets:
+      CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+    with:
+      engine_ref: engine-stable
