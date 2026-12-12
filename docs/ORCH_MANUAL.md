@@ -33,7 +33,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 - daily_brief에 사용할 수 있는 요약 없음 → 요약 없음
 - DB 읽기 오류 → DB 연결 실패
 
-지금 이 규칙과 어긋나는 보호 경로 두 곳은 PM PR로 고칩니다: `deploy-cf.yml`(smoke 실패 응답 본문 출력, 옛 빈 데이터 문구), `codex-login.yml`(승인 코드 출력).
+지금 이 규칙과 어긋나는 보호 경로 두 곳은 PM PR로 고칩니다: `deploy-cf.yml`(smoke 실패 응답 본문 출력, 옛 빈 데이터 문구), `codex-login.yml`(승인 코드 출력). 워크플로 본문 검사: tests/public-log.test.mjs (고칠 예정 목록 PENDING_PM_PR) — curl로 받은 응답 파일을 로그에 찍는 줄과 옛 빈 데이터 문구를 잡고, 결과가 이 목록과 정확히 같아야 하므로 `deploy-cf.yml`을 고치는 PM PR이 목록도 함께 비웁니다. `codex-login.yml`의 승인 코드 출력은 허브 엔진 본문에서 나와 이 저장소 워크플로로는 검사할 수 없습니다.
 
 ## 이 저장소 설정
 
