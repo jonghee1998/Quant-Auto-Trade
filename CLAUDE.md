@@ -31,7 +31,7 @@
 
 1. 화면(UI) 스텝은 `.claude/skills/impeccable` 스킬을 따릅니다. 이 앱은 **Operate 모드**(훑어보기·일관성·모바일 우선)입니다. 화면은 개발 전에 시안을 먼저 보여 주고 승인받습니다(PM_HANDOFF '결정한 것').
 2. 기존 화면을 고치는 스텝은 refinement입니다. 스텝에 '새 디자인'이 없으면 기존 색·컴포넌트·문구를 유지합니다.
-3. `PRODUCT.md`·`DESIGN.md`가 아직 없습니다. 다음 화면 계획의 첫 스텝에서 Impeccable 형식으로 승인된 시안과 코드(`app/globals.css`)를 근거로 씁니다.
+3. 루트의 `PRODUCT.md`·`DESIGN.md`가 기준이고, `app/globals.css` 토큰을 바꾸면 `DESIGN.md`도 함께 고칩니다.
 4. 엔진 실행 환경에서는 스킬의 실행 파일(`scripts/impeccable`)을 돌리지 않고 "Launcher unavailable" 절차를 따릅니다. 문서와 코드가 다르면 코드가 기준이고 SUMMARY에 적습니다.
 
 ## 스킬

@@ -1,6 +1,6 @@
 # PM 인수인계
 
-_마지막 갱신: 2026-12-12 (CI 검사 시간 줄이기 · 합격 기준: 3년 구간 판정 뺌, 보고만 · 한국 뉴스 거래일 배정·감성 사전·공시 건수 특성)_
+_마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사 시간 줄이기 · 합격 기준: 3년 구간 판정 뺌, 보고만 · 한국 뉴스 거래일 배정·감성 사전·공시 건수 특성)_
 
 ## 다음 세션 시작점(2026-12-07 저녁, PM이 멈춘 자리)
 - **19차(설계 #348, 그릇의 반기 계절성)는 S0에서 탈락해 본 측정 없이 닫음**(시도 0, 누적 N 673 그대로). 자료 관문 G0~G5는 통과, 국내 실행 그릇이 7→5개로 줄어 S1 μ* 2.18% > c 1.87%. 근거·고치지 않은 것: `docs/LAB_RESULTS.md` 19차 '관문·S0 결과'. `R19`·`R19C`는 돌리지 않는다.
@@ -10,6 +10,8 @@ _마지막 갱신: 2026-12-12 (CI 검사 시간 줄이기 · 합격 기준: 3년
 - **사용자 상시 지시**: 찾을 때까지 계속(규칙·ML·DL·미국 자료 등), 특이 계좌·레버리지 없음, S&P500 원화 보유는 기준선일 뿐 답이 아님. 한 번 재기는 상시 승인. 짧은 진행 메시지, 요청엔 링크.
 
 ## 현재 상태
+- 2026-12-12 보안 알림(Dependabot) 10건 고침: ws·postcss·glob·minimatch·terser 모두 간접 의존성. `npm audit fix`로 wrangler 4.173·@opennextjs/cloudflare 1.21(같은 큰 버전 안)을 올려 ws·glob·minimatch 해결, Next가 묶은 postcss 8.4.31·@node-minify/terser가 묶은 terser 5.46.0은 `package.json` `overrides`로 올림. `npm audit` 0건. 테스트 `tests/dependency-floor.test.mjs`(허브와 같은 방식)가 옛 버전·overrides 빠짐을 막음. Next 16으로 올리는 큰 변경은 하지 않음.
+- 2026-12-12 리뷰 지적 손질: 실험실 화면 17차(골든크로스) 결론의 숫자 방향을 LAB_RESULTS와 맞춤(S&P 혼자 11.7%·11.8%가 80/20 9.7%·10.2%보다 높음). `tests/lab.test.mjs`가 "보다 … 대 …로 높았/낮았" 숫자 방향(모든 라운드)과 17차 숫자=LAB_RESULTS를 확인. `tests/manual-workflow-sync.test.mjs` 검사를 조임(줄 끝 주석·step name 무시, `-W ignore` 같은 옵션 값·`a && b` 두 번째 모듈도 셈, 엔진은 `uses:` 값만, gate는 node 스크립트 인자로 판단).
 - 2026-12-12 보안 헤더: `next.config.ts` `headers()`로 모든 경로에 기본 네 가지(허브 상황판 2.41.0·점검 S3와 같음). 테스트 `tests/security-headers.test.mjs`. CSP는 사람이 정함.
 - 2026-12-12 화면 테스트 추가: `scripts/screens/run.mjs`가 DB 없이 화면 9개를 열어 확인(응답·서버 오류·390폭 넘침·스크린샷). 목록은 `scripts/screens/routes.mjs`, 빠진 화면은 `tests/screens-routes.test.mjs`가 잡음. 개발용 `@playwright/test` 추가.
 - 엔진 가동 전에는 PM이 직접 PR로 만들었다. 엔진은 실행 #186을 최종 PR #193까지 완주했다(근거: 커밋 ebe45a6 · PR #193 본문 orch-final:186 표시 · 이슈 #186 완료 기록):
@@ -17,6 +19,7 @@ _마지막 갱신: 2026-12-12 (CI 검사 시간 줄이기 · 합격 기준: 3년
   - DB: `db/migrations/0001_init.sql`, `0002_fundamentals.sql` + CI Postgres 테스트.
   - 화면: 시안(https://claude.ai/artifact/EX1zt5fa8FBmd3D58fzob5) 그대로 Next.js 프로토타입. `lib/source.ts`가 DB 있으면 실데이터, 아니면 빈 데이터 + 이유(DATABASE_URL 없음 → DB 미설정 · daily_brief에 사용할 수 있는 요약 없음 → 요약 없음(행이 없거나 payload 형식이 잘못된 경우 모두) · DB 읽기 오류 → DB 연결 실패, 화면은 "데이터 연결 중"). 시장(오늘·트렌드)·투자(실험실·백테스트·투자) 2탭.
   - 실험실: `quant/lab/`(백테스트·포착률·회복·DSR·DB 기록), `quant/strategies/`(trend_filter, sector_momentum), `lab-run.yml`, 아이디어 흐름 `lab-idea.yml`(사용법 `docs/LAB_RUN.md`, 원칙 `docs/LAB.md`).
+  - 디자인 문서: 루트 `PRODUCT.md`·`DESIGN.md`가 생겼다(2026-12-08, Impeccable 형식, 코드 `app/globals.css` 기준; `tests/design-doc.test.mjs`가 토큰 일치를 검사).
   - 계산: `quant/market.py`(추세 신호등·업종 폭·상대강도·평소 대비), `quant/news_features.py`(16:00 ET 경계·중복·건수 급증, 한국 15:30 KST 경계), `quant/news_sentiment.py`(감성 사전 점수), `quant/filing_features.py`(공시 건수·최근 공시 여부, 날짜만·자정 공시는 다음 거래일).
   - 스킬: `.claude/skills/`(quant-research, backtest-expert, residual-edge-analyzer). 리서치: `docs/research/`.
 - 엔진 Fable 지원(`model: "fable"`, `ORCH_FABLE`)은 AO #374·PD #136·Quant #3.
