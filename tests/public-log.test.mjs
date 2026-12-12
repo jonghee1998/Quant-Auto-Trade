@@ -754,25 +754,34 @@ function leak(ctx, line, files) {
   for (const f of files) ctx.problems.add(`${line}\t${MSG_BODY} (${f})`);
 }
 
-// stdin: 파이프 첫 명령의 입력(null = 입력 없음, 그룹 안이면 그룹의 표준 입력).
+// 표준 입력 통로(chan): 같은 통로를 물려받은 명령들(그룹 안의 차례·명령 치환·bash -c·eval·하위 셸)이 차례로 읽는다.
+// taint: 통로에 실린 응답 내용, done: 앞 명령이 끝까지 읽어 남은 것이 없음. 하위 셸도 같은 통로를 쓴다(파일 서술자 공유).
+// 끝까지 읽는 명령(cat·wc·tee·sort …)이 확정 실행될 때만 비운다. head·read·sed·grep처럼 일부만 읽을 수 있는 명령,
+// 조건부 실행(if·&&·반복 안), 모르는 명령은 남은 입력을 그대로 둔다(뒤 명령이 읽을 수 있다고 본다).
+const chanOf = (taint) => ({ taint: new Set(taint ?? []), done: false });
+const peek = (chan) => (chan && !chan.done ? chan.taint : new Set());
+function drain(chan, cond) { if (chan && !cond) chan.done = true; }
+
+// chan: 파이프 첫 명령이 물려받은 표준 입력(null = 입력 없음). 뒤 명령은 앞 명령의 출력을 새 통로로 받는다.
 // 마지막 명령의 표준 출력은 ctx.fd1(맨 위는 로그, 명령 치환은 stream, 그룹 안은 그룹의 출력 대상)을 따른다.
 // 명령이 둘 이상인 파이프라인의 각 명령은 하위 셸에서 돈다(bash 기본값, lastpipe 꺼짐) — 그 안의 대입은 밖에 남지 않는다.
-function evalPipe(pipe, ctx, line, stdin = null) {
-  let stream = stdin;
+function evalPipe(pipe, ctx, line, chan = null) {
+  let stream = new Set();
   pipe.forEach((cmd, k) => {
-    const run = () => evalCmd(cmd, stream, ctx, line, k === pipe.length - 1);
+    const input = k === 0 ? chan : chanOf(stream);
+    const run = () => evalCmd(cmd, input, ctx, line, k === pipe.length - 1);
     stream = pipe.length > 1 ? subshell(ctx, run) : run();
   });
   return stream;
 }
 
-function evalTokens(toks, ctx, line) {
+function evalTokens(toks, ctx, line, chan = null) {
   const out = new Set();
-  for (const pipe of parse(toks)) union(out, evalPipe(pipe, ctx, line));
+  for (const pipe of parse(toks)) union(out, evalPipe(pipe, ctx, line, chan));
   return out;
 }
 
-const evalText = (text, ctx, line) => evalTokens(tokenize(text), ctx, line);
+const evalText = (text, ctx, line, chan = null) => evalTokens(tokenize(text), ctx, line, chan);
 
 const STREAM = [{ k: 'stream' }];
 // 안쪽 명령들의 기본 표준 출력(fd1)·표준 오류(fd2) 대상을 잠시 바꾼다.
@@ -788,21 +797,22 @@ function withFds(ctx, fd1, fd2, fn) {
 // (예: '{ cat body >&2 | wc -c; } 2>&1' — 안쪽 cat의 표준 오류는 안쪽 wc가 아니라 바깥 출력으로 간다.)
 function nested(ctx, fds, fn) {
   const sink = new Set();
-  const to = (ds) => ds.map((d) => (d.k === 'stream' ? { k: 'sink', set: sink } : d));
+  const to = (ds) => ds.map((d) => (d.k === 'stream' ? { k: 'sink', set: sink } : d.k === 'proc' ? { ...d, fd1: to(d.fd1), fd2: to(d.fd2) } : d));
   return withFds(ctx, to(fds.fd1), to(fds.fd2), () => union(sink, fn()));
 }
 
-// 그룹 ( … )·{ …; }·if·반복·case: 안의 파이프라인들은 그룹의 표준 입력을 함께 읽고, 출력은 그룹에 붙은 리다이렉트(fds)를 따른다.
+// 그룹 ( … )·{ …; }·if·반복·case: 안의 파이프라인들은 그룹의 표준 입력 통로 하나를 차례로 읽고(앞 명령이 다 읽으면 뒤는 빈 입력),
+// 출력은 그룹에 붙은 리다이렉트(fds)를 따른다.
 // stream 쪽으로 간 것만 돌려준다(바깥 파이프의 다음 명령). ( )는 하위 셸이라 대입이 밖에 남지 않는다.
 // 반복문 본문은 두 번 본다(뒤쪽 대입이 다음 반복의 앞 명령에 닿는다).
-function evalGroup(cmd, stdin, fds, ctx, line) {
+function evalGroup(cmd, chan, fds, ctx, line) {
   const run = () => nested(ctx, fds, () => {
     const saved = ctx.forceCond;
     ctx.forceCond = saved || !!cmd.cond;
     try {
       const out = new Set();
       for (let n = LOOPS.has(cmd.group) ? 2 : 1; n > 0; n--) {
-        for (const ip of cmd.body) union(out, evalPipe(ip, ctx, ip.line ?? line, stdin));
+        for (const ip of cmd.body) union(out, evalPipe(ip, ctx, ip.line ?? line, chan));
       }
       return out;
     } finally { ctx.forceCond = saved; }
@@ -819,20 +829,33 @@ function subshell(ctx, fn) {
   try { return fn(); } finally { [ctx.vars, ctx.strs, ctx.dyn] = saved; }
 }
 
+// 명령 치환·<(...) 본문의 출력. 안의 명령은 바깥 셸의 표준 입력 통로(chan)를 물려받는다.
+function subBody(inner, ctx, line, chan) {
+  const text = /^\s*<(?![<(])/.test(inner) ? `cat ${inner}` : inner;
+  return subshell(ctx, () => withFds(ctx, STREAM, ctx.fd2, () => evalText(text, ctx, line, chan)));
+}
+
 // 낱말을 펼친 값에 실린 응답 파일(명령 치환 출력 + 실제로 펼쳐지는 변수).
-function wordBody(w, ctx, line) {
+// <(...)·>(...)는 값이 경로(/dev/fd/N)라 여기서는 없다 — <(...)는 procBody, >(...)는 출력 대상(send)에서 본다.
+function wordBody(w, ctx, line, chan = null) {
   const out = new Set();
-  for (const inner of w.subs) {
-    const text = /^\s*<(?![<(])/.test(inner) ? `cat ${inner}` : inner;
-    union(out, subshell(ctx, () => withFds(ctx, STREAM, ctx.fd2, () => evalText(text, ctx, line))));
-  }
+  if (w.proc) return out;
+  for (const inner of w.subs) union(out, subBody(inner, ctx, line, chan));
   for (const r of w.refs) union(out, ctx.vars.get(r.name));
   return out;
 }
 
-// 파일 인자를 읽었을 때 실리는 응답 파일.
-function fileTaint(w, ctx, line) {
-  if (w.proc === '<') return wordBody(w, ctx, line);
+// <(...) 안 명령의 출력(그 경로를 읽는 명령이 받는 내용).
+function procBody(w, ctx, line, chan = null) {
+  const out = new Set();
+  for (const inner of w.subs) union(out, subBody(inner, ctx, line, chan));
+  return out;
+}
+
+// 파일 인자를 읽었을 때 실리는 응답 파일. 명령 낱말의 <(...)는 그 명령에서 한 번만 평가해 둔 것(ctx.pb)을 쓴다.
+function fileTaint(w, ctx, line, chan = null) {
+  if (w.proc === '<') return ctx.pb?.has(w) ? ctx.pb.get(w) : procBody(w, ctx, line, chan);
+  if (w.proc) return new Set();
   return new Set(wordPaths(w, ctx).filter((f) => ctx.files.has(f)));
 }
 
@@ -852,9 +875,10 @@ function setVar(ctx, name, taint, strs, dyn, cond) {
 }
 
 // append(b+=값): 이전 값 뒤에 붙인다 — 이전 본문 정보는 남고, 경로 후보는 이전 값 × 붙인 값.
-function assign(ctx, name, words, line, cond, append = false) {
-  const taint = new Set();
-  for (const w of words) union(taint, wordBody(w, ctx, line));
+// pre: 이미 펼쳐 둔 값의 본문 정보(같은 명령 치환을 두 번 돌려 표준 입력을 두 번 읽지 않도록).
+function assign(ctx, name, words, line, cond, append = false, chan = null, pre = null) {
+  const taint = new Set(pre ?? []);
+  if (!pre) for (const w of words) union(taint, wordBody(w, ctx, line, chan));
   let dyn = words.some((w) => w.subs.length || w.proc);
   let strs = new Set();
   if (!dyn) for (const w of words) for (const p of wordPaths(w, ctx)) strs.add(p);
@@ -867,8 +891,11 @@ function assign(ctx, name, words, line, cond, append = false) {
   setVar(ctx, name, taint, strs, dyn, cond);
 }
 
-// 출력 대상: stream(표준 출력 = 파이프·명령 치환·로그로 이어짐) | log(공개 로그) | null | file
-function destOf(w, fd1, fd2, ctx) {
+// 출력 대상: stream(표준 출력 = 파이프·명령 치환·로그로 이어짐) | log(공개 로그) | file | proc(>(...) — 안 명령의 표준 입력)
+// >(...) 안 명령의 표준 출력·표준 오류는 그 명령의 리다이렉트 전 대상(pfds — 파이프 중간이면 다음 명령)이다.
+function destOf(w, fd1, fd2, ctx, pfds = { fd1, fd2 }) {
+  if (w.proc === '>') return [{ k: 'proc', text: w.subs[0] ?? '', fd1: pfds.fd1, fd2: pfds.fd2 }];
+  if (w.proc) return [];
   const out = [];
   for (const p of wordPaths(w, ctx)) {
     if (p === '/dev/null') continue;
@@ -877,15 +904,15 @@ function destOf(w, fd1, fd2, ctx) {
     else if (LOG_PATHS.has(p)) out.push({ k: 'log' });
     else out.push({ k: 'file', f: p });
   }
-  if (w.proc === '>') out.push({ k: 'log' }); // >(...) 안 명령의 출력은 따로 보지 않고 보수적으로
   return out;
 }
 
 function resolveFds(redirs, ctx, base = { fd1: STREAM, fd2: ctx.fd2 }) {
   let { fd1, fd2 } = base;
+  const destOfR = (w) => destOf(w, fd1, fd2, ctx, base);
   for (const r of redirs) {
     if (!r.target) continue;
-    if (/^&>>?$/.test(r.op)) { fd1 = fd2 = destOf(r.target, fd1, fd2, ctx); continue; }
+    if (/^&>>?$/.test(r.op)) { fd1 = fd2 = destOfR(r.target); continue; }
     const m = /^(\d*)(>>|>\||>&|>)$/.exec(r.op);
     if (!m) continue;
     const fd = m[1] || '1';
@@ -895,20 +922,28 @@ function resolveFds(redirs, ctx, base = { fd1: STREAM, fd2: ctx.fd2 }) {
       if (t === '1') d = fd1;
       else if (t === '2') d = fd2;
       else if (/^\d+$/.test(t) || t === '-') d = [];
-      else if (fd === '1') { fd1 = fd2 = destOf(r.target, fd1, fd2, ctx); continue; }
-      else d = destOf(r.target, fd1, fd2, ctx);
-    } else d = destOf(r.target, fd1, fd2, ctx);
+      else if (fd === '1') { fd1 = fd2 = destOfR(r.target); continue; }
+      else d = destOfR(r.target);
+    } else d = destOfR(r.target);
     if (fd === '1') fd1 = d;
     else if (fd === '2') fd2 = d;
   }
   return { fd1, fd2 };
 }
 
+// >(...): 보낸 내용을 안 명령의 표준 입력(새 통로)으로 넣고 평가한다. 안 명령이 공개 경로에 닿을 때만 위반이고,
+// 크기만 재거나 폐기하면 통과다. 안 명령이 stream(바깥 파이프)으로 낸 것을 돌려준다. 하위 셸이다.
+function runProc(d, files, ctx, line) {
+  return subshell(ctx, () => nested(ctx, { fd1: d.fd1, fd2: d.fd2 }, () => evalText(d.text, ctx, line, chanOf(files))));
+}
+
 // 내용(files)을 대상들로 보낸다. stream 쪽으로 간 것만 돌려준다. 공개 경로는 그 자리에서 기록한다.
+// >(...)는 보낸 내용이 없어도 안 명령을 평가한다(안에서 스스로 응답 파일을 읽을 수 있다).
 function send(files, dests, ctx, line) {
   const ret = new Set();
-  if (!files.size) return ret;
   for (const d of dests) {
+    if (d.k === 'proc') { union(ret, runProc(d, files, ctx, line)); continue; }
+    if (!files.size) continue;
     if (d.k === 'stream') union(ret, files);
     else if (d.k === 'sink') union(d.set, files);
     else if (d.k === 'log') leak(ctx, line, files);
@@ -1014,14 +1049,23 @@ function operandsOf(args, valueShort = '') {
   return out;
 }
 
-// 명령 낱말(words)을 실행했을 때 표준 출력에 실리는 응답 파일. 리다이렉트는 fds로 이미 풀려 있다.
-function runWords(words, argBodies, stdin, fds, ctx, line) {
+// 표준 입력을 끝까지 읽어 크기·해시만 내는 명령(파일 인자가 없거나 '-'일 때).
+const STDIN_SUM = new Set(['wc', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum', 'cksum']);
+// 표준 입력을 일부만 읽고 끝날 수 있는 명령(head -n, read, sed q, awk exit, grep -q·-m) — 남은 입력을 비우지 않는다.
+const PARTIAL = new Set(['head', 'sed', 'awk', 'gawk', 'mawk', 'grep', 'egrep', 'fgrep']);
+
+// 명령 낱말(words)을 실행했을 때 표준 출력에 실리는 응답 파일. 리다이렉트는 fds로 이미 풀려 있다(fds.base: 리다이렉트 전 대상).
+// chan: 이 명령의 표준 입력 통로. 읽는 명령만 읽고(peek), 끝까지 읽는 명령이 확정 실행될 때만 비운다(drain).
+function runWords(words, argBodies, chan, fds, ctx, line, cond) {
   const name = basename(words[0].v);
   const args = words.slice(1);
-  const sin = stdin ?? new Set();
+  const input = () => peek(chan);
+  const readAll = () => { const s = new Set(peek(chan)); drain(chan, cond); return s; };
+  const pfds = fds.base ?? fds;
+  const destW = (w) => destOf(w, fds.fd1, fds.fd2, ctx, pfds);
   const procIn = () => {
     const s = new Set();
-    for (const w of args) if (w.proc === '<') union(s, wordBody(w, ctx, line));
+    for (const w of args) if (w.proc === '<') union(s, fileTaint(w, ctx, line, chan));
     return s;
   };
   if (name === 'curl') {
@@ -1032,11 +1076,13 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
     const text = args.map((w) => w.v).join(' ').replace(/\s+/g, ' ');
     if (name === 'echo' && text.includes(OLD_EMPTY_WORDING)) ctx.problems.add(`${line}\t${MSG_OLD}`);
     const out = new Set();
-    for (const b of argBodies.slice(1)) union(out, b);
+    // <(...)·>(...) 인자는 경로(/dev/fd/N)만 찍힌다.
+    args.forEach((w, k) => { if (!w.proc) union(out, argBodies[k + 1]); });
     return out;
   }
   if (name === 'read' || name === 'mapfile' || name === 'readarray') {
-    const src = stdin;
+    // read는 한 줄만(남은 입력은 뒤 명령이 읽는다), mapfile은 끝까지 읽는다.
+    const src = name === 'read' ? new Set(input()) : readAll();
     const ops = operandsOf(args, name === 'read' ? 'adinNptu' : 'dnOsuCc');
     const names = name === 'read' ? ops.map((w) => w.v) : [ops.at(-1)?.v ?? 'MAPFILE'];
     args.forEach((a, k) => { if (name === 'read' && /^-\w*a$/.test(a.v)) names.push(args[k + 1]?.v); });
@@ -1044,10 +1090,10 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
     return new Set();
   }
   if (DECLARE.has(name)) {
-    for (const w of args) {
+    args.forEach((w, k) => {
       const a = /^([A-Za-z_]\w*)(\+?)=/.exec(w.v);
-      if (a) assign(ctx, a[1], [subWord(w, a[0].length)], line, ctx.cond, !!a[2]);
-    }
+      if (a) assign(ctx, a[1], [subWord(w, a[0].length)], line, cond, !!a[2], chan, argBodies[k + 1]);
+    });
     return new Set();
   }
   if (name === 'env' || name === 'timeout' || name === 'nice' || name === 'stdbuf') {
@@ -1058,19 +1104,28 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
     }
     if (name === 'timeout') k++;
     if (k >= words.length) return new Set();
-    return runWords(words.slice(k), argBodies.slice(k), stdin, fds, ctx, line);
+    return runWords(words.slice(k), argBodies.slice(k), chan, fds, ctx, line, cond);
   }
   if (SHELLS.has(name) || name === 'eval') {
     const c = name === 'eval' ? 0 : args.findIndex((w) => /^-\w*c\w*$/.test(w.v));
-    if (c < 0 || (name !== 'eval' && !args[c + 1])) return new Set(sin);
-    // 안쪽 명령이 바깥 출력 대상으로 직접 보낸다(direct: 이미 갈 곳으로 보냈고, 바깥 stream 쪽 몫만 남음).
-    if (name === 'eval') return { direct: nested(ctx, fds, () => evalText(args.map((w) => w.v).join(' '), ctx, line)) };
-    return { direct: subshell(ctx, () => nested(ctx, fds, () => evalText(args[c + 1].v, ctx, line))) };
+    // -c 없는 셸은 표준 입력을 스크립트로 읽는다(보수적으로 그대로 내보낸다고 본다).
+    if (c < 0 || (name !== 'eval' && !args[c + 1])) return readAll();
+    // 안쪽 명령이 바깥 출력 대상으로 직접 보내고(direct: 바깥 stream 쪽 몫만 남음), 바깥 표준 입력 통로를 물려받는다.
+    if (name === 'eval') return { direct: nested(ctx, fds, () => evalText(args.map((w) => w.v).join(' '), ctx, line, chan)) };
+    return { direct: subshell(ctx, () => nested(ctx, fds, () => evalText(args[c + 1].v, ctx, line, chan))) };
   }
-  if (SILENT.has(name)) return new Set();
+  if (SILENT.has(name)) {
+    // wc·해시: 파일 인자가 없거나 '-'면 표준 입력을 끝까지 읽는다(내용은 내지 않음). rm·test 등은 읽지 않는다.
+    if (STDIN_SUM.has(name)) {
+      const ops = operandsOf(args);
+      if (!ops.length || ops.some(isStdin)) readAll();
+    }
+    return new Set();
+  }
   if (name === 'tee') {
-    for (const w of operandsOf(args)) send(sin, destOf(w, fds.fd1, fds.fd2, ctx), ctx, line);
-    return new Set(sin);
+    const sin = readAll();
+    for (const w of operandsOf(args)) send(sin, destW(w), ctx, line);
+    return sin;
   }
   if (COPY.has(name)) {
     const ops = operandsOf(args, 'tSm');
@@ -1080,9 +1135,9 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
     if (!dst || !srcs.length) return new Set();
     let ret = new Set();
     for (const s of srcs) {
-      const taint = isStdin(s) ? sin : fileTaint(s, ctx, line);
+      const taint = isStdin(s) ? readAll() : fileTaint(s, ctx, line, chan);
       if (!taint.size) continue;
-      let dests = destOf(dst, fds.fd1, fds.fd2, ctx);
+      let dests = destW(dst);
       if (t >= 0 || dst.v.endsWith('/')) dests = dests.map((d) => (d.k === 'file' ? { k: 'file', f: `${d.f.replace(/\/$/, '')}/${basename(s.v)}` } : d));
       ret = union(ret, send(taint, dests, ctx, line));
     }
@@ -1091,11 +1146,13 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
   if (name === 'dd') {
     const inW = args.find((w) => w.v.startsWith('if='));
     const ofW = args.find((w) => w.v.startsWith('of='));
-    const taint = inW ? fileTaint(subWord(inW, 3), ctx, line) : sin;
+    // count=가 있으면 일부만 읽는다.
+    const partial = args.some((w) => w.v.startsWith('count='));
+    const taint = inW ? fileTaint(subWord(inW, 3), ctx, line, chan) : partial ? new Set(input()) : readAll();
     if (!ofW) return new Set(taint);
-    return send(taint, destOf(subWord(ofW, 3), fds.fd1, fds.fd2, ctx), ctx, line);
+    return send(taint, destW(subWord(ofW, 3)), ctx, line);
   }
-  if (FILTER.has(name)) return new Set(sin);
+  if (FILTER.has(name)) return readAll();
   if (READ[name]) {
     const spec = READ[name];
     const parsed = parseArgs(spec, args);
@@ -1105,44 +1162,59 @@ function runWords(words, argBodies, stdin, fds, ctx, line) {
     const out = new Set();
     const files = operands.filter((w) => !isStdin(w));
     // 피연산자가 없거나 '-'·/dev/stdin이 있으면 표준 입력도 읽는다(일반 파일과 함께여도).
-    if (!files.length || operands.some(isStdin)) union(out, sin);
-    for (const w of files) union(out, fileTaint(w, ctx, line));
+    if (!files.length || operands.some(isStdin)) union(out, PARTIAL.has(name) ? input() : readAll());
+    for (const w of files) union(out, fileTaint(w, ctx, line, chan));
     // 제자리 편집(sed -i)은 결과를 그 파일에 다시 쓴다 — 표준 출력에는 아무것도 나오지 않는다(그 파일은 여전히 응답 파일).
     if (parsed.quiet || parsed.inplace) return new Set();
-    if (outW && !isStdin(outW) && outW.v !== '-') return send(out, destOf(outW, fds.fd1, fds.fd2, ctx), ctx, line);
+    if (outW && !isStdin(outW) && outW.v !== '-') return send(out, destW(outW), ctx, line);
     return out;
   }
-  // 모르는 명령: 받은 입력과 <(...) 인자를 그대로 내보낼 수 있다고 본다(보수적).
-  return union(new Set(sin), procIn());
+  // 모르는 명령: 받은 입력과 <(...) 인자를 그대로 내보낼 수 있다고 본다(보수적). 입력을 비우지는 않는다.
+  return union(new Set(input()), procIn());
 }
 
-function evalCmd(cmd, streamIn, ctx, line, last = true) {
-  // 조건부 그룹(if·&& 뒤) 안의 명령은 모두 조건부다.
+// chanIn: 물려받은 표준 입력 통로(파이프 앞 단계 또는 그룹·명령 치환·bash -c의 바깥 입력).
+function evalCmd(cmd, chanIn, ctx, line, last = true) {
+  // 조건부 그룹(if·&& 뒤) 안의 명령은 모두 조건부다. 이 명령 안의 명령 치환·bash -c 안 명령도 조건부로 본다
+  // (조건부 명령의 $(wc -c)가 공유 입력을 비웠다고 보지 않도록).
   const cond = !!cmd.cond || !!ctx.forceCond;
-  // 'X=1 cmd'의 X는 그 명령에만 붙는다 — 이전 값을 지우지 않도록 조건부처럼 더한다(보수적).
-  for (const a of cmd.assigns) assign(ctx, a.name, a.words, line, cond || cmd.words.length > 0, a.append);
-  const argBodies = cmd.words.map((w) => wordBody(w, ctx, line));
-  // 표준 입력: < 파일·heredoc·<<< 가 있으면 그것, 없으면 파이프 앞 단계(첫 명령이면 null).
-  let stdin = streamIn;
-  for (const r of cmd.redirs) {
-    const fd = /^(\d*)/.exec(r.op)[1];
-    if (fd && fd !== '0') { if (r.target) wordBody(r.target, ctx, line); continue; }
-    if (/^\d*<$/.test(r.op) && r.target) stdin = fileTaint(r.target, ctx, line);
-    else if (/^\d*<<-?$/.test(r.op)) stdin = r.heredoc && !r.heredoc.quoted ? wordBody(expandText(r.heredoc.body), ctx, line) : new Set();
-    else if (r.op === '<<<' && r.target) stdin = wordBody(r.target, ctx, line);
-    else if (r.target) wordBody(r.target, ctx, line);
+  const savedForce = ctx.forceCond;
+  const savedPb = ctx.pb;
+  ctx.forceCond = cond;
+  try {
+    // 'X=1 cmd'의 X는 그 명령에만 붙는다 — 이전 값을 지우지 않도록 조건부처럼 더한다(보수적).
+    // 대입·인자·리다이렉트 대상의 명령 치환은 셸의 표준 입력(chanIn)을 물려받는다(명령 자신의 < 리다이렉트가 아님).
+    for (const a of cmd.assigns) assign(ctx, a.name, a.words, line, cond || cmd.words.length > 0, a.append, chanIn);
+    const argBodies = cmd.words.map((w) => (w.proc === '<' ? procBody(w, ctx, line, chanIn) : wordBody(w, ctx, line, chanIn)));
+    // 표준 입력: < 파일·heredoc·<<< 가 있으면 그것을 담은 새 통로, 없으면 물려받은 통로.
+    let chan = chanIn;
+    for (const r of cmd.redirs) {
+      const fd = /^(\d*)/.exec(r.op)[1];
+      if (fd && fd !== '0') { if (r.target) wordBody(r.target, ctx, line, chanIn); continue; }
+      if (/^\d*<$/.test(r.op) && r.target) chan = chanOf(fileTaint(r.target, ctx, line, chanIn));
+      else if (/^\d*<<-?$/.test(r.op)) chan = chanOf(r.heredoc && !r.heredoc.quoted ? wordBody(expandText(r.heredoc.body), ctx, line, chanIn) : null);
+      else if (r.op === '<<<' && r.target) chan = chanOf(wordBody(r.target, ctx, line, chanIn));
+      else if (r.target) wordBody(r.target, ctx, line, chanIn);
+    }
+    // 파이프 마지막 명령의 표준 출력은 바깥(ctx.fd1)으로, 중간 명령은 다음 명령으로 간다.
+    const base = { fd1: last ? ctx.fd1 : STREAM, fd2: ctx.fd2 };
+    const fds = resolveFds(cmd.redirs, ctx, base);
+    fds.base = base;
+    // |& : 명령 자신의 리다이렉트를 다 적용한 뒤 표준 오류를 표준 출력(파이프)과 같은 곳으로.
+    if (cmd.errPipe) fds.fd2 = fds.fd1;
+    // 'done < 파일'·'cat x | while …': 반복문·if 그룹 안의 명령(read 포함)이 그룹의 표준 입력 통로를 차례로 읽는다.
+    if (cmd.group) return evalGroup(cmd, chan, fds, ctx, line);
+    if (!cmd.words.length) return send(new Set(), fds.fd1, ctx, line);
+    ctx.cond = cond;
+    // 명령 낱말의 <(...)는 한 번만 평가한다(안의 명령이 공유 입력을 두 번 읽지 않도록).
+    ctx.pb = new Map();
+    cmd.words.forEach((w, k) => { if (w.proc === '<') ctx.pb.set(w, argBodies[k]); });
+    const out = runWords(cmd.words, argBodies, chan, fds, ctx, line, cond);
+    return out.direct ?? send(out, fds.fd1, ctx, line);
+  } finally {
+    ctx.forceCond = savedForce;
+    ctx.pb = savedPb;
   }
-  // 파이프 마지막 명령의 표준 출력은 바깥(ctx.fd1)으로, 중간 명령은 다음 명령으로 간다.
-  const base = { fd1: last ? ctx.fd1 : STREAM, fd2: ctx.fd2 };
-  const fds = resolveFds(cmd.redirs, ctx, base);
-  // |& : 명령 자신의 리다이렉트를 다 적용한 뒤 표준 오류를 표준 출력(파이프)과 같은 곳으로.
-  if (cmd.errPipe) fds.fd2 = fds.fd1;
-  // 'done < 파일'·'cat x | while …': 반복문·if 그룹 안의 명령(read 포함)이 그룹의 표준 입력을 읽는다.
-  if (cmd.group) return evalGroup(cmd, stdin, fds, ctx, line);
-  if (!cmd.words.length) return new Set();
-  ctx.cond = cond;
-  const out = runWords(cmd.words, argBodies, stdin, fds, ctx, line);
-  return out.direct ?? send(out, fds.fd1, ctx, line);
 }
 
 // 응답 파일(ctx.files)은 워크플로 전체에서 줄 순서와 무관하게 모은다(고정점 반복).
@@ -1877,6 +1949,124 @@ test('반례: 파이프에 참여한 그룹·명령의 변수 변경은 바깥�
   assert.deepEqual(check(CURL, 'while read -r l; do v="$l"; done < body.html', 'echo "$v"'), [body(3)]);
   // 파이프 안에서 받은 파일은 하위 셸이어도 남는다(파일 시스템)
   assert.deepEqual(check('curl -s -o body.html "$u" | wc -c', 'cat body.html'), [body(2)]);
+});
+
+// ---- 검수 반례(수정 5회차): 표준 입력 통로의 상속·소비와 >(...) ----
+
+const RB = (cmds, want) => { for (const c of cmds) assert.deepEqual(check(CURL, ...[c].flat()), want, [c].flat().join(' ⏎ ')); };
+
+test('반례: 명령 치환은 그룹·하위 셸의 표준 입력을 물려받는다', () => {
+  // 위반: 물려받은 본문을 찍는다
+  RB([
+    'cat body.html | { echo "$(cat)"; }',
+    '(echo "$(head)") < body.html',
+    'cat body.html | { b=$(cat); echo "$b"; }',
+    'cat body.html | { echo "$(cat)" >> "$GITHUB_STEP_SUMMARY"; } >/dev/null',
+    'cat body.html | ( printf "%s" "$(tail -n 5)" )',
+    '{ echo "`cat`"; } < body.html',
+    'cat body.html | { x=$(cat | head -c 10); echo "$x"; }',
+    'cat body.html | { echo "$(cat)" >&2; } > /dev/null',
+    'cat body.html | { export b="$(cat)"; echo "$b"; }',
+    'cat body.html | { cat <<EOF\n$(cat)\nEOF\n}'.split('\n'),
+    'cat body.html | { echo "$( (cat) )"; }',
+    'cat body.html | { read -r first; echo "$first"; }',
+  ], [body(2)]);
+  assert.deepEqual(check(CURL, '{ v=$(cat); } < body.html', 'echo "$v"'), [body(3)]);
+  // 통과: 크기만 재거나 펼친 값을 찍지 않는다
+  RB([
+    'cat body.html | { n=$(wc -c); echo "$n"; }',
+    '{ n=$(wc -c); echo "$n"; } < body.html',
+    'cat body.html | { echo "$(cat)" > /dev/null; }',
+    'cat body.html | { b=$(cat); echo "${#b}"; }',
+    'cat body.html | ( echo "$(wc -c)" )',
+    'cat notes.txt | { echo "$(cat)"; }',
+    'cat body.html | echo "$(echo ok)"',
+  ], []);
+});
+
+test('반례: eval·bash -c·sh -c 안 명령은 바깥 표준 입력을 물려받는다', () => {
+  RB([
+    'cat body.html | bash -c "head"',
+    'bash -c "cat" < body.html',
+    'cat body.html | eval cat',
+    "cat body.html | sh -c 'x=$(cat); echo \"$x\"'",
+    "eval 'head -c 10' < body.html",
+    'cat body.html | timeout 5 bash -c cat',
+    "cat body.html | bash -c 'cat >> \"$GITHUB_STEP_SUMMARY\"' > /dev/null",
+    'cat body.html | { bash -c "cat"; }',
+    "bash -c 'bash -c cat' < body.html",
+    'cat body.html | bash',
+  ], [body(2)]);
+  RB([
+    'cat body.html | sh -c "wc -c"',
+    'bash -c "cat > /dev/null" < body.html',
+    'cat body.html | eval wc -c',
+    "cat body.html | bash -c 'cat | wc -c'",
+    "cat body.html | bash -c 'n=$(wc -c); echo \"$n\"'",
+    'cat notes.txt | bash -c "cat"',
+  ], []);
+});
+
+test('반례: 그룹 안 명령들은 표준 입력 하나를 차례로 소비한다', () => {
+  // 통과: 앞 명령이 끝까지 읽어 뒤 명령에 남은 본문이 없다
+  RB([
+    'cat body.html | { wc -c; cat; }',
+    'cat body.html | (wc -c; head)',
+    'cat body.html | { cat >/dev/null; cat; }',
+    'cat body.html | { n=$(wc -c); cat; }',
+    '{ wc -c; cat; } < body.html',
+    'cat body.html | { md5sum; cat; }',
+    'cat body.html | { sort > /dev/null; head; }',
+    'cat body.html | { bash -c "wc -c"; cat; }',
+    'cat body.html | { wc -c -; cat; }',
+    'cat body.html | { ( wc -c ); cat; }',
+    'cat body.html | { tr a b > /dev/null; cat; }',
+    'cat body.html | { wc -c && cat; }',
+    ['cat body.html | {', '  wc -c', '  cat', '}'],
+  ], []);
+  // 위반: 앞 명령이 입력을 읽지 않거나 일부만 읽거나, 실행이 확정되지 않았다
+  RB([
+    'cat body.html | { wc -c notes; cat; }',
+    'cat body.html | { echo x; cat; }',
+    'cat body.html | { rm -f x; cat; }',
+    'cat body.html | { head -c 10 > /dev/null; cat; }',
+    'cat body.html | { read -r l; cat; }',
+    'cat body.html | { [ -n "$x" ] && wc -c; cat; }',
+    'cat body.html | { cat; wc -c; }',
+    'cat body.html | { cat notes.txt > /dev/null; cat; }',
+    'cat body.html | { wc -c < notes.txt; cat; }',
+    'cat body.html | { x=$(echo hi); cat; }',
+    'cat body.html | { grep -q a; cat; }',
+    'cat body.html | { if [ -n "$x" ]; then wc -c; fi; cat; }',
+  ], [body(2)]);
+});
+
+test('반례: >(...)는 안 명령이 실제로 공개할 때만 위반', () => {
+  // 통과: 안 명령이 크기만 재거나 폐기한다
+  RB([
+    'cat body.html > >(wc -c)',
+    'head body.html > >(cat >/dev/null)',
+    'cat body.html | tee >(wc -c) >/dev/null',
+    'cat body.html | tee >(wc -c) >(md5sum) > /dev/null',
+    'cat body.html | tee >(head) | wc -c', // 안 명령의 표준 출력은 tee의 파이프(wc)로
+    'cat body.html 2>&1 > >(wc -c)',
+    'cat body.html > >(cat > copy.txt)',
+    'echo x > >(cat)',
+  ], []);
+  // 위반: 안 명령이 본문을 로그·요약·표준 오류로 낸다
+  RB([
+    'cat body.html > >(head)',
+    'cat body.html > >(tee /dev/null)',
+    'cat body.html | tee >(cat) > /dev/null',
+    'cat body.html > >(cat >&2)',
+    'cat body.html > >(tee -a "$GITHUB_STEP_SUMMARY" > /dev/null)',
+    'echo x > >(cat body.html)',
+    'cat body.html 2> >(cat) >&2',
+    'cat body.html | tee >(head) | cat',
+    'cp body.html >(cat)',
+    'cat body.html > >(wc -c; cat body.html)',
+  ], [body(2)]);
+  assert.deepEqual(check(CURL, 'cat body.html > >(cat > copy.txt)', 'cat copy.txt'), [body(3, 'copy.txt')]);
 });
 
 // ---- 실제 워크플로 ----
