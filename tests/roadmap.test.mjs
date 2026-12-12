@@ -8,6 +8,8 @@
 // - done 항목 note의 어느 필드에든 '실패'·'예시'·'미확인'이 있으면 근거가 있어도 실패다.
 // - 0.7·0.8·0.9 항목이 setup에 없으면 상태와 관계없이 실패한다.
 // - todo·doing·na 항목은 검사하지 않는다. phase 0이 done이면 setup 전부가 done 또는 na여야 한다.
+// - 0.18 항목이 setup에 없으면 phase 0 상태와 관계없이 늘 실패한다. phase 0이 진행 중이면 0.18이
+//   todo·doing일 때만 note에 0.18을 요구하고, 0.18이 done이면 '남은 것:'에서 빼야 한다(remainingNoteProblems).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -54,12 +56,15 @@ export function evidenceProblems(roadmap) {
   const out = [];
   const setup = roadmap.setup ?? [];
   const p0 = (roadmap.phases ?? []).find((p) => p.id === '0');
+  const s018 = setup.find((s) => s.id === '0.18');
   if (!p0) out.push('phase 0: 항목 없음');
-  else {
+  if (!s018) out.push('phase 0: setup 0.18 항목 없음');
+  if (p0) {
     if (p0.status !== 'done') {
-      if (!String(p0.note ?? '').includes('0.18')) out.push('phase 0: note에 0.18 남은 일 표시가 없음');
+      if (s018 && s018.status !== 'done' && s018.status !== 'na' && !String(p0.note ?? '').includes('0.18')) {
+        out.push('phase 0: note에 0.18 남은 일 표시가 없음');
+      }
     } else {
-      if (!setup.some((s) => s.id === '0.18')) out.push('phase 0: setup 0.18 항목 없음');
       for (const s of setup) {
         if (s.status !== 'done' && s.status !== 'na') out.push(`${s.id}: phase 0이 done인데 ${s.status}로 남음`);
       }
@@ -102,7 +107,7 @@ const EV_DONE = {
   '0.9': done('Codex 리뷰 PR #999 · codex-login 실행 99999'),
 };
 
-test('완료 근거 검사: 경계 경우 ①~⑯', () => {
+test('완료 근거 검사: 경계 경우 ①~㉓', () => {
   const cases = [
     ['① phase 0 done + setup todo', fake({}, { ...P0_OK, status: 'done' }), false],
     ['② 0.8 done 근거 없음', fake({ '0.8': done('BOT_PAT 등록') }), false],
@@ -148,6 +153,28 @@ test('완료 근거 검사: 경계 경우 ①~⑯', () => {
   assert.ok(
     evidenceProblems(fake(EV_DONE, P0_DONE, { no018: true })).includes('phase 0: setup 0.18 항목 없음'),
   );
+  // ⑰ phase 0 doing + 0.18 항목 없음
+  assert.ok(evidenceProblems(fake({}, P0_OK, { no018: true })).includes('phase 0: setup 0.18 항목 없음'));
+  const rem = (status, note) => fake({ '0.18': status }, { ...P0_OK, note });
+  // ⑱ 0.18 doing + note에 0.18 없음
+  assert.deepEqual(evidenceProblems(rem({ status: 'doing' }, '남은 것: 인증 확인(0.7~0.9)')), [
+    'phase 0: note에 0.18 남은 일 표시가 없음',
+  ]);
+  // ⑲ 0.18 done + note에 0.18 없음 → 두 검사 모두 통과
+  const r19 = rem(done('완료'), '남은 것: 인증 확인(0.7~0.9)');
+  assert.deepEqual(evidenceProblems(r19), []);
+  assert.deepEqual(remainingNoteProblems(r19), []);
+  // ⑳ 0.18 done + note에 0.18 → remainingNoteProblems만 잡음
+  const r20 = rem(done('완료'), '남은 것: 0.18 보안 검증');
+  assert.deepEqual(evidenceProblems(r20), []);
+  assert.deepEqual(remainingNoteProblems(r20), ['0.18: done인데 phase 0 남은 것에 0.18']);
+  // ㉑ 0.18 na
+  assert.deepEqual(evidenceProblems(rem({ status: 'na' }, '남은 것: 인증 확인(0.7~0.9)')), []);
+  // ㉒ 0.18 todo + note에 0.18
+  assert.deepEqual(evidenceProblems(rem({ status: 'todo' }, '남은 것: 0.18 보안 검증')), []);
+  // ㉓ 빈 객체
+  const p23 = evidenceProblems({});
+  assert.ok(p23.includes('phase 0: 항목 없음') && p23.includes('phase 0: setup 0.18 항목 없음'), p23.join(', '));
 });
 
 // setup에서 id 하나를 뺀 합성 로드맵
@@ -230,11 +257,15 @@ test('roadmap.json: setup 0.5 note가 @engine-stable 호출 구조를 적고 옛
   assert.deepEqual(engineNoteProblems(r), []);
 });
 
-test('roadmap.json: phase 0 note에 0.18 남은 일이 있고 근거 검사 전체가 빈 배열', () => {
+test('roadmap.json: setup에 0.18이 있고, 남은 일이면 phase 0 note에 0.18이 있으며, 두 검사가 빈 배열', () => {
   const p0 = r.phases.find((p) => p.id === '0');
-  if (p0.status !== 'done') assert.ok(p0.note.includes('0.18'), `phase 0 note "${p0.note}"에 0.18이 없다`);
-  else assert.ok(r.setup.some((s) => s.id === '0.18'), 'setup에 0.18 항목이 없다');
+  const s018 = r.setup.find((s) => s.id === '0.18');
+  assert.ok(s018, 'setup에 0.18 항목이 없다');
+  if (p0.status !== 'done' && s018.status !== 'done' && s018.status !== 'na') {
+    assert.ok(p0.note.includes('0.18'), `phase 0 note "${p0.note}"에 0.18이 없다`);
+  }
   assert.deepEqual(evidenceProblems(r), []);
+  assert.deepEqual(remainingNoteProblems(r), []);
 });
 
 // phase 0 note의 '남은 것:' 뒤에 이미 done인 setup 항목의 낱말이 다시 적히지 않았는지 검사한다.
