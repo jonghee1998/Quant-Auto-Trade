@@ -6,6 +6,7 @@
 //   0.8 'BOT_PAT PR #<번호>'
 //   0.9 'Codex 리뷰 PR #<번호>' 와 'codex-login 실행 <실행 번호 5자리 이상>' 둘 다
 // - done 항목 note의 어느 필드에든 '실패'·'예시'·'미확인'이 있으면 근거가 있어도 실패다.
+// - 0.7·0.8·0.9 항목이 setup에 없으면 상태와 관계없이 실패한다.
 // - todo·doing·na 항목은 검사하지 않는다. phase 0이 done이면 setup 전부가 done 또는 na여야 한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -66,7 +67,11 @@ export function evidenceProblems(roadmap) {
   }
   for (const [id, rules] of Object.entries(EVIDENCE)) {
     const s = setup.find((x) => x.id === id);
-    if (!s || s.status !== 'done') continue;
+    if (!s) {
+      out.push(`${id}: 항목 없음`);
+      continue;
+    }
+    if (s.status !== 'done') continue;
     const fields = String(s.note ?? '').split(' · ').map((f) => f.trim());
     for (const [re, why] of rules) {
       if (!fields.some((f) => re.test(f))) out.push(`${id}: ${why}`);
@@ -143,6 +148,22 @@ test('완료 근거 검사: 경계 경우 ①~⑯', () => {
   assert.ok(
     evidenceProblems(fake(EV_DONE, P0_DONE, { no018: true })).includes('phase 0: setup 0.18 항목 없음'),
   );
+});
+
+// setup에서 id 하나를 뺀 합성 로드맵
+const without = (rm, id) => ({ ...rm, setup: rm.setup.filter((s) => s.id !== id) });
+
+test('완료 근거 검사: setup에 0.7·0.8·0.9 항목이 없으면 상태와 무관하게 실패', () => {
+  assert.deepEqual(evidenceProblems(without(fake({}), '0.7')), ['0.7: 항목 없음']);
+  assert.deepEqual(evidenceProblems(without(fake({}), '0.8')), ['0.8: 항목 없음']);
+  const d = evidenceProblems(without(fake({ ...EV_DONE, '0.18': done('완료') }, P0_DONE), '0.9'));
+  assert.ok(d.includes('0.9: 항목 없음'), d.join(', '));
+  let probs;
+  assert.doesNotThrow(() => {
+    probs = evidenceProblems({});
+  });
+  for (const id of ['0.7', '0.8', '0.9']) assert.ok(probs.includes(`${id}: 항목 없음`), `${id} 누락`);
+  assert.doesNotThrow(() => evidenceProblems({ setup: [] }));
 });
 
 test('roadmap.json: phase 0이 done이면 setup 전부 done 또는 na', () => {
