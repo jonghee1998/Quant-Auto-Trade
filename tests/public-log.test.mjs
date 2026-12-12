@@ -14,13 +14,24 @@ const SAFE_SINK = new Set(['wc', 'rm', 'cksum', 'md5sum', 'sha256sum', 'true', '
 const PRINT_CMDS = new Set(['echo', 'printf']);
 const OLD_EMPTY = '예시 값';
 
-// 주석이 아닌 줄을 줄 끝 백슬래시로 이어 합친다. [{ text, line }]
+// YAML `run:`·`- run:` 접두사를 떼고 실제 명령만 남긴다. 블록 시작(`run: |`)은 빈 줄,
+// 한 줄 전체가 따옴표 스칼라(`run: "cat a"`)면 따옴표를 벗긴다. 그 밖의 줄은 그대로.
+function stripRun(text) {
+  const m = /^\s*(?:-\s+)?run:(?:\s+(.*))?$/.exec(text);
+  if (!m) return text;
+  const rest = (m[1] ?? '').trim();
+  if (/^[|>][-+]?\d*(\s+#.*)?$/.test(rest)) return '';
+  const q = /^(["'])(.*)\1$/.exec(rest);
+  return q ? q[2] : rest;
+}
+
+// 주석이 아닌 줄을 줄 끝 백슬래시로 이어 합친다. [{ text, line }] (line은 시작 줄)
 function logicalLines(body) {
   const raw = body.split(/\r?\n/);
   const out = [];
   for (let i = 0; i < raw.length; i++) {
     if (/^\s*#/.test(raw[i])) continue;
-    let text = raw[i];
+    let text = stripRun(raw[i]);
     const start = i + 1;
     while (/\\\s*$/.test(text) && i + 1 < raw.length) {
       text = text.replace(/\\\s*$/, ' ') + raw[++i].trim();
@@ -54,39 +65,39 @@ function tokenize(s) {
 const firstCmd = (toks) =>
   toks.find((t) => t.q || (!KEYWORDS.has(t.w) && !/^[A-Za-z_]\w*=/.test(t.w)))?.w;
 
-// 한 줄을 명령 조각으로 자른다: ; && || | $( ) ` 와 주석. [{ text, sep, mode, cont }]
+// 한 줄을 명령 조각으로 자른다: ; && || | 와 주석(따옴표 밖 #). 명령 치환 $( )·` `의 안쪽은
+// 따로 조각이 되고, 바깥 명령은 치환 자리에 S를 남긴 채 이어진다(치환 뒤 인자도 같은 호출).
+// 조각마다 치환 단계(level)가 있어 파이프는 같은 단계끼리만 묶인다. [{ text, sep, mode, level }]
 function segments(text) {
   const segs = [];
   const stack = [];
-  let cur = '', q = null, sep = '', cont = false, mode = 'top';
+  let ids = 0;
+  let L = { cur: '', sep: '', q: null, mode: 'top', tick: false, id: ids++ };
   const flush = (next) => {
-    segs.push({ text: cur, sep, mode, cont });
-    cur = ''; sep = next; cont = false;
+    segs.push({ text: L.cur, sep: L.sep, mode: L.mode, level: L.id });
+    L.cur = ''; L.sep = next;
   };
   const open = (tick) => {
-    const parent = firstCmd(tokenize(cur));
-    const m = PRINT_CMDS.has(parent) || mode === 'print' ? 'print' : 'capture';
-    flush('$(');
-    stack.push({ mode, q, tick });
-    mode = m; q = null;
+    const parent = firstCmd(tokenize(L.cur));
+    // 변수에 담는 치환(capture) 안쪽은 echo가 있어도 계속 capture
+    const print = L.mode !== 'capture' && (PRINT_CMDS.has(parent) || L.mode === 'print');
+    const mode = print ? 'print' : 'capture';
+    stack.push(L);
+    L = { cur: '', sep: '', q: null, mode, tick, id: ids++ };
   };
   const close = () => {
-    flush(')');
-    ({ mode, q } = stack.pop());
-    cont = true;
+    flush('');
+    L = stack.pop();
+    L.cur += 'S';
   };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i], nx = text[i + 1], pv = text[i - 1];
-    if (q === "'") { cur += ch; if (ch === "'") q = null; continue; }
+    if (L.q === "'") { L.cur += ch; if (ch === "'") L.q = null; continue; }
     if (ch === '$' && nx === '(') { open(false); i++; continue; }
-    if (ch === '`') {
-      if (stack.length && stack[stack.length - 1].tick) close();
-      else open(true);
-      continue;
-    }
-    if (q === '"') { cur += ch; if (ch === '"') q = null; continue; }
-    if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
-    if (ch === '#' && (cur === '' || /\s$/.test(cur))) break;
+    if (ch === '`') { if (L.tick) close(); else open(true); continue; }
+    if (L.q === '"') { L.cur += ch; if (ch === '"') L.q = null; continue; }
+    if (ch === '"' || ch === "'") { L.q = ch; L.cur += ch; continue; }
+    if (ch === '#' && (L.cur === '' || /\s$/.test(L.cur))) break;
     if (ch === ')' && stack.length) { close(); continue; }
     if (ch === ';' || ch === ')') { flush(';'); continue; }
     if (ch === '|') { if (nx === '|') i++; flush(nx === '|' ? '||' : '|'); continue; }
@@ -94,8 +105,9 @@ function segments(text) {
       if (nx === '&') { i++; flush('&&'); continue; }
       if (pv !== '>' && pv !== '<' && nx !== '>') { flush(';'); continue; }
     }
-    cur += ch;
+    L.cur += ch;
   }
+  while (stack.length) close();
   flush('');
   return segs;
 }
@@ -113,7 +125,7 @@ function analyze(seg) {
     if (rest === '') i++;
     if (op === '<') args.push(rest === '' ? toks[i]?.w : rest);
   }
-  const cmd = seg.cont ? undefined : firstCmd(toks);
+  const cmd = firstCmd(toks);
   return { cmd, args: args.slice(args.indexOf(cmd) + 1), redir, mode: seg.mode };
 }
 
@@ -134,13 +146,14 @@ function curlOutputs(args) {
   return { hasOut, files };
 }
 
-// 파이프로 이어진 조각 묶음(파이프라인)으로 나눈다.
+// 파이프로 이어진 조각 묶음(파이프라인)으로 나눈다. 파이프는 같은 치환 단계 안에서만 잇는다.
 function pipelines(text) {
   const out = [];
+  const last = new Map();
   for (const s of segments(text)) {
     const a = analyze(s);
-    if (s.sep === '|' && out.length) out[out.length - 1].push(a);
-    else out.push([a]);
+    if (s.sep === '|' && last.has(s.level)) last.get(s.level).push(a);
+    else { const p = [a]; out.push(p); last.set(s.level, p); }
   }
   return out.map((p) => p.filter((a) => a.cmd)).filter((p) => p.length);
 }
@@ -160,7 +173,7 @@ export function publicLogProblems(workflows) {
         for (const a of p) if (a.cmd === 'curl') curlOutputs(a.args).files.forEach((f) => files.add(f));
       }
     }
-    for (const { text, line, pipes } of lines) {
+    for (const { line, pipes } of lines) {
       const found = new Set();
       for (const p of pipes) {
         const last = p[p.length - 1];
@@ -174,7 +187,9 @@ export function publicLogProblems(workflows) {
         }
       }
       for (const m of found) problems.push(`${name}:${line} ${m}`);
-      if (/\becho\b/.test(text) && text.includes(OLD_EMPTY)) problems.push(`${name}:${line} 옛 빈 데이터 문구`);
+      // 주석을 뺀 실제 echo 명령의 인자에 옛 문구가 있을 때만(다른 명령·주석의 문구는 제외)
+      const oldEcho = pipes.some((p) => p.some((a) => a.cmd === 'echo' && a.args.join(' ').includes(OLD_EMPTY)));
+      if (oldEcho) problems.push(`${name}:${line} 옛 빈 데이터 문구`);
     }
   }
   return problems;
@@ -318,6 +333,91 @@ test('실패: 구분자·치환·반복 안에서도 잡음', () => {
     'curl -s -o body.html "$u" || head body.html',
   ];
   for (const s of sets) assert.equal(bad(s).length, 1, s);
+});
+
+test('YAML 한 줄 run:·- run: 접두사를 떼고 명령을 본다', () => {
+  const cases = [
+    ['- run: curl -o body.html "$u"\n- run: cat body.html', 'x.yml:2 응답 본문 출력 (body.html)'],
+    ['  - run: curl -o body.html "$u"\n    run: head body.html', 'x.yml:2 응답 본문 출력 (body.html)'],
+    ['run: curl -o body.html "$u"\nrun: tail body.html', 'x.yml:2 응답 본문 출력 (body.html)'],
+    ['- run: curl -o "body.html" "$u"\n- run: head "body.html"', 'x.yml:2 응답 본문 출력 (body.html)'],
+    ['- run: "curl -o body.html $u"\n- run: \'cat body.html\'', 'x.yml:2 응답 본문 출력 (body.html)'],
+    ['steps:\n  - run: |\n      curl -o body.html "$u"\n  - run: cat body.html', 'x.yml:4 응답 본문 출력 (body.html)'],
+    ['- run: curl -s "$u"', 'x.yml:1 응답 본문 출력 (curl 표준 출력)'],
+    ['- run: echo "예시 값으로 표시"', 'x.yml:1 옛 빈 데이터 문구'],
+    ['- run: curl -s \\\n    -o body.html "$u"\n- run: head body.html', 'x.yml:3 응답 본문 출력 (body.html)'],
+  ];
+  for (const [s, want] of cases) assert.deepEqual(bad(s), [want], s);
+  const ok = [
+    '- run: curl -o body.html "$u"\n- run: rm -f body.html',
+    '- run: curl -o /dev/null "$u"\n- run: cat body.html',
+    '- run: curl -o body.html "$u"\n- run: head notes.txt',
+    '- run: curl -o body.html "$u"\n# - run: cat body.html',
+    '- run: curl -o body.html "$u"\n- run: wc -c body.html # cat body.html',
+    '- run: |\n    curl -o body.html "$u"\n    wc -c body.html',
+    '- name: cat body.html\n  run: curl -o /dev/null "$u"',
+  ];
+  for (const s of ok) assert.deepEqual(bad(s), [], s);
+});
+
+test('명령 치환이 여러 개여도 바깥 명령을 유지한다', () => {
+  const hit = [
+    `echo "$(date) $(cat body.html)"`,
+    `echo "$(cat notes.txt) $(cat body.html)"`,
+    `echo "$(date) $(date) $(head body.html)"`,
+    'echo "`date` `cat body.html`"',
+    'echo $(date) $(cat body.html)',
+    `echo "a: $(cat notes.txt | wc -l) b: $(tail -c 50 body.html)"`,
+    `printf '%s %s' "$(date)" "$(cat body.html)"`,
+    `echo "$(echo "$(cat body.html)")"`,
+  ];
+  for (const c of hit) assert.deepEqual(bad(`${C}${c}`), ['x.yml:2 응답 본문 출력 (body.html)'], c);
+  const ok = [
+    `x="$(date) $(cat body.html)"`,
+    `x=$(date); y=$(cat body.html)`,
+    `echo "$(date)"; x=$(cat body.html)`,
+    `echo "$(date) $(wc -c < body.html)"`,
+    `echo "$(date) $(cat body.html | wc -c)"`,
+    `n=$(echo "$(cat body.html)")`,
+    `echo "$(date)" > out.txt; x=$(head body.html)`,
+  ];
+  for (const c of ok) assert.deepEqual(bad(`${C}${c}`), [], c);
+});
+
+test('치환 뒤에 오는 curl -o 옵션도 같은 호출로 본다', () => {
+  assert.deepEqual(bad(`curl "$(date)" -o body.html "$u"\nhead body.html`), ['x.yml:2 응답 본문 출력 (body.html)']);
+  assert.deepEqual(bad(`curl "$(date)" -o body.html "$u"`), []);
+  assert.deepEqual(bad(`curl -H "x: $(date)" "$base$(echo /a)" -o /dev/null`), []);
+  assert.deepEqual(bad(`curl -H "x: $(date)" "$u"`), ['x.yml:1 응답 본문 출력 (curl 표준 출력)']);
+  assert.deepEqual(bad(`code=$(curl -s "$(echo $u)" -o body.html -w '%{http_code}')\ncat body.html`), [
+    'x.yml:2 응답 본문 출력 (body.html)',
+  ]);
+});
+
+test('옛 빈 데이터 문구: 실제 echo 인자만 본다', () => {
+  const hit = [
+    'echo "예시 값으로 표시"',
+    'echo 예시 값',
+    "echo '예시 값'",
+    'echo "a # 예시 값"',
+    'if [ -z "$X" ]; then echo "없음 — 예시 값"; exit 0; fi',
+    'true; echo "예시 값"',
+    'echo "$(date) 예시 값"',
+    'echo "예시 값 $(date)"',
+    'x=$(echo "예시 값")',
+    'echo "$X" && echo "예시 값" # 메모',
+  ];
+  for (const s of hit) assert.deepEqual(bad(s), ['x.yml:1 옛 빈 데이터 문구'], s);
+  const ok = [
+    'echo ok # 예시 값',
+    'true # echo 예시 값',
+    'echo ok; printf "예시 값"',
+    'echo ok && printf \'%s\' "예시 값"',
+    '# echo "예시 값"',
+    'echo ok #echo 예시 값',
+    'echo "데이터 연결 중(DB 미설정)"',
+  ];
+  for (const s of ok) assert.deepEqual(bad(s), [], s);
 });
 
 test('실제 워크플로 = PENDING_PM_PR', () => {
