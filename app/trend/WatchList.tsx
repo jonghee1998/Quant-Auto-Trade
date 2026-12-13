@@ -21,7 +21,7 @@ export default function WatchList({ universe, why, quotes }: { universe: Item[];
         <h2>관심 종목</h2><span className="sub">1개월, 3개월(지표는 1개월, 1년)</span>
       </div>
       {ids !== null && items.length === 0 && (
-        <div className="sub" style={{ marginTop: 6, lineHeight: 1.5 }}>종목·지표 화면에서 ☆를 누르면 여기에 떠요. 이 기기에만 저장돼요.</div>
+        <div className="sub" style={{ marginTop: 6, lineHeight: 1.5 }}>종목·지표 화면에서 ☆를 누르면 여기에 떠요. 로그인하면 어느 기기에서나 같게 보여요.</div>
       )}
       {items.map((u) => 'unit' in u || ('id' in u && 'm1' in u) ? (
         <Link key={'Q:' + u.id} href={`/indicator/${u.id}`} className="row">
