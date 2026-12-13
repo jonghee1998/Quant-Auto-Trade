@@ -319,3 +319,15 @@ def test_prepare_events_reads_favorited_stock_rows_with_names(tmp_path):
     assert prepare_events(conn, tmp_path, DAY) == 1
     e, = json.loads((tmp_path / "in-events.json").read_text())["events"]
     assert e["group"] == "US:FAKEA" and e["groupName"] == "가짜종목A" and e["indicators"][0]["name"] == "가짜종목A"
+
+
+def test_rate_events_keep_the_percentage_point_marker_through_brief_input():
+    # 회귀(#533 리뷰): 미국 10년 금리는 change가 %p라 diff: True가 브리프 입력까지 살아 있어야 한다
+    rate = {**_ev("2026-11-20", change=0.30), "diff": True}
+    det = {"us10y": {"group": "usrate", "events": [rate]}, "dollar": {"group": "usrate", "events": [_ev("2026-11-20")]}}
+    e, = EV.pending(det, [], DAY, {"us10y": "미국 10년 금리", "dollar": "달러 지수"})
+    by = {i["id"]: i for i in e["indicators"]}
+    assert by["us10y"]["diff"] is True and by["us10y"]["change"] == 0.30
+    assert "diff" not in by["dollar"]
+    inp = EV.build_input(DAY, [e], {}, [])
+    assert {i["id"]: i.get("diff") for i in inp["events"][0]["indicators"]} == {"us10y": True, "dollar": None}

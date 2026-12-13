@@ -106,7 +106,7 @@ def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str
         for key, retry, g in _group(cands):
             first = min(_d(c.get("start") or c["date"]) for c in g)
             last = max(_d(c.get("end") or c["date"]) for c in g)   # 몇 주 급변은 끝난 날까지
-            ind = [{k: c.get(k) for k in ("id", "name", "date", "kind", "change", "ratio", "value", "start", "end", "extreme") if c.get(k) is not None}
+            ind = [{k: c.get(k) for k in ("id", "name", "date", "kind", "change", "ratio", "value", "start", "end", "extreme", "diff") if c.get(k) is not None}
                    for c in g]
             out.append({"date": key.isoformat(), "group": grp, "groupName": GROUP_NAME.get(grp) or names.get(grp, grp),
                         "retry": retry is not None,
