@@ -10,6 +10,7 @@ _마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사
 - **사용자 상시 지시**: 찾을 때까지 계속(규칙·ML·DL·미국 자료 등), 특이 계좌·레버리지 없음, S&P500 원화 보유는 기준선일 뿐 답이 아님. 한 번 재기는 상시 승인. 짧은 진행 메시지, 요청엔 링크.
 
 ## 현재 상태
+- 2026-12-13 지표 탭 '주요 사건 보기'(설계 사용자 확정 — 평소의 2.5배, 1년 지난 사건은 화면에서만 숨김): 후보 날짜는 `quant/events.py`가 매일 상세 계산에서 고르고(item_detail `Q:<지표>.events`, 수집 로그에 지표별 개수), 아침 브리프 `events` 부분이 아직 설명이 없는 날짜만 기사를 읽고 설명해 새 표 `market_events`(마이그레이션 0010, 날짜·묶음마다 한 줄)에 저장한다. 이 부분은 `daily_brief.payload.ai`에 섞지 않는다(아침 브리프가 '이미 씀'으로 막히지 않게). 화면은 지표 상세 '1년 흐름' 카드의 `EventFlow`(차트 점·아래 펼침 4칸·1년 주요 사건 목록, `lib/events.ts`가 묶음·날짜 ±7일로 맞춤). 화면 설명용이며 백테스트·신호에 쓰지 않는다.
 - 2026-12-12 뉴스·공시 특성 코드: `quant/text_panel.py`(DB 읽기 전용 → 종목×거래일 표)와 `quant/forecast/text_feats.py`(실험실 날짜×종목 특성 dict, `with_text`로 넣고 빼기 비교). 매일 워크플로 연결은 사람·PM이 PR로 결정하고, 평가는 자료가 쌓인 뒤 설계로 한다. 실험 아님(시도 0).
 - 2026-12-12 보안 알림(Dependabot) 10건 고침: ws·postcss·glob·minimatch·terser 모두 간접 의존성. `npm audit fix`로 wrangler 4.173·@opennextjs/cloudflare 1.21(같은 큰 버전 안)을 올려 ws·glob·minimatch 해결, Next가 묶은 postcss 8.4.31·@node-minify/terser가 묶은 terser 5.46.0은 `package.json` `overrides`로 올림. `npm audit` 0건. 테스트 `tests/dependency-floor.test.mjs`(허브와 같은 방식)가 옛 버전·overrides 빠짐을 막음. Next 16으로 올리는 큰 변경은 하지 않음.
 - 2026-12-12 리뷰 지적 손질: 실험실 화면 17차(골든크로스) 결론의 숫자 방향을 LAB_RESULTS와 맞춤(S&P 혼자 11.7%·11.8%가 80/20 9.7%·10.2%보다 높음). `tests/lab.test.mjs`가 "보다 … 대 …로 높았/낮았" 숫자 방향(모든 라운드)과 17차 숫자=LAB_RESULTS를 확인. `tests/manual-workflow-sync.test.mjs` 검사를 조임(줄 끝 주석·step name 무시, `-W ignore` 같은 옵션 값·`a && b` 두 번째 모듈도 셈, 엔진은 `uses:` 값만, gate는 node 스크립트 인자로 판단).
@@ -79,7 +80,7 @@ _마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사
     - PM이 할 수 있는 도구 손질(새 실험 전에): t는 보통 t와 Newey-West 중 작은 값, DSR 분산을 라운드마다 같은 방법으로, 금액 장부(`drift_book`)의 현금을 양쪽 같게, 거래량 0인데 등락률이 있는 4,267줄의 원인, 배당 자료.
 -1. 실험실 8차(설계 #109 → 판정 #114) 끝 — 14개 모두 탈락, 검증 안 엶, 누적 시도 205. 다음은 판정 #114의 후속(P 묶음을 SHY 대비 초과수익 샤프·하루 늦춘 체결로 한 번만 다시 재기, 느린 변동성 규칙 확인)을 Fable 설계로 받은 뒤 진행. 변동성 예측 갈래는 닫음.
 0. 실험실: 7차(설계 #93 → 판정 #96) 끝 — 9개 모두 탈락, 검증 안 엶. 누적 시도 92. 다음은 판정 #96 순서: #74(미국 종목 순위 모델) 백필이 끝나면 0단계 관문 확인 → 국내 갈아타기는 새 자료 출처가 있을 때만(#92) → 목표 재정의는 사용자 결정. 갈아타기류는 '세금 0' 조건에서 정적 보유를 먼저 이겨야 한다.
-1. 사람: (엔진은 2026-12-01 #186으로 가동 확인됨) 데이터 키(DATABASE_URL·TIINGO_TOKEN·FRED_API_KEY·DATA_GO_KR_KEY·NAVER_*·FINNHUB_TOKEN·SEC_USER_AGENT), Cloudflare Workers 배포(0.13): Secrets CLOUDFLARE_API_TOKEN·CLOUDFLARE_ACCOUNT_ID 등록(DATABASE_URL은 Worker 비밀값으로 들어감) 뒤 Actions에서 `deploy-cf`를 수동 실행(Run workflow) — 자동 배포는 화면 관련 경로가 main에 푸시될 때만 돌아 시크릿 등록이나 문서 병합만으로는 시작되지 않는다.
+1. 사람: 완료 — Cloudflare Workers 배포(0.13)·Neon/R2(0.17)·Tiingo·FRED·공공데이터포털·Finnhub·OpenDART 키 등록(근거: docs/roadmap.json 0.13·0.14·0.17 note, PR #520). 남은 사람 일은 두 가지: (가) NAVER_CLIENT_ID·NAVER_CLIENT_SECRET 등록(선택, 없으면 네이버 뉴스만 건너뜀), (나) SEC_USER_AGENT 등록 확인 대기(docs/roadmap.json 0.14 note에 등록 완료 근거가 없고 docs/ORCH_MANUAL.md·quant/ingest/run.py가 계속 쓰는 설정이라 완료로 적지 않음). 참고: 배포 경로는 Actions `deploy-cf` 수동 실행(Run workflow) 또는 화면 관련 경로의 main 푸시.
 2. PM: 키가 들어오면 `ingest` 수동 실행(days=400) → `lab-run trend_filter dev`로 첫 실측 → 결과를 투자 탭에 연결.
 3. 엔진 가동 후 계획: 휴장일 달력, 한국 지수·업종, 화면의 종목 상세(통계·재무) 실데이터, 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
 4. PM PR(보호 경로): `.github/workflows/deploy-cf.yml` 48줄 로그의 옛 빈 데이터 문구를 "데이터 연결 중으로 표시"로 고치기. 같은 PR에서 deploy-cf.yml 58줄의 실패 응답 본문 출력 제거(경로·HTTP 상태만 남김), codex-login.yml의 로그인 승인 코드 공개 출력 문제 정리. 로드맵 0.7·0.8·0.9는 항목마다 따로 근거를 확인해 근거가 있는 것만 완료: 0.7은 엔진 실행 기록에 Claude 구현이 토큰 인증으로 돈 흔적, 0.8은 BOT_PAT으로 만든 브랜치·PR(#193 등) 기록, 0.9는 리뷰 경로가 Claude 대체 검수가 아닌 Codex 리뷰였다는 기록과 codex-login 실행 기록. 근거가 없는 항목은 그대로 둔다.
@@ -87,6 +88,7 @@ _마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사
     - 반영됨(run #489): 로드맵 0.5 note를 `@engine-stable` 호출 구조로 고침(옛 고정 엔진 버전 표기 삭제), 0.4 note에서 필수 test 확인과 pii·screens·db 추가 필수 검사 권장(적용 여부 미확인)을 구분, 0.5 표기 검사 `engineNoteProblems`(`tests/roadmap.test.mjs`).
     - 반영됨(#515): 0.7~0.9 항목 삭제 탐지(evidenceProblems), phase 0 남은 것에서 main 규칙 삭제와 완료 항목 재기재 검사(remainingNoteProblems, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
     - 반영됨(이 계획): 0.18 항목이 없으면 phase 0 상태와 관계없이 실패, 0.18이 done/na면 phase 0 note에 0.18을 요구하지 않아 remainingNoteProblems와 충돌하지 않음(evidenceProblems, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
+    - 반영됨(이 계획): setup id 0.1~0.20 중 하나라도 없으면 phase 0 상태와 관계없이 실패(evidenceProblems REQUIRED_SETUP_IDS, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
 
 ## 계획 작성 체크리스트
 - 실제 코드 확인, 기존 테스트 충돌, 기계로 확인할 수 있는 done_when, 실패·경계 경우(휴장일·결측·분할·호출 제한).
