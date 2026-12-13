@@ -32,9 +32,13 @@ SLIDE = 20       # 몇 주 급변을 보는 창(거래일)
 SLIDE_MIN = 10   # 시작~끝이 이보다 짧으면 몇 주 급변으로 보지 않는다
 DAYS = 365       # 차트와 같은 1년
 
-# 같은 날 같은 묶음은 사건 하나로 찾는다(미국 증시·한국 증시·환율·구리)
-GROUP = {"spx": "us", "ndx": "us", "vix": "us", "korea": "kr", "kosdaq": "kr", "vkospi": "kr", "usdkrw": "fx", "copper": "copper"}
-GROUP_NAME = {"us": "미국 증시", "kr": "한국 증시", "fx": "원/달러 환율", "copper": "구리"}
+# 같은 날 같은 묶음은 사건 하나로 찾는다(미국 증시·한국 증시·환율·구리·미국 금리와 달러·유가).
+# 같이 움직이는 지표를 한 묶음에 넣으면 같은 날 사건을 한 번만 찾아 하루 찾기 한도(brief/events.CAP)를 덜 쓴다.
+GROUP = {"spx": "us", "ndx": "us", "vix": "us", "korea": "kr", "kosdaq": "kr", "vkospi": "kr", "usdkrw": "fx", "copper": "copper",
+         "dollar": "usrate", "us10y": "usrate", "wti": "oil"}
+GROUP_NAME = {"us": "미국 증시", "kr": "한국 증시", "fx": "원/달러 환율", "copper": "구리", "usrate": "미국 금리·달러", "oil": "국제 유가"}
+# 금리처럼 '몇 % 올랐다'가 어색한 지표는 변동률 대신 차이(%p)로 본다 — change·after1w·after4w가 %p
+DIFF = {"us10y"}
 
 
 def _r(x, nd: int = 2) -> float | None:
@@ -46,18 +50,20 @@ def _r(x, nd: int = 2) -> float | None:
 
 
 def candidates(s: pd.Series, days: int = DAYS, k: float = K, lookback: int = LOOKBACK, gap: int = GAP,
-               keep: int = KEEP, show: int = SHOW) -> list[dict]:
+               keep: int = KEEP, show: int = SHOW, diff: bool = False) -> list[dict]:
     """최근 days일의 큰 변동일 후보(날짜 내림차순). 그날까지 있는 값만 쓴다 — 마지막 날짜 뒤의 날짜는 나오지 않는다.
     각 후보: date, kind(day·5d·high·low), change(그날 또는 5일 누적 %), ratio(평소 대비 배수, 최고·최저는 None),
-    value(그날 값), start(5d만 — 누적 시작 거래일), extreme(합쳐진 최고·최저 표시), after1w·after4w(5·20거래일 뒤 %), show."""
+    value(그날 값), start(5d만 — 누적 시작 거래일), extreme(합쳐진 최고·최저 표시), after1w·after4w(5·20거래일 뒤 %), show.
+    diff=True(금리 등): 변동률 대신 값의 차이로 계산한다 — change·after1w·after4w가 %p, 결과마다 diff: True."""
     s = pd.to_numeric(s, errors="coerce").dropna().sort_index()
     s = s[~s.index.duplicated(keep="last")]
     if len(s) < lookback + gap + 1:
         return []
     idx = s.index
-    r = s.pct_change(fill_method=None) * 100
+    ch = _chg(diff)
+    r = s.diff() if diff else s.pct_change(fill_method=None) * 100
     std = r.rolling(lookback).std().shift(1)            # 그날을 뺀 직전 60거래일
-    c5 = (s / s.shift(5) - 1) * 100
+    c5 = (s - s.shift(5)) if diff else (s / s.shift(5) - 1) * 100
     std5 = std.shift(4)                                  # 5일 창(t-4..t)이 시작되기 전의 평소
     first = int(idx.searchsorted(idx[-1] - pd.Timedelta(days=days)))
     last = len(s) - 1
@@ -77,7 +83,7 @@ def candidates(s: pd.Series, days: int = DAYS, k: float = K, lookback: int = LOO
     for c in sorted(raw, key=lambda c: (-c["ratio"], c["i"])):
         if all(abs(c["i"] - p["i"]) > gap for p in picked):
             picked.append({**c, "extreme": []})
-    picked += _slides(s, std, first, k)
+    picked += _slides(s, std, first, k, diff=diff)
 
     win = s.iloc[first:]
     extremes = []
@@ -102,32 +108,44 @@ def candidates(s: pd.Series, days: int = DAYS, k: float = K, lookback: int = LOO
         v = float(s.iloc[i])
         d = {"date": idx[i].strftime("%Y-%m-%d"), "kind": c["kind"], "change": _r(c["change"]), "ratio": _r(c["ratio"], 1),
              "value": _r(v, 4), "extreme": c["extreme"],
-             "after1w": _r((s.iloc[i + 5] / v - 1) * 100) if i + 5 <= last and v else None,
-             "after4w": _r((s.iloc[i + 20] / v - 1) * 100) if i + 20 <= last and v else None,
+             "after1w": _r(ch(s.iloc[i + 5], v)) if i + 5 <= last else None,
+             "after4w": _r(ch(s.iloc[i + 20], v)) if i + 20 <= last else None,
              "show": id(c) in shown}
+        if diff:
+            d["diff"] = True
         if c["kind"] == "5d":
             d["start"] = idx[c["start_i"]].strftime("%Y-%m-%d")
         if c["kind"] == "slide":                         # 그 뒤 흐름은 끝난 날부터
             e = c["end_i"]
             ve = float(s.iloc[e])
             d.update({"end": idx[e].strftime("%Y-%m-%d"), "value": _r(ve, 4),
-                      "after1w": _r((s.iloc[e + 5] / ve - 1) * 100) if e + 5 <= last and ve else None,
-                      "after4w": _r((s.iloc[e + 20] / ve - 1) * 100) if e + 20 <= last and ve else None})
+                      "after1w": _r(ch(s.iloc[e + 5], ve)) if e + 5 <= last else None,
+                      "after4w": _r(ch(s.iloc[e + 20], ve)) if e + 20 <= last else None})
         out.append(d)
     return out
 
 
-def _slides(s: pd.Series, std: pd.Series, first: int, k: float, n: int = SLIDE, min_len: int = SLIDE_MIN) -> list[dict]:
+def _chg(diff: bool):
+    """b에서 a까지의 움직임: 변동률(%) 또는 차이(%p). 변동률인데 기준이 0이면 None."""
+    if diff:
+        return lambda a, b: float(a) - float(b)
+    return lambda a, b: (float(a) / float(b) - 1) * 100 if float(b) else None
+
+
+def _slides(s: pd.Series, std: pd.Series, first: int, k: float, n: int = SLIDE, min_len: int = SLIDE_MIN,
+            diff: bool = False) -> list[dict]:
     """몇 주 급변: 20거래일 누적이 평소×√20의 k배 이상인 창을 같은 방향끼리 이어 붙여 한 흐름으로 보고,
     그 안의 꼭대기(하락)·바닥(상승)부터 끝까지를 한 사건으로 잡는다. 가장 가파른 짧은 구간만 고르면
     급락이 시작된 날이 빠지므로(구리 10.28→11.25 사례) 이어진 흐름 전체를 본다."""
     last = len(s) - 1
+    ch = _chg(diff)
     spans: list[list] = []                               # [시작, 끝, 하락 여부]
     for i in range(max(first, n), last + 1):
         sd, v0 = std.iloc[i - n], float(s.iloc[i - n])
-        if not (sd == sd and sd > 0 and v0):
+        m = ch(s.iloc[i], v0)
+        if not (sd == sd and sd > 0 and m is not None):
             continue
-        if abs(float(s.iloc[i]) / v0 - 1) * 100 / (sd * math.sqrt(n)) < k:
+        if abs(m) / (sd * math.sqrt(n)) < k:
             continue
         down = bool(s.iloc[i] < v0)
         if spans and spans[-1][2] == down and i - n <= spans[-1][1]:
@@ -143,7 +161,7 @@ def _slides(s: pd.Series, std: pd.Series, first: int, k: float, n: int = SLIDE, 
         sa = std.iloc[a]
         if b - a < min_len or not (sa == sa and sa > 0):
             continue
-        z = _zr(s, a, b, sa)
+        z = _zr(s, a, b, sa, diff)
         if z < k:
             continue
         while True:                                       # 창 기준이 끊긴 뒤에도 5거래일 안에 더 내려가면(오르면) 끝을 늦춘다.
@@ -152,14 +170,14 @@ def _slides(s: pd.Series, std: pd.Series, first: int, k: float, n: int = SLIDE, 
                 break
             j = b + 1 + int(nxt.argmin() if down else nxt.argmax())
             further = (s.iloc[j] < s.iloc[b]) if down else (s.iloc[j] > s.iloc[b])
-            if not further or _zr(s, a, j, sa) < k:
+            if not further or _zr(s, a, j, sa, diff) < k:
                 break
-            b, z = j, _zr(s, a, j, sa)
+            b, z = j, _zr(s, a, j, sa, diff)
         if last - b < GAP:                                # 아직 끝나지 않은 흐름은 끝난 뒤에(끝이 날마다 바뀌지 않게)
             continue
-        ch = (float(s.iloc[b]) / float(s.iloc[a]) - 1) * 100
-        if all(_apart(a, b, down, p) for p in out):
-            out.append({"i": a, "end_i": b, "kind": "slide", "change": ch, "ratio": z, "extreme": [], "down": down})
+        mv = ch(s.iloc[b], s.iloc[a])
+        if mv is not None and all(_apart(a, b, down, p) for p in out):
+            out.append({"i": a, "end_i": b, "kind": "slide", "change": mv, "ratio": z, "extreme": [], "down": down})
     for p in out:
         del p["down"]
     return out
@@ -172,15 +190,16 @@ def _apart(a: int, b: int, down: bool, p: dict) -> bool:
     return b < p["i"] or a > p["end_i"]
 
 
-def _zr(s: pd.Series, a: int, b: int, sa: float) -> float:
-    """a→b 누적 변동률이 평소(a 시점) × √기간의 몇 배인가."""
-    return abs(float(s.iloc[b]) / float(s.iloc[a]) - 1) * 100 / (sa * math.sqrt(max(b - a, 1)))
+def _zr(s: pd.Series, a: int, b: int, sa: float, diff: bool = False) -> float:
+    """a→b 누적 변동(률 또는 차이)이 평소(a 시점) × √기간의 몇 배인가."""
+    m = _chg(diff)(s.iloc[b], s.iloc[a])
+    return 0.0 if m is None else abs(m) / (sa * math.sqrt(max(b - a, 1)))
 
 
 def counts(series: dict[str, pd.Series], ks: tuple[float, ...] = (2.0, 2.5, 3.0)) -> dict[str, dict[float, int]]:
     """지표별 1년 후보 개수(배수 기준별, 저장 상한 없이). 매일 상세 계산 로그에 남겨 2.5배가 지표당 5~8개를 내는지 본다.
     공개 지수의 개수만 — 날짜·값은 쓰지 않는다."""
-    return {qid: {k: len(candidates(s, k=k, keep=999, show=999)) for k in ks} for qid, s in series.items()}
+    return {qid: {k: len(candidates(s, k=k, keep=999, show=999, diff=qid in DIFF)) for k in ks} for qid, s in series.items()}
 
 
 def count_line(c: dict[str, dict[float, int]]) -> str:

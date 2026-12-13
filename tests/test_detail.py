@@ -222,4 +222,6 @@ def test_links_go_only_where_a_screen_exists():
     rel = DT.related({"VIXCLS": _s([20.0] * 40), "T10Y3M": _s([0.5] * 40)})
     assert {r["id"]: r["link"] for r in rel} == {"VIXCLS": "/indicator/vix", "T10Y3M": None}
     sp = DT.specific("copper", _walk(40), False, {"DTWEXBGS": _walk(41)}, pd.DataFrame({"MCHI": _walk(42)}), pd.DataFrame(), {})
-    assert {x["id"]: x["link"] for x in sp} == {"DTWEXBGS": None, "MCHI": "/stock/MCHI?m=W"}
+    # 달러 지수는 2026-12-13부터 지표 화면이 있다(주요 사건용)
+    assert {x["id"]: x["link"] for x in sp} == {"DTWEXBGS": "/indicator/dollar", "MCHI": "/stock/MCHI?m=W"}
+    assert DT.link_for("macro", "DGS10") == "/indicator/us10y" and DT.link_for("macro", "DCOILWTICO") == "/indicator/wti"

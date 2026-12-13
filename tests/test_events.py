@@ -217,3 +217,49 @@ def test_rebound_right_after_a_slide_is_its_own_slide():
     up = [x for x in sl if x["change"] > 0 and x["date"] == bottom]
     assert len(down) == 1 and len(up) == 1
     assert up[0]["change"] > 30
+
+
+# --- 2026-12-13 지표 확대: 달러 지수·미국 10년 금리·WTI 유가 ---
+
+def test_every_group_has_news_regions():
+    """새 묶음을 GROUP_NAME에만 넣고 기사 지역(WHERE)을 빠뜨리면 아침 브리프 입력 만들기가 KeyError로 멈춘다(재발 방지)."""
+    from quant.brief import events as BE
+    assert set(BE.WHERE) == set(EV.GROUP_NAME)
+
+
+def test_new_indicators_share_groups_and_are_search_only():
+    from quant.snapshot import QUOTE_DEFS, SEARCH_ONLY, quote
+    ids = {q[0] for q in QUOTE_DEFS}
+    assert {"dollar", "us10y", "wti"} <= ids <= set(EV.GROUP)
+    assert EV.GROUP["dollar"] == EV.GROUP["us10y"] == "usrate" and EV.GROUP["wti"] == "oil"
+    # 시장 화면 목록은 그대로(원래 7개만) — 새 지표는 검색·함께 보는 지표로만 들어간다
+    assert ids - SEARCH_ONLY == {"spx", "ndx", "korea", "kosdaq", "usdkrw", "vix", "vkospi"}
+    assert quote("us10y", "미국 10년 국채 금리", _series(_quiet(30)))["searchOnly"] is True
+
+
+def _rate(levels):
+    return pd.Series(levels, index=pd.bdate_range("2025-01-02", periods=len(levels)))
+
+
+def test_rate_events_use_differences_not_percent():
+    """금리는 %p 차이로 잰다: 4.00%에서 하루 0.30%p 오른 날의 change는 +0.30(변동률 +7.5%가 아님)."""
+    rng = np.random.default_rng(5)
+    lv = 4.0 + np.cumsum(rng.normal(0, 0.03, 400))
+    lv[300:] += 0.30                                   # 300번째 거래일에 0.30%p 점프(평소 하루 0.03%p의 10배)
+    s = _rate(lv)
+    c = {x["date"]: x for x in EV.candidates(s, diff=True)}
+    d = c[s.index[300].strftime("%Y-%m-%d")]
+    assert d["diff"] is True and d["kind"] == "day"
+    assert abs(d["change"] - round(lv[300] - lv[299], 2)) < 1e-9
+    assert d["after1w"] == round(lv[305] - lv[300], 2)
+    assert all("diff" not in x for x in EV.candidates(s))   # 기본(변동률)은 표시가 없다
+
+
+def test_build_marks_rate_detail_as_diff():
+    idx = pd.bdate_range("2025-01-02", periods=300)
+    rng = np.random.default_rng(6)
+    lv = 4.0 + np.cumsum(rng.normal(0, 0.03, 300))
+    lv[260:] += 0.4
+    out = DT.build({"universe": []}, pd.DataFrame(), pd.DataFrame(), {"DGS10": pd.Series(lv, index=idx)}, {})
+    ev = out["Q:us10y"]["events"]
+    assert out["Q:us10y"]["group"] == "usrate" and ev and all(x.get("diff") for x in ev)
