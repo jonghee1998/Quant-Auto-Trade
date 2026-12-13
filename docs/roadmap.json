@@ -23,7 +23,7 @@
       "id": "0.4",
       "title": "브랜치·권한·반영 정책",
       "status": "done",
-      "note": "main 규칙 확인(삭제·강제 push 금지) · 필수 검사 test 확인 · pii·screens·db 추가 필수 검사는 권장(적용 여부 미확인, 사람)"
+      "note": "main 규칙 확인(삭제·강제 push 금지) · 필수 검사 test·pii·screens·db 적용 확인(2026-12-13 PM, 저장소 규칙 Main)"
     },
     {
       "id": "0.5",
@@ -40,20 +40,20 @@
     {
       "id": "0.7",
       "title": "Claude 구독 토큰",
-      "status": "todo",
-      "note": "CLAUDE_CODE_OAUTH_TOKEN 등록 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
+      "status": "done",
+      "note": "CLAUDE_CODE_OAUTH_TOKEN 등록 · 토큰 인증 실행 48994764346"
     },
     {
       "id": "0.8",
       "title": "GitHub 작업 토큰",
-      "status": "todo",
-      "note": "BOT_PAT 에 이 저장소 추가 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
+      "status": "done",
+      "note": "BOT_PAT 에 이 저장소 추가 · BOT_PAT PR #514"
     },
     {
       "id": "0.9",
       "title": "Codex 리뷰 연결",
-      "status": "todo",
-      "note": "CODEX_AUTH_KEY + codex-login 1회 · 실행 기록으로 이 항목 근거 확인 뒤 완료(PM)"
+      "status": "done",
+      "note": "CODEX_AUTH_KEY + codex-login 1회 · Codex 리뷰 PR #514 · codex-login 실행 45749256936"
     },
     {
       "id": "0.10",
@@ -76,14 +76,14 @@
     {
       "id": "0.13",
       "title": "Cloudflare Workers 배포",
-      "status": "todo",
-      "note": "deploy-cf.yml(PR #18) · Secrets CLOUDFLARE_API_TOKEN·CLOUDFLARE_ACCOUNT_ID 대기 · 등록 뒤 deploy-cf 수동 실행"
+      "status": "done",
+      "note": "deploy-cf.yml · Secrets 등록 확인 · 배포 실행 48981506642(2026-12-12 빌드·배포·점검 통과)"
     },
     {
       "id": "0.14",
       "title": "외부 데이터 키",
-      "status": "todo",
-      "note": "Tiingo·FRED·공공데이터포털·네이버·Finnhub·OpenDART"
+      "status": "doing",
+      "note": "Tiingo·FRED·공공데이터포털·Finnhub·OpenDART 등록 확인(수집 실행 로그) · 남은 것: 네이버 키 NAVER_CLIENT_ID·NAVER_CLIENT_SECRET(사람, 없으면 네이버 뉴스만 건너뜀)"
     },
     {
       "id": "0.15",
@@ -100,14 +100,14 @@
     {
       "id": "0.17",
       "title": "DB·파일 보관소",
-      "status": "doing",
-      "note": "스키마·CI 테스트 완료, Neon 키 대기"
+      "status": "done",
+      "note": "스키마·CI 테스트 · Neon 연결 확인(수집 실행 49025512031 표 만들기·저장) · R2 연결 확인(kr-data 실행 47050367637)"
     },
     {
       "id": "0.18",
       "title": "보안 검증",
-      "status": "doing",
-      "note": "개인정보 CI·외부 PR 승인·로그 규칙 · 비밀값 경계 테스트(tests/secret-boundary.test.mjs)"
+      "status": "done",
+      "note": "개인정보 CI·외부 PR 승인·로그 규칙 · 비밀값 경계 테스트(tests/secret-boundary.test.mjs) · Python 로그 가리기 #375 끝"
     },
     {
       "id": "0.19",
@@ -128,7 +128,7 @@
       "id": "0",
       "title": "준비",
       "status": "doing",
-      "note": "엔진·CI·규칙·스킬 · 시험 작업 완주(#186→#193) · 남은 것: 인증 확인(0.7~0.9), Workers 배포·데이터 키·Neon·추가 필수 검사 권장(사람), 0.18 보안 검증(외부 PR 승인 확인·배포/로그인 로그 정리 PM PR)"
+      "note": "엔진·CI·규칙·스킬 · 시험 작업 완주(#186→#193) · 인증·배포·Neon·보안 검증 근거 확인(2026-12-13 PM) · 남은 것: 데이터 키(네이버, 사람)"
     },
     {
       "id": "1",
