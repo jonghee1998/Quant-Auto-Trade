@@ -203,3 +203,37 @@ def test_slide_window_runs_from_start_to_end():
     assert todo[0]["date"] == "2026-10-28"
     assert todo[0]["window"] == {"from": "2026-10-25", "to": "2026-11-27"}
     assert todo[0]["indicators"][0]["end"] == "2026-11-25"
+
+
+def _slide_cand():
+    e = _ev("2026-10-28", kind="slide", change=-20.0)
+    e["end"] = "2026-11-25"
+    return {"copper": {"group": "copper", "events": [e]}}
+
+
+def test_slide_refreshes_a_nearby_explanation_that_did_not_look_to_its_end():
+    # Codex P2(#531): 시작 무렵에 이미 찾은 하루짜리 설명(10.30)이 있으면 몇 주 급락 전체의 이유로 그대로 붙었다.
+    old = {"date": date(2026, 10, 30), "grp": "copper", "status": "found", "tries": 1, "last_try": date(2026, 10, 31),
+           "win_to": date(2026, 11, 1)}
+    todo = EV.pending(_slide_cand(), [old], DAY)
+    assert len(todo) == 1 and todo[0]["retry"] and todo[0]["date"] == "2026-10-30"   # 같은 줄을 고쳐 쓴다
+    assert todo[0]["window"] == {"from": "2026-10-25", "to": "2026-11-27"}
+    done = dict(old, win_to=date(2026, 11, 27))                                     # 끝까지 찾아본 뒤에는 다시 묻지 않는다
+    assert EV.pending(_slide_cand(), [done], DAY) == []
+    day_row = dict(old, date=date(2026, 11, 20), grp="us", win_to=date(2026, 11, 22))
+    assert [e["group"] for e in EV.pending(_details(), [day_row], DAY)] == ["kr"]      # 하루 후보는 예전처럼 덮인다
+
+
+def test_save_keeps_a_found_explanation_but_widens_the_searched_window():
+    # 다시 찾아 '못 찾음'이 와도 설명은 지우지 않고, 찾아본 기간만 넓혀 다음 날 또 묻지 않게 한다.
+    # (로컬 Postgres에서 found → none → found 순서로 실제 확인함 — 설명 유지, 기간은 합집합, tries 증가)
+    from quant.brief.run import KEEP_FOUND, save_events
+    conn = _Conn({})
+    row = {"date": "2026-10-30", "grp": "copper", "qids": ["copper"], "status": "none", "title": None, "what": None, "why": None,
+           "sources": [], "win_from": "2026-10-25", "win_to": "2026-11-27"}
+    assert save_events(conn, [row], DAY) == 1
+    (q, _rows), = conn.many
+    for col in ("status", "title", "what", "why", "sources"):
+        assert f"{col} = case when {KEEP_FOUND} then market_events.{col} else excluded.{col} end" in q
+    assert "win_to = greatest(market_events.win_to, excluded.win_to)" in q and "win_from = least(" in q
+    assert "where market_events.status" not in q                                   # 찾은 줄도 기간·tries는 고친다

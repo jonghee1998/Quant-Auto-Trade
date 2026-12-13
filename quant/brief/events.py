@@ -40,6 +40,15 @@ def _due(row: dict, day: date) -> bool:
             and row.get("last_try") is not None and _d(row["last_try"]) <= day - timedelta(days=RETRY_AFTER))
 
 
+def _short(row: dict, e: dict, day: date) -> bool:
+    """몇 주 급변(end 있음)인데 근처 기존 기록이 그 끝까지 기사를 찾아보지 않았다 — 하루짜리 설명이 몇 주 흐름의
+    이유로 붙지 않게 끝까지 다시 찾는다(같은 줄을 고쳐 쓴다. 찾아본 기간은 저장 때 넓어져 한 번만 다시 묻는다)."""
+    if not e.get("end"):
+        return False
+    need = min(_d(e["end"]), day)
+    return row.get("win_to") is None or _d(row["win_to"]) < need
+
+
 def _group(cands: list[dict]) -> list[tuple[date, dict | None, list[dict]]]:
     """같은 묶음 후보를 사건으로 묶는다. 대표 날짜(다시 찾는 기록의 날짜, 없으면 배수 큰 날)에서 7일 안의 후보만
     한 사건이 된다 — 이어지는 사슬로 묶으면 대표에서 7일 넘게 떨어진 후보가 생겨, 화면(±7일로 맞춤)에서
@@ -79,7 +88,7 @@ def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str
             if not e.get("show") or d >= day or d < day - timedelta(days=365):
                 continue          # 오늘 것은 내일(그날 '오늘 왜'가 저장된 뒤) 찾는다
             row = _covered(by_grp.get(grp, []), d, day)
-            if row is not None and not _due(row, day):
+            if row is not None and not _due(row, day) and not _short(row, e, day):
                 continue
             todo.setdefault(grp, []).append({**e, "id": qid, "name": names.get(qid, qid), "_retry": row})
     out = []
