@@ -183,3 +183,23 @@ def test_slow_rise_is_a_slide_too_and_quiet_series_has_few():
     assert len(up) == 1 and up[0]["change"] > 15
     n = [sum(x["kind"] == "slide" for x in EV.candidates(_series(_quiet(400, seed=i)), keep=999, show=999)) for i in range(40)]
     assert sum(n) / len(n) < 1.5                                          # 아무 일 없는 시세에서 1년에 1개 안팎
+
+
+def test_slide_end_follows_new_lows_after_the_window_test_stops():
+    # Codex P2(#531): 하락이 느려져 20일 창 기준이 끊겨도 그 뒤 며칠 안에 더 내려가면 끝을 늦춰야 한다
+    # (안 그러면 아직 내려가는 중인데 '끝났다'고 내고, 끝난 날·변동률·기사 기간이 틀린다).
+    r = np.r_[np.tile([1.0, -1.0], 160), np.full(20, -1.0), np.full(8, -0.6), np.full(40, 0.3)]
+    s = _series(r)
+    sl = _slides_near(s, 320)
+    trough = int(s.values.argmin())
+    assert len(sl) == 1 and sl[0]["end"] == s.index[trough].strftime("%Y-%m-%d")   # 실제 바닥까지
+    ch = (s.iloc[trough] / s[pd.Timestamp(sl[0]["date"])] - 1) * 100
+    assert abs(sl[0]["change"] - round(ch, 2)) < 0.01
+
+
+def test_slow_tail_does_not_stretch_or_hide_a_finished_slide():
+    # 급락 뒤 아주 느린 하락(-0.1%/일)이 이어지면 급락은 급락대로 끝내고, 느린 꼬리 때문에 사건이 사라지지 않는다.
+    r = np.r_[np.tile([1.0, -1.0], 160), np.full(20, -1.0), np.full(40, -0.1)]
+    s = _series(r)
+    sl = _slides_near(s, 320)
+    assert len(sl) == 1 and sl[0]["ratio"] >= EV.K and sl[0]["end"] < s.index[-EV.GAP].strftime("%Y-%m-%d")
