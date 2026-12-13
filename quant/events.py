@@ -7,6 +7,11 @@
 후보 세 가지('평소' = 그날을 뺀 직전 60거래일 하루 변동률의 표준편차, 화면의 '평소 대비'와 같은 기준):
 - day  하루 급변: |그날 변동률| ÷ 평소 ≥ 2.5
 - 5d   며칠 급변: |5거래일 누적 변동률| ÷ (창 시작 전 평소 × √5) ≥ 2.5
+- slide 몇 주 급변: 20거래일 창의 누적 변동률 ÷ (창 시작 전 평소 × √20) ≥ 2.5일 때, 창 안의 꼭대기(하락)·바닥(상승)부터
+        끝까지를 한 사건으로 본다(10거래일 이상만 — 더 짧으면 5d가 잡는다). 날짜는 시작일, end는 끝난 날
+        (끝난 뒤 5거래일 동안 더 안 이어질 때만 — 끝이 날마다 바뀌지 않게).
+        하루하루는 평소의 1~2배라 day·5d로는 시작이 안 잡히는 '몇 주에 걸친 급락'용(2026-12-13 구리 10월 말~11월 사례).
+        day·5d와는 서로 지우지 않는다(급락 시작과 가장 크게 빠진 날을 둘 다 보인다).
 - high·low  1년 최고·최저일(그 뒤 5거래일 동안 새 최고·최저가 없을 때만 — 날마다 날짜가 바뀌어 다시 찾지 않게)
 5거래일 안에 후보가 여럿이면 배수가 가장 큰 하루만 남기고, 최고·최저일이 그 안에 있으면 그 후보에 합친다.
 저장은 지표당 최대 8개, 화면 표시는 최대 5개(최고·최저일 먼저, 나머지는 배수 큰 순).
@@ -22,6 +27,8 @@ LOOKBACK = 60    # 평소 = 직전 60거래일(quant/market.move_z와 같음)
 GAP = 5          # 이 거래일 수 안의 후보는 사건 하나로 묶는다
 KEEP = 8         # 지표당 저장 개수
 SHOW = 5         # 화면에 보이는 개수
+SLIDE = 20       # 몇 주 급변을 보는 창(거래일)
+SLIDE_MIN = 10   # 시작~끝이 이보다 짧으면 몇 주 급변으로 보지 않는다
 DAYS = 365       # 차트와 같은 1년
 
 # 같은 날 같은 묶음은 사건 하나로 찾는다(미국 증시·한국 증시·환율·구리)
@@ -69,6 +76,7 @@ def candidates(s: pd.Series, days: int = DAYS, k: float = K, lookback: int = LOO
     for c in sorted(raw, key=lambda c: (-c["ratio"], c["i"])):
         if all(abs(c["i"] - p["i"]) > gap for p in picked):
             picked.append({**c, "extreme": []})
+    picked += _slides(s, std, first, k)
 
     win = s.iloc[first:]
     extremes = []
@@ -98,7 +106,46 @@ def candidates(s: pd.Series, days: int = DAYS, k: float = K, lookback: int = LOO
              "show": id(c) in shown}
         if c["kind"] == "5d":
             d["start"] = idx[c["start_i"]].strftime("%Y-%m-%d")
+        if c["kind"] == "slide":                         # 그 뒤 흐름은 끝난 날부터
+            e = c["end_i"]
+            ve = float(s.iloc[e])
+            d.update({"end": idx[e].strftime("%Y-%m-%d"), "value": _r(ve, 4),
+                      "after1w": _r((s.iloc[e + 5] / ve - 1) * 100) if e + 5 <= last and ve else None,
+                      "after4w": _r((s.iloc[e + 20] / ve - 1) * 100) if e + 20 <= last and ve else None})
         out.append(d)
+    return out
+
+
+def _slides(s: pd.Series, std: pd.Series, first: int, k: float, n: int = SLIDE, min_len: int = SLIDE_MIN) -> list[dict]:
+    """몇 주 급변: 20거래일 누적이 평소×√20의 k배 이상인 창을 같은 방향끼리 이어 붙여 한 흐름으로 보고,
+    그 안의 꼭대기(하락)·바닥(상승)부터 끝까지를 한 사건으로 잡는다. 가장 가파른 짧은 구간만 고르면
+    급락이 시작된 날이 빠지므로(구리 10.28→11.25 사례) 이어진 흐름 전체를 본다."""
+    last = len(s) - 1
+    spans: list[list] = []                               # [시작, 끝, 하락 여부]
+    for i in range(max(first, n), last + 1):
+        sd, v0 = std.iloc[i - n], float(s.iloc[i - n])
+        if not (sd == sd and sd > 0 and v0):
+            continue
+        if abs(float(s.iloc[i]) / v0 - 1) * 100 / (sd * math.sqrt(n)) < k:
+            continue
+        down = bool(s.iloc[i] < v0)
+        if spans and spans[-1][2] == down and i - n <= spans[-1][1]:
+            spans[-1][1] = i
+        else:
+            spans.append([max(i - n, first), i, down])
+    out: list[dict] = []
+    for lo, hi, down in spans:
+        seg = s.iloc[lo:hi + 1].values
+        a = lo + int(seg.argmax() if down else seg.argmin())               # 하락이면 흐름 안 꼭대기부터
+        tail = s.iloc[a:hi + 1].values
+        b = a + int(tail.argmin() if down else tail.argmax())             # 그 뒤 바닥(상승이면 꼭대기)까지
+        sa = std.iloc[a]
+        if b - a < min_len or last - b < GAP or not (sa == sa and sa > 0):   # 아직 끝나지 않은 흐름은 끝난 뒤에
+            continue
+        ch = (float(s.iloc[b]) / float(s.iloc[a]) - 1) * 100
+        z = abs(ch) / (sa * math.sqrt(b - a))
+        if z >= k:
+            out.append({"i": a, "end_i": b, "kind": "slide", "change": ch, "ratio": z, "extreme": []})
     return out
 
 

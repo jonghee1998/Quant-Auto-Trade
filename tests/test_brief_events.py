@@ -193,3 +193,13 @@ def test_pending_retry_group_keeps_retry_date_and_only_near_candidates():
     retry = [e for e in todo if e["retry"]]
     assert len(retry) == 1 and retry[0]["date"] == "2026-11-08"
     assert {i["date"] for i in retry[0]["indicators"]} == {"2026-11-01", "2026-11-08", "2026-11-15"}
+
+
+def test_slide_window_runs_from_start_to_end():
+    # 몇 주 급변은 시작일 3일 전부터 끝난 날 2일 뒤까지 기사를 찾는다(끝부분 기사만 보면 시작 이유를 놓친다).
+    e = _ev("2026-10-28", kind="slide", change=-20.0)
+    e["end"] = "2026-11-25"
+    todo = EV.pending({"copper": {"group": "copper", "events": [e]}}, [], DAY)
+    assert todo[0]["date"] == "2026-10-28"
+    assert todo[0]["window"] == {"from": "2026-10-25", "to": "2026-11-27"}
+    assert todo[0]["indicators"][0]["end"] == "2026-11-25"

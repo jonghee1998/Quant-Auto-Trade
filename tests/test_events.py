@@ -133,3 +133,53 @@ def test_build_puts_events_and_group_in_indicator_detail():
     out = DT.build({"universe": []}, us, pd.DataFrame(), {}, {})
     assert out["Q:spx"]["group"] == "us" and any(x["kind"] == "day" for x in out["Q:spx"]["events"])
     json.dumps(out, allow_nan=False)
+
+
+def _slow_slide(n_before=320, days=20, step=-1.0, n_after=40, seed=3):
+    """평소 하루 1% 안팎으로 움직이다가 20거래일 동안 매일 1%씩 빠지는 시세(하루·5일로는 평소의 2.5배가 안 됨)."""
+    lead = np.full(10, -0.2 if step > 0 else 0.2)                       # 급락 직전 열흘은 살짝 올라 꼭대기가 분명하게
+    r = np.r_[_quiet(n_before - 10, seed=seed), lead, np.full(days, step), -np.sign(step) * np.full(min(n_after, 5), 0.8),
+              _quiet(max(n_after - 5, 0), seed=seed + 1, sd=0.3)]                # 끝난 뒤 닷새 되돌림 → 바닥이 분명하게
+    return _series(r), n_before
+
+
+def _slides_near(s, k0, **kw):
+    """급락 부근(시작 30거래일 전부터)의 몇 주 급변만 — 앞쪽 무작위 시세에서 우연히 생긴 흐름은 뺀다."""
+    lo = s.index[k0 - 30].strftime("%Y-%m-%d")
+    return [x for x in EV.candidates(s, keep=999, show=999, **kw) if x["kind"] == "slide" and x["date"] >= lo]
+
+
+def test_slow_multi_week_slide_is_caught_from_its_start():
+    # 2026-12-13 회귀: 구리가 몇 주에 걸쳐 약 20% 빠졌는데 하루·5일 기준에 안 걸려 시작 무렵 점이 없었다.
+    s, k0 = _slow_slide()
+    c = EV.candidates(s, keep=999, show=999)
+    sl = _slides_near(s, k0)
+    peak = s.index[k0]                                                    # 급락 직전 꼭대기
+    assert len(sl) == 1
+    x = sl[0]
+    assert x["date"] == peak.strftime("%Y-%m-%d")                         # 날짜는 급락이 시작된 꼭대기
+    assert x["end"] == s.index[k0 + 20].strftime("%Y-%m-%d")              # 끝은 바닥
+    assert x["change"] < -15 and x["ratio"] >= EV.K
+    assert x["value"] == round(float(s.iloc[k0 + 20]), 4)                 # 값·그 뒤 흐름은 끝난 날 기준
+    assert x["after1w"] == round((s.iloc[k0 + 25] / s.iloc[k0 + 20] - 1) * 100, 2)
+    near = [y for y in c if y["kind"] in ("day", "5d") and abs((pd.Timestamp(y["date"]) - peak).days) <= 10]
+    assert not near                                                       # 하루·5일 기준으로는 시작 무렵이 안 잡힌다
+
+
+def test_slide_is_one_event_not_many_overlapping_windows():
+    s, k0 = _slow_slide(days=35)
+    sl = _slides_near(s, k0)
+    assert len(sl) == 1 and sl[0]["change"] < -25
+
+
+def test_unfinished_slide_waits_until_it_stops():
+    s, k0 = _slow_slide(n_after=3)                                        # 바닥이 사흘 전 → 끝이 아직 바뀔 수 있다
+    assert not _slides_near(s, k0)
+
+
+def test_slow_rise_is_a_slide_too_and_quiet_series_has_few():
+    s, k0 = _slow_slide(step=1.0)
+    up = _slides_near(s, k0)
+    assert len(up) == 1 and up[0]["change"] > 15
+    n = [sum(x["kind"] == "slide" for x in EV.candidates(_series(_quiet(400, seed=i)), keep=999, show=999)) for i in range(40)]
+    assert sum(n) / len(n) < 1.5                                          # 아무 일 없는 시세에서 1년에 1개 안팎
