@@ -317,6 +317,9 @@ def main() -> int:
             kr_codes = [u["code"] for u in payload["universe"] if u["market"] == "KR"] + list(KR_INDEX_CODES) + [KR_BENCH]
             us_d, kr_d, macro_long, fund = DT.load_inputs(conn, kr_codes)
             print(f"상세: {DT.save(conn, DT.build(payload, us_d, kr_d, macro_long, fund), day)}개")
+            from . import events as EV  # 지표별 큰 변동일 후보 개수(공개 지수의 개수만, 날짜·값 없음)
+            qs = {qid: (us_d.get(src) if kind == "etf" else kr_d.get(src) if kind == "kr" else macro_long.get(src)) for qid, _n, kind, src in QUOTE_DEFS}
+            print(EV.count_line(EV.counts({q: s for q, s in qs.items() if s is not None})))
         except Exception as e:  # noqa: BLE001
             conn.rollback()
             print(f"상세 실패: {type(e).__name__}: {e}")
