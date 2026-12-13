@@ -79,3 +79,14 @@ test('사건 화면: 안내 문구 없음, 근거 기사는 제목 링크만', a
   assert.match(li, /<a href=\{s\.url\}[^>]*>\{s\.title\}<\/a>/);
   assert.ok(!li.includes('s.outlet') && !li.includes('s.date'));
 });
+
+test('몇 주 급변에는 끝난 날까지 찾아본 설명만 붙는다', () => {
+  // Claude·Codex 검수(#531): 급락 시작 무렵에 쓴 하루짜리 설명이 몇 주 급락의 원인처럼 붙으면 안 된다.
+  const wk = ['2026-10-23', '2026-10-30', '2026-11-06', '2026-11-13', '2026-11-20', '2026-11-27'];
+  const s = cand('2026-10-28', { kind: 'slide', end: '2026-11-25', change: -20 });
+  const short = row('2026-10-30', 'found', { winFrom: '2026-10-25', winTo: '2026-11-01' });
+  assert.equal(buildMarks(wk, [s], [short])[0].state, 'pending');
+  const full = { ...short, winTo: '2026-11-27' };
+  assert.equal(buildMarks(wk, [s], [full])[0].state, 'found');
+  assert.equal(buildMarks(wk, [cand('2026-10-29')], [short])[0].state, 'found');      // 하루 후보는 예전대로
+});

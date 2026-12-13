@@ -42,7 +42,10 @@ export function buildMarks(chartDates: string[], cands: EventCandidate[] | undef
     if (!c || !c.show || typeof c.date !== 'string') continue;
     const idx = pointIndex(chartDates, c.date);
     if (idx < 0) continue;
-    const row = matchRow(c.date, rows);
+    let row = matchRow(c.date, rows);
+    // 몇 주 급변에는 끝난 날까지 기사를 찾아본 설명만 붙인다(시작 무렵에 쓴 하루짜리 설명은 원인이 아닐 수 있음 —
+    // 아침 브리프가 끝까지 다시 찾아 같은 줄을 고쳐 쓸 때까지 '준비 중'으로 보인다).
+    if (row && c.kind === 'slide' && c.end && (!row.winTo || row.winTo.slice(0, 10) < c.end.slice(0, 10))) row = null;
     out.push({ ...c, idx, row, state: row ? row.status : 'pending' });
   }
   return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
