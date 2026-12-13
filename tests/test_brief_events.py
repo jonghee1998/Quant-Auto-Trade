@@ -118,7 +118,9 @@ class _Cur:
     def execute(self, q, args=None):
         self.c.queries.append(q)
         self.c.calls.append((q, args))
-        if "from daily_brief order by date desc" in q:
+        if "payload -> 'universe'" in q:
+            self._rows = [(self.c.payload.get("universe"),)]
+        elif "from daily_brief order by date desc" in q:
             self._rows = [(DAY, self.c.payload)]
         elif "from item_detail" in q:
             self._rows = [(f"Q:{k}", v["events"], v["group"]) for k, v in _details().items()]
@@ -258,3 +260,62 @@ def test_prepare_events_saves_job_status_for_admin(tmp_path):
     (q, params), = [(q, p) for q, p in conn.calls if "job_status" in q]
     assert params[0] == "events" and params[1] == str(DAY)
     assert json.loads(params[2]) == {"asked": 2, "backlog": 0, "cap": EV.CAP, "byGroup": {"kr": 1, "us": 1}}
+
+
+def test_pending_puts_market_groups_before_favorited_stocks_within_the_cap():
+    # 사용자 확정: 시장 지표 먼저, 즐겨찾기 종목은 남는 한도로(하루 15건 그대로)
+    det = {"spx": {"group": "us", "events": [_ev(f"2026-{m:02d}-15") for m in range(1, 11)]},
+           "US:FAKEA": {"group": "US:FAKEA", "events": [_ev("2026-12-01"), _ev("2026-11-05"), _ev("2026-10-01"),
+                                                        _ev("2026-09-01"), _ev("2026-08-01"), _ev("2026-07-01")]},
+           "US:SKIP": {"group": None, "events": [_ev("2026-12-02")]}}   # 즐겨찾기 아님(묶음 없음) → 찾지 않음
+    every = EV.pending(det, [], DAY, {"US:FAKEA": "가짜종목A"}, cap=None)
+    assert [e["group"] for e in every] == ["us"] * 10 + ["US:FAKEA"] * 6
+    assert every[10]["date"] == "2026-12-01" and every[10]["groupName"] == "가짜종목A"
+    todo = EV.pending(det, [], DAY, {"US:FAKEA": "가짜종목A"})
+    assert len(todo) == EV.CAP and sum(e["group"] == "US:FAKEA" for e in todo) == EV.CAP - 10
+    assert EV.status(every, todo)["byGroup"] == {"US:FAKEA": 6, "us": 10}
+
+
+def test_where_and_stock_news_only_mention_the_stock():
+    assert EV.where("KR:TEST01") == ("한국",) and EV.where("US:FAKEA") == ("미국",) and EV.where("W:EWJ") == ("미국", "한국")
+    assert EV.where("fx") == EV.WHERE["fx"]
+    det = {"US:FAKEA": {"group": "US:FAKEA", "events": [_ev("2026-11-20")]}}
+    todo = EV.pending(det, [], DAY, {"US:FAKEA": "Fakeco"})
+    news = [{"title": "Fakeco shares slump on guidance", "url": "https://example.com/a", "publisher": "가짜통신", "source": "finnhub",
+             "published_at": "2026-11-20T14:00:00+00:00"},
+            {"title": "Market wrap: stocks mixed", "url": "https://example.com/b", "publisher": "가짜통신", "source": "finnhub",
+             "published_at": "2026-11-20T15:00:00+00:00"}]
+    inp = EV.build_input(DAY, todo, {}, news)
+    titles = [t for c in inp["events"][0]["news"] for t in c["titles"]]
+    assert titles == ["Fakeco shares slump on guidance"]
+
+
+def test_check_events_log_notes_never_name_a_favorited_stock():
+    # 공개 로그(수집·브리프)에 누가 무엇을 즐겨찾기했는지 드러나지 않게
+    det = {"US:FAKEA": {"group": "US:FAKEA", "events": [_ev("2026-11-20")]}}
+    inp = EV.build_input(DAY, EV.pending(det, [], DAY, {"US:FAKEA": "Fakeco"}), {}, [])
+    out = {"events": [{"date": inp["events"][0]["date"], "group": "US:FAKEA", "status": "found", "title": "가짜", "what": "가짜",
+                       "why": "가짜", "sources": [{"outlet": "x", "date": "2020-01-01", "title": "t", "url": "https://example.com/z"}]}]}
+    rows, notes = EV.check_events(out, inp)
+    assert rows[0]["grp"] == "US:FAKEA" and rows[0]["status"] == "none"
+    assert notes and all("FAKEA" not in n and "즐겨찾기 종목" in n for n in notes)
+
+
+def test_prepare_events_reads_favorited_stock_rows_with_names(tmp_path):
+    from quant.brief.run import prepare_events
+
+    class Cur(_Cur):
+        def execute(self, q, args=None):
+            super().execute(q, args)
+            if "from item_detail" in q:
+                assert "data ? 'events'" in q
+                self._rows = [("US:FAKEA", [_ev("2026-11-20")], "US:FAKEA")]
+
+    class Conn(_Conn):
+        def cursor(self):
+            return Cur(self)
+
+    conn = Conn({"universe": [{"market": "US", "code": "FAKEA", "name": "가짜종목A"}]})
+    assert prepare_events(conn, tmp_path, DAY) == 1
+    e, = json.loads((tmp_path / "in-events.json").read_text())["events"]
+    assert e["group"] == "US:FAKEA" and e["groupName"] == "가짜종목A" and e["indicators"][0]["name"] == "가짜종목A"

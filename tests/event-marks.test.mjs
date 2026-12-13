@@ -1,7 +1,9 @@
 // 지표 화면 주요 사건 점(lib/eventMarks.ts). 가짜 날짜·값만 쓴다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterText, buildMarks, hiddenCount, matchRow, moveText, pointIndex, searchedText, snapMark } from '../lib/eventMarks.ts';
+import { afterText, buildMarks, hiddenCount, isEventGroup, matchRow, moveText, pointIndex, searchedText, snapMark } from '../lib/eventMarks.ts';
+import { watchHint } from '../lib/watchHint.ts';
+import { readFileSync } from 'node:fs';
 
 const weeks = ['2026-01-02', '2026-01-09', '2026-01-16', '2026-01-23', '2026-01-30', '2026-02-04'];
 const cand = (date, o = {}) => ({ date, kind: 'day', change: -4.1, ratio: 2.8, value: 100, extreme: [], after1w: 1.2, after4w: -3.4, show: true, ...o });
@@ -95,4 +97,27 @@ test('금리처럼 차이로 잰 사건은 %p로 쓴다(2026-12-13 미국 10년 
   const r = cand('2026-01-07', { change: 0.3, ratio: 3.2, after1w: -0.05, after4w: 0.12, diff: true });
   assert.deepEqual(moveText(r), { move: '하루 +0.30%p', scale: '평소 하루 변동의 3.2배', amount: '+0.30%p' });
   assert.equal(afterText(r, (v) => v.toFixed(2)), '1주 뒤 −0.05%p, 4주 뒤 +0.12%p (그날 값 100.00 기준)');
+});
+
+test('사건 묶음 키: 지표 묶음과 즐겨찾기 종목만 읽는다(quant/events.STOCK_GROUP과 같은 꼴)', () => {
+  for (const g of ['us', 'usrate', 'US:FAKEA', 'KR:TEST01', 'W:EWJ', 'US:BRK.B', 'US:^FAKE']) assert.ok(isEventGroup(g), g);
+  for (const g of ['', 'US', 'XX:FAKEA', 'US:', 'us;drop', 'US:a b', `US:${'A'.repeat(25)}`, 'Q:spx']) assert.ok(!isEventGroup(g), g);
+  const py = readFileSync(new URL('../quant/events.py', import.meta.url), 'utf8');
+  assert.ok(py.includes('STOCK_GROUP = re.compile(r"^(US|KR|W):[A-Za-z0-9._^-]{1,24}$")'), '파이썬 쪽 종목 묶음 꼴이 바뀌면 화면 쪽도 같이 바꾼다');
+});
+
+test('☆ 안내: 방금 켰을 때만, 로그인 여부에 맞는 말로', () => {
+  assert.equal(watchHint(false, false, true), null);
+  assert.equal(watchHint(true, true, true), null);   // 원래 켜져 있던 것
+  assert.equal(watchHint(true, false, false), null);  // 끄면 지운다
+  const inMsg = watchHint(false, true, true);
+  assert.ok(inMsg && inMsg.text.includes('내일부터') && !inMsg.login);
+  const outMsg = watchHint(false, true, false);
+  assert.ok(outMsg && outMsg.login && outMsg.text.includes('로그인'));
+});
+
+test('종목 화면은 ★된 종목(det.group)일 때 사건 차트를 그리고 아니면 예전 차트', () => {
+  const page = readFileSync(new URL('../app/stock/[code]/page.tsx', import.meta.url), 'utf8');
+  assert.ok(page.includes('<EventFlow') && page.includes('getEvents(det.group'));
+  assert.ok(page.includes('<WatchHint id='));
 });

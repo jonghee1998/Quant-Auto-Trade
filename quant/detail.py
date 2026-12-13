@@ -308,8 +308,9 @@ def specific(qid: str, target: pd.Series, target_price: bool, macro: dict[str, p
 
 
 def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[str, pd.Series],
-          fundamentals: dict[str, pd.DataFrame]) -> dict[str, dict]:
-    """상세 화면 값 전부. us·kr: 종가 표(열=코드), macro_long: 10년치 지표."""
+          fundamentals: dict[str, pd.DataFrame], favorites: set[str] | None = None) -> dict[str, dict]:
+    """상세 화면 값 전부. us·kr: 종가 표(열=코드), macro_long: 10년치 지표.
+    favorites: 누구든 즐겨찾기한 종목('US:AAPL' 꼴) — 그 종목만 주요 사건 후보를 고른다(묶음 = 종목 자신)."""
     from .snapshot import QUOTE_DEFS
     out: dict[str, dict] = {}
     bench = {"US": us.get("SPY"), "W": us.get("SPY"), "KR": kr.get("KOSPI") if "KOSPI" in kr else kr.get("069500")}
@@ -322,7 +323,10 @@ def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[st
         f = fundamentals.get((u["market"], u["code"])) if u.get("kind") == "주식" else None
         if f is not None and not f.empty:
             d["fund"] = fundamentals_view(f, _f(s.dropna().iloc[-1]))
-        out[f"{u['market']}:{u['code']}"] = d
+        key = f"{u['market']}:{u['code']}"
+        if favorites and key in favorites:
+            d["events"], d["group"] = EV.candidates(s), key   # 즐겨찾기 종목 주요 사건 후보(다음 날 아침 브리프가 설명)
+        out[key] = d
     rel = related(macro_long)
     qseries = {qid: (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro_long.get(src))
                for qid, _n, kind, src in QUOTE_DEFS}

@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 import pandas as pd
 
@@ -37,6 +38,26 @@ DAYS = 365       # 차트와 같은 1년
 GROUP = {"spx": "us", "ndx": "us", "vix": "us", "korea": "kr", "kosdaq": "kr", "vkospi": "kr", "usdkrw": "fx", "copper": "copper",
          "dollar": "usrate", "us10y": "usrate", "wti": "oil"}
 GROUP_NAME = {"us": "미국 증시", "kr": "한국 증시", "fx": "원/달러 환율", "copper": "구리", "usrate": "미국 금리·달러", "oil": "국제 유가"}
+# 즐겨찾기한 종목(누구든 ★한 화면 목록 종목)은 종목마다 한 묶음 — 묶음 이름이 곧 즐겨찾기 항목('US:AAPL'·'KR:005930'·'W:EWJ').
+# 상세 계산이 다음 날 후보를 고르고, 아침 브리프가 시장 지표 묶음을 먼저 찾은 뒤 남는 한도로 찾는다(brief/events.pending).
+STOCK_GROUP = re.compile(r"^(US|KR|W):[A-Za-z0-9._^-]{1,24}$")
+
+
+def is_stock(grp: str | None) -> bool:
+    return bool(grp) and bool(STOCK_GROUP.match(grp))
+
+
+def load_favorites(conn) -> set[str]:
+    """누구든 즐겨찾기한 종목(지표 Q: 제외). 표가 없거나(로그인 전 DB) 못 읽으면 빈 집합 — 상세 계산은 그대로 간다."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("select distinct item from favorites where item !~ '^Q:'")
+            return {r[0] for r in cur.fetchall() if is_stock(r[0])}
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        return set()
+
+
 # 금리처럼 '몇 % 올랐다'가 어색한 지표는 변동률 대신 차이(%p)로 본다 — change·after1w·after4w가 %p
 DIFF = {"us10y"}
 

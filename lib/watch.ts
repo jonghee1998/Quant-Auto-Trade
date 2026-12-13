@@ -10,6 +10,11 @@ export const MAX_WATCH = 50;
 
 let account = false; // 계정에도 저장하나(로그인 확인됨)
 
+/** 로그인 확인됨(계정에도 저장 중)인가. 별 옆 안내 문구가 쓴다. */
+export function isAccount(): boolean {
+  return account;
+}
+
 export function readWatch(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? '[]');
