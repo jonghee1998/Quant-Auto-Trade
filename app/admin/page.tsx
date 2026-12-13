@@ -9,7 +9,7 @@ import { adminEvents, adminPopular, adminUsers, readSession } from '../../lib/au
 export const dynamic = 'force-dynamic';
 export const metadata = { title: '관리자 · Quant Auto Trade', robots: { index: false } };
 
-/** 관리자 화면: ADMIN_LOGIN_IDS에 적은 아이디로 로그인했을 때만. 아니면 없는 페이지(404)와 같다. */
+/** 관리자 화면: ADMIN_LOGIN_IDS에 적은 아이디로 로그인했을 때만. 아니면 없는 페이지 화면과 같다(앱 전체 loading.tsx로 스트리밍되어 상태 코드는 200, 본문만 'not found'). */
 export default async function Admin() {
   let session = null;
   try {

@@ -39,7 +39,7 @@ await waitReady();
 for (const r of ROUTES) {
   let res, html = '';
   try { res = await fetch(`${BASE}${r.path}`); html = await res.text(); } catch (e) { problems.push(`${r.path}: 열리지 않음 (${e.name})`); continue; }
-  if (res.status !== (r.status ?? 200)) problems.push(`${r.path}: 응답 ${res.status}`);
+  if (res.status !== 200) problems.push(`${r.path}: 응답 ${res.status}`);
   else if (serverErrorIn(html)) problems.push(`${r.path}: 서버 오류 화면`);
   else if (!html.includes(r.text)) problems.push(`${r.path}: '${r.text}' 글자가 없음`);
   else console.log(`✓ ${r.path} (${html.length}자)`);
