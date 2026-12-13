@@ -1,0 +1,147 @@
+"""지표 화면 '주요 사건' — 아침 브리프의 `events` 부분 입력 만들기·출력 검사(순수 함수).
+
+후보 날짜는 숫자로 고른다(quant/events.py → item_detail Q:<지표>.events). 여기서는
+① 아직 설명이 없는 후보만 골라 AI 입력을 만들고(build_input),
+② AI가 쓴 설명을 검사해 market_events 줄로 바꾼다(check_events).
+같은 묶음(미국 증시·한국 증시·환율·구리)에서 7일 안의 후보는 사건 하나로 찾는다.
+이 기록은 화면 설명용이다. 백테스트·신호 입력으로 쓰지 않는다.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+from typing import Any
+
+from ..events import GROUP_NAME
+from .core import KR_SOURCES, BriefError, _s, _url, cluster_news
+
+NEAR = 7          # 같은 묶음에서 이 일수 안의 후보·기록은 같은 사건
+RETRY_AFTER = 7   # 이유를 못 찾은 사건은 7일 뒤 한 번 더 찾는다
+MAX_TRIES = 2
+CAP = 15          # 하루에 찾는 사건 수(처음 며칠은 밀린 1년치를 나눠 찾는다)
+NEWS_PER = 10     # 사건 하나에 주는 기사 묶음 수
+BEFORE, AFTER = 3, 2   # 찾는 기간: 첫 후보 3일 전 ~ 마지막 후보 2일 뒤(브리프 날짜를 넘지 않음)
+WHERE = {"us": ("미국",), "kr": ("한국",), "fx": ("한국", "미국"), "copper": ("미국", "한국")}
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _d(v) -> date:
+    return v if isinstance(v, date) else date.fromisoformat(str(v)[:10])
+
+
+def _covered(rows: list[dict], d: date, day: date) -> dict | None:
+    """d 근처(7일)의 기존 기록. 찾았거나, 못 찾았지만 다시 찾을 때가 아니면 '덮였다'."""
+    near = [r for r in rows if abs((_d(r["date"]) - d).days) <= NEAR]
+    return min(near, key=lambda r: abs((_d(r["date"]) - d).days)) if near else None
+
+
+def _due(row: dict, day: date) -> bool:
+    return (row["status"] == "none" and (row.get("tries") or 0) < MAX_TRIES
+            and row.get("last_try") is not None and _d(row["last_try"]) <= day - timedelta(days=RETRY_AFTER))
+
+
+def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str, str] | None = None) -> list[dict]:
+    """설명이 필요한 사건 묶음(최근 날짜 먼저, 최대 CAP개).
+    details: {지표 id: {"events": [...], "group": "us"}}, existing: market_events 줄(date, grp, status, tries, last_try)."""
+    day = _d(day)
+    names = names or {}
+    by_grp: dict[str, list[dict]] = {}
+    for r in existing:
+        by_grp.setdefault(r["grp"], []).append(r)
+    todo: dict[str, list[dict]] = {}
+    for qid, det in details.items():
+        grp = (det or {}).get("group")
+        if grp not in GROUP_NAME:
+            continue
+        for e in det.get("events") or []:
+            d = _d(e["date"])
+            if not e.get("show") or d >= day or d < day - timedelta(days=365):
+                continue          # 오늘 것은 내일(그날 '오늘 왜'가 저장된 뒤) 찾는다
+            row = _covered(by_grp.get(grp, []), d, day)
+            if row is not None and not _due(row, day):
+                continue
+            todo.setdefault(grp, []).append({**e, "id": qid, "name": names.get(qid, qid), "_retry": row})
+    out = []
+    for grp, cands in todo.items():
+        cands.sort(key=lambda c: c["date"])
+        groups: list[list[dict]] = []
+        for c in cands:   # 7일 안에 이어지는 후보는 사건 하나
+            if groups and (_d(c["date"]) - _d(groups[-1][-1]["date"])).days <= NEAR:
+                groups[-1].append(c)
+            else:
+                groups.append([c])
+        for g in groups:
+            retry = next((c["_retry"] for c in g if c["_retry"] is not None), None)
+            key = _d(retry["date"]) if retry else _d(max(g, key=lambda c: (c.get("ratio") or 0, c["date"]))["date"])
+            first = min(_d(c.get("start") or c["date"]) for c in g)
+            last = max(_d(c["date"]) for c in g)
+            ind = [{k: c.get(k) for k in ("id", "name", "date", "kind", "change", "ratio", "value", "start", "extreme") if c.get(k) is not None}
+                   for c in g]
+            out.append({"date": key.isoformat(), "group": grp, "groupName": GROUP_NAME[grp], "retry": retry is not None,
+                        "window": {"from": (first - timedelta(days=BEFORE)).isoformat(), "to": min(last + timedelta(days=AFTER), day).isoformat()},
+                        "indicators": ind})
+    out.sort(key=lambda e: e["date"], reverse=True)
+    return out[:CAP]
+
+
+def build_input(day, events: list[dict], hints: dict[str, dict], news_rows: list[dict]) -> dict:
+    """events(pending 결과)에 그날 '오늘 왜'(hints: {날짜: quoteWhy})와 기간 안 기사 묶음을 붙인다."""
+    for e in events:
+        qids = {i["id"] for i in e["indicators"]}
+        dates = {i["date"] for i in e["indicators"]} | {e["date"]}
+        e["hints"] = {f"{d}:{q}": w for d in sorted(dates) for q, w in (hints.get(d) or {}).items() if q in qids}
+        lo, hi = e["window"]["from"], e["window"]["to"]
+        rows = [r for r in news_rows if lo <= str(r["published_at"])[:10] <= hi
+                and ("한국" if r.get("source") in KR_SOURCES else "미국") in WHERE[e["group"]]]
+        e["news"] = [{k: c[k] for k in ("outlets", "titles", "articles")} for c in cluster_news(rows)[:NEWS_PER]]
+    return {"date": str(day), "events": events}
+
+
+def _source(x: Any, lo: str, hi: str) -> dict:
+    if not isinstance(x, dict):
+        raise BriefError("근거 기사 형식 틀림")
+    d = str(x.get("date") or "")[:10]
+    if not _DAY.match(d) or not lo <= d <= hi:
+        raise BriefError(f"근거 기사 날짜가 찾는 기간 밖({d or '없음'})")
+    url = _url(x.get("url"))
+    if not url:
+        raise BriefError("근거 기사 주소 없음")
+    return {"outlet": _s(x.get("outlet"), "outlet", 40), "date": d, "title": _s(x.get("title"), "source.title", 140), "url": url}
+
+
+def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
+    """AI 출력 → market_events 줄. 입력에 없는 사건은 버린다. 근거 기사(기간 안·주소 있음)가 하나도 없으면 '못 찾음'으로 저장한다
+    (매일 같은 날짜를 다시 묻지 않게). 형식이 틀린 사건은 저장하지 않는다(다음 날 다시 묻는다). 반환: (줄, 버린 이유)."""
+    want = {(e["date"], e["group"]): e for e in inp.get("events") or []}
+    rows, notes, seen = [], [], set()
+    for x in (out.get("events") if isinstance(out, dict) else None) or []:
+        if not isinstance(x, dict):
+            continue
+        key = (str(x.get("date") or "")[:10], x.get("group"))
+        e = want.get(key)
+        if e is None or key in seen:
+            continue
+        seen.add(key)
+        base = {"date": key[0], "grp": key[1], "qids": sorted({i["id"] for i in e["indicators"]}),
+                "win_from": e["window"]["from"], "win_to": e["window"]["to"]}
+        try:
+            if x.get("status") == "none":
+                rows.append({**base, "status": "none", "title": None, "what": None, "why": None, "sources": []})
+                continue
+            if x.get("status") != "found":
+                raise BriefError("status는 found 또는 none")
+            src, bad = [], []
+            for s in (x.get("sources") or [])[:3]:
+                try:
+                    src.append(_source(s, e["window"]["from"], e["window"]["to"]))
+                except BriefError as err:
+                    bad.append(str(err))
+            if not src:
+                notes.append(f"{key[0]} {key[1]}: 쓸 수 있는 근거 기사가 없어 '못 찾음'으로 저장" + (f"({bad[0]})" if bad else ""))
+                rows.append({**base, "status": "none", "title": None, "what": None, "why": None, "sources": []})
+                continue
+            rows.append({**base, "status": "found", "title": _s(x.get("title"), "title", 40), "what": _s(x.get("what"), "what", 300),
+                         "why": _s(x.get("why"), "why", 300), "sources": src})
+        except BriefError as err:
+            notes.append(f"{key[0]} {key[1]}: {err}")
+    return rows, notes
