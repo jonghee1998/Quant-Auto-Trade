@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 register('data:text/javascript,export async function resolve(s, c, n) { return s === "server-only" ? { url: "data:text/javascript,", shortCircuit: true } : n(s, c); }');
 
-const { SQL, RATE, MAX_FAVORITES } = await import('../lib/auth/sql.ts');
+const { SQL, ADMIN_SQL, RATE, MAX_FAVORITES } = await import('../lib/auth/sql.ts');
 const { setDbForTest } = await import('../lib/auth/store.ts');
 const { deriveKey, newSalt } = await import('../lib/auth/kdf.ts');
 const { POST: saltPOST } = await import('../app/api/auth/salt/route.ts');
@@ -17,6 +17,7 @@ const { POST: logoutPOST } = await import('../app/api/auth/logout/route.ts');
 const { POST: recoverPOST } = await import('../app/api/auth/recover/route.ts');
 const { GET: meGET } = await import('../app/api/auth/me/route.ts');
 const { GET: favGET, POST: favPOST } = await import('../app/api/me/favorites/route.ts');
+const { POST: adminResetPOST } = await import('../app/api/admin/reset/route.ts');
 
 const ITER = 100000; // 테스트는 최소 횟수로 빠르게(서버는 10만~1000만 회를 받는다)
 const ORIGIN = 'https://quant.example';
@@ -68,6 +69,13 @@ function fakeDb() {
         return [];
       }
       case SQL.favDrop: st.favorites = st.favorites.filter((f) => !(String(f.user_id) === String(p[0]) && f.item === p[1])); return [];
+      case ADMIN_SQL.reset: {
+        const u = byLogin(p[0]);
+        if (!u) return [];
+        u.recovery_hash = p[1];
+        for (const [k, s] of st.sessions) if (s.user_id === u.id) st.sessions.delete(k);
+        return [{ id: String(u.id) }];
+      }
       default: throw new Error(`모르는 문장: ${text.slice(0, 40)}`);
     }
   };
@@ -245,3 +253,42 @@ test('DB 설정이 없으면 503(오류 내용은 감춤)', async () => {
     if (before !== undefined) process.env.DATABASE_URL = before;
   }
 });
+
+test('관리자 복구 코드 새로 만들기: 관리자만(아니면 404), 새 코드로 복구되고 그 회원의 로그인은 풀린다', async () => {
+  const prev = process.env.ADMIN_LOGIN_IDS;
+  process.env.ADMIN_LOGIN_IDS = 'fakeadmin';
+  try {
+    const admin = cookieOf(await signup('fakeadmin', '가짜관리자비번1'));
+    const userRes = await signup('fakeuser1', '가짜비밀번호1');
+    const userCookie = cookieOf(userRes);
+    const oldCode = (await userRes.json()).recoveryCode;
+    const reset = (body, cookie, opts = {}) => adminResetPOST(req('/api/admin/reset', body, { cookie, ...opts }));
+
+    assert.equal((await reset({ loginId: 'fakeuser1' })).status, 404, '로그인 안 함');
+    assert.equal((await reset({ loginId: 'fakeuser1' }, userCookie)).status, 404, '관리자 아님');
+    assert.equal((await reset({ loginId: 'fakeuser1' }, admin, { origin: 'https://evil.example' })).status, 403, '다른 사이트');
+    assert.equal((await reset({ loginId: 'x' }, admin)).status, 400);
+    assert.equal((await reset({ loginId: 'nobody99' }, admin)).status, 404);
+
+    const res = await reset({ loginId: 'FakeUser1' }, admin);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const { loginId, recoveryCode } = await res.json();
+    assert.equal(loginId, 'fakeuser1');
+    assert.match(recoveryCode, /^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/);
+    assert.ok(!JSON.stringify(F.st).includes(recoveryCode), '복구 코드 원문이 DB에 들어갔다');
+    assert.equal((await (await meGET(req('/api/auth/me', null, { method: 'GET', cookie: userCookie }))).json()).user, null, '그 회원 로그인이 풀린다');
+
+    const recoverWith = async (code) => {
+      const salt = newSalt();
+      const key = await deriveKey('새가짜비밀번호2', salt, ITER);
+      return recoverPOST(req('/api/auth/recover', { loginId: 'fakeuser1', recoveryCode: code, salt, iter: ITER, key }, { ip: '192.0.2.9' }));
+    };
+    assert.equal((await recoverWith(oldCode)).status, 401, '옛 복구 코드는 못 쓴다');
+    assert.equal((await recoverWith(recoveryCode)).status, 200, '새 코드로 비밀번호를 다시 정한다');
+    assert.equal((await login('fakeuser1', '새가짜비밀번호2', '192.0.2.10')).status, 200);
+  } finally {
+    if (prev === undefined) delete process.env.ADMIN_LOGIN_IDS; else process.env.ADMIN_LOGIN_IDS = prev;
+  }
+});
+

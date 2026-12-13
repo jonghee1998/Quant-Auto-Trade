@@ -4,7 +4,7 @@
 import 'server-only';
 import { NoDatabaseError } from './http.ts';
 import { readSessionToken, sessionTokenHash } from './core.ts';
-import { RATE, SQL } from './sql.ts';
+import { ADMIN_SQL, RATE, SQL } from './sql.ts';
 
 type Row = Record<string, unknown>;
 export type Db = {
@@ -114,4 +114,45 @@ export async function addFavorites(userId: string, items: string[]): Promise<voi
 
 export async function dropFavorite(userId: string, item: string): Promise<void> {
   await (await getDb()).query(SQL.favDrop, [userId, item]);
+}
+
+// ── 관리자 화면(/admin) ───────────────────────────────────────────
+export type AdminUser = { loginId: string; createdAt: string; lastLoginAt: string | null; favorites: number };
+export async function adminUsers(limit = 200): Promise<{ total: number; users: AdminUser[] }> {
+  const rows = await (await getDb()).query(ADMIN_SQL.users, [limit]);
+  return {
+    total: rows.length ? Number(rows[0].total) : 0,
+    users: rows.map((r) => ({
+      loginId: String(r.login_id), createdAt: String(r.created_at),
+      lastLoginAt: r.last_login_at == null ? null : String(r.last_login_at), favorites: Number(r.favorites) || 0,
+    })),
+  };
+}
+
+export async function adminPopular(limit = 20): Promise<{ item: string; n: number }[]> {
+  const rows = await (await getDb()).query(ADMIN_SQL.popular, [limit]);
+  return rows.map((r) => ({ item: String(r.item), n: Number(r.n) || 0 }));
+}
+
+export type EventStatus = {
+  day: string | null; updatedAt: string | null; asked: number; backlog: number; cap: number; byGroup: Record<string, number>;
+  foundDay: number; noneDay: number; foundAll: number; noneAll: number;
+};
+export async function adminEvents(): Promise<EventStatus> {
+  const [r = {}] = await (await getDb()).query(ADMIN_SQL.events, []);
+  const raw = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+  const data = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const by = data.byGroup && typeof data.byGroup === 'object' ? (data.byGroup as Record<string, unknown>) : {};
+  return {
+    day: r.day == null ? null : String(r.day), updatedAt: r.updated_at == null ? null : String(r.updated_at),
+    asked: Number(data.asked) || 0, backlog: Number(data.backlog) || 0, cap: Number(data.cap) || 0,
+    byGroup: Object.fromEntries(Object.entries(by).map(([k, v]) => [k, Number(v) || 0])),
+    foundDay: Number(r.found_day) || 0, noneDay: Number(r.none_day) || 0, foundAll: Number(r.found_all) || 0, noneAll: Number(r.none_all) || 0,
+  };
+}
+
+/** 복구 코드를 새 해시로 바꾸고 그 사람의 로그인을 모두 푼다. 없는 아이디면 false */
+export async function adminResetRecovery(loginId: string, newRecoveryHash: string): Promise<boolean> {
+  const rows = await (await getDb()).query(ADMIN_SQL.reset, [loginId, newRecoveryHash]);
+  return rows.length === 1;
 }

@@ -34,6 +34,8 @@ export const MESSAGES = Object.freeze({
   tooLarge: '요청 내용이 너무 길어요.',
   tooMany: '시도가 너무 많아요. 10분쯤 뒤에 다시 해 주세요.',
   loginRequired: '로그인이 필요해요.',
+  notFound: '찾을 수 없어요.',
+  userMissing: '그 아이디의 회원이 없어요.',
   itemBad: '담을 수 없는 항목이에요.',
   noDb: '지금은 로그인을 쓸 수 없어요. 조금 뒤에 다시 해 주세요.',
   server: '잠시 문제가 생겼어요. 조금 뒤에 다시 해 주세요.',
