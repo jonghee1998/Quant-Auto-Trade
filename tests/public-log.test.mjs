@@ -4,6 +4,7 @@
 // (read·mapfile·readarray·dd·head -n 0 등 옵션 해석), 분기·반복별 변수 추적, 셸 함수 인자,
 // eval·bash -c·sh -c 안쪽, 프로세스 치환 <(…)·>(…), 그룹 { }·( )의 입력 공유, sed w 명령,
 // 경로 표기 정규화(tmp//body, tmp/./body).
+// 또 공개 로그 예외가 남아 있으면(PENDING_PM_PR·매뉴얼 표시 문장) 로드맵 0.18이 done/na일 수 없다(securityStatusProblems).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -201,6 +202,29 @@ const PENDING_PM_PR = [
   'deploy-cf.yml:48 옛 빈 데이터 문구',
   'deploy-cf.yml:58 응답 본문 출력 (body.html)',
 ];
+
+// 공개 로그 예외가 남았는데 로드맵 0.18이 끝난 것으로 적히면 문제로 돌려준다.
+const MANUAL_MARK = '지금 이 규칙과 어긋나는 보호 경로';
+const CODEX_MARK = '`codex-login.yml`(승인 코드 출력)';
+export function securityStatusProblems(roadmap, pending, manualText) {
+  const manual = String(manualText ?? '');
+  const a = (pending ?? []).length > 0;
+  const b = manual.includes(MANUAL_MARK);
+  if (!a && !b) return [];
+  const setup = Array.isArray(roadmap?.setup) ? roadmap.setup : [];
+  const item = setup.find((x) => x?.id === '0.18');
+  if (!item) return ['0.18: 항목 없음'];
+  const problems = [];
+  if (item.status === 'done' || item.status === 'na') {
+    problems.push(`0.18: 공개 로그 예외가 남았는데 ${item.status}`);
+  }
+  const note = String(item.note ?? '');
+  if (a && !note.includes('deploy-cf')) problems.push('0.18: note에 deploy-cf 없음');
+  if (manual.includes(CODEX_MARK) && !note.includes('codex-login')) {
+    problems.push('0.18: note에 codex-login 없음');
+  }
+  return problems;
+}
 
 const wf = (s) => ({ 'x.yml': s });
 const bad = (s) => publicLogProblems(wf(s));
@@ -427,4 +451,27 @@ test('실제 워크플로 = PENDING_PM_PR', () => {
     if (/\.ya?ml$/.test(f)) all[f] = readFileSync(new URL(f, dir), 'utf8');
   }
   assert.deepEqual(publicLogProblems(all), PENDING_PM_PR);
+});
+
+const rm = (status, note) => ({ setup: [{ id: '0.18', status, note }] });
+const MARK = '지금 이 규칙과 어긋나는 보호 경로는 PM PR로 고칩니다';
+const CODEX = '`codex-login.yml`(승인 코드 출력)';
+
+test('securityStatusProblems: 합성 사례', () => {
+  const p1 = ['x:1 a'];
+  assert.deepEqual(securityStatusProblems(rm('done', 'deploy-cf'), p1, ''), ['0.18: 공개 로그 예외가 남았는데 done']);
+  assert.deepEqual(securityStatusProblems(rm('na', 'codex-login'), [], MARK), ['0.18: 공개 로그 예외가 남았는데 na']);
+  assert.deepEqual(securityStatusProblems(rm('doing', '메모'), p1, ''), ['0.18: note에 deploy-cf 없음']);
+  assert.deepEqual(securityStatusProblems(rm('doing', '메모'), [], `${MARK} ${CODEX}`), ['0.18: note에 codex-login 없음']);
+  assert.deepEqual(securityStatusProblems(rm('done', ''), [], '표시 없음'), []);
+  assert.deepEqual(securityStatusProblems({ setup: [{ id: '0.1', status: 'done' }] }, p1, ''), ['0.18: 항목 없음']);
+  assert.deepEqual(securityStatusProblems(rm('todo', 'deploy-cf codex-login'), p1, `${MARK} ${CODEX}`), []);
+  assert.doesNotThrow(() => securityStatusProblems(undefined, undefined, undefined));
+  assert.deepEqual(securityStatusProblems(undefined, undefined, undefined), []);
+});
+
+test('실제 로드맵 0.18 상태 = 공개 로그 예외와 일치', () => {
+  const roadmap = JSON.parse(readFileSync(new URL('../docs/roadmap.json', import.meta.url), 'utf8'));
+  const manual = readFileSync(new URL('../docs/ORCH_MANUAL.md', import.meta.url), 'utf8');
+  assert.deepEqual(securityStatusProblems(roadmap, PENDING_PM_PR, manual), []);
 });
