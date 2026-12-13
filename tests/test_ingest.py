@@ -495,3 +495,181 @@ def test_run_flags_empty_copper_table_as_issue():
     bad = run({}, lambda url, params=None, headers=None: Response(200, "<html>구조 바뀜</html>"), None, today=date(2026, 3, 5),
               days=1, out=lambda m: None, sources={"westmetall"})
     assert bad["issues"] == 1 and bad["rows"] == 0
+
+
+# --- DB 연결 끊김(12/13 수집 실패) 재발 방지 ---------------------------------------------
+# Neon 무료 DB는 5분쯤 요청이 없으면 잠들며 열어 둔 연결을 끊는다. 공시 수집이 5분 넘게 걸린 뒤
+# 다음 저장에서 'SSL connection has been closed unexpectedly'로 실행 전체가 실패했다.
+
+class FakeLostError(Exception):
+    """psycopg.OperationalError 대신(가짜)."""
+
+
+class FakeConn:
+    """execute/executemany 횟수가 break_at에 닿으면 끊긴다(psycopg 3처럼 closed=True)."""
+    def __init__(self, name, break_at=None, log=None):
+        self.name, self.break_at, self.calls, self.closed = name, break_at, 0, False
+        self.log = log if log is not None else []
+        self.commits = 0
+
+    def _use(self, sql):
+        if self.closed:
+            raise FakeLostError("the connection is closed")
+        self.calls += 1
+        if self.break_at is not None and self.calls >= self.break_at:
+            self.closed = True
+            raise FakeLostError("consuming input failed: SSL connection has been closed unexpectedly")
+        self.log.append((self.name, sql.split()[0].lower()))
+
+    def cursor(self):
+        conn = self
+
+        class Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                conn._use(sql)
+
+            def executemany(self, sql, rows):
+                conn._use(sql)
+
+            def fetchone(self):
+                return (1,)
+
+            def fetchall(self):
+                return []
+        return Cur()
+
+    def commit(self):
+        if self.closed:
+            raise FakeLostError("the connection is closed")
+        self.commits += 1
+
+    def rollback(self):
+        if self.closed:
+            raise FakeLostError("the connection is closed")
+
+    def close(self):
+        self.closed = True
+
+
+def _fred_fetch(url, params=None, headers=None):
+    return Response(200, json.dumps({"observations": [{"date": "2024-01-01", "realtime_start": "2024-01-02", "value": "1"}]}))
+
+
+def test_run_reconnects_when_db_connection_drops_and_keeps_going():
+    from quant.ingest.run import run
+    from quant.ingest.universe import FRED_SERIES
+    log = []
+    first = FakeConn("old", break_at=4, log=log)  # 작업 하나 = start_run·저장·finish_run 3번 → 두 번째 작업 시작에서 끊김
+    made = []
+
+    def reconnect():
+        made.append(FakeConn("new", log=log))
+        return made[-1]
+    out = []
+    s = run({"FRED_API_KEY": "FAKE"}, _fred_fetch, first, today=date(2024, 1, 5), out=out.append,
+            sources={"fred"}, reconnect=reconnect)
+    assert s["failed"] == 0 and s["ok"] == len(FRED_SERIES)  # 끊긴 작업도 다시 연결해 저장
+    assert len(made) == 1 and first.closed
+    assert first.commits == 1 and made[0].commits == len(FRED_SERIES) - 1
+    assert sum(1 for o in out if "다시 연결함" in o) == 1
+    assert "DB 다시 연결: 1번" in out[-2]
+
+
+def test_run_reconnects_even_if_drop_happens_while_recording_a_failure():
+    # 수집이 실패한 작업의 '실패 기록'을 남기다 끊겨도(rollback이 끊긴 연결에서 터짐) 다시 연결해 기록한다
+    from quant.ingest.run import run
+    calls = []
+
+    def fetch(url, params=None, headers=None):
+        calls.append(1)
+        return Response(500, "") if len(calls) <= 3 else _fred_fetch(url)  # 첫 작업은 재시도 3번 모두 실패
+    first = FakeConn("old")
+    first.closed = True  # 첫 DB 작업 전에 이미 끊김(DB가 잠듦)
+    made = []
+    out = []
+    s = run({"FRED_API_KEY": "FAKE"}, fetch, first, today=date(2024, 1, 5), out=out.append, sources={"fred"},
+            reconnect=lambda: made.append(FakeConn("new")) or made[-1])
+    assert s["failed"] == 1 and len(made) == 1
+    assert made[0].commits >= 1
+
+
+def test_run_without_reconnect_still_raises_on_lost_connection():
+    # 다시 연결 함수가 없으면 예전처럼 드러나게 실패한다(조용히 넘어가지 않음)
+    from quant.ingest.run import run
+    with pytest.raises(FakeLostError):
+        run({"FRED_API_KEY": "FAKE"}, _fred_fetch, FakeConn("old", break_at=4), today=date(2024, 1, 5),
+            out=lambda m: None, sources={"fred"})
+
+
+def test_run_gives_up_after_max_reconnects():
+    # DB가 정말 죽었으면 끝없이 다시 붙지 않는다
+    from quant.ingest import run as R
+
+    def reconnect():
+        return FakeConn("dead", break_at=1)
+    with pytest.raises(FakeLostError):
+        R.run({"FRED_API_KEY": "FAKE"}, _fred_fetch, FakeConn("old", break_at=1), today=date(2024, 1, 5),
+              out=lambda m: None, sources={"fred"}, reconnect=reconnect)
+
+
+def test_run_does_not_reconnect_for_ordinary_save_errors():
+    # 연결은 멀쩡한데 저장이 실패한 경우(자료 문제)는 다시 연결하지 않고 그 작업만 실패로 남긴다
+    from quant.ingest import run as R
+    from quant.ingest.universe import FRED_SERIES
+    made = []
+    conn = FakeConn("ok")
+    orig = R.SAVE["macro"]
+    seen = []
+
+    def bad_once(c, rows):
+        seen.append(1)
+        if len(seen) == 1:
+            raise ValueError("가짜 자료 오류")
+        return orig(c, rows)
+    R.SAVE["macro"] = bad_once
+    try:
+        s = R.run({"FRED_API_KEY": "FAKE"}, _fred_fetch, conn, today=date(2024, 1, 5), out=lambda m: None,
+                  sources={"fred"}, reconnect=lambda: made.append(1))
+    finally:
+        R.SAVE["macro"] = orig
+    assert s["failed"] == 1 and s["ok"] == len(FRED_SERIES) - 1 and made == []
+
+
+def test_main_passes_reconnect_to_run(monkeypatch):
+    # 실제 수집(main)이 다시 연결 함수를 넘기는지: 빠지면 12/13 실패가 그대로 돌아온다
+    from quant import dbconn
+    from quant.ingest import run as R
+    opened = []
+    monkeypatch.setattr(dbconn, "connect", lambda url: opened.append(url) or FakeConn("c"))
+    seen = {}
+
+    def fake_run(env, fetch, conn, **kw):
+        seen.update(kw)
+        kw["reconnect"]()
+        return {"ok": 1, "failed": 0}
+    monkeypatch.setattr(R, "run", fake_run)
+    monkeypatch.setenv("DATABASE_URL", "postgres://FAKE.invalid/db")
+    monkeypatch.setattr("sys.argv", ["run"])
+    assert R.main() == 0
+    assert callable(seen.get("reconnect")) and len(opened) == 2
+
+
+def test_dbconn_is_lost_reads_closed_and_broken():
+    from quant import dbconn
+
+    class C:
+        closed = False
+        broken = False
+    c = C()
+    assert not dbconn.is_lost(c)
+    c.broken = True
+    assert dbconn.is_lost(c)
+    c.broken, c.closed = False, True
+    assert dbconn.is_lost(c)
+    assert not dbconn.is_lost(object())

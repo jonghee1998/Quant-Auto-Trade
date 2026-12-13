@@ -28,3 +28,12 @@ def connect(url: str | None, connector: Callable[[str], Any] | None = None) -> A
     except Exception as e:  # noqa: BLE001 — 종류만 남기고 원문은 버린다
         kind = type(e).__name__
     raise DbConnectError(f"DB 연결 실패({kind})") from None
+
+
+def is_lost(conn: Any) -> bool:
+    """연결이 끊겨 다시 쓸 수 없는지(psycopg 3의 closed·broken).
+
+    Neon 무료 DB는 5분쯤 요청이 없으면 잠들며 열어 둔 연결을 끊는다
+    (12/13 수집 실패: 공시 수집이 5분 넘게 걸린 뒤 'SSL connection has been closed unexpectedly').
+    """
+    return bool(getattr(conn, "closed", False) or getattr(conn, "broken", False))
