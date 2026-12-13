@@ -197,9 +197,11 @@ def test_slide_end_follows_new_lows_after_the_window_test_stops():
     assert abs(sl[0]["change"] - round(ch, 2)) < 0.01
 
 
-def test_slow_tail_does_not_stretch_or_hide_a_finished_slide():
-    # 급락 뒤 아주 느린 하락(-0.1%/일)이 이어지면 급락은 급락대로 끝내고, 느린 꼬리 때문에 사건이 사라지지 않는다.
-    r = np.r_[np.tile([1.0, -1.0], 160), np.full(20, -1.0), np.full(40, -0.1)]
-    s = _series(r)
+def test_slow_tail_defers_until_the_bottom_then_ends_there():
+    # 급락 뒤 느린 하락(-0.1%/일)이 되돌림 없이 이어지면 아직 끝난 게 아니라 내지 않고(검수 #531),
+    # 느린 하락이 멈추고 되돌면 실제 바닥을 끝으로 낸다.
+    base = np.r_[np.tile([1.0, -1.0], 160), np.full(20, -1.0), np.full(15, -0.1)]
+    assert not _slides_near(_series(base), 320)
+    s = _series(np.r_[base, np.full(10, 0.5)])
     sl = _slides_near(s, 320)
-    assert len(sl) == 1 and sl[0]["ratio"] >= EV.K and sl[0]["end"] < s.index[-EV.GAP].strftime("%Y-%m-%d")
+    assert len(sl) == 1 and sl[0]["end"] == s.index[int(s.values.argmin())].strftime("%Y-%m-%d")
