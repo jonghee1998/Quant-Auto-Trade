@@ -117,6 +117,7 @@ class _Cur:
 
     def execute(self, q, args=None):
         self.c.queries.append(q)
+        self.c.calls.append((q, args))
         if "from daily_brief order by date desc" in q:
             self._rows = [(DAY, self.c.payload)]
         elif "from item_detail" in q:
@@ -140,7 +141,7 @@ class _Cur:
 
 class _Conn:
     def __init__(self, payload):
-        self.payload, self.queries, self.many, self.commits = payload, [], [], 0
+        self.payload, self.queries, self.calls, self.many, self.commits = payload, [], [], [], 0
 
     def cursor(self):
         return _Cur(self)
@@ -237,3 +238,23 @@ def test_save_keeps_a_found_explanation_but_widens_the_searched_window():
         assert f"{col} = case when {KEEP_FOUND} then market_events.{col} else excluded.{col} end" in q
     assert "win_to = greatest(market_events.win_to, excluded.win_to)" in q and "win_from = least(" in q
     assert "where market_events.status" not in q                                   # 찾은 줄도 기간·tries는 고친다
+
+
+def test_pending_without_cap_returns_whole_backlog_and_status_counts_it():
+    # 관리자 화면 '사건 찾기 현황': 하루 한도(CAP) 때문에 밀린 수를 묶음별로 센다.
+    det = {"spx": {"group": "us", "events": [_ev(f"2026-{m:02d}-15") for m in range(1, 12)]},
+           "korea": {"group": "kr", "events": [_ev(f"2026-{m:02d}-10") for m in range(1, 12)]}}
+    every = EV.pending(det, [], DAY, cap=None)
+    assert len(every) == 22 and EV.pending(det, [], DAY) == every[:EV.CAP]
+    st = EV.status(every, every[:EV.CAP])
+    assert st == {"asked": EV.CAP, "backlog": 22 - EV.CAP, "cap": EV.CAP, "byGroup": {"kr": 11, "us": 11}}
+    assert EV.status([], []) == {"asked": 0, "backlog": 0, "cap": EV.CAP, "byGroup": {}}
+
+
+def test_prepare_events_saves_job_status_for_admin(tmp_path):
+    from quant.brief.run import prepare_events
+    conn = _Conn({})
+    prepare_events(conn, tmp_path, DAY)
+    (q, params), = [(q, p) for q, p in conn.calls if "job_status" in q]
+    assert params[0] == "events" and params[1] == str(DAY)
+    assert json.loads(params[2]) == {"asked": 2, "backlog": 0, "cap": EV.CAP, "byGroup": {"kr": 1, "us": 1}}
