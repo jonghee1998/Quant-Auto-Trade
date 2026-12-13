@@ -202,6 +202,19 @@ SPECIFIC = {
                ("etf", "MCHI", "중국 주식 ETF", "중국이 세계에서 구리를 가장 많이 써요"),
                ("macro", "DCOILWTICO", "WTI 유가", "원자재 전반의 분위기를 같이 봐요"),
                ("macro", "T5YIE", "기대 물가(5년)", "원자재는 물가 기대와 같이 움직이는 경향이 있어요")],
+    "dollar": [("quote", "usdkrw", "원/달러", "달러가 세계적으로 강하면 원/달러도 오르기 쉬워요"),
+               ("macro", "DGS2", "미국 2년 국채 금리", "미국 금리가 높으면 달러로 돈이 몰리는 경향이 있어요"),
+               ("etf", "GLD", "금 ETF", "금은 달러와 반대로 움직이는 경향이 있어요"),
+               ("quote", "copper", "구리(LME 현금가)", "원자재는 달러로 거래돼서 달러가 강하면 눌리는 경향이 있어요")],
+    "us10y": [("macro", "DGS2", "미국 2년 국채 금리", "기준금리 전망이 짧은 금리부터 움직여요"),
+              ("macro", "T5YIE", "기대 물가(5년)", "물가 기대가 오르면 금리도 오르는 경향이 있어요"),
+              ("macro", "DFII10", "미국 실질금리(10년)", "금리에서 물가 몫을 뺀 값이에요"),
+              ("etf", "TLT", "장기 국채 ETF", "금리가 오르면 채권 값은 내려가요"),
+              ("quote", "ndx", "나스닥100", "금리가 오르면 성장주가 눌리는 경향이 있어요")],
+    "wti": [("etf", "XLE", "에너지 업종 ETF", "유가가 오르면 에너지 기업 이익이 늘어요"),
+            ("macro", "T5YIE", "기대 물가(5년)", "유가는 물가 기대를 움직이는 경향이 있어요"),
+            ("quote", "dollar", "달러 지수(넓은 범위)", "원유는 달러로 거래돼서 달러가 강하면 눌리는 경향이 있어요"),
+            ("quote", "copper", "구리(LME 현금가)", "원자재 전반의 분위기를 같이 봐요")],
 }
 
 
@@ -320,7 +333,7 @@ def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[st
             continue
         out[f"Q:{qid}"] = {"chart": weekly_chart(s), "level": level_stats(s), "related": [r for r in rel if r["id"] != src],
                            "specific": specific(qid, s, _is_price(kind, src), macro_long, us, kr, qseries),
-                           "events": EV.candidates(s), "group": EV.GROUP.get(qid)}  # 주요 사건 후보(quant/events.py)
+                           "events": EV.candidates(s, diff=qid in EV.DIFF), "group": EV.GROUP.get(qid)}  # 주요 사건 후보(quant/events.py)
     return out
 
 

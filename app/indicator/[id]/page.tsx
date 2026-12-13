@@ -14,13 +14,15 @@ export const dynamic = 'force-dynamic';
 const SOURCE: Record<string, string> = {
   spx: 'Tiingo(미국 ETF 종가)', ndx: 'Tiingo(미국 ETF 종가)', korea: '금융위원회 지수시세(data.go.kr)', kosdaq: '금융위원회 지수시세(data.go.kr)',
   vkospi: '금융위원회 지수시세(data.go.kr)', usdkrw: 'FRED(발표일 기준)', vix: 'FRED(발표일 기준)',
-  copper: 'Westmetall(LME 현금가, 참고용·다음 날 반영)',
+  copper: 'Westmetall(LME 현금가, 참고용·다음 날 반영)', dollar: 'FRED(발표일 기준, 매주 발표)', us10y: 'FRED(발표일 기준)',
+  wti: 'FRED(발표일 기준)',
 };
 
 // 사건 칸 '왜 … 움직였나' 이름(지표마다 자연스럽게)
 const WHY_LABEL: Record<string, string> = {
   spx: '왜 S&P 500이 움직였나', ndx: '왜 나스닥 100이 움직였나', korea: '왜 코스피가 움직였나', kosdaq: '왜 코스닥이 움직였나',
   usdkrw: '왜 환율이 움직였나', vix: '왜 VIX가 움직였나', vkospi: '왜 VKOSPI가 움직였나', copper: '왜 구리 값이 움직였나',
+  dollar: '왜 달러가 움직였나', us10y: '왜 금리가 움직였나', wti: '왜 유가가 움직였나',
 };
 
 function corrText(c: number | null | undefined): string | null {
