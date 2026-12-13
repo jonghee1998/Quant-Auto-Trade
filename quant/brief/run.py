@@ -147,8 +147,8 @@ def prepare_events(conn, d: Path, day) -> int:
     with conn.cursor() as cur:
         cur.execute("select key, data -> 'events', data ->> 'group' from item_detail where key like 'Q:%'")
         details = {k[2:]: {"events": ev if isinstance(ev, list) else json.loads(ev or "[]"), "group": g} for k, ev, g in cur.fetchall()}
-        cur.execute("select date, grp, status, tries, last_try from market_events where date >= %s", (day - timedelta(days=380),))
-        existing = [dict(zip(("date", "grp", "status", "tries", "last_try"), r)) for r in cur.fetchall()]
+        cur.execute("select date, grp, status, tries, last_try, win_to from market_events where date >= %s", (day - timedelta(days=380),))
+        existing = [dict(zip(("date", "grp", "status", "tries", "last_try", "win_to"), r)) for r in cur.fetchall()]
     todo = EV.pending(details, existing, day, {q: n for q, n, _k, _s in QUOTE_DEFS})
     if not todo:
         return 0
@@ -165,8 +165,12 @@ def prepare_events(conn, d: Path, day) -> int:
     return len(todo)
 
 
+KEEP_FOUND = "(market_events.status = 'found' and excluded.status <> 'found')"
+
+
 def save_events(conn, rows: list[dict], day, out=print) -> int:
-    """market_events에 넣는다(날짜·묶음마다 한 줄). 이미 찾은 설명은 '못 찾음'으로 덮지 않는다. 실패해도 브리핑 저장은 그대로."""
+    """market_events에 넣는다(날짜·묶음마다 한 줄). 이미 찾은 설명은 '못 찾음'으로 덮지 않는다(설명은 그대로 두고
+    찾아본 기간만 넓힌다 — 몇 주 급변으로 다시 찾았는데 못 찾았을 때 매일 다시 묻지 않게). 실패해도 브리핑 저장은 그대로."""
     if not rows:
         return 0
     try:
@@ -176,10 +180,14 @@ def save_events(conn, rows: list[dict], day, out=print) -> int:
                                        'ai', 1, %(day)s)
                                on conflict (date, grp) do update set
                                  qids = (select array(select distinct unnest(market_events.qids || excluded.qids) order by 1)),
-                                 status = excluded.status, title = excluded.title, what = excluded.what, why = excluded.why,
-                                 sources = excluded.sources, win_from = excluded.win_from, win_to = excluded.win_to,
-                                 tries = market_events.tries + 1, last_try = excluded.last_try, updated_at = now()
-                               where market_events.status <> 'found' or excluded.status = 'found'""",
+                                 status = case when {keep} then market_events.status else excluded.status end,
+                                 title = case when {keep} then market_events.title else excluded.title end,
+                                 what = case when {keep} then market_events.what else excluded.what end,
+                                 why = case when {keep} then market_events.why else excluded.why end,
+                                 sources = case when {keep} then market_events.sources else excluded.sources end,
+                                 win_from = least(market_events.win_from, excluded.win_from),
+                                 win_to = greatest(market_events.win_to, excluded.win_to),
+                                 tries = market_events.tries + 1, last_try = excluded.last_try, updated_at = now()""".format(keep=KEEP_FOUND),
                             [{**r, "sources": json.dumps(r["sources"], ensure_ascii=False), "day": str(day)} for r in rows])
         conn.commit()
         return len(rows)
