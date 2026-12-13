@@ -56,7 +56,10 @@ export async function syncWatch(): Promise<boolean> {
   let items: string[] | null = null;
   try {
     const r = await fetch('/api/me/favorites', { cache: 'no-store' });
-    if (r.ok) items = ((await r.json()) as { items?: string[] }).items ?? [];
+    if (r.ok) {
+      const j = (await r.json()) as { signedIn?: boolean; items?: string[] | null };
+      items = j.signedIn ? j.items ?? [] : null;
+    }
   } catch {
     return false;
   }

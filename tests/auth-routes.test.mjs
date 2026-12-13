@@ -203,7 +203,10 @@ test('복구: 맞는 코드면 새 비밀번호로 로그인되고 옛 비밀번
 test('즐겨찾기: 로그인해야 쓰고, 더하기·빼기·중복·모양 검사, 사람마다 따로', async () => {
   const c1 = cookieOf(await signup('fakeuser1', '가짜비밀번호1'));
   const c2 = cookieOf(await signup('fakeuser2', '가짜비밀번호2'));
-  assert.equal((await favGET(req('/api/me/favorites', null, { method: 'GET' }))).status, 401);
+  // 로그아웃 상태 GET은 200(모든 화면이 부른다 — 401이면 브라우저 페이지 오류, screens 검사 실패)
+  const out = await favGET(req('/api/me/favorites', null, { method: 'GET' }));
+  assert.equal(out.status, 200);
+  assert.deepEqual(await out.json(), { signedIn: false, items: null });
   assert.equal((await favPOST(req('/api/me/favorites', { add: ['US:XLK'] }))).status, 401);
   let r = await favPOST(req('/api/me/favorites', { add: ['US:XLK', 'KR:TEST01', 'US:XLK'] }, { cookie: c1 }));
   assert.deepEqual((await r.json()).items.sort(), ['KR:TEST01', 'US:XLK']);
@@ -211,7 +214,7 @@ test('즐겨찾기: 로그인해야 쓰고, 더하기·빼기·중복·모양 �
   assert.deepEqual((await r.json()).items, ['KR:TEST01']);
   assert.equal((await favPOST(req('/api/me/favorites', { add: ['bad'] }, { cookie: c1 }))).status, 400);
   assert.equal((await favPOST(req('/api/me/favorites', { drop: 'XX:1' }, { cookie: c1 }))).status, 400);
-  assert.deepEqual((await (await favGET(req('/api/me/favorites', null, { method: 'GET', cookie: c2 }))).json()).items, []);
+  assert.deepEqual(await (await favGET(req('/api/me/favorites', null, { method: 'GET', cookie: c2 }))).json(), { signedIn: true, items: [] });
 });
 
 test('같은 출처·JSON만: 다른 사이트 Origin은 403(DB에 닿지 않음), 형식이 틀리면 415·400', async () => {
