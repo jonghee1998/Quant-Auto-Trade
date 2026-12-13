@@ -1,6 +1,6 @@
 # PM 인수인계
 
-_마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사 시간 줄이기 · 합격 기준: 3년 구간 판정 뺌, 보고만 · 한국 뉴스 거래일 배정·감성 사전·공시 건수 특성)_
+_마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사 시간 줄이기 · 합격 기준: 3년 구간 판정 뺌, 보고만 · 한국 뉴스 거래일 배정·감성 사전·공시 건수 특성 · 로드맵 0.18 검사 정리)_
 
 ## 다음 세션 시작점(2026-12-07 저녁, PM이 멈춘 자리)
 - **19차(설계 #348, 그릇의 반기 계절성)는 S0에서 탈락해 본 측정 없이 닫음**(시도 0, 누적 N 673 그대로). 자료 관문 G0~G5는 통과, 국내 실행 그릇이 7→5개로 줄어 S1 μ* 2.18% > c 1.87%. 근거·고치지 않은 것: `docs/LAB_RESULTS.md` 19차 '관문·S0 결과'. `R19`·`R19C`는 돌리지 않는다.
@@ -85,7 +85,8 @@ _마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사
 4. PM PR(보호 경로): `.github/workflows/deploy-cf.yml` 48줄 로그의 옛 빈 데이터 문구를 "데이터 연결 중으로 표시"로 고치기. 같은 PR에서 deploy-cf.yml 58줄의 실패 응답 본문 출력 제거(경로·HTTP 상태만 남김), codex-login.yml의 로그인 승인 코드 공개 출력 문제 정리. 로드맵 0.7·0.8·0.9는 항목마다 따로 근거를 확인해 근거가 있는 것만 완료: 0.7은 엔진 실행 기록에 Claude 구현이 토큰 인증으로 돈 흔적, 0.8은 BOT_PAT으로 만든 브랜치·PR(#193 등) 기록, 0.9는 리뷰 경로가 Claude 대체 검수가 아닌 Codex 리뷰였다는 기록과 codex-login 실행 기록. 근거가 없는 항목은 그대로 둔다.
     - 반영됨(run #200): 로드맵 0단계 요약에 0.18 보안 검증·외부 PR 승인 확인 추가, 0.7·0.8·0.9 항목별 완료 근거 형식 검사(note를 ' · '로 나눈 독립 필드 하나가 형식과 통째로 일치해야 함, `tests/roadmap.test.mjs`), `docs/ORCH_MANUAL.md` '공개 로그 규칙' 절과 그 검사(`tests/docs-sync.test.mjs`). 위 PM PR 내용은 그대로 남아 있다.
     - 반영됨(run #489): 로드맵 0.5 note를 `@engine-stable` 호출 구조로 고침(옛 고정 엔진 버전 표기 삭제), 0.4 note에서 필수 test 확인과 pii·screens·db 추가 필수 검사 권장(적용 여부 미확인)을 구분, 0.5 표기 검사 `engineNoteProblems`(`tests/roadmap.test.mjs`).
-    - 반영됨(이 계획): 0.7~0.9 항목 삭제 탐지(evidenceProblems), phase 0 남은 것에서 main 규칙 삭제와 완료 항목 재기재 검사(remainingNoteProblems, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
+    - 반영됨(#515): 0.7~0.9 항목 삭제 탐지(evidenceProblems), phase 0 남은 것에서 main 규칙 삭제와 완료 항목 재기재 검사(remainingNoteProblems, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
+    - 반영됨(이 계획): 0.18 항목이 없으면 phase 0 상태와 관계없이 실패, 0.18이 done/na면 phase 0 note에 0.18을 요구하지 않아 remainingNoteProblems와 충돌하지 않음(evidenceProblems, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
 
 ## 계획 작성 체크리스트
 - 실제 코드 확인, 기존 테스트 충돌, 기계로 확인할 수 있는 done_when, 실패·경계 경우(휴장일·결측·분할·호출 제한).
