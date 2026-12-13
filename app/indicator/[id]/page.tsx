@@ -1,9 +1,12 @@
 import Link from 'next/link';
 import { Back, Connecting, TermsLink } from '../../../components/ui';
-import Spark from '../../../components/Spark';
+import EventFlow from '../../../components/EventFlow';
 import Star from '../../../components/Star';
 import { getMarket } from '../../../lib/source';
 import { getDetail, type Related } from '../../../lib/detail';
+import { getEvents } from '../../../lib/events';
+import { buildMarks } from '../../../lib/eventMarks';
+import { sparkPoints } from '../../../lib/spark';
 import { num, pct, quoteDigits, sentences } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +15,12 @@ const SOURCE: Record<string, string> = {
   spx: 'Tiingo(미국 ETF 종가)', ndx: 'Tiingo(미국 ETF 종가)', korea: '금융위원회 지수시세(data.go.kr)', kosdaq: '금융위원회 지수시세(data.go.kr)',
   vkospi: '금융위원회 지수시세(data.go.kr)', usdkrw: 'FRED(발표일 기준)', vix: 'FRED(발표일 기준)',
   copper: 'Westmetall(LME 현금가, 참고용·다음 날 반영)',
+};
+
+// 사건 칸 '왜 … 움직였나' 이름(지표마다 자연스럽게)
+const WHY_LABEL: Record<string, string> = {
+  spx: '왜 S&P 500이 움직였나', ndx: '왜 나스닥 100이 움직였나', korea: '왜 코스피가 움직였나', kosdaq: '왜 코스닥이 움직였나',
+  usdkrw: '왜 환율이 움직였나', vix: '왜 VIX가 움직였나', vkospi: '왜 VKOSPI가 움직였나', copper: '왜 구리 값이 움직였나',
 };
 
 function corrText(c: number | null | undefined): string | null {
@@ -55,6 +64,9 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
   const dg = quoteDigits(id, q?.unit);
   const why = q ? d.ai.quoteWhy?.[id] : undefined;
   const [whyFirst, ...whyRest] = why ? sentences(why.text) : [];
+  const chartDates = det ? sparkPoints(det.chart).map((p) => p[0]) : [];
+  const ev = det?.group && det.events?.some((e) => e.show) && chartDates.length ? await getEvents(det.group, chartDates[0]) : { rows: [], older: [] };
+  const marks = det ? buildMarks(chartDates, det.events, ev.rows) : [];
   return (
     <main className="page">
       <Back href="/" label="시장" />
@@ -95,9 +107,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
         </>
       )}
       {q && (det && lv ? (
-        <section className="card">
-          <h2>1년 흐름</h2>
-          <Spark points={det.chart} digits={dg} unit={q.unit ?? ''} />
+        <EventFlow points={det.chart} digits={dg} unit={q.unit ?? ''} marks={marks} whyLabel={WHY_LABEL[id] ?? '왜 값이 움직였나'} hidden={ev.older.length}>
           <div style={{ marginTop: 12 }}>
             <div className="sub">1년 중 위치 {lv.pos == null ? '—' : `${lv.pos}%`} (최저 {num(lv.low1, dg)} ~ 최고 {num(lv.high1, dg)})</div>
             <div className="bar" style={{ marginTop: 6 }}>
@@ -109,7 +119,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
             <div><div className="sub">최고</div><div className="b">{num(lv.max10, dg)}</div></div>
             <div><div className="sub">최저</div><div className="b">{num(lv.min10, dg)}</div></div>
           </div>
-        </section>
+        </EventFlow>
       ) : <Connecting reason="1년 흐름·통계는 다음 수집 뒤 채워져요" />)}
       {det && ((det.specific?.length ?? 0) > 0 || (det.related?.length ?? 0) > 0) && (
         <section className="card">
