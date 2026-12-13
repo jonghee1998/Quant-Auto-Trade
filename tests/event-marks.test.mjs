@@ -90,3 +90,9 @@ test('몇 주 급변에는 끝난 날까지 찾아본 설명만 붙는다', () =
   assert.equal(buildMarks(wk, [s], [full])[0].state, 'found');
   assert.equal(buildMarks(wk, [cand('2026-10-29')], [short])[0].state, 'found');      // 하루 후보는 예전대로
 });
+
+test('금리처럼 차이로 잰 사건은 %p로 쓴다(2026-12-13 미국 10년 금리)', () => {
+  const r = cand('2026-01-07', { change: 0.3, ratio: 3.2, after1w: -0.05, after4w: 0.12, diff: true });
+  assert.deepEqual(moveText(r), { move: '하루 +0.30%p', scale: '평소 하루 변동의 3.2배', amount: '+0.30%p' });
+  assert.equal(afterText(r, (v) => v.toFixed(2)), '1주 뒤 −0.05%p, 4주 뒤 +0.12%p (그날 값 100.00 기준)');
+});

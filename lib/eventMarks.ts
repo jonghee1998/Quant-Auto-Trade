@@ -5,6 +5,7 @@ export type EventCandidate = {
   date: string; kind: 'day' | '5d' | 'slide' | 'high' | 'low'; change: number | null; ratio: number | null; value: number | null;
   extreme?: string[]; after1w?: number | null; after4w?: number | null; show?: boolean; start?: string;
   end?: string;   // slide(몇 주 급변)의 끝난 날 — date는 시작일
+  diff?: boolean; // 금리처럼 변동률 대신 차이(%p)로 잰 지표(quant/events.DIFF) — change·after1w·after4w가 %p
 };
 export type EventSource = { outlet: string; date: string; title: string; url: string };
 export type EventRow = {
@@ -68,6 +69,8 @@ export function hiddenCount(chartDates: string[], olderDates: string[]): number 
 }
 
 const sign = (v: number, dg = 1) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(dg)}%`;
+/** 사건 움직임 글: 보통은 '+4.1%', 차이로 잰 지표(금리)는 '+0.25%p'. */
+export const moveSign = (m: Pick<EventCandidate, 'diff'>, v: number) => (m.diff ? `${sign(v, 2)}p` : sign(v));
 
 export const KIND_LABEL: Record<EventCandidate['kind'], string> = { day: '하루 변동', '5d': '5일 변동', slide: '몇 주 변동', high: '1년 최고', low: '1년 최저' };
 
@@ -88,7 +91,7 @@ export function dateText(m: EventCandidate): string {
 /** '하루 −4.1%' · '평소 하루 변동의 2.8배' 같은 움직임 글. amount는 목록 오른쪽에 쓰는 숫자만. */
 export function moveText(m: EventCandidate): { move: string; scale: string | null; amount: string } {
   if (m.kind === 'high' || m.kind === 'low') return { move: m.kind === 'high' ? '1년 중 가장 높은 값' : '1년 중 가장 낮은 값', scale: null, amount: '' };
-  const ch = m.change == null ? '' : sign(m.change);
+  const ch = m.change == null ? '' : moveSign(m, m.change);
   const span = m.kind === '5d' ? '5일' : m.kind === 'slide' ? '같은 기간' : '하루';
   const r = m.ratio == null ? null : `평소 ${span} 변동의 ${m.ratio.toFixed(1)}배`;
   const move = m.kind === '5d' ? `5일 동안 ${ch}` : m.kind === 'slide' ? `${m.end ? Math.max(1, Math.round((day(m.end) - day(m.date)) / 7)) : '몇'}주 동안 ${ch}` : `하루 ${ch}`;
@@ -100,8 +103,8 @@ export function afterText(m: EventCandidate, fmt: (v: number) => string): string
   const base = m.value == null ? '' : ` (${m.kind === 'slide' ? '끝난 날' : '그날'} 값 ${fmt(m.value)} 기준)`;
   const lead = m.kind === 'slide' ? '끝나고 ' : '';
   if (m.after1w == null) return m.kind === 'slide' ? '끝나고 아직 1주가 지나지 않았어요.' : '아직 1주가 지나지 않았어요.';
-  if (m.after4w == null) return `${lead}1주 뒤 ${sign(m.after1w)}, 4주 뒤는 아직이에요${base}`;
-  return `${lead}1주 뒤 ${sign(m.after1w)}, 4주 뒤 ${sign(m.after4w)}${base}`;
+  if (m.after4w == null) return `${lead}1주 뒤 ${moveSign(m, m.after1w)}, 4주 뒤는 아직이에요${base}`;
+  return `${lead}1주 뒤 ${moveSign(m, m.after1w)}, 4주 뒤 ${moveSign(m, m.after4w)}${base}`;
 }
 
 /** 이유를 못 찾았을 때 '찾아본 기록' 한 줄. */
