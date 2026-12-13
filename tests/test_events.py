@@ -205,3 +205,15 @@ def test_slow_tail_defers_until_the_bottom_then_ends_there():
     s = _series(np.r_[base, np.full(10, 0.5)])
     sl = _slides_near(s, 320)
     assert len(sl) == 1 and sl[0]["end"] == s.index[int(s.values.argmin())].strftime("%Y-%m-%d")
+
+
+def test_rebound_right_after_a_slide_is_its_own_slide():
+    # 급락 바닥에서 바로 몇 주 급반등하면 두 흐름이 바닥 하루를 함께 쓴다. 그 하루 때문에 반등이 빠지면 안 된다.
+    r = [1.0 if i % 2 else -1.0 for i in range(320)] + [-1.0] * 20 + [1.5] * 20 + [0.2 if i % 2 else -0.2 for i in range(40)]
+    s = _series(r)
+    sl = [x for x in EV.candidates(s, keep=999, show=999) if x["kind"] == "slide"]
+    bottom = s.index[340].strftime("%Y-%m-%d")
+    down = [x for x in sl if x["change"] < 0 and x["end"] == bottom]
+    up = [x for x in sl if x["change"] > 0 and x["date"] == bottom]
+    assert len(down) == 1 and len(up) == 1
+    assert up[0]["change"] > 30

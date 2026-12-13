@@ -158,9 +158,18 @@ def _slides(s: pd.Series, std: pd.Series, first: int, k: float, n: int = SLIDE, 
         if last - b < GAP:                                # 아직 끝나지 않은 흐름은 끝난 뒤에(끝이 날마다 바뀌지 않게)
             continue
         ch = (float(s.iloc[b]) / float(s.iloc[a]) - 1) * 100
-        if all(b < p["i"] or a > p["end_i"] for p in out):
-            out.append({"i": a, "end_i": b, "kind": "slide", "change": ch, "ratio": z, "extreme": []})
+        if all(_apart(a, b, down, p) for p in out):
+            out.append({"i": a, "end_i": b, "kind": "slide", "change": ch, "ratio": z, "extreme": [], "down": down})
+    for p in out:
+        del p["down"]
     return out
+
+
+def _apart(a: int, b: int, down: bool, p: dict) -> bool:
+    """겹치지 않는가. 급락 바닥에서 바로 급반등하면 두 흐름이 바닥 하루를 함께 쓴다 — 방향이 다르면 그 하루는 겹친 것으로 안 본다."""
+    if down != p["down"]:
+        return b <= p["i"] or a >= p["end_i"]
+    return b < p["i"] or a > p["end_i"]
 
 
 def _zr(s: pd.Series, a: int, b: int, sa: float) -> float:
