@@ -1,0 +1,135 @@
+"""지표 '주요 사건' 후보 날짜(quant/events.py). 합성 시세만 쓴다."""
+import json
+
+import numpy as np
+import pandas as pd
+
+from quant import detail as DT
+from quant import events as EV
+
+
+def _series(rets_pct, start="2025-01-02", base=100.0):
+    """하루 변동률(%) 목록 → 값. 첫날은 base."""
+    v = base * np.cumprod(np.r_[1.0, 1 + np.asarray(rets_pct, dtype=float) / 100])
+    return pd.Series(v, index=pd.bdate_range(start, periods=len(v)))
+
+
+def _quiet(n, seed=1, sd=1.0):
+    return np.random.default_rng(seed).normal(0, sd, n)
+
+
+def test_one_day_shock_is_a_day_candidate_with_ratio():
+    r = _quiet(400)
+    r[300] = -7.0                       # 평소(약 1%)의 7배쯤
+    s = _series(r)
+    c = EV.candidates(s)
+    hit = [x for x in c if x["date"] == s.index[301].strftime("%Y-%m-%d")]
+    assert hit and hit[0]["kind"] == "day" and hit[0]["change"] < -6.5 and hit[0]["ratio"] >= 5
+
+
+def test_slow_five_day_drop_is_a_5d_candidate():
+    r = np.zeros(400) + np.tile([0.4, -0.4], 200)   # 평소 하루 0.4% 안팎, 하루 2.5배 넘는 날 없음
+    r[300:305] = -0.9                                # 하루씩은 2.5배 아래지만 5일 누적은 크다
+    s = _series(r)
+    c = EV.candidates(s)
+    five = [x for x in c if x["kind"] == "5d"]
+    assert five and all(x["kind"] != "day" for x in c if x["date"] == five[0]["date"])
+    assert five[0]["change"] < -4 and five[0]["start"] < five[0]["date"]
+
+
+def test_candidates_within_five_trading_days_become_one():
+    r = _quiet(400)
+    r[300], r[302], r[304] = -5.0, -8.0, 4.5         # 같은 사건으로 보고 가장 큰 하루(−8%)만 남는다
+    s = _series(r)
+    c = EV.candidates(s)
+    near = [x for x in c if s.index[296] <= pd.Timestamp(x["date"]) <= s.index[310]]
+    assert len(near) == 1 and near[0]["change"] < -7.5
+
+
+def test_no_future_dates_and_only_last_year():
+    r = _quiet(500, seed=3)
+    r[100], r[450] = 9.0, -9.0                       # 100번째는 1년보다 오래 전
+    s = _series(r)
+    c = EV.candidates(s)
+    last = s.index[-1].strftime("%Y-%m-%d")
+    first = (s.index[-1] - pd.Timedelta(days=365)).strftime("%Y-%m-%d")
+    assert c and all(first <= x["date"] <= last for x in c)
+    assert all(x.get("start", x["date"]) >= first for x in c)
+
+
+def test_keep_and_show_limits():
+    r = _quiet(400, seed=5)
+    for i in range(140, 400, 12):                    # 큰 날이 20개 넘게
+        r[i] = 6.0 if i % 24 else -6.0
+    c = EV.candidates(_series(r))
+    assert len(c) <= EV.KEEP and sum(x["show"] for x in c) == EV.SHOW
+    shown = [x for x in c if x["show"] and not x["extreme"]]
+    hidden = [x for x in c if not x["show"] and not x["extreme"]]
+    assert not hidden or min(x["ratio"] for x in shown) >= max(x["ratio"] for x in hidden)
+    assert [x["date"] for x in c] == sorted((x["date"] for x in c), reverse=True)
+
+
+def test_unconfirmed_recent_high_is_not_a_candidate():
+    r = np.r_[np.full(300, 0.05), np.full(5, 0.0), np.full(3, 0.3)]   # 마지막 날이 1년 최고(아직 안 굳음)
+    r = r + np.tile([0.2, -0.2], len(r) // 2)
+    c = EV.candidates(_series(r))
+    assert not any("high" in x["extreme"] for x in c)
+
+
+def test_confirmed_high_and_low_are_kept_and_shown():
+    noise = _quiet(340, seed=11, sd=0.5)
+    r = np.r_[np.full(70, 0.0), np.full(100, 0.3), np.full(140, -0.4), np.full(30, 0.1)] + noise
+    c = EV.candidates(_series(r))
+    kinds = {k for x in c for k in x["extreme"]}
+    assert {"high", "low"} <= kinds
+    assert all(x["show"] for x in c if x["extreme"])
+
+
+def test_extreme_merged_into_a_small_move_is_not_dropped():
+    r = _quiet(400, seed=13)
+    r[200:260] -= 0.4                                # 260 근처가 1년 최저
+    r[258] = -3.2                                    # 최저일 바로 옆의 작은 급변(배수는 작음)
+    for i in range(280, 400, 12):                    # 더 큰 급변이 많아도
+        r[i] = 7.0 if i % 24 else -7.0
+    c = EV.candidates(_series(r))
+    assert "low" in {k for x in c for k in x["extreme"]}
+
+
+def test_after_moves_use_daily_values_and_are_none_at_the_end():
+    r = _quiet(400, seed=7)
+    r[383] = -8.0                                    # 끝에서 16거래일 전 → 4주 뒤 값 없음
+    r[395] = 8.0                                     # 끝에서 4거래일 전 → 1주 뒤 값 없음
+    s = _series(r)
+    c = {x["date"]: x for x in EV.candidates(s)}
+    a = c[s.index[384].strftime("%Y-%m-%d")]
+    want = round((s.iloc[389] / s.iloc[384] - 1) * 100, 2)
+    assert a["after1w"] == want and a["after4w"] is None
+    b = c[s.index[396].strftime("%Y-%m-%d")]
+    assert b["after1w"] is None
+
+
+def test_short_or_empty_series():
+    assert EV.candidates(pd.Series(dtype=float)) == []
+    assert EV.candidates(_series(_quiet(40))) == []
+
+
+def test_count_line_has_counts_but_no_dates_or_values():
+    r = _quiet(400)
+    r[300] = -7.0
+    line = EV.count_line(EV.counts({"spx": _series(r)}))
+    assert line.startswith("큰 변동일 후보(1년, 2배/2.5배/3배): spx ")
+    assert "-" not in line.split(": ")[1] and "20" not in line.split(": ")[1][:6]
+
+
+def test_every_quote_has_a_group():
+    from quant.snapshot import QUOTE_DEFS
+    assert {q[0] for q in QUOTE_DEFS} == set(EV.GROUP) and set(EV.GROUP.values()) == set(EV.GROUP_NAME)
+
+
+def test_build_puts_events_and_group_in_indicator_detail():
+    idx = pd.bdate_range("2025-01-02", periods=300)
+    spy = _series(np.r_[_quiet(250), [-8.0], _quiet(48, seed=2)]).set_axis(idx)
+    us = pd.DataFrame({"SPY": spy}, index=idx)
+    out = DT.build({"universe": []}, us, pd.DataFrame(), {}, {})
+    assert out["Q:spx"]["group"] == "us" and any(x["kind"] == "day" for x in out["Q:spx"]["events"])
+    json.dumps(out, allow_nan=False)

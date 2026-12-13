@@ -11,6 +11,8 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
+from . import events as EV
+
 
 def _f(x, nd: int = 2) -> float | None:
     try:
@@ -317,7 +319,8 @@ def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[st
         if s is None or s.dropna().empty:
             continue
         out[f"Q:{qid}"] = {"chart": weekly_chart(s), "level": level_stats(s), "related": [r for r in rel if r["id"] != src],
-                           "specific": specific(qid, s, _is_price(kind, src), macro_long, us, kr, qseries)}
+                           "specific": specific(qid, s, _is_price(kind, src), macro_long, us, kr, qseries),
+                           "events": EV.candidates(s), "group": EV.GROUP.get(qid)}  # 주요 사건 후보(quant/events.py)
     return out
 
 
