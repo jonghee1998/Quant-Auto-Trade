@@ -40,8 +40,8 @@ test('차트를 누른 자리 앞뒤 한 주 안의 사건에 붙는다', () => 
 });
 
 test('움직임·그 뒤 흐름·찾아본 기록 글', () => {
-  assert.deepEqual(moveText(cand('2026-01-07')), { move: '하루 −4.1%', scale: '평소 하루 변동의 2.8배' });
-  assert.deepEqual(moveText(cand('2026-01-07', { kind: '5d', change: 9, ratio: 3.1 })), { move: '5일 동안 +9.0%', scale: '평소 5일 변동의 3.1배' });
+  assert.deepEqual(moveText(cand('2026-01-07')), { move: '하루 −4.1%', scale: '평소 하루 변동의 2.8배', amount: '−4.1%' });
+  assert.deepEqual(moveText(cand('2026-01-07', { kind: '5d', change: 9, ratio: 3.1 })), { move: '5일 동안 +9.0%', scale: '평소 5일 변동의 3.1배', amount: '+9.0%' });
   assert.equal(moveText(cand('2026-01-07', { kind: 'high', ratio: null })).move, '1년 중 가장 높은 값');
   const f = (v) => v.toFixed(1);
   assert.equal(afterText(cand('2026-01-07'), f), '1주 뒤 +1.2%, 4주 뒤 −3.4% (그날 값 100.0 기준)');
@@ -54,4 +54,39 @@ test('움직임·그 뒤 흐름·찾아본 기록 글', () => {
 test('1년이 지난 설명 수', () => {
   assert.equal(hiddenCount(weeks, ['2025-11-01', '2025-12-20', '2026-01-05']), 2);
   assert.equal(hiddenCount([], ['2025-11-01']), 0);
+});
+
+test('몇 주 급변(slide)은 시작~끝 날짜, 방향 이름, 끝난 날 기준 흐름으로 보인다', async () => {
+  // 2026-12-13 회귀: 몇 주에 걸친 급락이 점으로 안 잡히던 것을 고치며 생긴 종류.
+  const { dateText, kindLabel } = await import('../lib/eventMarks.ts');
+  const s = cand('2026-10-28', { kind: 'slide', end: '2026-11-25', change: -20.25, ratio: 4.3 });
+  assert.equal(dateText(s), '26.10.28~11.25');
+  assert.equal(dateText({ ...s, date: '2025-12-20', end: '2026-01-16' }), '25.12.20~26.01.16');
+  assert.equal(dateText(cand('2026-01-07')), '26.01.07');
+  assert.equal(kindLabel(s), '몇 주 급락');
+  assert.equal(kindLabel({ ...s, change: 18 }), '몇 주 급등');
+  assert.equal(kindLabel(cand('2026-01-07', { kind: '5d' })), '5일 변동');
+  assert.deepEqual(moveText(s), { move: '4주 동안 −20.3%', scale: '평소 같은 기간 변동의 4.3배', amount: '−20.3%' });
+  assert.equal(afterText(s, (v) => v.toFixed(1)), '끝나고 1주 뒤 +1.2%, 4주 뒤 −3.4% (끝난 날 값 100.0 기준)');
+  assert.equal(pointIndex(['2026-10-23', '2026-10-30', '2026-11-06'], s.date), 1);   // 점은 시작 주(10.30)에
+});
+
+test('사건 화면: 안내 문구 없음, 근거 기사는 제목 링크만', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../components/EventFlow.tsx', import.meta.url), 'utf8');
+  assert.ok(!src.includes('점을 눌러 보세요'));
+  const li = src.match(/<li key=\{s\.url\}>.*<\/li>/)[0];
+  assert.match(li, /<a href=\{s\.url\}[^>]*>\{s\.title\}<\/a>/);
+  assert.ok(!li.includes('s.outlet') && !li.includes('s.date'));
+});
+
+test('몇 주 급변에는 끝난 날까지 찾아본 설명만 붙는다', () => {
+  // Claude·Codex 검수(#531): 급락 시작 무렵에 쓴 하루짜리 설명이 몇 주 급락의 원인처럼 붙으면 안 된다.
+  const wk = ['2026-10-23', '2026-10-30', '2026-11-06', '2026-11-13', '2026-11-20', '2026-11-27'];
+  const s = cand('2026-10-28', { kind: 'slide', end: '2026-11-25', change: -20 });
+  const short = row('2026-10-30', 'found', { winFrom: '2026-10-25', winTo: '2026-11-01' });
+  assert.equal(buildMarks(wk, [s], [short])[0].state, 'pending');
+  const full = { ...short, winTo: '2026-11-27' };
+  assert.equal(buildMarks(wk, [s], [full])[0].state, 'found');
+  assert.equal(buildMarks(wk, [cand('2026-10-29')], [short])[0].state, 'found');      // 하루 후보는 예전대로
 });
