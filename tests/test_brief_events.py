@@ -172,3 +172,24 @@ def test_save_events_only_part_goes_to_market_events_and_leaves_ai_untouched(tmp
     assert not any("update daily_brief" in q for q in conn.queries)     # ai.date를 찍지 않아 아침 브리프가 막히지 않는다
     (q, rows), = conn.many
     assert "insert into market_events" in q and rows[0]["grp"] == "kr" and rows[0]["day"] == str(DAY)
+
+
+def test_pending_never_groups_a_candidate_more_than_7_days_from_the_saved_date():
+    # 11-01(배수 큰 날)·11-08·11-15가 사슬로 이어져도, 대표 날짜에서 7일 넘는 후보는 다른 사건이어야 한다.
+    # (화면은 저장 날짜 ±7일로 설명을 붙이므로, 넘으면 설명이 안 붙고 매일 다시 묻게 된다)
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-01", ratio=4.0), _ev("2026-11-08", ratio=3.0), _ev("2026-11-15", ratio=2.6)]}}
+    todo = EV.pending(det, [], DAY)
+    for e in todo:
+        key = date.fromisoformat(e["date"])
+        assert all(abs((date.fromisoformat(i["date"]) - key).days) <= EV.NEAR for i in e["indicators"])
+    assert sorted(i["date"] for e in todo for i in e["indicators"]) == ["2026-11-01", "2026-11-08", "2026-11-15"]
+    assert [e["date"] for e in todo] == ["2026-11-15", "2026-11-01"]
+
+
+def test_pending_retry_group_keeps_retry_date_and_only_near_candidates():
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-01", ratio=4.0), _ev("2026-11-08", ratio=3.0), _ev("2026-11-15", ratio=2.6)]}}
+    old_none = [{"date": date(2026, 11, 8), "grp": "us", "status": "none", "tries": 1, "last_try": date(2026, 11, 20)}]
+    todo = EV.pending(det, old_none, DAY)
+    retry = [e for e in todo if e["retry"]]
+    assert len(retry) == 1 and retry[0]["date"] == "2026-11-08"
+    assert {i["date"] for i in retry[0]["indicators"]} == {"2026-11-01", "2026-11-08", "2026-11-15"}

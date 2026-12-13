@@ -40,6 +40,27 @@ def _due(row: dict, day: date) -> bool:
             and row.get("last_try") is not None and _d(row["last_try"]) <= day - timedelta(days=RETRY_AFTER))
 
 
+def _group(cands: list[dict]) -> list[tuple[date, dict | None, list[dict]]]:
+    """같은 묶음 후보를 사건으로 묶는다. 대표 날짜(다시 찾는 기록의 날짜, 없으면 배수 큰 날)에서 7일 안의 후보만
+    한 사건이 된다 — 이어지는 사슬로 묶으면 대표에서 7일 넘게 떨어진 후보가 생겨, 화면(±7일로 맞춤)에서
+    설명을 못 붙이고 다음 날 또 묻게 된다."""
+    rest, out = list(cands), []
+    while rest:
+        retried = [c for c in rest if c["_retry"] is not None]
+        if retried:
+            retry = retried[0]["_retry"]
+            key = _d(retry["date"])
+        else:
+            retry = None
+            key = _d(max(rest, key=lambda c: (c.get("ratio") or 0, c["date"]))["date"])
+        g = [c for c in rest if abs((_d(c["date"]) - key).days) <= NEAR and (c["_retry"] is None or c["_retry"] is retry)]
+        if not g:                     # 다시 찾는 기록에서 7일 밖으로 밀린 후보(있을 수 없지만 무한 반복 방지)
+            g = [retried[0]]
+        rest = [c for c in rest if all(c is not m for m in g)]
+        out.append((key, retry, sorted(g, key=lambda c: c["date"])))
+    return out
+
+
 def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str, str] | None = None) -> list[dict]:
     """설명이 필요한 사건 묶음(최근 날짜 먼저, 최대 CAP개).
     details: {지표 id: {"events": [...], "group": "us"}}, existing: market_events 줄(date, grp, status, tries, last_try)."""
@@ -63,16 +84,7 @@ def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str
             todo.setdefault(grp, []).append({**e, "id": qid, "name": names.get(qid, qid), "_retry": row})
     out = []
     for grp, cands in todo.items():
-        cands.sort(key=lambda c: c["date"])
-        groups: list[list[dict]] = []
-        for c in cands:   # 7일 안에 이어지는 후보는 사건 하나
-            if groups and (_d(c["date"]) - _d(groups[-1][-1]["date"])).days <= NEAR:
-                groups[-1].append(c)
-            else:
-                groups.append([c])
-        for g in groups:
-            retry = next((c["_retry"] for c in g if c["_retry"] is not None), None)
-            key = _d(retry["date"]) if retry else _d(max(g, key=lambda c: (c.get("ratio") or 0, c["date"]))["date"])
+        for key, retry, g in _group(cands):
             first = min(_d(c.get("start") or c["date"]) for c in g)
             last = max(_d(c["date"]) for c in g)
             ind = [{k: c.get(k) for k in ("id", "name", "date", "kind", "change", "ratio", "value", "start", "extreme") if c.get(k) is not None}
