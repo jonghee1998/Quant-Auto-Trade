@@ -1,0 +1,195 @@
+"""지표 주요 사건: 아침 브리프 events 부분(quant/brief/events.py, run.py 연결). 가짜 값만 쓴다."""
+import json
+from datetime import date
+
+from quant.brief import events as EV
+
+DAY = date(2026, 12, 10)
+
+
+def _ev(d, kind="day", ratio=3.0, show=True, start=None, change=-4.0):
+    e = {"date": d, "kind": kind, "change": change, "ratio": ratio, "value": 100.0, "extreme": [], "show": show,
+         "after1w": 1.0, "after4w": None}
+    if start:
+        e["start"] = start
+    return e
+
+
+def _details():
+    return {"spx": {"group": "us", "events": [_ev("2026-11-20"), _ev("2026-11-03", ratio=2.6, show=False), _ev(str(DAY))]},
+            "vix": {"group": "us", "events": [_ev("2026-11-21", ratio=4.0, change=30.0)]},
+            "korea": {"group": "kr", "events": [_ev("2026-09-05", kind="5d", start="2026-09-01")]}}
+
+
+def test_pending_groups_nearby_dates_skips_today_hidden_and_done():
+    todo = EV.pending(_details(), [], DAY, {"spx": "S&P 500", "vix": "VIX", "korea": "코스피"})
+    assert [(e["date"], e["group"]) for e in todo] == [("2026-11-21", "us"), ("2026-09-05", "kr")]
+    us = todo[0]
+    assert {i["id"] for i in us["indicators"]} == {"spx", "vix"}          # 7일 안의 같은 묶음 → 사건 하나, 대표는 배수 큰 날
+    assert us["window"] == {"from": "2026-11-17", "to": "2026-11-23"}
+    assert todo[1]["window"]["from"] == "2026-08-29"                       # 5일 급변은 누적 시작일 3일 전부터
+    assert all(i["date"] != str(DAY) for e in todo for i in e["indicators"])   # 오늘 것은 내일 찾는다
+    assert all(i["date"] != "2026-11-03" for e in todo for i in e["indicators"])  # 화면에 안 보이는 후보는 찾지 않는다
+
+
+def test_pending_skips_found_and_recent_none_but_retries_old_none_once():
+    found = [{"date": date(2026, 11, 20), "grp": "us", "status": "found", "tries": 1, "last_try": date(2026, 11, 22)}]
+    todo = EV.pending(_details(), found, DAY)
+    assert [e["group"] for e in todo] == ["kr"]
+    recent_none = [{"date": date(2026, 11, 21), "grp": "us", "status": "none", "tries": 1, "last_try": date(2026, 12, 8)}]
+    assert [e["group"] for e in EV.pending(_details(), recent_none, DAY)] == ["kr"]
+    old_none = [{"date": date(2026, 11, 21), "grp": "us", "status": "none", "tries": 1, "last_try": date(2026, 11, 25)}]
+    todo = EV.pending(_details(), old_none, DAY)
+    assert todo[0]["group"] == "us" and todo[0]["retry"] and todo[0]["date"] == "2026-11-21"   # 같은 줄을 고쳐 쓰게 같은 날짜
+    tried_twice = [dict(old_none[0], tries=2)]
+    assert [e["group"] for e in EV.pending(_details(), tried_twice, DAY)] == ["kr"]
+
+
+def test_pending_cap_and_newest_first():
+    det = {"spx": {"group": "us", "events": [_ev(f"2026-{m:02d}-15") for m in range(1, 12)]},
+           "korea": {"group": "kr", "events": [_ev(f"2026-{m:02d}-10") for m in range(1, 12)]}}
+    todo = EV.pending(det, [], DAY)
+    assert len(todo) == EV.CAP and todo[0]["date"] == "2026-11-15"
+    assert [e["date"] for e in todo] == sorted((e["date"] for e in todo), reverse=True)
+
+
+def test_build_input_adds_hints_and_window_news_by_market():
+    todo = EV.pending(_details(), [], DAY)
+    hints = {"2026-11-21": {"vix": {"line": "가짜 이유", "text": "가짜", "evidence": []}, "korea": {"line": "다른 지표"}}}
+    news = [{"title": "Fake market selloff", "url": "https://example.com/1", "publisher": "가짜통신", "source": "finnhub",
+             "published_at": "2026-11-21T14:00:00+00:00"},
+            {"title": "가짜 코스피 기사", "url": "https://example.com/2", "publisher": "가짜일보", "source": "naver",
+             "published_at": "2026-11-21T01:00:00+00:00"},
+            {"title": "Old fake news", "url": "https://example.com/3", "publisher": "가짜통신", "source": "finnhub",
+             "published_at": "2026-10-01T00:00:00+00:00"}]
+    inp = EV.build_input(DAY, todo, hints, news)
+    us = inp["events"][0]
+    assert list(us["hints"]) == ["2026-11-21:vix"]
+    assert [c["titles"][0] for c in us["news"]] == ["Fake market selloff"]   # 미국 묶음엔 미국 기사, 기간 밖 기사 없음
+    json.dumps(inp)
+
+
+def _inp():
+    return EV.build_input(DAY, EV.pending(_details(), [], DAY), {}, [])
+
+
+def _src(d="2026-11-21", url="https://example.com/a"):
+    return {"outlet": "가짜통신", "date": d, "title": "가짜 기사 제목", "url": url}
+
+
+def test_check_events_keeps_valid_found_and_none():
+    out = {"events": [
+        {"date": "2026-11-21", "group": "us", "status": "found", "title": "가짜 사건", "what": "가짜 일", "why": "가짜 이유",
+         "sources": [_src(), _src(d="2026-12-01"), _src(url=None)]},
+        {"date": "2026-09-05", "group": "kr", "status": "none"},
+        {"date": "2026-01-01", "group": "us", "status": "found", "title": "입력에 없음", "what": "x", "why": "x", "sources": [_src()]}]}
+    rows, notes = EV.check_events(out, _inp())
+    assert [(r["date"], r["grp"], r["status"]) for r in rows] == [("2026-11-21", "us", "found"), ("2026-09-05", "kr", "none")]
+    assert rows[0]["sources"] == [_src()] and rows[0]["qids"] == ["spx", "vix"]     # 기간 밖·주소 없는 기사는 버림
+    assert rows[1]["title"] is None and rows[1]["sources"] == []
+
+
+def test_check_events_found_without_usable_source_becomes_none_and_bad_text_is_not_saved():
+    out = {"events": [
+        {"date": "2026-11-21", "group": "us", "status": "found", "title": "가짜", "what": "가짜", "why": "가짜", "sources": [_src(d="2025-01-01")]},
+        {"date": "2026-09-05", "group": "kr", "status": "found", "title": "제" * 41, "what": "x", "why": "x", "sources": [_src(d="2026-09-02")]}]}
+    rows, notes = EV.check_events(out, _inp())
+    assert [(r["grp"], r["status"]) for r in rows] == [("us", "none")]     # 근거 없는 설명은 싣지 않는다
+    assert any("40자" in n for n in notes)
+
+
+def test_check_events_rejects_garbage():
+    assert EV.check_events({"events": "x"}, _inp())[0] == []
+    assert EV.check_events([], _inp())[0] == []
+    rows, _ = EV.check_events({"events": [{"date": "2026-11-21", "group": "us", "status": "maybe"}]}, _inp())
+    assert rows == []
+
+
+class _Cur:
+    def __init__(self, conn):
+        self.c = conn
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, q, args=None):
+        self.c.queries.append(q)
+        if "from daily_brief order by date desc" in q:
+            self._rows = [(DAY, self.c.payload)]
+        elif "from item_detail" in q:
+            self._rows = [(f"Q:{k}", v["events"], v["group"]) for k, v in _details().items()]
+        elif "from market_events" in q:
+            self._rows = []
+        elif "payload -> 'ai' -> 'quoteWhy'" in q:
+            self._rows = []
+        else:
+            self._rows = []
+
+    def executemany(self, q, rows):
+        self.c.many.append((q, rows))
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return self._rows
+
+
+class _Conn:
+    def __init__(self, payload):
+        self.payload, self.queries, self.many, self.commits = payload, [], [], 0
+
+    def cursor(self):
+        return _Cur(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+
+def test_prepare_events_writes_input_only_when_pending(tmp_path):
+    from quant.brief.run import prepare_events
+    conn = _Conn({})
+    assert prepare_events(conn, tmp_path, DAY) == 2
+    inp = json.loads((tmp_path / "in-events.json").read_text())
+    assert inp["date"] == str(DAY) and len(inp["events"]) == 2
+    assert all(i["name"] != i["id"] for i in inp["events"][0]["indicators"])   # 지표 이름이 붙는다
+
+
+def test_save_events_only_part_goes_to_market_events_and_leaves_ai_untouched(tmp_path):
+    from quant.brief.run import save
+    conn = _Conn({"ai": {"date": "2026-12-09", "generatedAt": "x"}})
+    inp = _inp()
+    (tmp_path / "in-events.json").write_text(json.dumps(inp))
+    (tmp_path / "out-events.json").write_text(json.dumps({"events": [{"date": "2026-09-05", "group": "kr", "status": "none"}]}))
+    st = save(conn, tmp_path, out=lambda s: None, env={})
+    assert st["events"].startswith("ok")
+    assert not any("update daily_brief" in q for q in conn.queries)     # ai.date를 찍지 않아 아침 브리프가 막히지 않는다
+    (q, rows), = conn.many
+    assert "insert into market_events" in q and rows[0]["grp"] == "kr" and rows[0]["day"] == str(DAY)
+
+
+def test_pending_never_groups_a_candidate_more_than_7_days_from_the_saved_date():
+    # 11-01(배수 큰 날)·11-08·11-15가 사슬로 이어져도, 대표 날짜에서 7일 넘는 후보는 다른 사건이어야 한다.
+    # (화면은 저장 날짜 ±7일로 설명을 붙이므로, 넘으면 설명이 안 붙고 매일 다시 묻게 된다)
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-01", ratio=4.0), _ev("2026-11-08", ratio=3.0), _ev("2026-11-15", ratio=2.6)]}}
+    todo = EV.pending(det, [], DAY)
+    for e in todo:
+        key = date.fromisoformat(e["date"])
+        assert all(abs((date.fromisoformat(i["date"]) - key).days) <= EV.NEAR for i in e["indicators"])
+    assert sorted(i["date"] for e in todo for i in e["indicators"]) == ["2026-11-01", "2026-11-08", "2026-11-15"]
+    assert [e["date"] for e in todo] == ["2026-11-15", "2026-11-01"]
+
+
+def test_pending_retry_group_keeps_retry_date_and_only_near_candidates():
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-01", ratio=4.0), _ev("2026-11-08", ratio=3.0), _ev("2026-11-15", ratio=2.6)]}}
+    old_none = [{"date": date(2026, 11, 8), "grp": "us", "status": "none", "tries": 1, "last_try": date(2026, 11, 20)}]
+    todo = EV.pending(det, old_none, DAY)
+    retry = [e for e in todo if e["retry"]]
+    assert len(retry) == 1 and retry[0]["date"] == "2026-11-08"
+    assert {i["date"] for i in retry[0]["indicators"]} == {"2026-11-01", "2026-11-08", "2026-11-15"}

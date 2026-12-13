@@ -1,7 +1,7 @@
 """CLI. prepare: DB → brief-io/in-<part>.json / save: brief-io/out-<part>.json 검사 → daily_brief.payload["ai"].
 
 python -m quant.brief.run prepare --dir brief-io
-python -m quant.brief.run save --dir brief-io
+python -m quant.brief.run save --dir brief-io          # events 부분은 market_events로(지표 화면 주요 사건)
 python -m quant.brief.run backfill-scores      # 뉴스 점수 장부로 옛 기록 옮기기(한 번, 여러 번 돌려도 같다)
 python -m quant.brief.run score-counts         # 장부 건수만(가격을 읽지 않는다)
 python -m quant.brief.run score-eval [--reason 이유]   # 뉴스 점수 평가(2027-06-15부터, 창·항목마다 한 번 — docs/NEWS_SCORE_EVAL.md)
@@ -127,7 +127,66 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None) -> di
         (d / f"in-{part}.json").write_text(json.dumps({"date": str(day), "items": items}, ensure_ascii=False, default=str))
         sizes[part] = len(items)
         sizes[part + " 뉴스 있는 종목"] = sum(1 for e in items if e["news"])
+    try:
+        sizes["events"] = prepare_events(conn, d, day)
+    except Exception as e:  # noqa: BLE001 — 주요 사건 찾기가 실패해도 아침 브리프는 그대로 쓴다
+        conn.rollback()
+        (d / "in-events.json").unlink(missing_ok=True)
+        print(f"주요 사건 입력: 실패({type(e).__name__}) — 건너뜀")
     return sizes
+
+
+def prepare_events(conn, d: Path, day) -> int:
+    """지표 화면 '주요 사건'(quant/brief/events.py): 아직 설명이 없는 큰 변동일만 골라 in-events.json을 만든다. 없으면 파일도 없다."""
+    from datetime import timedelta
+
+    from quant.snapshot import QUOTE_DEFS
+
+    from . import events as EV
+    (d / "in-events.json").unlink(missing_ok=True)
+    with conn.cursor() as cur:
+        cur.execute("select key, data -> 'events', data ->> 'group' from item_detail where key like 'Q:%'")
+        details = {k[2:]: {"events": ev if isinstance(ev, list) else json.loads(ev or "[]"), "group": g} for k, ev, g in cur.fetchall()}
+        cur.execute("select date, grp, status, tries, last_try from market_events where date >= %s", (day - timedelta(days=380),))
+        existing = [dict(zip(("date", "grp", "status", "tries", "last_try"), r)) for r in cur.fetchall()]
+    todo = EV.pending(details, existing, day, {q: n for q, n, _k, _s in QUOTE_DEFS})
+    if not todo:
+        return 0
+    dates = sorted({i["date"] for e in todo for i in e["indicators"]} | {e["date"] for e in todo})
+    lo, hi = min(e["window"]["from"] for e in todo), max(e["window"]["to"] for e in todo)
+    with conn.cursor() as cur:
+        cur.execute("select date, payload -> 'ai' -> 'quoteWhy' from daily_brief where date = any(%s::date[])", (dates,))
+        hints = {str(dd): (w if isinstance(w, dict) else json.loads(w or "{}")) for dd, w in cur.fetchall()}
+        cur.execute("""select title, url, publisher, source, published_at from news
+                       where published_at >= %s::date and published_at < %s::date + 1""", (lo, hi))
+        rows = [dict(zip(("title", "url", "publisher", "source", "published_at"), r)) for r in cur.fetchall()]
+    inp = EV.build_input(day, todo, hints, rows)
+    (d / "in-events.json").write_text(json.dumps(inp, ensure_ascii=False, default=str))
+    return len(todo)
+
+
+def save_events(conn, rows: list[dict], day, out=print) -> int:
+    """market_events에 넣는다(날짜·묶음마다 한 줄). 이미 찾은 설명은 '못 찾음'으로 덮지 않는다. 실패해도 브리핑 저장은 그대로."""
+    if not rows:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            cur.executemany("""insert into market_events (date, grp, qids, status, title, what, why, sources, win_from, win_to, origin, tries, last_try)
+                               values (%(date)s, %(grp)s, %(qids)s, %(status)s, %(title)s, %(what)s, %(why)s, %(sources)s, %(win_from)s, %(win_to)s,
+                                       'ai', 1, %(day)s)
+                               on conflict (date, grp) do update set
+                                 qids = (select array(select distinct unnest(market_events.qids || excluded.qids) order by 1)),
+                                 status = excluded.status, title = excluded.title, what = excluded.what, why = excluded.why,
+                                 sources = excluded.sources, win_from = excluded.win_from, win_to = excluded.win_to,
+                                 tries = market_events.tries + 1, last_try = excluded.last_try, updated_at = now()
+                               where market_events.status <> 'found' or excluded.status = 'found'""",
+                            [{**r, "sources": json.dumps(r["sources"], ensure_ascii=False), "day": str(day)} for r in rows])
+        conn.commit()
+        return len(rows)
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        out(f"주요 사건: 저장 실패({type(e).__name__}) — 브리핑은 저장됨")
+        return 0
 
 
 BRIEF_MD = Path(__file__).resolve().parents[2] / "docs" / "BRIEF.md"
@@ -308,7 +367,7 @@ def score_eval(conn, *, today=None, load_days=None, load_prices=None, reason=Non
 
 def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
     day, payload = _latest(conn)
-    parts, status, inputs = {}, {}, {}
+    parts, status, inputs, events = {}, {}, {}, []
     for part in sorted(f.name[3:-5] for f in d.glob("in-*.json")):   # 나뉜 부분(why-kr-stock-1 …)까지 있는 대로
         fin, fout = d / f"in-{part}.json", d / f"out-{part}.json"
         if not fin.exists() or not fout.exists():
@@ -318,6 +377,13 @@ def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
             inp, res = json.loads(fin.read_text()), json.loads(fout.read_text())
             if inp.get("date") != str(day):
                 raise BriefError(f"날짜 다름({inp.get('date')} ≠ {day})")
+            if part == "events":   # 지표 화면 주요 사건 — daily_brief(ai)가 아니라 market_events에 따로 저장한다
+                from .events import check_events
+                rows, notes = check_events(res, inp)
+                events += rows
+                status[part] = (f"ok 찾음 {sum(r['status'] == 'found' for r in rows)} · 못 찾음 {sum(r['status'] == 'none' for r in rows)} "
+                                f"/ {len(inp.get('events') or [])}건") + (f" ({'; '.join(notes[:5])})" if notes else "")
+                continue
             parts[part] = check_main(res, inp) if part == "main" else check_why(res, inp)
             inputs[part] = inp
             status[part] = (f"ok (지표 이유 {len(parts[part]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[part]['quoteSkipped'])}" if parts[part]["quoteSkipped"] else "") + ")") if part == "main" else (
@@ -326,7 +392,9 @@ def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
             status[part] = f"실패: {e}"
     for k, v in status.items():
         out(f"{k}: {v}")
-    if parts:
+    if events:
+        out(f"주요 사건: {save_events(conn, events, day, out)}건 저장")
+    if parts:   # events만 있을 때는 ai(날짜 표시 포함)를 건드리지 않는다 — 아침 브리프가 '이미 씀'으로 막히지 않게
         new = merge(payload, parts, data_date=str(day))
         with conn.cursor() as cur:
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
