@@ -149,7 +149,9 @@ def prepare_events(conn, d: Path, day) -> int:
         details = {k[2:]: {"events": ev if isinstance(ev, list) else json.loads(ev or "[]"), "group": g} for k, ev, g in cur.fetchall()}
         cur.execute("select date, grp, status, tries, last_try, win_to from market_events where date >= %s", (day - timedelta(days=380),))
         existing = [dict(zip(("date", "grp", "status", "tries", "last_try", "win_to"), r)) for r in cur.fetchall()]
-    todo = EV.pending(details, existing, day, {q: n for q, n, _k, _s in QUOTE_DEFS})
+    every = EV.pending(details, existing, day, {q: n for q, n, _k, _s in QUOTE_DEFS}, cap=None)
+    todo = every[:EV.CAP]
+    save_job_status(conn, "events", day, EV.status(every, todo))
     if not todo:
         return 0
     dates = sorted({i["date"] for e in todo for i in e["indicators"]} | {e["date"] for e in todo})
@@ -163,6 +165,19 @@ def prepare_events(conn, d: Path, day) -> int:
     inp = EV.build_input(day, todo, hints, rows)
     (d / "in-events.json").write_text(json.dumps(inp, ensure_ascii=False, default=str))
     return len(todo)
+
+
+def save_job_status(conn, name: str, day, data: dict) -> None:
+    """관리자 화면용 작업 현황 한 줄(job_status). 표가 없거나 실패해도 브리프는 그대로 간다."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""insert into job_status (name, day, data) values (%s, %s, %s)
+                           on conflict (name) do update set day = excluded.day, data = excluded.data, updated_at = now()""",
+                        (name, str(day), json.dumps(data, ensure_ascii=False)))
+        conn.commit()
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        print(f"작업 현황 저장: 실패({type(e).__name__}) — 건너뜀")
 
 
 KEEP_FOUND = "(market_events.status = 'found' and excluded.status <> 'found')"

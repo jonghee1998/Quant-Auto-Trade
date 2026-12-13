@@ -71,8 +71,9 @@ def _group(cands: list[dict]) -> list[tuple[date, dict | None, list[dict]]]:
     return out
 
 
-def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str, str] | None = None) -> list[dict]:
-    """설명이 필요한 사건 묶음(최근 날짜 먼저, 최대 CAP개).
+def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str, str] | None = None,
+            cap: int | None = CAP) -> list[dict]:
+    """설명이 필요한 사건 묶음(최근 날짜 먼저, 최대 cap개 — None이면 밀린 것 전부, 관리자 화면의 남은 수에 쓴다).
     details: {지표 id: {"events": [...], "group": "us"}}, existing: market_events 줄(date, grp, status, tries, last_try)."""
     day = _d(day)
     names = names or {}
@@ -103,7 +104,15 @@ def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str
                         "window": {"from": (first - timedelta(days=BEFORE)).isoformat(), "to": min(last + timedelta(days=AFTER), day).isoformat()},
                         "indicators": ind})
     out.sort(key=lambda e: e["date"], reverse=True)
-    return out[:CAP]
+    return out if cap is None else out[:cap]
+
+
+def status(every: list[dict], todo: list[dict]) -> dict:
+    """관리자 화면 '사건 찾기 현황': 오늘 찾으라고 넘긴 수, 한도(CAP) 때문에 내일 이후로 밀린 수, 묶음별 남은 수."""
+    by: dict[str, int] = {}
+    for e in every:
+        by[e["group"]] = by.get(e["group"], 0) + 1
+    return {"asked": len(todo), "backlog": len(every) - len(todo), "cap": CAP, "byGroup": dict(sorted(by.items()))}
 
 
 def build_input(day, events: list[dict], hints: dict[str, dict], news_rows: list[dict]) -> dict:

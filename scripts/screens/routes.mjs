@@ -15,6 +15,8 @@ export const ROUTES = [
   { path: '/login', page: 'app/login/page.tsx', text: '로그인' },
   { path: '/signup', page: 'app/signup/page.tsx', text: '가입하기' },
   { path: '/recover', page: 'app/recover/page.tsx', text: '비밀번호 다시 정하기' },
+  // 관리자 화면: 로그인 안 한 사람에겐 없는 페이지(404)와 같아야 한다
+  { path: '/admin', page: 'app/admin/page.tsx', text: 'could not be found', status: 404 },
 ];
 
 /** 서버가 오류 화면을 냈는지(본문 글자로). Next 404 틀은 RSC 데이터에 늘 들어 있어 보지 않는다. */

@@ -13,7 +13,8 @@ const {
   sessionCookie, newSessionToken, sessionTokenHash, validateLoginId,
 } = await import('../lib/auth/core.ts');
 const { b64urlDecode, b64urlEncode, deriveKey, newSalt } = await import('../lib/auth/kdf.ts');
-const { SQL } = await import('../lib/auth/sql.ts');
+const { SQL, ADMIN_SQL } = await import('../lib/auth/sql.ts');
+const { GROUP_NAME, daysLeft, itemLink, kstShort } = await import('../lib/adminView.ts');
 const { mergeWatch } = await import('../lib/watch.ts');
 
 const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
@@ -152,10 +153,12 @@ test('관심 종목 합치기: 계정 순서 먼저, 이 기기에만 있던 것
   assert.deepEqual(mergeWatch(many, ['KR:TEST01', 'KR:TEST02']).toAdd, ['KR:TEST01']);
 });
 
-test('SQL 한 벌: tests/db/95_accounts의 prepare 문장이 lib/auth/sql.ts 상수와 글자 그대로 같다', () => {
-  const file = read('./db/95_accounts.test.sql');
-  for (const [name, text] of Object.entries(SQL)) {
-    const head = `prepare auth_${name} as\n`;
+for (const [label, path, prefix, consts] of [
+  ['95_accounts', './db/95_accounts.test.sql', 'auth', SQL], ['96_admin', './db/96_admin.test.sql', 'admin', ADMIN_SQL],
+]) test(`SQL 한 벌: tests/db/${label}의 prepare 문장이 lib/auth/sql.ts 상수와 글자 그대로 같다`, () => {
+  const file = read(path);
+  for (const [name, text] of Object.entries(consts)) {
+    const head = `prepare ${prefix}_${name} as\n`;
     const at = file.indexOf(head);
     assert.ok(at >= 0, `${name} 문장이 없다`);
     assert.equal(file.indexOf(head, at + 1), -1, `${name} 문장이 두 번 있다`);
@@ -171,3 +174,24 @@ test('마이그레이션: 비밀번호·토큰 원문 열이 없고, 즐겨찾�
   assert.ok(sql.includes("check (item ~ '^(US|KR|W|Q):[A-Za-z0-9._^-]{1,24}$')"));
   assert.ok(sql.includes("check (login_id ~ '^[a-z0-9]{4,20}$')"));
 });
+
+test('관리자 화면 글자: 종목 링크·한국 시간·남은 날수', () => {
+  assert.deepEqual(itemLink('US:XLK'), { code: 'XLK', href: '/stock/XLK?m=US' });
+  assert.deepEqual(itemLink('KR:TEST01'), { code: 'TEST01', href: '/stock/TEST01?m=KR' });
+  assert.deepEqual(itemLink('Q:vix'), { code: 'vix', href: '/indicator/vix' });
+  assert.equal(kstShort('2026-12-13 15:20:00.123+00'), '12.14 00:20');
+  assert.equal(kstShort('2026-12-13 01:05:00+09'), '12.13 01:05');
+  assert.equal(kstShort('2026-12-10'), '12.10');
+  assert.equal(kstShort(null), '—');
+  assert.equal(kstShort('아무거나'), '—');
+  assert.equal(daysLeft(0, 15), 0);
+  assert.equal(daysLeft(16, 15), 2);
+  assert.equal(daysLeft(5, 0), null);
+});
+
+test('관리자 화면 묶음 이름이 quant/events.py GROUP_NAME과 같다', () => {
+  const py = read('../quant/events.py').match(/^GROUP_NAME = (\{.*\})$/m);
+  assert.ok(py, 'GROUP_NAME 줄을 못 찾음');
+  assert.deepEqual(GROUP_NAME, JSON.parse(py[1]));
+});
+
