@@ -14,8 +14,8 @@ function title(m: EventMark): string {
 
 /** 지표 상세 '1년 흐름' 카드 + '1년 주요 사건' 카드. 점이나 목록을 누르면 차트 아래에 그날 무슨 일이 있었는지 펼친다.
  * 사건이 없으면 예전 화면 그대로(차트 + children). children은 차트 아래의 1년 중 위치·통계(서버에서 그림). */
-export default function EventFlow({ points, digits, unit, marks, whyLabel, hidden, children }: {
-  points: [string, number | null][]; digits: number; unit: string; marks: EventMark[]; whyLabel: string; hidden: number; children: ReactNode;
+export default function EventFlow({ points, digits, unit, marks, whyLabel, hidden, title: heading = '1년 흐름', children }: {
+  points: [string, number | null][]; digits: number; unit: string; marks: EventMark[]; whyLabel: string; hidden: number; title?: string; children: ReactNode;
 }) {
   const [sel, setSel] = useState<number | null>(marks.length ? marks[0].idx : null);
   const [pick, setPick] = useState<number | null>(marks.length ? 0 : null);
@@ -27,7 +27,7 @@ export default function EventFlow({ points, digits, unit, marks, whyLabel, hidde
   return (
     <>
       <section className="card" ref={flow}>
-        <h2>1년 흐름</h2>
+        <h2>{heading}</h2>
         {marks.length ? (
           <>
             <Spark points={points} digits={digits} unit={unit} marks={marks.map((x) => ({ idx: x.idx, grey: x.state === 'none' }))}

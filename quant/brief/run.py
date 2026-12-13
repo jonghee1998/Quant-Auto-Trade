@@ -145,11 +145,18 @@ def prepare_events(conn, d: Path, day) -> int:
     from . import events as EV
     (d / "in-events.json").unlink(missing_ok=True)
     with conn.cursor() as cur:
-        cur.execute("select key, data -> 'events', data ->> 'group' from item_detail where key like 'Q:%'")
-        details = {k[2:]: {"events": ev if isinstance(ev, list) else json.loads(ev or "[]"), "group": g} for k, ev, g in cur.fetchall()}
+        # 지표(Q:)와 즐겨찾기 종목(후보가 있는 종목 줄 — 묶음 이름이 곧 'US:AAPL' 같은 키)
+        cur.execute("select key, data -> 'events', data ->> 'group' from item_detail where key like 'Q:%' or data ? 'events'")
+        details = {(k[2:] if k.startswith("Q:") else k): {"events": ev if isinstance(ev, list) else json.loads(ev or "[]"), "group": g}
+                   for k, ev, g in cur.fetchall()}
+        cur.execute("select payload -> 'universe' from daily_brief order by date desc limit 1")
+        uni = (cur.fetchone() or [None])[0]
+        uni = uni if isinstance(uni, list) else json.loads(uni or "[]")
         cur.execute("select date, grp, status, tries, last_try, win_to from market_events where date >= %s", (day - timedelta(days=380),))
         existing = [dict(zip(("date", "grp", "status", "tries", "last_try", "win_to"), r)) for r in cur.fetchall()]
-    every = EV.pending(details, existing, day, {q: n for q, n, _k, _s in QUOTE_DEFS}, cap=None)
+    names = {q: n for q, n, _k, _s in QUOTE_DEFS} | {f"{u['market']}:{u['code']}": u.get("name") or u["code"]
+                                                     for u in uni if isinstance(u, dict) and u.get("market") and u.get("code")}
+    every = EV.pending(details, existing, day, names, cap=None)
     todo = every[:EV.CAP]
     save_job_status(conn, "events", day, EV.status(every, todo))
     if not todo:

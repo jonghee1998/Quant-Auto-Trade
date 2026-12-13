@@ -17,6 +17,11 @@ export type EventMark = EventCandidate & { idx: number; state: 'found' | 'none' 
 export const NEAR_DAYS = 7;   // 같은 묶음에서 이 일수 안의 설명은 같은 사건(quant/brief/events.py NEAR와 같음)
 export const SHOW_DAYS = 365; // 1년이 지난 사건은 화면에서만 숨긴다
 
+/** market_events.grp로 읽을 수 있는 묶음 키: 지표 묶음(us·usrate…) 또는 즐겨찾기 종목('US:AAPL' 꼴, quant/events.STOCK_GROUP과 같음). */
+export function isEventGroup(grp: string): boolean {
+  return /^[a-z]+$/.test(grp) || /^(US|KR|W):[A-Za-z0-9._^-]{1,24}$/.test(grp);
+}
+
 const day = (s: string) => Date.parse(`${s.slice(0, 10)}T00:00:00Z`) / 86_400_000;
 
 /** 후보 날짜에 가장 가까운(7일 안) 설명 줄. */
