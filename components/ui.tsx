@@ -23,12 +23,13 @@ export function Connecting({ reason }: { reason?: string }) {
   );
 }
 
-export function TabBar({ on }: { on: 'market' | 'invest' }) {
+export function TabBar({ on }: { on: 'market' | 'invest' | 'me' }) {
   return (
     <nav className="tabbar" aria-label="주요 탭">
       <div>
         <Link href="/" className={on === 'market' ? 'on' : ''}>시장</Link>
         <Link href="/invest" className={on === 'invest' ? 'on' : ''}>투자</Link>
+        <Link href="/me" className={on === 'me' ? 'on' : ''}>내 정보</Link>
       </div>
     </nav>
   );

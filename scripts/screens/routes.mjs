@@ -11,6 +11,10 @@ export const ROUTES = [
   { path: '/news/screens-sample', page: 'app/news/[id]/page.tsx', text: '데이터 연결 중' },
   { path: '/indicator/screens-sample', page: 'app/indicator/[id]/page.tsx', text: '데이터 연결 중' },
   { path: '/stock/005930', page: 'app/stock/[code]/page.tsx', text: '005930' },
+  { path: '/me', page: 'app/me/page.tsx', text: '내 정보' },
+  { path: '/login', page: 'app/login/page.tsx', text: '로그인' },
+  { path: '/signup', page: 'app/signup/page.tsx', text: '가입하기' },
+  { path: '/recover', page: 'app/recover/page.tsx', text: '비밀번호 다시 정하기' },
 ];
 
 /** 서버가 오류 화면을 냈는지(본문 글자로). Next 404 틀은 RSC 데이터에 늘 들어 있어 보지 않는다. */
