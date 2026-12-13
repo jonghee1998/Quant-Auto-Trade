@@ -10,6 +10,7 @@
 // - todo·doing·na 항목은 검사하지 않는다. phase 0이 done이면 setup 전부가 done 또는 na여야 한다.
 // - 0.18 항목이 setup에 없으면 phase 0 상태와 관계없이 늘 실패한다. phase 0이 진행 중이면 0.18이
 //   todo·doing일 때만 note에 0.18을 요구하고, 0.18이 done이면 '남은 것:'에서 빼야 한다(remainingNoteProblems).
+// - setup id 0.1~0.20 중 하나라도 없으면 phase 0 상태와 관계없이 실패, 목록 밖 id는 누락 판정에서만 무시(phase 0 done이면 done/na여야 함), 중복 id는 실패, setup이 배열이 아니면 빈 목록으로 취급.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -50,12 +51,18 @@ const EVIDENCE = {
   ],
 };
 const BAD_MARK = /실패|예시|미확인/;
+const REQUIRED_SETUP_IDS = [
+  '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '0.10',
+  '0.11', '0.12', '0.13', '0.14', '0.15', '0.16', '0.17', '0.18', '0.19', '0.20',
+];
+// 누락을 기존 문구('<id>: 항목 없음'·'phase 0: setup 0.18 항목 없음')로 이미 잡는 id
+const ALREADY_CHECKED_IDS = new Set(['0.7', '0.8', '0.9', '0.18']);
 
 // roadmap 객체 → 문제 문구 배열(빈 배열이면 통과)
 export function evidenceProblems(roadmap) {
   const out = [];
-  const setup = roadmap.setup ?? [];
-  const p0 = (roadmap.phases ?? []).find((p) => p.id === '0');
+  const setup = Array.isArray(roadmap?.setup) ? roadmap.setup : [];
+  const p0 = (roadmap?.phases ?? []).find((p) => p.id === '0');
   const s018 = setup.find((s) => s.id === '0.18');
   if (!p0) out.push('phase 0: 항목 없음');
   if (!s018) out.push('phase 0: setup 0.18 항목 없음');
@@ -83,6 +90,12 @@ export function evidenceProblems(roadmap) {
     }
     if (fields.some((f) => BAD_MARK.test(f))) out.push(`${id}: 확인 실패·예시 표시가 있음`);
   }
+  // 필수 setup id 누락·중복(0.7~0.9·0.18의 누락은 위에서 이미 기존 문구로 잡는다)
+  for (const id of REQUIRED_SETUP_IDS) {
+    const n = setup.filter((s) => s?.id === id).length;
+    if (n === 0 && !ALREADY_CHECKED_IDS.has(id)) out.push(`${id}: setup 항목 없음`);
+    if (n > 1) out.push(`${id}: setup 항목 중복`);
+  }
   return out;
 }
 
@@ -91,10 +104,10 @@ const P0_OK = { id: '0', title: 't', status: 'doing', note: '남은 것: 0.18 �
 const fake = (items, p0 = P0_OK, opts = {}) => ({
   version: 1,
   phases: [p0],
-  setup: (opts.no018 ? ['0.7', '0.8', '0.9'] : ['0.7', '0.8', '0.9', '0.18']).map((id) => ({
+  setup: REQUIRED_SETUP_IDS.filter((id) => !(opts.no018 && id === '0.18')).map((id) => ({
     id,
     title: 't',
-    status: 'todo',
+    status: ALREADY_CHECKED_IDS.has(id) ? 'todo' : 'done',
     note: '',
     ...(items[id] ?? {}),
   })),
@@ -191,6 +204,59 @@ test('완료 근거 검사: setup에 0.7·0.8·0.9 항목이 없으면 상태와
   });
   for (const id of ['0.7', '0.8', '0.9']) assert.ok(probs.includes(`${id}: 항목 없음`), `${id} 누락`);
   assert.doesNotThrow(() => evidenceProblems({ setup: [] }));
+});
+
+test('완료 검사: setup 필수 id 누락', () => {
+  const full = () => fake({ ...EV_DONE, '0.18': done('완료') }, P0_DONE);
+  const add = (rm, item) => ({ ...rm, setup: [...rm.setup, item] });
+  const setStatus = (rm, id, status) => ({
+    ...rm,
+    setup: rm.setup.map((s) => (s.id === id ? { ...s, status } : s)),
+  });
+  // (a)
+  assert.deepEqual(evidenceProblems(full()), []);
+  // (b)(c)
+  assert.ok(evidenceProblems(without(full(), '0.14')).includes('0.14: setup 항목 없음'));
+  assert.ok(evidenceProblems(without(full(), '0.13')).includes('0.13: setup 항목 없음'));
+  // (d)(e)(f): phase 0 doing
+  const open = () => fake({}, P0_OK);
+  assert.ok(evidenceProblems(without(open(), '0.1')).includes('0.1: setup 항목 없음'));
+  assert.ok(evidenceProblems(without(open(), '0.20')).includes('0.20: setup 항목 없음'));
+  const p10 = evidenceProblems(without(open(), '0.10'));
+  assert.ok(p10.includes('0.10: setup 항목 없음'), p10.join(', '));
+  assert.ok(!p10.includes('0.1: setup 항목 없음'), p10.join(', '));
+  // (g)(h)
+  assert.ok(
+    evidenceProblems(setStatus(full(), '0.14', 'doing')).includes('0.14: phase 0이 done인데 doing로 남음'),
+  );
+  assert.deepEqual(evidenceProblems(setStatus(full(), '0.14', 'na')), []);
+  // (i)(i2): 목록 밖 id
+  const extra = { id: '0.99', title: 't', status: 'done', note: '' };
+  assert.deepEqual(evidenceProblems(add(full(), extra)), []);
+  assert.ok(
+    evidenceProblems(add(full(), { ...extra, status: 'doing' })).includes(
+      '0.99: phase 0이 done인데 doing로 남음',
+    ),
+  );
+  // (j)
+  const dup = full();
+  dup.setup.push({ ...dup.setup.find((s) => s.id === '0.14') });
+  assert.ok(evidenceProblems(dup).includes('0.14: setup 항목 중복'));
+  // (k): 실제 로드맵에서 0.14를 지우고 phase 0을 done으로
+  const real = structuredClone(r);
+  real.setup = real.setup.filter((s) => s.id !== '0.14');
+  real.phases.find((p) => p.id === '0').status = 'done';
+  const pk = evidenceProblems(real);
+  assert.ok(pk.length > 0 && pk.includes('0.14: setup 항목 없음'), pk.join(', '));
+  // (l): setup이 배열이 아니어도 예외 없음
+  for (const rm of [{ setup: {} }, { setup: 'invalid' }, { setup: null }, { setup: [] }, {}]) {
+    let probs;
+    assert.doesNotThrow(() => {
+      probs = evidenceProblems(rm);
+    });
+    assert.ok(probs.includes('0.1: setup 항목 없음'), probs.join(', '));
+    assert.ok(probs.includes('0.20: setup 항목 없음'), probs.join(', '));
+  }
 });
 
 test('roadmap.json: phase 0이 done이면 setup 전부 done 또는 na', () => {

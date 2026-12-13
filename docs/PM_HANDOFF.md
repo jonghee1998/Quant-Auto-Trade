@@ -79,7 +79,7 @@ _마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사
     - PM이 할 수 있는 도구 손질(새 실험 전에): t는 보통 t와 Newey-West 중 작은 값, DSR 분산을 라운드마다 같은 방법으로, 금액 장부(`drift_book`)의 현금을 양쪽 같게, 거래량 0인데 등락률이 있는 4,267줄의 원인, 배당 자료.
 -1. 실험실 8차(설계 #109 → 판정 #114) 끝 — 14개 모두 탈락, 검증 안 엶, 누적 시도 205. 다음은 판정 #114의 후속(P 묶음을 SHY 대비 초과수익 샤프·하루 늦춘 체결로 한 번만 다시 재기, 느린 변동성 규칙 확인)을 Fable 설계로 받은 뒤 진행. 변동성 예측 갈래는 닫음.
 0. 실험실: 7차(설계 #93 → 판정 #96) 끝 — 9개 모두 탈락, 검증 안 엶. 누적 시도 92. 다음은 판정 #96 순서: #74(미국 종목 순위 모델) 백필이 끝나면 0단계 관문 확인 → 국내 갈아타기는 새 자료 출처가 있을 때만(#92) → 목표 재정의는 사용자 결정. 갈아타기류는 '세금 0' 조건에서 정적 보유를 먼저 이겨야 한다.
-1. 사람: (엔진은 2026-12-01 #186으로 가동 확인됨) 데이터 키(DATABASE_URL·TIINGO_TOKEN·FRED_API_KEY·DATA_GO_KR_KEY·NAVER_*·FINNHUB_TOKEN·SEC_USER_AGENT), Cloudflare Workers 배포(0.13): Secrets CLOUDFLARE_API_TOKEN·CLOUDFLARE_ACCOUNT_ID 등록(DATABASE_URL은 Worker 비밀값으로 들어감) 뒤 Actions에서 `deploy-cf`를 수동 실행(Run workflow) — 자동 배포는 화면 관련 경로가 main에 푸시될 때만 돌아 시크릿 등록이나 문서 병합만으로는 시작되지 않는다.
+1. 사람: 완료 — Cloudflare Workers 배포(0.13)·Neon/R2(0.17)·Tiingo·FRED·공공데이터포털·Finnhub·OpenDART 키 등록(근거: docs/roadmap.json 0.13·0.14·0.17 note, PR #520). 남은 사람 일은 두 가지: (가) NAVER_CLIENT_ID·NAVER_CLIENT_SECRET 등록(선택, 없으면 네이버 뉴스만 건너뜀), (나) SEC_USER_AGENT 등록 확인 대기(docs/roadmap.json 0.14 note에 등록 완료 근거가 없고 docs/ORCH_MANUAL.md·quant/ingest/run.py가 계속 쓰는 설정이라 완료로 적지 않음). 참고: 배포 경로는 Actions `deploy-cf` 수동 실행(Run workflow) 또는 화면 관련 경로의 main 푸시.
 2. PM: 키가 들어오면 `ingest` 수동 실행(days=400) → `lab-run trend_filter dev`로 첫 실측 → 결과를 투자 탭에 연결.
 3. 엔진 가동 후 계획: 휴장일 달력, 한국 지수·업종, 화면의 종목 상세(통계·재무) 실데이터, 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
 4. PM PR(보호 경로): `.github/workflows/deploy-cf.yml` 48줄 로그의 옛 빈 데이터 문구를 "데이터 연결 중으로 표시"로 고치기. 같은 PR에서 deploy-cf.yml 58줄의 실패 응답 본문 출력 제거(경로·HTTP 상태만 남김), codex-login.yml의 로그인 승인 코드 공개 출력 문제 정리. 로드맵 0.7·0.8·0.9는 항목마다 따로 근거를 확인해 근거가 있는 것만 완료: 0.7은 엔진 실행 기록에 Claude 구현이 토큰 인증으로 돈 흔적, 0.8은 BOT_PAT으로 만든 브랜치·PR(#193 등) 기록, 0.9는 리뷰 경로가 Claude 대체 검수가 아닌 Codex 리뷰였다는 기록과 codex-login 실행 기록. 근거가 없는 항목은 그대로 둔다.
@@ -87,6 +87,7 @@ _마지막 갱신: 2026-12-12 (보안 알림 10건 의존성 고침 · CI 검사
     - 반영됨(run #489): 로드맵 0.5 note를 `@engine-stable` 호출 구조로 고침(옛 고정 엔진 버전 표기 삭제), 0.4 note에서 필수 test 확인과 pii·screens·db 추가 필수 검사 권장(적용 여부 미확인)을 구분, 0.5 표기 검사 `engineNoteProblems`(`tests/roadmap.test.mjs`).
     - 반영됨(#515): 0.7~0.9 항목 삭제 탐지(evidenceProblems), phase 0 남은 것에서 main 규칙 삭제와 완료 항목 재기재 검사(remainingNoteProblems, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
     - 반영됨(이 계획): 0.18 항목이 없으면 phase 0 상태와 관계없이 실패, 0.18이 done/na면 phase 0 note에 0.18을 요구하지 않아 remainingNoteProblems와 충돌하지 않음(evidenceProblems, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
+    - 반영됨(이 계획): setup id 0.1~0.20 중 하나라도 없으면 phase 0 상태와 관계없이 실패(evidenceProblems REQUIRED_SETUP_IDS, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
 
 ## 계획 작성 체크리스트
 - 실제 코드 확인, 기존 테스트 충돌, 기계로 확인할 수 있는 done_when, 실패·경계 경우(휴장일·결측·분할·호출 제한).
