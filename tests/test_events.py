@@ -263,3 +263,40 @@ def test_build_marks_rate_detail_as_diff():
     out = DT.build({"universe": []}, pd.DataFrame(), pd.DataFrame(), {"DGS10": pd.Series(lv, index=idx)}, {})
     ev = out["Q:us10y"]["events"]
     assert out["Q:us10y"]["group"] == "usrate" and ev and all(x.get("diff") for x in ev)
+
+
+def test_stock_group_shape_and_favorites_loading():
+    assert EV.is_stock("US:XLK") and EV.is_stock("KR:005930") and EV.is_stock("W:EWJ")
+    assert not EV.is_stock("us") and not EV.is_stock("Q:vix") and not EV.is_stock(None) and not EV.is_stock("US:")
+
+    class Cur:
+        def __init__(self, rows, boom):
+            self.rows, self.boom = rows, boom
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, q, args=None):
+            if self.boom:
+                raise RuntimeError("relation favorites does not exist")
+            assert "favorites" in q and "Q:" in q
+
+        def fetchall(self):
+            return self.rows
+
+    class Conn:
+        def __init__(self, rows=(), boom=False):
+            self.rows, self.boom, self.rolled = list(rows), boom, 0
+
+        def cursor(self):
+            return Cur(self.rows, self.boom)
+
+        def rollback(self):
+            self.rolled += 1
+
+    assert EV.load_favorites(Conn([("US:XLK",), ("KR:TEST01",), ("bad item",)])) == {"US:XLK", "KR:TEST01"}
+    c = Conn(boom=True)
+    assert EV.load_favorites(c) == set() and c.rolled == 1   # 표가 없어도 상세 계산은 그대로

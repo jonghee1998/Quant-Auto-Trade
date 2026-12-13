@@ -12,7 +12,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-from ..events import GROUP_NAME
+from ..events import GROUP_NAME, is_stock
 from .core import KR_SOURCES, BriefError, _s, _url, cluster_news
 
 NEAR = 7          # 같은 묶음에서 이 일수 안의 후보·기록은 같은 사건
@@ -24,6 +24,14 @@ BEFORE, AFTER = 3, 2   # 찾는 기간: 첫 후보 3일 전 ~ 마지막 후보 2
 WHERE = {"us": ("미국",), "kr": ("한국",), "fx": ("한국", "미국"), "copper": ("미국", "한국"),
          "usrate": ("미국",), "oil": ("미국", "한국")}   # 묶음마다 볼 기사(GROUP_NAME과 같은 키 — tests/test_events.py가 확인)
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def where(grp: str) -> tuple[str, ...]:
+    """사건 묶음 → 기사를 볼 지역. 즐겨찾기 종목은 한국 종목이면 한국, 미국 종목은 미국, 나라별 ETF(W:)는 둘 다."""
+    if is_stock(grp):
+        m = grp.split(":", 1)[0]
+        return ("한국",) if m == "KR" else ("미국", "한국") if m == "W" else ("미국",)
+    return WHERE[grp]
 
 
 def _d(v) -> date:
@@ -83,7 +91,7 @@ def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str
     todo: dict[str, list[dict]] = {}
     for qid, det in details.items():
         grp = (det or {}).get("group")
-        if grp not in GROUP_NAME:
+        if grp not in GROUP_NAME and not is_stock(grp):
             continue
         for e in det.get("events") or []:
             d = _d(e["date"])
@@ -100,10 +108,12 @@ def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str
             last = max(_d(c.get("end") or c["date"]) for c in g)   # 몇 주 급변은 끝난 날까지
             ind = [{k: c.get(k) for k in ("id", "name", "date", "kind", "change", "ratio", "value", "start", "end", "extreme") if c.get(k) is not None}
                    for c in g]
-            out.append({"date": key.isoformat(), "group": grp, "groupName": GROUP_NAME[grp], "retry": retry is not None,
+            out.append({"date": key.isoformat(), "group": grp, "groupName": GROUP_NAME.get(grp) or names.get(grp, grp),
+                        "retry": retry is not None,
                         "window": {"from": (first - timedelta(days=BEFORE)).isoformat(), "to": min(last + timedelta(days=AFTER), day).isoformat()},
                         "indicators": ind})
     out.sort(key=lambda e: e["date"], reverse=True)
+    out.sort(key=lambda e: is_stock(e["group"]))   # 시장 지표 묶음 먼저(사용자 확정), 같은 쪽 안에서는 최근 날짜 먼저
     return out if cap is None else out[:cap]
 
 
@@ -123,7 +133,11 @@ def build_input(day, events: list[dict], hints: dict[str, dict], news_rows: list
         e["hints"] = {f"{d}:{q}": w for d in sorted(dates) for q, w in (hints.get(d) or {}).items() if q in qids}
         lo, hi = e["window"]["from"], e["window"]["to"]
         rows = [r for r in news_rows if lo <= str(r["published_at"])[:10] <= hi
-                and ("한국" if r.get("source") in KR_SOURCES else "미국") in WHERE[e["group"]]]
+                and ("한국" if r.get("source") in KR_SOURCES else "미국") in where(e["group"])]
+        if is_stock(e["group"]):   # 종목은 제목에 이름이나 코드가 나온 기사만(없으면 AI가 직접 찾는다)
+            code = e["group"].split(":", 1)[1]
+            keys = [k for k in (e.get("groupName"), code) if k and len(k) >= 2]
+            rows = [r for r in rows if any(k.lower() in str(r.get("title") or "").lower() for k in keys)]
         e["news"] = [{k: c[k] for k in ("outlets", "titles", "articles")} for c in cluster_news(rows)[:NEWS_PER]]
     return {"date": str(day), "events": events}
 
@@ -138,6 +152,11 @@ def _source(x: Any, lo: str, hi: str) -> dict:
     if not url:
         raise BriefError("근거 기사 주소 없음")
     return {"outlet": _s(x.get("outlet"), "outlet", 40), "date": d, "title": _s(x.get("title"), "source.title", 140), "url": url}
+
+
+def _label(grp) -> str:
+    """공개 로그용 묶음 이름. 즐겨찾기 종목은 누가 무엇을 담았는지 드러나지 않게 종목을 적지 않는다."""
+    return "즐겨찾기 종목" if is_stock(grp) else str(grp)
 
 
 def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
@@ -168,11 +187,11 @@ def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
                 except BriefError as err:
                     bad.append(str(err))
             if not src:
-                notes.append(f"{key[0]} {key[1]}: 쓸 수 있는 근거 기사가 없어 '못 찾음'으로 저장" + (f"({bad[0]})" if bad else ""))
+                notes.append(f"{key[0]} {_label(key[1])}: 쓸 수 있는 근거 기사가 없어 '못 찾음'으로 저장" + (f"({bad[0]})" if bad else ""))
                 rows.append({**base, "status": "none", "title": None, "what": None, "why": None, "sources": []})
                 continue
             rows.append({**base, "status": "found", "title": _s(x.get("title"), "title", 40), "what": _s(x.get("what"), "what", 300),
                          "why": _s(x.get("why"), "why", 300), "sources": src})
         except BriefError as err:
-            notes.append(f"{key[0]} {key[1]}: {err}")
+            notes.append(f"{key[0]} {_label(key[1])}: {err}")
     return rows, notes

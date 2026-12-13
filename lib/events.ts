@@ -1,10 +1,10 @@
 import 'server-only';
 import { memo } from './memo';
-import type { EventRow } from './eventMarks';
+import { isEventGroup, type EventRow } from './eventMarks';
 
 export type EventData = { rows: EventRow[]; older: string[] };
 
-/** 지표 묶음(us·kr·fx·copper)의 주요 사건 설명(market_events). 표가 없거나 DB를 못 읽으면 빈 값 — 화면은 점만(설명 대기)으로 보인다. */
+/** 지표 묶음(us·kr·fx·copper…)이나 즐겨찾기 종목('US:AAPL')의 주요 사건 설명(market_events). 표가 없거나 DB를 못 읽으면 빈 값 — 화면은 점만(설명 대기)으로 보인다. */
 export function getEvents(grp: string, since: string): Promise<EventData> {
   return memo(`events:${grp}:${since}`, 300_000, () => readEvents(grp, since), (v) => v.rows.length > 0);
 }
@@ -12,7 +12,7 @@ export function getEvents(grp: string, since: string): Promise<EventData> {
 async function readEvents(grp: string, since: string): Promise<EventData> {
   const url = process.env.DATABASE_URL;
   const empty: EventData = { rows: [], older: [] };
-  if (!url || !/^[a-z]+$/.test(grp) || !/^\d{4}-\d{2}-\d{2}$/.test(since)) return empty;
+  if (!url || !isEventGroup(grp) || !/^\d{4}-\d{2}-\d{2}$/.test(since)) return empty;
   try {
     const { neon } = await import('@neondatabase/serverless');
     const sql = neon(url);
