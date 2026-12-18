@@ -204,13 +204,15 @@ const PENDING_PM_PR = [
 ];
 
 // 공개 로그 예외가 남았는데 로드맵 0.18이 끝난 것으로 적히면 문제로 돌려준다.
+// 예외가 남았다고 보는 조건: pending 있음, 매뉴얼에 MANUAL_MARK, 매뉴얼에 CODEX_MARK 중 하나라도 있으면.
 const MANUAL_MARK = '지금 이 규칙과 어긋나는 보호 경로';
 const CODEX_MARK = '`codex-login.yml`(승인 코드 출력)';
 export function securityStatusProblems(roadmap, pending, manualText) {
   const manual = String(manualText ?? '');
   const a = (pending ?? []).length > 0;
   const b = manual.includes(MANUAL_MARK);
-  if (!a && !b) return [];
+  const c = manual.includes(CODEX_MARK);
+  if (!a && !b && !c) return [];
   const setup = Array.isArray(roadmap?.setup) ? roadmap.setup : [];
   const item = setup.find((x) => x?.id === '0.18');
   if (!item) return ['0.18: 항목 없음'];
@@ -468,6 +470,18 @@ test('securityStatusProblems: 합성 사례', () => {
   assert.deepEqual(securityStatusProblems(rm('todo', 'deploy-cf codex-login'), p1, `${MARK} ${CODEX}`), []);
   assert.doesNotThrow(() => securityStatusProblems(undefined, undefined, undefined));
   assert.deepEqual(securityStatusProblems(undefined, undefined, undefined), []);
+});
+
+test('securityStatusProblems: codex-login 표시만 남아도 done/na 거부', () => {
+  assert.deepEqual(securityStatusProblems(rm('done', 'codex-login'), [], CODEX), ['0.18: 공개 로그 예외가 남았는데 done']);
+  assert.deepEqual(securityStatusProblems(rm('na', 'codex-login'), [], CODEX), ['0.18: 공개 로그 예외가 남았는데 na']);
+  assert.deepEqual(securityStatusProblems(rm('doing', 'codex-login 남음'), [], CODEX), []);
+  assert.deepEqual(securityStatusProblems(rm('doing', '메모'), [], CODEX), ['0.18: note에 codex-login 없음']);
+  assert.deepEqual(securityStatusProblems(rm('done', ''), [], 'codex-login 문장만 있음'), []);
+  assert.deepEqual(securityStatusProblems(rm('done', ''), [], ''), []);
+  assert.deepEqual(securityStatusProblems(undefined, undefined, undefined), []);
+  assert.deepEqual(securityStatusProblems(undefined, [], undefined), []);
+  assert.deepEqual(securityStatusProblems(undefined, undefined, ''), []);
 });
 
 test('실제 로드맵 0.18 상태 = 공개 로그 예외와 일치', () => {
