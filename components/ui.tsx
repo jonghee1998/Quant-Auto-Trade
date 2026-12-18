@@ -23,7 +23,7 @@ export function Connecting({ reason }: { reason?: string }) {
   );
 }
 
-/** 아래 탭은 시장·투자 두 칸. 내 정보는 탭이 아니라 화면 오른쪽 위 사람 아이콘(AccountLink)으로 간다. */
+/** 아래 탭은 시장·투자 두 칸. 내 정보는 탭이 아니라 화면 오른쪽 위 사람 아이콘(components/AccountLink)으로 간다. */
 export const TABS = [
   { key: 'market', href: '/', label: '시장' },
   { key: 'invest', href: '/invest', label: '투자' },
@@ -36,18 +36,6 @@ export function TabBar({ on }: { on?: (typeof TABS)[number]['key'] }) {
         {TABS.map((t) => <Link key={t.key} href={t.href} className={on === t.key ? 'on' : ''}>{t.label}</Link>)}
       </div>
     </nav>
-  );
-}
-
-/** 오른쪽 위 내 정보 아이콘. 로그인 여부와 관계없이 /me로 간다(로그아웃이면 그 화면에 로그인·가입 버튼이 있다). */
-export function AccountLink() {
-  return (
-    <Link href="/me" className="acct" aria-label="내 정보" title="내 정보">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-        <circle cx="12" cy="8" r="4" />
-        <path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5" />
-      </svg>
-    </Link>
   );
 }
 

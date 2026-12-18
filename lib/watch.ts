@@ -9,6 +9,30 @@ export const WATCH_EVENT = 'quant-watch';
 export const MAX_WATCH = 50;
 
 let account = false; // 계정에도 저장하나(로그인 확인됨)
+let admin = false; // 로그인한 아이디가 관리자인가(서버가 알려 준 값, 표시용)
+/** 로그인·관리자 상태를 알아냈을 때 보내는 이벤트(오른쪽 위 내 정보 아이콘이 듣는다). */
+export const ACCOUNT_EVENT = 'quant-account';
+
+/** 로그인한 아이디가 관리자인가(표시용 — 관리자 화면 자체는 서버가 다시 확인한다). */
+export function isAdmin(): boolean {
+  return admin;
+}
+
+/** /api/me/favorites 응답에서 로그인·관리자 상태를 읽는다. 순수 함수. */
+export function accountState(j: { signedIn?: boolean; admin?: boolean; items?: string[] | null } | null): { items: string[] | null; admin: boolean } {
+  if (!j?.signedIn) return { items: null, admin: false };
+  return { items: j.items ?? [], admin: j.admin === true };
+}
+
+function setAccount(signedIn: boolean, isAdminNow: boolean): void {
+  account = signedIn;
+  admin = signedIn && isAdminNow;
+  try {
+    window.dispatchEvent(new Event(ACCOUNT_EVENT));
+  } catch {
+    /* 서버에서 부를 일은 없지만 안전하게 */
+  }
+}
 
 /** 로그인 확인됨(계정에도 저장 중)인가. 별 옆 안내 문구가 쓴다. */
 export function isAccount(): boolean {
@@ -58,21 +82,19 @@ export function mergeWatch(server: string[], local: string[]): { merged: string[
  * 로그인 안 했으면 아무것도 바꾸지 않는다. 결과: 로그인했나.
  */
 export async function syncWatch(): Promise<boolean> {
-  let items: string[] | null = null;
+  let st: { items: string[] | null; admin: boolean } = { items: null, admin: false };
   try {
     const r = await fetch('/api/me/favorites', { cache: 'no-store' });
-    if (r.ok) {
-      const j = (await r.json()) as { signedIn?: boolean; items?: string[] | null };
-      items = j.signedIn ? j.items ?? [] : null;
-    }
+    if (r.ok) st = accountState((await r.json()) as { signedIn?: boolean; admin?: boolean; items?: string[] | null });
   } catch {
     return false;
   }
+  const items = st.items;
   if (!items) {
-    account = false;
+    setAccount(false, false);
     return false;
   }
-  account = true;
+  setAccount(true, st.admin);
   const { merged, toAdd } = mergeWatch(items, readWatch());
   writeWatch(merged);
   if (toAdd.length) await sendFavorites({ add: toAdd });
