@@ -128,6 +128,7 @@ jobs:
         with:
           name: screens
           path: .screens/
+          include-hidden-files: true   # .screens는 숨김 폴더라 이 줄 없으면 upload-artifact v4가 빼고 올린다(허브 엔진 2.104.1)
           retention-days: 14
           if-no-files-found: ignore
 
