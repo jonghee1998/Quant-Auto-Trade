@@ -77,7 +77,7 @@
       "id": "0.13",
       "title": "Cloudflare Workers 배포",
       "status": "done",
-      "note": "deploy-cf.yml · Secrets 등록 확인 · 배포 실행 48981506642(2026-12-12 빌드·배포·점검 통과)"
+      "note": "deploy-cf.yml · Secrets 등록 확인 · 배포 실행 48981506642(2026-12-12 빌드·배포·점검 통과) · 2026-12-18 wrangler.jsonc keep_vars: true(배포가 Cloudflare 화면에서 넣은 ADMIN_LOGIN_IDS 같은 값을 지우지 않게, tests/deploy-config.test.mjs)"
     },
     {
       "id": "0.14",

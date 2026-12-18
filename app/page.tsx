@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { AccountLink, Connecting, TabBar, MarketSeg, Read, Signed } from '../components/ui';
+import { Connecting, TabBar, MarketSeg, Read, Signed } from '../components/ui';
+import AccountLink from '../components/AccountLink';
 import { getMarket } from '../lib/source';
 import { num, pct, moveLabel, quoteDigits, sentences, shortName, tone } from '../lib/format';
 import HotNews from './HotNews';

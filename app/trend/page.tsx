@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { AccountLink, Connecting, Planned, TabBar, MarketSeg } from '../../components/ui';
+import { Connecting, Planned, TabBar, MarketSeg } from '../../components/ui';
+import AccountLink from '../../components/AccountLink';
 import WatchList from './WatchList';
 import { getMarket } from '../../lib/source';
 import TrendList from './TrendList';

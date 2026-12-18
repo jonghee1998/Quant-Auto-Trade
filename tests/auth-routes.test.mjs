@@ -185,6 +185,11 @@ test('관리자 표시는 서버 설정 ADMIN_LOGIN_IDS로만', async () => {
   process.env.ADMIN_LOGIN_IDS = 'fakeboss';
   try {
     assert.equal((await (await meGET(req('/api/auth/me', null, { method: 'GET', cookie: c }))).json()).user.admin, true);
+    // 오른쪽 위 아이콘의 관리자 점도 같은 설정으로만 켜진다
+    assert.equal((await (await favGET(req('/api/me/favorites', null, { method: 'GET', cookie: c }))).json()).admin, true);
+    process.env.ADMIN_LOGIN_IDS = 'someoneelse';
+    assert.equal((await (await favGET(req('/api/me/favorites', null, { method: 'GET', cookie: c }))).json()).admin, false);
+    assert.equal((await (await meGET(req('/api/auth/me', null, { method: 'GET', cookie: c }))).json()).user.admin, false);
   } finally {
     if (before === undefined) delete process.env.ADMIN_LOGIN_IDS;
     else process.env.ADMIN_LOGIN_IDS = before;
@@ -214,7 +219,7 @@ test('즐겨찾기: 로그인해야 쓰고, 더하기·빼기·중복·모양 �
   // 로그아웃 상태 GET은 200(모든 화면이 부른다 — 401이면 브라우저 페이지 오류, screens 검사 실패)
   const out = await favGET(req('/api/me/favorites', null, { method: 'GET' }));
   assert.equal(out.status, 200);
-  assert.deepEqual(await out.json(), { signedIn: false, items: null });
+  assert.deepEqual(await out.json(), { signedIn: false, admin: false, items: null });
   assert.equal((await favPOST(req('/api/me/favorites', { add: ['US:XLK'] }))).status, 401);
   let r = await favPOST(req('/api/me/favorites', { add: ['US:XLK', 'KR:TEST01', 'US:XLK'] }, { cookie: c1 }));
   assert.deepEqual((await r.json()).items.sort(), ['KR:TEST01', 'US:XLK']);
@@ -222,7 +227,7 @@ test('즐겨찾기: 로그인해야 쓰고, 더하기·빼기·중복·모양 �
   assert.deepEqual((await r.json()).items, ['KR:TEST01']);
   assert.equal((await favPOST(req('/api/me/favorites', { add: ['bad'] }, { cookie: c1 }))).status, 400);
   assert.equal((await favPOST(req('/api/me/favorites', { drop: 'XX:1' }, { cookie: c1 }))).status, 400);
-  assert.deepEqual(await (await favGET(req('/api/me/favorites', null, { method: 'GET', cookie: c2 }))).json(), { signedIn: true, items: [] });
+  assert.deepEqual(await (await favGET(req('/api/me/favorites', null, { method: 'GET', cookie: c2 }))).json(), { signedIn: true, admin: false, items: [] });
 });
 
 test('같은 출처·JSON만: 다른 사이트 Origin은 403(DB에 닿지 않음), 형식이 틀리면 415·400', async () => {

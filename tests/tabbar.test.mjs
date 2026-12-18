@@ -23,9 +23,34 @@ test('아래 탭은 시장·투자 두 칸이고 내 정보는 없다', () => {
 });
 
 test('내 정보 아이콘은 /me로 가고 이름이 붙어 있다', () => {
-  const icon = ui.slice(ui.indexOf('export function AccountLink'));
+  const icon = read('components/AccountLink.tsx');
   assert.match(icon, /href="\/me"/);
-  assert.match(icon, /aria-label="내 정보"/, '화면 읽기 프로그램용 이름이 없다');
+  assert.match(icon, /aria-label=\{label\}/, '화면 읽기 프로그램용 이름이 없다');
+  assert.match(icon, /'내 정보 \(관리자\)' : '내 정보'/);
+});
+
+// 사용자 요청(2026-12-18): 관리자로 로그인했을 때만 아이콘에 점, 내 정보에 '관리자' 표시와 관리자 화면 버튼.
+test('관리자 표시는 관리자일 때만 그린다(아이콘 점·내 정보 표시·관리자 화면 버튼)', () => {
+  const icon = read('components/AccountLink.tsx');
+  assert.match(icon, /\{admin && <span className="acct-admin"/, '아이콘 점이 관리자 조건 밖에 있다');
+  assert.equal(icon.match(/className="acct-admin"/g).length, 1, '관리자 점이 조건 없이 한 번 더 그려진다');
+  assert.match(icon, /isAdmin\(\)/, '아이콘이 로그인 확인 결과(isAdmin)를 읽지 않는다');
+  const me = read('app/me/page.tsx');
+  assert.match(me, /admin: isAdminLoginId\(s\.loginId\)/, '내 정보가 서버 설정으로 관리자 여부를 정하지 않는다');
+  assert.match(me, /\{user\.admin && <span className="tag ok">관리자<\/span>\}/, "'관리자' 표시가 없거나 조건 밖에 있다");
+  assert.match(me, /\{user\.admin && <Link href="\/admin"/, '관리자 화면 버튼이 없거나 조건 밖에 있다');
+  assert.equal(me.match(/href="\/admin"/g).length, 1);
+  assert.match(read('app/globals.css'), /\.acct-admin \{[^}]*position:absolute/, '관리자 점 모양(CSS)이 없다');
+});
+
+test('로그인 확인 응답 읽기: 관리자 점은 로그인했고 서버가 admin:true라고 할 때만', async () => {
+  const { accountState } = await import('../lib/watch.ts');
+  assert.deepEqual(accountState({ signedIn: true, admin: true, items: ['US:XLK'] }), { items: ['US:XLK'], admin: true });
+  assert.deepEqual(accountState({ signedIn: true, admin: false, items: [] }), { items: [], admin: false });
+  assert.deepEqual(accountState({ signedIn: true, items: null }), { items: [], admin: false });
+  assert.deepEqual(accountState({ signedIn: false, admin: true, items: null }), { items: null, admin: false });
+  assert.deepEqual(accountState({ signedIn: true, admin: 'true', items: [] }), { items: [], admin: false });
+  assert.deepEqual(accountState(null), { items: null, admin: false });
 });
 
 test('시장(오늘·트렌드)·투자 화면 제목 줄에 내 정보 아이콘이 있다', () => {
