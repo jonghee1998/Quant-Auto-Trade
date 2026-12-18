@@ -99,6 +99,7 @@ _마지막 갱신: 2026-12-13 (로드맵 0.18 진행 중으로 되돌림·SEC �
     - 반영됨(이 계획): setup id 0.1~0.20 중 하나라도 없으면 phase 0 상태와 관계없이 실패(evidenceProblems REQUIRED_SETUP_IDS, tests/roadmap.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
     - 반영됨(이 계획): 공개 로그 예외 2곳이 남아 로드맵 setup 0.18을 doing으로 되돌림(phase 0 note에 0.18 남은 일), 0.14 note에 SEC_USER_AGENT 확인 추가, phase 2 note의 상세 화면 실데이터는 완료로 고침. 새 검사 securityStatusProblems(tests/public-log.test.mjs): PENDING_PM_PR가 비어 있지 않거나 docs/ORCH_MANUAL.md에 '지금 이 규칙과 어긋나는 보호 경로' 문장이 있으면 0.18은 done/na가 될 수 없음. deploy-cf PM PR은 같은 PR에서 PENDING_PM_PR를 []로, ORCH_MANUAL 그 문단에서 deploy-cf를 빼야 하며, 허브 codex-login이 고쳐지고 그 문단을 지운 뒤에만 0.18을 done으로 바꾼다.
     - 반영됨(이 계획): securityStatusProblems가 codex-login 승인 코드 표시만 남아도 0.18 done/na를 거부(tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
+    - 반영됨(이 계획): 공개 로그 검사 OUT_CMDS에 변환 명령 tr·cut·sort·uniq·rev·fold·jq·base64·xxd·od 추가(sort -o/--output은 제외, uniq IN OUT은 과잉 탐지 허용), 지원·비지원 사례 테스트(tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
 
 ## 계획 작성 체크리스트
 - 실제 코드 확인, 기존 테스트 충돌, 기계로 확인할 수 있는 done_when, 실패·경계 경우(휴장일·결측·분할·호출 제한).
