@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { AccountLink, Planned, TabBar } from '../../components/ui';
+import { Planned, TabBar } from '../../components/ui';
+import AccountLink from '../../components/AccountLink';
 import LabMatrix from '../../components/LabMatrix';
 import { ROUNDS, labTally } from '../../lib/labRounds';
 

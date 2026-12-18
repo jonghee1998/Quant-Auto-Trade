@@ -25,7 +25,7 @@ export default async function Me() {
       <div className="head" style={{ paddingTop: 0 }}><h1>내 정보</h1></div>
       {user ? (
         <section className="card">
-          <h2>{user.loginId}</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><h2>{user.loginId}</h2>{user.admin && <span className="tag ok">관리자</span>}</div>
           <div className="row"><span>관심 종목</span><Link href="/trend" className="sub">{user.count}개 ›</Link></div>
           <p className="sub" style={{ lineHeight: 1.55, marginTop: 10 }}>
             관심 종목(☆)은 이 계정에 저장돼 어느 기기에서나 같게 보여요. 즐겨찾기한 종목의 주요 사건은 다음 날부터 붙어요.
