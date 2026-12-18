@@ -3,13 +3,15 @@
 // 범위 밖: 파일 디스크립터 복제·추가 FD(>&3, 3>, 4>&2), 표준 입력의 부분 읽기·소비 추적
 // (read·mapfile·readarray·dd·head -n 0 등 옵션 해석), 분기·반복별 변수 추적, 셸 함수 인자,
 // eval·bash -c·sh -c 안쪽, 프로세스 치환 <(…)·>(…), 그룹 { }·( )의 입력 공유, sed w 명령,
-// 경로 표기 정규화(tmp//body, tmp/./body).
+// 경로 표기 정규화(tmp//body, tmp/./body), uniq IN OUT처럼 위치 인자로 출력 파일을 주는 형태는
+// 읽기 명령으로 본다(과잉 탐지 허용), 목록에 없는 변환 명령(iconv·column·strings·hexdump·python 등).
 // 또 공개 로그 예외가 남아 있으면(PENDING_PM_PR·매뉴얼 표시 문장) 로드맵 0.18이 done/na일 수 없다(securityStatusProblems).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 
-const OUT_CMDS = new Set(['head', 'cat', 'tail', 'sed', 'less', 'more', 'tee', 'tac', 'nl', 'awk', 'grep']);
+const OUT_CMDS = new Set(['head', 'cat', 'tail', 'sed', 'less', 'more', 'tee', 'tac', 'nl', 'awk', 'grep',
+  'tr', 'cut', 'sort', 'uniq', 'rev', 'fold', 'jq', 'base64', 'xxd', 'od']);
 const KEYWORDS = new Set(['if', 'then', 'do', 'else', 'elif', 'while', 'until', '!', '{', '}', 'time']);
 const SAFE_SINK = new Set(['wc', 'rm', 'cksum', 'md5sum', 'sha256sum', 'true', ':']);
 const PRINT_CMDS = new Set(['echo', 'printf']);
@@ -159,8 +161,13 @@ function pipelines(text) {
   return out.map((p) => p.filter((a) => a.cmd)).filter((p) => p.length);
 }
 
+// sort의 출력이 파일로 가는가(-o FILE, -oFILE, --output=FILE)
+const sortToFile = (a) =>
+  a.cmd === 'sort' && a.args.some((x) => x.startsWith('-o') || x.startsWith('--output='));
+
 const isReader = (a) =>
   OUT_CMDS.has(a.cmd) &&
+  !sortToFile(a) &&
   !(a.cmd === 'grep' && a.args.some((x) => /^-\w*q/.test(x))) &&
   !(a.cmd === 'sed' && a.args.some((x) => /^-\w*i/.test(x)));
 
@@ -178,7 +185,8 @@ export function publicLogProblems(workflows) {
       const found = new Set();
       for (const p of pipes) {
         const last = p[p.length - 1];
-        const closed = last.redir || SAFE_SINK.has(last.cmd) || (last.cmd === 'grep' && !isReader(last));
+        const closed = last.redir || SAFE_SINK.has(last.cmd) || (last.cmd === 'grep' && !isReader(last)) ||
+          sortToFile(last);
         if (closed || p[0].mode === 'capture') continue;
         for (const a of p) {
           if (a.redir) continue;
@@ -488,4 +496,43 @@ test('실제 로드맵 0.18 상태 = 공개 로그 예외와 일치', () => {
   const roadmap = JSON.parse(readFileSync(new URL('../docs/roadmap.json', import.meta.url), 'utf8'));
   const manual = readFileSync(new URL('../docs/ORCH_MANUAL.md', import.meta.url), 'utf8');
   assert.deepEqual(securityStatusProblems(roadmap, PENDING_PM_PR, manual), []);
+});
+
+test('변환 명령: tr·cut·sort·uniq·rev·fold·jq·base64·xxd·od 지원 범위', () => {
+  const direct = ['x.yml:1 응답 본문 출력 (curl 표준 출력)'];
+  for (const c of [
+    'tr -s x', 'cut -c1-80', 'sort', 'uniq', 'rev', 'fold -w 80', 'jq .', 'jq -r .a',
+    'base64', 'xxd', 'od -c', 'tr a b | cut -c1-5',
+  ]) {
+    assert.deepEqual(bad(`curl -s "$u" | ${c}`), direct, c);
+  }
+  assert.deepEqual(bad('echo "$(curl -s "$u" | tr a b)"'), direct);
+
+  const file = ['x.yml:2 응답 본문 출력 (body.html)'];
+  for (const c of [
+    'cut -c1-80 body.html', 'sort body.html', 'uniq body.html', 'rev body.html',
+    'fold body.html', 'jq . body.html', 'base64 body.html', 'xxd body.html',
+    'od -c body.html', 'tr a b < body.html',
+    'uniq body.html out.txt', // 위치 인자 출력 파일은 지원하지 않음(과잉 탐지 고정)
+  ]) {
+    assert.deepEqual(bad(`${C}${c}`), file, c);
+  }
+
+  for (const c of [
+    'curl -s "$u" | tr -s x | wc -c', 'curl -s "$u" | tr -s x > out.txt',
+    'curl -s "$u" | jq . > /dev/null', 'curl -s "$u" | sort | sha256sum',
+    'x=$(curl -s "$u" | tr a b)', 'curl -s "$u" | sort -o out.txt',
+    'curl -s "$u" | sort -onotes.txt', 'curl -s "$u" | sort --output=out.txt',
+    'curl -s "$u" | tr a b | sort -o out.txt',
+    'curl -s "$u" | iconv -f a -t b', // 목록에 없는 변환 명령은 범위 밖
+  ]) {
+    assert.deepEqual(bad(c), [], c);
+  }
+  for (const c of [
+    'sort -o sorted.txt body.html', 'sort -osorted.txt body.html',
+    'sort --output=sorted.txt body.html', 'cat body.html | sort -o out.txt',
+    'tr a b < body.html > out.txt', 'jq . body.html | wc -c', 'cut -c1-5 notes.txt',
+  ]) {
+    assert.deepEqual(bad(`${C}${c}`), [], c);
+  }
 });
