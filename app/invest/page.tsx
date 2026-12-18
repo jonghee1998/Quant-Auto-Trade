@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Planned, TabBar } from '../../components/ui';
+import { AccountLink, Planned, TabBar } from '../../components/ui';
 import LabMatrix from '../../components/LabMatrix';
 import { ROUNDS, labTally } from '../../lib/labRounds';
 
@@ -8,7 +8,7 @@ export default function InvestPage() {
   return (
     <main className="page">
       <div className="head" style={{ display: 'block' }}>
-        <h1>투자</h1>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><h1>투자</h1><AccountLink /></div>
         <p className="sub" style={{ margin: '6px 0 0' }}>국내 상장 ETF로 S&amp;P 500 원화 보유보다 나은 규칙을 찾아요. 못 찾으면 S&amp;P 500 보유가 기본이에요.</p>
       </div>
       <section className="card dark">

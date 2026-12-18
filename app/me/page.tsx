@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { cookies } from 'next/headers';
-import { TabBar } from '../../components/ui';
+import { Back, TabBar } from '../../components/ui';
 import LogoutButton from '../../components/account/LogoutButton';
 import { isAdminLoginId } from '../../lib/auth/core';
 import { listFavorites, readSession } from '../../lib/auth/store';
@@ -8,7 +8,7 @@ import { listFavorites, readSession } from '../../lib/auth/store';
 export const dynamic = 'force-dynamic';
 export const metadata = { title: '내 정보 · Quant Auto Trade' };
 
-/** 내 정보: 로그인한 사람만의 화면(지금은 관심 종목 수, 나중에 개인 실험 결과). */
+/** 내 정보: 로그인한 사람만의 화면(지금은 관심 종목 수, 나중에 개인 실험 결과). 탭이 아니라 시장·투자 화면 오른쪽 위 아이콘으로 들어온다. */
 export default async function Me() {
   const cookie = (await cookies()).toString();
   let user: { loginId: string; count: number; admin: boolean } | null = null;
@@ -21,7 +21,8 @@ export default async function Me() {
   }
   return (
     <main className="page">
-      <div className="head"><h1>내 정보</h1></div>
+      <Back href="/" label="시장" />
+      <div className="head" style={{ paddingTop: 0 }}><h1>내 정보</h1></div>
       {user ? (
         <section className="card">
           <h2>{user.loginId}</h2>
@@ -47,7 +48,7 @@ export default async function Me() {
           )}
         </section>
       )}
-      <TabBar on="me" />
+      <TabBar />
     </main>
   );
 }
