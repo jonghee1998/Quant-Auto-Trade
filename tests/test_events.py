@@ -133,3 +133,170 @@ def test_build_puts_events_and_group_in_indicator_detail():
     out = DT.build({"universe": []}, us, pd.DataFrame(), {}, {})
     assert out["Q:spx"]["group"] == "us" and any(x["kind"] == "day" for x in out["Q:spx"]["events"])
     json.dumps(out, allow_nan=False)
+
+
+def _slow_slide(n_before=320, days=20, step=-1.0, n_after=40, seed=3):
+    """평소 하루 1% 안팎으로 움직이다가 20거래일 동안 매일 1%씩 빠지는 시세(하루·5일로는 평소의 2.5배가 안 됨)."""
+    lead = np.full(10, -0.2 if step > 0 else 0.2)                       # 급락 직전 열흘은 살짝 올라 꼭대기가 분명하게
+    r = np.r_[_quiet(n_before - 10, seed=seed), lead, np.full(days, step), -np.sign(step) * np.full(min(n_after, 5), 0.8),
+              _quiet(max(n_after - 5, 0), seed=seed + 1, sd=0.3)]                # 끝난 뒤 닷새 되돌림 → 바닥이 분명하게
+    return _series(r), n_before
+
+
+def _slides_near(s, k0, **kw):
+    """급락 부근(시작 30거래일 전부터)의 몇 주 급변만 — 앞쪽 무작위 시세에서 우연히 생긴 흐름은 뺀다."""
+    lo = s.index[k0 - 30].strftime("%Y-%m-%d")
+    return [x for x in EV.candidates(s, keep=999, show=999, **kw) if x["kind"] == "slide" and x["date"] >= lo]
+
+
+def test_slow_multi_week_slide_is_caught_from_its_start():
+    # 2026-12-13 회귀: 구리가 몇 주에 걸쳐 약 20% 빠졌는데 하루·5일 기준에 안 걸려 시작 무렵 점이 없었다.
+    s, k0 = _slow_slide()
+    c = EV.candidates(s, keep=999, show=999)
+    sl = _slides_near(s, k0)
+    peak = s.index[k0]                                                    # 급락 직전 꼭대기
+    assert len(sl) == 1
+    x = sl[0]
+    assert x["date"] == peak.strftime("%Y-%m-%d")                         # 날짜는 급락이 시작된 꼭대기
+    assert x["end"] == s.index[k0 + 20].strftime("%Y-%m-%d")              # 끝은 바닥
+    assert x["change"] < -15 and x["ratio"] >= EV.K
+    assert x["value"] == round(float(s.iloc[k0 + 20]), 4)                 # 값·그 뒤 흐름은 끝난 날 기준
+    assert x["after1w"] == round((s.iloc[k0 + 25] / s.iloc[k0 + 20] - 1) * 100, 2)
+    near = [y for y in c if y["kind"] in ("day", "5d") and abs((pd.Timestamp(y["date"]) - peak).days) <= 10]
+    assert not near                                                       # 하루·5일 기준으로는 시작 무렵이 안 잡힌다
+
+
+def test_slide_is_one_event_not_many_overlapping_windows():
+    s, k0 = _slow_slide(days=35)
+    sl = _slides_near(s, k0)
+    assert len(sl) == 1 and sl[0]["change"] < -25
+
+
+def test_unfinished_slide_waits_until_it_stops():
+    s, k0 = _slow_slide(n_after=3)                                        # 바닥이 사흘 전 → 끝이 아직 바뀔 수 있다
+    assert not _slides_near(s, k0)
+
+
+def test_slow_rise_is_a_slide_too_and_quiet_series_has_few():
+    s, k0 = _slow_slide(step=1.0)
+    up = _slides_near(s, k0)
+    assert len(up) == 1 and up[0]["change"] > 15
+    n = [sum(x["kind"] == "slide" for x in EV.candidates(_series(_quiet(400, seed=i)), keep=999, show=999)) for i in range(40)]
+    assert sum(n) / len(n) < 1.5                                          # 아무 일 없는 시세에서 1년에 1개 안팎
+
+
+def test_slide_end_follows_new_lows_after_the_window_test_stops():
+    # Codex P2(#531): 하락이 느려져 20일 창 기준이 끊겨도 그 뒤 며칠 안에 더 내려가면 끝을 늦춰야 한다
+    # (안 그러면 아직 내려가는 중인데 '끝났다'고 내고, 끝난 날·변동률·기사 기간이 틀린다).
+    r = np.r_[np.tile([1.0, -1.0], 160), np.full(20, -1.0), np.full(8, -0.6), np.full(40, 0.3)]
+    s = _series(r)
+    sl = _slides_near(s, 320)
+    trough = int(s.values.argmin())
+    assert len(sl) == 1 and sl[0]["end"] == s.index[trough].strftime("%Y-%m-%d")   # 실제 바닥까지
+    ch = (s.iloc[trough] / s[pd.Timestamp(sl[0]["date"])] - 1) * 100
+    assert abs(sl[0]["change"] - round(ch, 2)) < 0.01
+
+
+def test_slow_tail_defers_until_the_bottom_then_ends_there():
+    # 급락 뒤 느린 하락(-0.1%/일)이 되돌림 없이 이어지면 아직 끝난 게 아니라 내지 않고(검수 #531),
+    # 느린 하락이 멈추고 되돌면 실제 바닥을 끝으로 낸다.
+    base = np.r_[np.tile([1.0, -1.0], 160), np.full(20, -1.0), np.full(15, -0.1)]
+    assert not _slides_near(_series(base), 320)
+    s = _series(np.r_[base, np.full(10, 0.5)])
+    sl = _slides_near(s, 320)
+    assert len(sl) == 1 and sl[0]["end"] == s.index[int(s.values.argmin())].strftime("%Y-%m-%d")
+
+
+def test_rebound_right_after_a_slide_is_its_own_slide():
+    # 급락 바닥에서 바로 몇 주 급반등하면 두 흐름이 바닥 하루를 함께 쓴다. 그 하루 때문에 반등이 빠지면 안 된다.
+    r = [1.0 if i % 2 else -1.0 for i in range(320)] + [-1.0] * 20 + [1.5] * 20 + [0.2 if i % 2 else -0.2 for i in range(40)]
+    s = _series(r)
+    sl = [x for x in EV.candidates(s, keep=999, show=999) if x["kind"] == "slide"]
+    bottom = s.index[340].strftime("%Y-%m-%d")
+    down = [x for x in sl if x["change"] < 0 and x["end"] == bottom]
+    up = [x for x in sl if x["change"] > 0 and x["date"] == bottom]
+    assert len(down) == 1 and len(up) == 1
+    assert up[0]["change"] > 30
+
+
+# --- 2026-12-13 지표 확대: 달러 지수·미국 10년 금리·WTI 유가 ---
+
+def test_every_group_has_news_regions():
+    """새 묶음을 GROUP_NAME에만 넣고 기사 지역(WHERE)을 빠뜨리면 아침 브리프 입력 만들기가 KeyError로 멈춘다(재발 방지)."""
+    from quant.brief import events as BE
+    assert set(BE.WHERE) == set(EV.GROUP_NAME)
+
+
+def test_new_indicators_share_groups_and_are_search_only():
+    from quant.snapshot import QUOTE_DEFS, SEARCH_ONLY, quote
+    ids = {q[0] for q in QUOTE_DEFS}
+    assert {"dollar", "us10y", "wti"} <= ids <= set(EV.GROUP)
+    assert EV.GROUP["dollar"] == EV.GROUP["us10y"] == "usrate" and EV.GROUP["wti"] == "oil"
+    # 시장 화면 목록은 그대로(원래 7개만) — 새 지표는 검색·함께 보는 지표로만 들어간다
+    assert ids - SEARCH_ONLY == {"spx", "ndx", "korea", "kosdaq", "usdkrw", "vix", "vkospi"}
+    assert quote("us10y", "미국 10년 국채 금리", _series(_quiet(30)))["searchOnly"] is True
+
+
+def _rate(levels):
+    return pd.Series(levels, index=pd.bdate_range("2025-01-02", periods=len(levels)))
+
+
+def test_rate_events_use_differences_not_percent():
+    """금리는 %p 차이로 잰다: 4.00%에서 하루 0.30%p 오른 날의 change는 +0.30(변동률 +7.5%가 아님)."""
+    rng = np.random.default_rng(5)
+    lv = 4.0 + np.cumsum(rng.normal(0, 0.03, 400))
+    lv[300:] += 0.30                                   # 300번째 거래일에 0.30%p 점프(평소 하루 0.03%p의 10배)
+    s = _rate(lv)
+    c = {x["date"]: x for x in EV.candidates(s, diff=True)}
+    d = c[s.index[300].strftime("%Y-%m-%d")]
+    assert d["diff"] is True and d["kind"] == "day"
+    assert abs(d["change"] - round(lv[300] - lv[299], 2)) < 1e-9
+    assert d["after1w"] == round(lv[305] - lv[300], 2)
+    assert all("diff" not in x for x in EV.candidates(s))   # 기본(변동률)은 표시가 없다
+
+
+def test_build_marks_rate_detail_as_diff():
+    idx = pd.bdate_range("2025-01-02", periods=300)
+    rng = np.random.default_rng(6)
+    lv = 4.0 + np.cumsum(rng.normal(0, 0.03, 300))
+    lv[260:] += 0.4
+    out = DT.build({"universe": []}, pd.DataFrame(), pd.DataFrame(), {"DGS10": pd.Series(lv, index=idx)}, {})
+    ev = out["Q:us10y"]["events"]
+    assert out["Q:us10y"]["group"] == "usrate" and ev and all(x.get("diff") for x in ev)
+
+
+def test_stock_group_shape_and_favorites_loading():
+    assert EV.is_stock("US:XLK") and EV.is_stock("KR:005930") and EV.is_stock("W:EWJ")
+    assert not EV.is_stock("us") and not EV.is_stock("Q:vix") and not EV.is_stock(None) and not EV.is_stock("US:")
+
+    class Cur:
+        def __init__(self, rows, boom):
+            self.rows, self.boom = rows, boom
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, q, args=None):
+            if self.boom:
+                raise RuntimeError("relation favorites does not exist")
+            assert "favorites" in q and "Q:" in q
+
+        def fetchall(self):
+            return self.rows
+
+    class Conn:
+        def __init__(self, rows=(), boom=False):
+            self.rows, self.boom, self.rolled = list(rows), boom, 0
+
+        def cursor(self):
+            return Cur(self.rows, self.boom)
+
+        def rollback(self):
+            self.rolled += 1
+
+    assert EV.load_favorites(Conn([("US:XLK",), ("KR:TEST01",), ("bad item",)])) == {"US:XLK", "KR:TEST01"}
+    c = Conn(boom=True)
+    assert EV.load_favorites(c) == set() and c.rolled == 1   # 표가 없어도 상세 계산은 그대로

@@ -3,8 +3,12 @@ import { Back, Connecting, Planned, TermsLink } from '../../../components/ui';
 import { getMarket } from '../../../lib/source';
 import { getDetail } from '../../../lib/detail';
 import { getFilings } from '../../../lib/filings';
-import Spark from '../../../components/Spark';
+import EventFlow from '../../../components/EventFlow';
 import Star from '../../../components/Star';
+import WatchHint from '../../../components/WatchHint';
+import { getEvents } from '../../../lib/events';
+import { buildMarks } from '../../../lib/eventMarks';
+import { sparkPoints } from '../../../lib/spark';
 import { num, pct, pp, sentences, tone } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
@@ -26,6 +30,10 @@ export default async function Stock({ params, searchParams }: { params: Promise<
   const KR = item?.market === 'KR';
   const r = item?.r ?? [null, null, null];
   const b = d.bench[item?.market ?? 'US'];
+  // 주요 사건: 누군가 ★한 종목만 수집이 후보를 만든다(det.group = 'US:AAPL' 꼴). 없으면 예전 차트 그대로.
+  const chartDates = det ? sparkPoints(det.chart).map((p) => p[0]) : [];
+  const ev = det?.group && det.events?.some((e) => e.show) && chartDates.length ? await getEvents(det.group, chartDates[0]) : { rows: [], older: [] };
+  const marks = det?.group ? buildMarks(chartDates, det.events, ev.rows) : [];
   return (
     <main className="page">
       <Back href="/trend" label="트렌드" />
@@ -35,6 +43,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
           <h1 style={{ margin: '2px 0 0', fontSize: 22 }}>{item?.name ?? code}</h1>
           {item && <Star id={`${item.market}:${item.code}`} />}
         </div>
+        {item && <WatchHint id={`${item.market}:${item.code}`} />}
       </div>
       {d.sample || !item ? <Connecting reason={d.sample ? d.sampleReason : '이 종목은 아직 수집 대상이 아니에요'} /> : <section className="card">
         <h2>기간 수익률</h2>
@@ -71,9 +80,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
         </>
       ) : item && <div className="sub" style={{ margin: '12px 16px 0' }}>오늘은 AI 해석이 없어요. 트렌드 TOP 15 중 이유를 찾은 종목만 써요.</div>}
       {item && (st && st.days >= 20 ? (
-        <section className="card">
-          <h2>1년 흐름과 위험</h2>
-          {det && <Spark points={det.chart} digits={KR ? 0 : 2} />}
+        <EventFlow points={det?.chart ?? []} digits={KR ? 0 : 2} unit="" marks={marks} whyLabel="왜 주가가 움직였나" hidden={ev.older.length} title="1년 흐름과 위험">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: '10px 12px', marginTop: 12, fontSize: 13 }}>
             <Stat label="52주 위치" value={st.pos == null ? '—' : `${st.pos}%`} hint={`최저 ${num(st.low, 2)} ~ 최고 ${num(st.high, 2)} 사이(100% = 최고)`} />
             <Stat label="장기 추세" value={st.ma200 == null ? '—' : st.ma200 >= 0 ? '200일선 위' : '200일선 아래'} hint={st.ma200 == null ? '데이터 200일 미만' : `200일 평균보다 ${pct(st.ma200)}`} />
@@ -82,7 +89,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
             <Stat label="베타" value={st.beta == null ? '—' : String(st.beta)} hint={`${item.market === 'KR' ? '코스피' : 'S&P 500'}가 1% 움직일 때의 평균 움직임`} />
             <Stat label="데이터" value={`${st.days}거래일`} hint={`${det?.date ?? ''} 기준`} />
           </div>
-        </section>
+        </EventFlow>
       ) : <Connecting reason="1년 흐름·위험은 다음 수집 뒤 채워져요" />)}
       {item && item.kind === '주식' && item.market !== 'W' ? (<>{f && f.quarters.length ? (
         <section className="card">

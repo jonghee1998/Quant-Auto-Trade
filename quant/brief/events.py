@@ -3,7 +3,7 @@
 후보 날짜는 숫자로 고른다(quant/events.py → item_detail Q:<지표>.events). 여기서는
 ① 아직 설명이 없는 후보만 골라 AI 입력을 만들고(build_input),
 ② AI가 쓴 설명을 검사해 market_events 줄로 바꾼다(check_events).
-같은 묶음(미국 증시·한국 증시·환율·구리)에서 7일 안의 후보는 사건 하나로 찾는다.
+같은 묶음(미국 증시·한국 증시·환율·구리·미국 금리와 달러·유가)에서 7일 안의 후보는 사건 하나로 찾는다.
 이 기록은 화면 설명용이다. 백테스트·신호 입력으로 쓰지 않는다.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-from ..events import GROUP_NAME
+from ..events import GROUP_NAME, is_stock
 from .core import KR_SOURCES, BriefError, _s, _url, cluster_news
 
 NEAR = 7          # 같은 묶음에서 이 일수 안의 후보·기록은 같은 사건
@@ -21,8 +21,17 @@ MAX_TRIES = 2
 CAP = 15          # 하루에 찾는 사건 수(처음 며칠은 밀린 1년치를 나눠 찾는다)
 NEWS_PER = 10     # 사건 하나에 주는 기사 묶음 수
 BEFORE, AFTER = 3, 2   # 찾는 기간: 첫 후보 3일 전 ~ 마지막 후보 2일 뒤(브리프 날짜를 넘지 않음)
-WHERE = {"us": ("미국",), "kr": ("한국",), "fx": ("한국", "미국"), "copper": ("미국", "한국")}
+WHERE = {"us": ("미국",), "kr": ("한국",), "fx": ("한국", "미국"), "copper": ("미국", "한국"),
+         "usrate": ("미국",), "oil": ("미국", "한국")}   # 묶음마다 볼 기사(GROUP_NAME과 같은 키 — tests/test_events.py가 확인)
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def where(grp: str) -> tuple[str, ...]:
+    """사건 묶음 → 기사를 볼 지역. 즐겨찾기 종목은 한국 종목이면 한국, 미국 종목은 미국, 나라별 ETF(W:)는 둘 다."""
+    if is_stock(grp):
+        m = grp.split(":", 1)[0]
+        return ("한국",) if m == "KR" else ("미국", "한국") if m == "W" else ("미국",)
+    return WHERE[grp]
 
 
 def _d(v) -> date:
@@ -38,6 +47,15 @@ def _covered(rows: list[dict], d: date, day: date) -> dict | None:
 def _due(row: dict, day: date) -> bool:
     return (row["status"] == "none" and (row.get("tries") or 0) < MAX_TRIES
             and row.get("last_try") is not None and _d(row["last_try"]) <= day - timedelta(days=RETRY_AFTER))
+
+
+def _short(row: dict, e: dict, day: date) -> bool:
+    """몇 주 급변(end 있음)인데 근처 기존 기록이 그 끝까지 기사를 찾아보지 않았다 — 하루짜리 설명이 몇 주 흐름의
+    이유로 붙지 않게 끝까지 다시 찾는다(같은 줄을 고쳐 쓴다. 찾아본 기간은 저장 때 넓어져 한 번만 다시 묻는다)."""
+    if not e.get("end"):
+        return False
+    need = min(_d(e["end"]), day)
+    return row.get("win_to") is None or _d(row["win_to"]) < need
 
 
 def _group(cands: list[dict]) -> list[tuple[date, dict | None, list[dict]]]:
@@ -61,8 +79,9 @@ def _group(cands: list[dict]) -> list[tuple[date, dict | None, list[dict]]]:
     return out
 
 
-def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str, str] | None = None) -> list[dict]:
-    """설명이 필요한 사건 묶음(최근 날짜 먼저, 최대 CAP개).
+def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str, str] | None = None,
+            cap: int | None = CAP) -> list[dict]:
+    """설명이 필요한 사건 묶음(최근 날짜 먼저, 최대 cap개 — None이면 밀린 것 전부, 관리자 화면의 남은 수에 쓴다).
     details: {지표 id: {"events": [...], "group": "us"}}, existing: market_events 줄(date, grp, status, tries, last_try)."""
     day = _d(day)
     names = names or {}
@@ -72,28 +91,38 @@ def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str
     todo: dict[str, list[dict]] = {}
     for qid, det in details.items():
         grp = (det or {}).get("group")
-        if grp not in GROUP_NAME:
+        if grp not in GROUP_NAME and not is_stock(grp):
             continue
         for e in det.get("events") or []:
             d = _d(e["date"])
             if not e.get("show") or d >= day or d < day - timedelta(days=365):
                 continue          # 오늘 것은 내일(그날 '오늘 왜'가 저장된 뒤) 찾는다
             row = _covered(by_grp.get(grp, []), d, day)
-            if row is not None and not _due(row, day):
+            if row is not None and not _due(row, day) and not _short(row, e, day):
                 continue
             todo.setdefault(grp, []).append({**e, "id": qid, "name": names.get(qid, qid), "_retry": row})
     out = []
     for grp, cands in todo.items():
         for key, retry, g in _group(cands):
             first = min(_d(c.get("start") or c["date"]) for c in g)
-            last = max(_d(c["date"]) for c in g)
-            ind = [{k: c.get(k) for k in ("id", "name", "date", "kind", "change", "ratio", "value", "start", "extreme") if c.get(k) is not None}
+            last = max(_d(c.get("end") or c["date"]) for c in g)   # 몇 주 급변은 끝난 날까지
+            ind = [{k: c.get(k) for k in ("id", "name", "date", "kind", "change", "ratio", "value", "start", "end", "extreme", "diff") if c.get(k) is not None}
                    for c in g]
-            out.append({"date": key.isoformat(), "group": grp, "groupName": GROUP_NAME[grp], "retry": retry is not None,
+            out.append({"date": key.isoformat(), "group": grp, "groupName": GROUP_NAME.get(grp) or names.get(grp, grp),
+                        "retry": retry is not None,
                         "window": {"from": (first - timedelta(days=BEFORE)).isoformat(), "to": min(last + timedelta(days=AFTER), day).isoformat()},
                         "indicators": ind})
     out.sort(key=lambda e: e["date"], reverse=True)
-    return out[:CAP]
+    out.sort(key=lambda e: is_stock(e["group"]))   # 시장 지표 묶음 먼저(사용자 확정), 같은 쪽 안에서는 최근 날짜 먼저
+    return out if cap is None else out[:cap]
+
+
+def status(every: list[dict], todo: list[dict]) -> dict:
+    """관리자 화면 '사건 찾기 현황': 오늘 찾으라고 넘긴 수, 한도(CAP) 때문에 내일 이후로 밀린 수, 묶음별 남은 수."""
+    by: dict[str, int] = {}
+    for e in every:
+        by[e["group"]] = by.get(e["group"], 0) + 1
+    return {"asked": len(todo), "backlog": len(every) - len(todo), "cap": CAP, "byGroup": dict(sorted(by.items()))}
 
 
 def build_input(day, events: list[dict], hints: dict[str, dict], news_rows: list[dict]) -> dict:
@@ -104,7 +133,11 @@ def build_input(day, events: list[dict], hints: dict[str, dict], news_rows: list
         e["hints"] = {f"{d}:{q}": w for d in sorted(dates) for q, w in (hints.get(d) or {}).items() if q in qids}
         lo, hi = e["window"]["from"], e["window"]["to"]
         rows = [r for r in news_rows if lo <= str(r["published_at"])[:10] <= hi
-                and ("한국" if r.get("source") in KR_SOURCES else "미국") in WHERE[e["group"]]]
+                and ("한국" if r.get("source") in KR_SOURCES else "미국") in where(e["group"])]
+        if is_stock(e["group"]):   # 종목은 제목에 이름이나 코드가 나온 기사만(없으면 AI가 직접 찾는다)
+            code = e["group"].split(":", 1)[1]
+            keys = [k for k in (e.get("groupName"), code) if k and len(k) >= 2]
+            rows = [r for r in rows if any(k.lower() in str(r.get("title") or "").lower() for k in keys)]
         e["news"] = [{k: c[k] for k in ("outlets", "titles", "articles")} for c in cluster_news(rows)[:NEWS_PER]]
     return {"date": str(day), "events": events}
 
@@ -119,6 +152,11 @@ def _source(x: Any, lo: str, hi: str) -> dict:
     if not url:
         raise BriefError("근거 기사 주소 없음")
     return {"outlet": _s(x.get("outlet"), "outlet", 40), "date": d, "title": _s(x.get("title"), "source.title", 140), "url": url}
+
+
+def _label(grp) -> str:
+    """공개 로그용 묶음 이름. 즐겨찾기 종목은 누가 무엇을 담았는지 드러나지 않게 종목을 적지 않는다."""
+    return "즐겨찾기 종목" if is_stock(grp) else str(grp)
 
 
 def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
@@ -149,11 +187,11 @@ def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
                 except BriefError as err:
                     bad.append(str(err))
             if not src:
-                notes.append(f"{key[0]} {key[1]}: 쓸 수 있는 근거 기사가 없어 '못 찾음'으로 저장" + (f"({bad[0]})" if bad else ""))
+                notes.append(f"{key[0]} {_label(key[1])}: 쓸 수 있는 근거 기사가 없어 '못 찾음'으로 저장" + (f"({bad[0]})" if bad else ""))
                 rows.append({**base, "status": "none", "title": None, "what": None, "why": None, "sources": []})
                 continue
             rows.append({**base, "status": "found", "title": _s(x.get("title"), "title", 40), "what": _s(x.get("what"), "what", 300),
                          "why": _s(x.get("why"), "why", 300), "sources": src})
         except BriefError as err:
-            notes.append(f"{key[0]} {key[1]}: {err}")
+            notes.append(f"{key[0]} {_label(key[1])}: {err}")
     return rows, notes

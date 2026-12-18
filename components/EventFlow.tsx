@@ -2,8 +2,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import Spark from './Spark';
 import { num } from '../lib/format';
-import { shortDate } from '../lib/spark';
-import { KIND_LABEL, afterText, moveText, searchedText, type EventMark } from '../lib/eventMarks';
+import { afterText, dateText, kindLabel, moveText, searchedText, type EventMark } from '../lib/eventMarks';
 
 const tone = (m: EventMark) => (m.kind === 'high' ? 'up' : m.kind === 'low' ? 'down' : (m.change ?? 0) >= 0 ? 'up' : 'down');
 
@@ -15,8 +14,8 @@ function title(m: EventMark): string {
 
 /** 지표 상세 '1년 흐름' 카드 + '1년 주요 사건' 카드. 점이나 목록을 누르면 차트 아래에 그날 무슨 일이 있었는지 펼친다.
  * 사건이 없으면 예전 화면 그대로(차트 + children). children은 차트 아래의 1년 중 위치·통계(서버에서 그림). */
-export default function EventFlow({ points, digits, unit, marks, whyLabel, hidden, children }: {
-  points: [string, number | null][]; digits: number; unit: string; marks: EventMark[]; whyLabel: string; hidden: number; children: ReactNode;
+export default function EventFlow({ points, digits, unit, marks, whyLabel, hidden, title: heading = '1년 흐름', children }: {
+  points: [string, number | null][]; digits: number; unit: string; marks: EventMark[]; whyLabel: string; hidden: number; title?: string; children: ReactNode;
 }) {
   const [sel, setSel] = useState<number | null>(marks.length ? marks[0].idx : null);
   const [pick, setPick] = useState<number | null>(marks.length ? 0 : null);
@@ -28,17 +27,17 @@ export default function EventFlow({ points, digits, unit, marks, whyLabel, hidde
   return (
     <>
       <section className="card" ref={flow}>
-        <h2>1년 흐름</h2>
+        <h2>{heading}</h2>
         {marks.length ? (
           <>
             <Spark points={points} digits={digits} unit={unit} marks={marks.map((x) => ({ idx: x.idx, grey: x.state === 'none' }))}
               selected={sel} picked={pick} onSelect={choose} />
-            <div className="evlegend"><span><i />주요 사건</span><span><i className="g" />이유 못 찾음</span><span>점을 눌러 보세요</span></div>
+            <div className="evlegend"><span><i />주요 사건</span><span><i className="g" />이유 못 찾음</span></div>
             {m && mv && (
               <div className={`evpanel${m.state === 'found' ? '' : ' none'}`} key={m.date} aria-live="polite">
                 <div className="meta">
-                  <b>{shortDate(m.date)}</b>
-                  <span className="tag">{KIND_LABEL[m.kind]}</span>
+                  <b>{dateText(m)}</b>
+                  <span className="tag">{kindLabel(m)}</span>
                   {(m.extreme ?? []).filter((e) => e !== m.kind).map((e) => <span key={e} className="tag">{e === 'high' ? '1년 최고' : '1년 최저'}</span>)}
                   <span><span className={tone(m)}>{m.kind === 'high' || m.kind === 'low' ? fmt(m.value ?? 0) : mv.move}</span>
                     {m.kind === 'high' || m.kind === 'low' ? ` · ${mv.move}` : mv.scale ? ` · ${mv.scale}` : ''}</span>
@@ -58,7 +57,7 @@ export default function EventFlow({ points, digits, unit, marks, whyLabel, hidde
                   {m.state === 'found' && m.row && m.row.sources.length > 0 && (
                     <div><dt>근거 기사 {m.row.sources.length}건</dt><dd><ul className="srcs">
                       {m.row.sources.map((s) => (
-                        <li key={s.url}><a href={s.url} target="_blank" rel="noopener noreferrer"><b>{s.outlet}</b> · {shortDate(s.date)} · {s.title}</a></li>
+                        <li key={s.url}><a href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a></li>
                       ))}
                     </ul></dd></div>
                   )}
@@ -89,8 +88,8 @@ export default function EventFlow({ points, digits, unit, marks, whyLabel, hidde
                       flow.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
                     }}>
                     <span className={`d${x.state === 'none' ? ' g' : ''}`} />
-                    <span><span className="t">{title(x)}</span><br /><span className="sub">{shortDate(x.date)} · {KIND_LABEL[x.kind]}</span></span>
-                    <span className={`r ${x.state === 'none' ? '' : tone(x)}`}>{x.kind === 'high' || x.kind === 'low' ? fmt(x.value ?? 0) : t.move.replace(/^(하루|5일 동안) /, '')}</span>
+                    <span><span className="t">{title(x)}</span><br /><span className="sub">{dateText(x)} · {kindLabel(x)}</span></span>
+                    <span className={`r ${x.state === 'none' ? '' : tone(x)}`}>{x.kind === 'high' || x.kind === 'low' ? fmt(x.value ?? 0) : t.amount}</span>
                   </button>
                 </li>
               );

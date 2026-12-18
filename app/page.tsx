@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { Connecting, TabBar, MarketSeg, Read, Signed } from '../components/ui';
+import AccountLink from '../components/AccountLink';
 import { getMarket } from '../lib/source';
 import { num, pct, moveLabel, quoteDigits, sentences, shortName, tone } from '../lib/format';
 import HotNews from './HotNews';
@@ -22,9 +23,12 @@ export default async function Today() {
     <main className="page">
       <div className="head">
         <h1>시장</h1>
-        <Link href="/data" className="sub" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 44 }}>
-          <span className="dot" style={{ background: 'var(--ok)', borderRadius: 5 }} />{AS_OF} 기준
-        </Link>
+        <div className="headr">
+          <Link href="/data" className="sub" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 44 }}>
+            <span className="dot" style={{ background: 'var(--ok)', borderRadius: 5 }} />{AS_OF} 기준
+          </Link>
+          <AccountLink />
+        </div>
       </div>
       <MarketSeg on="today" />
       {d.sample ? <Connecting reason={d.sampleReason} /> : <>

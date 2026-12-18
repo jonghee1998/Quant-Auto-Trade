@@ -222,4 +222,21 @@ def test_links_go_only_where_a_screen_exists():
     rel = DT.related({"VIXCLS": _s([20.0] * 40), "T10Y3M": _s([0.5] * 40)})
     assert {r["id"]: r["link"] for r in rel} == {"VIXCLS": "/indicator/vix", "T10Y3M": None}
     sp = DT.specific("copper", _walk(40), False, {"DTWEXBGS": _walk(41)}, pd.DataFrame({"MCHI": _walk(42)}), pd.DataFrame(), {})
-    assert {x["id"]: x["link"] for x in sp} == {"DTWEXBGS": None, "MCHI": "/stock/MCHI?m=W"}
+    # 달러 지수는 2026-12-13부터 지표 화면이 있다(주요 사건용)
+    assert {x["id"]: x["link"] for x in sp} == {"DTWEXBGS": "/indicator/dollar", "MCHI": "/stock/MCHI?m=W"}
+    assert DT.link_for("macro", "DGS10") == "/indicator/us10y" and DT.link_for("macro", "DCOILWTICO") == "/indicator/wti"
+
+
+def test_build_adds_event_candidates_only_for_favorited_stocks():
+    # 즐겨찾기한 종목만 주요 사건 후보를 고르고, 묶음 이름은 종목 키 그대로(다음 날 아침 브리프가 찾는다)
+    idx = pd.bdate_range("2025-01-02", periods=300)
+    jump = np.r_[np.linspace(50, 60, 250), np.full(50, 45.0)]   # 한 번 크게 빠진 가짜 종목
+    us = pd.DataFrame({"SPY": np.linspace(100, 130, 300), "XLK": jump, "FAKEB": jump}, index=idx)
+    kr = pd.DataFrame({"KOSPI": np.linspace(2000, 2500, 300)}, index=idx)
+    payload = {"universe": [{"market": "US", "code": "XLK"}, {"market": "US", "code": "FAKEB"}]}
+    out = DT.build(payload, us, kr, {}, {}, {"US:XLK", "KR:NOTHERE"})
+    assert out["US:XLK"]["group"] == "US:XLK" and isinstance(out["US:XLK"]["events"], list) and out["US:XLK"]["events"]
+    assert "events" not in out["US:FAKEB"] and "group" not in out["US:FAKEB"]
+    assert "KR:NOTHERE" not in out
+    assert "events" not in DT.build(payload, us, kr, {}, {})["US:XLK"]   # 즐겨찾기 없으면 예전 그대로
+    json.dumps(out, allow_nan=False)

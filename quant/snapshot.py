@@ -25,7 +25,12 @@ QUOTE_DEFS = [  # (id, 이름, 종류, 원천)
     ("vix", "미국 불안 지수 VIX", "macro", "VIXCLS"),
     ("vkospi", "한국 불안 지수 VKOSPI", "kr", "VKOSPI"),
     ("copper", "구리 (LME 현금가)", "macro", "LME_CU"),
+    # 아래 셋은 시장 목록에 안 넣고(searchOnly) '함께 보는 지표'·트렌드 검색에서 들어간다 — 주요 사건을 붙이려고 화면을 만든 지표(2026-12-13)
+    ("dollar", "달러 지수 (넓은 범위)", "macro", "DTWEXBGS"),
+    ("us10y", "미국 10년 국채 금리", "macro", "DGS10"),
+    ("wti", "WTI 유가", "macro", "DCOILWTICO"),
 ]
+SEARCH_ONLY = {"copper", "dollar", "us10y", "wti"}  # 시장 화면 목록에는 안 넣고 트렌드 검색·상세로만 본다
 KR_INDEX_CODES = ("KOSPI", "KOSDAQ", "KOSPI200", "VKOSPI")
 
 
@@ -56,10 +61,19 @@ def quote(qid: str, name: str, s: pd.Series) -> dict:
         q["note"] = "보통 15~20 · 30 넘으면 공포"
     if qid == "vkospi":
         q["note"] = "VIX의 한국판(코스피200 옵션 기준)"
+    if qid in SEARCH_ONLY:
+        q["searchOnly"] = True
     if qid == "copper":
         q["unit"] = "달러/톤"
-        q["searchOnly"] = True  # 시장 화면 목록에는 안 넣고 트렌드 검색·상세로만 본다
         q["note"] = "LME 현금가 · 출처 Westmetall · 참고용(다음 날 반영)"
+    if qid == "us10y":
+        q["unit"] = "%"
+        q["note"] = "미국 국채 10년물 금리 · FRED(발표일 기준)"
+    if qid == "wti":
+        q["unit"] = "달러"
+        q["note"] = "서부 텍사스산 원유 1배럴 · FRED(발표일 기준)"
+    if qid == "dollar":
+        q["note"] = "주요 교역국 통화 대비 달러 가치 · FRED(매주 발표)"
     return q
 
 
@@ -316,8 +330,10 @@ def main() -> int:
             from . import detail as DT
             kr_codes = [u["code"] for u in payload["universe"] if u["market"] == "KR"] + list(KR_INDEX_CODES) + [KR_BENCH]
             us_d, kr_d, macro_long, fund = DT.load_inputs(conn, kr_codes)
-            print(f"상세: {DT.save(conn, DT.build(payload, us_d, kr_d, macro_long, fund), day)}개")
             from . import events as EV  # 지표별 큰 변동일 후보 개수(공개 지수의 개수만, 날짜·값 없음)
+            fav = EV.load_favorites(conn)
+            details = DT.build(payload, us_d, kr_d, macro_long, fund, fav)
+            print(f"상세: {DT.save(conn, details, day)}개 (즐겨찾기 종목 사건 후보 {sum(1 for k, v in details.items() if 'events' in v and not k.startswith('Q:'))}종목)")
             qs = {qid: (us_d.get(src) if kind == "etf" else kr_d.get(src) if kind == "kr" else macro_long.get(src)) for qid, _n, kind, src in QUOTE_DEFS}
             print(EV.count_line(EV.counts({q: s for q, s in qs.items() if s is not None})))
         except Exception as e:  # noqa: BLE001

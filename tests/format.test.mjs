@@ -31,6 +31,8 @@ test('지표 값 소수 자리: 금리는 둘째 자리(4.21%가 4%로 보이지
   assert.equal(quoteDigits('spx'), 0);
   assert.equal(quoteDigits('usdkrw', '원'), 0);
   assert.equal(quoteDigits('copper', '달러/톤'), 1);
+  assert.equal(quoteDigits('wti', '달러'), 2);
+  assert.equal(quoteDigits('dollar'), 2);
   assert.equal(num(4.21, quoteDigits('us10y', '%')), '4.21');
 });
 

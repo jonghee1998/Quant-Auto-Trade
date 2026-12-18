@@ -77,13 +77,13 @@
       "id": "0.13",
       "title": "Cloudflare Workers 배포",
       "status": "done",
-      "note": "deploy-cf.yml · Secrets 등록 확인 · 배포 실행 48981506642(2026-12-12 빌드·배포·점검 통과)"
+      "note": "deploy-cf.yml · Secrets 등록 확인 · 배포 실행 48981506642(2026-12-12 빌드·배포·점검 통과) · 2026-12-18 wrangler.jsonc keep_vars: true(배포가 Cloudflare 화면에서 넣은 ADMIN_LOGIN_IDS 같은 값을 지우지 않게, tests/deploy-config.test.mjs)"
     },
     {
       "id": "0.14",
       "title": "외부 데이터 키",
       "status": "doing",
-      "note": "Tiingo·FRED·공공데이터포털·Finnhub·OpenDART 등록 확인(수집 실행 로그) · 남은 것: 네이버 키 NAVER_CLIENT_ID·NAVER_CLIENT_SECRET(사람, 없으면 네이버 뉴스만 건너뜀)"
+      "note": "Tiingo·FRED·공공데이터포털·Finnhub·OpenDART 등록 확인(수집 실행 로그) · 남은 것: 네이버 키 NAVER_CLIENT_ID·NAVER_CLIENT_SECRET(사람, 없으면 네이버 뉴스만 건너뜀) · SEC_USER_AGENT 등록 확인(사람, 없으면 SEC 재무 수집만 건너뜀)"
     },
     {
       "id": "0.15",
@@ -106,8 +106,8 @@
     {
       "id": "0.18",
       "title": "보안 검증",
-      "status": "done",
-      "note": "개인정보 CI·외부 PR 승인·로그 규칙 · 비밀값 경계 테스트(tests/secret-boundary.test.mjs) · Python 로그 가리기 #375 끝"
+      "status": "doing",
+      "note": "개인정보 CI·외부 PR 승인·로그 규칙 · 비밀값 경계 테스트(tests/secret-boundary.test.mjs) · Python 로그 가리기 #375 끝 · 남은 것: 공개 로그 예외 2곳 — deploy-cf.yml smoke 실패 응답 본문 출력(이 저장소 PM PR), codex-login 승인 코드 출력(허브 engine-codex-login.yml, 허브 PM)"
     },
     {
       "id": "0.19",
@@ -128,7 +128,7 @@
       "id": "0",
       "title": "준비",
       "status": "doing",
-      "note": "엔진·CI·규칙·스킬 · 시험 작업 완주(#186→#193) · 인증·배포·Neon·보안 검증 근거 확인(2026-12-13 PM) · 남은 것: 데이터 키(네이버, 사람)"
+      "note": "엔진·CI·규칙·스킬 · 시험 작업 완주(#186→#193) · 인증·배포·Neon 근거 확인(2026-12-13 PM) · 남은 것: 데이터 키(네이버 등록·SEC_USER_AGENT 확인, 사람) · 0.18 공개 로그 예외 2곳(deploy-cf PM PR·허브 codex-login)"
     },
     {
       "id": "1",
@@ -140,7 +140,7 @@
       "id": "2",
       "title": "화면",
       "status": "doing",
-      "note": "시장(오늘·트렌드)·투자(실험실·백테스트·투자) 프로토타입 완료, DB 있으면 실데이터 · 다음: 상세 화면 실데이터"
+      "note": "시장(오늘·트렌드)·투자(실험실·백테스트·투자) 프로토타입 완료, DB 있으면 실데이터 · 종목 상세 실데이터 완료(app/stock/[code]/page.tsx·lib/detail.ts)"
     },
     {
       "id": "3",

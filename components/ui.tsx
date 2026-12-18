@@ -23,12 +23,17 @@ export function Connecting({ reason }: { reason?: string }) {
   );
 }
 
-export function TabBar({ on }: { on: 'market' | 'invest' }) {
+/** 아래 탭은 시장·투자 두 칸. 내 정보는 탭이 아니라 화면 오른쪽 위 사람 아이콘(components/AccountLink)으로 간다. */
+export const TABS = [
+  { key: 'market', href: '/', label: '시장' },
+  { key: 'invest', href: '/invest', label: '투자' },
+] as const;
+
+export function TabBar({ on }: { on?: (typeof TABS)[number]['key'] }) {
   return (
     <nav className="tabbar" aria-label="주요 탭">
       <div>
-        <Link href="/" className={on === 'market' ? 'on' : ''}>시장</Link>
-        <Link href="/invest" className={on === 'invest' ? 'on' : ''}>투자</Link>
+        {TABS.map((t) => <Link key={t.key} href={t.href} className={on === t.key ? 'on' : ''}>{t.label}</Link>)}
       </div>
     </nav>
   );

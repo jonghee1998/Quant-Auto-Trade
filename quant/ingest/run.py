@@ -13,6 +13,7 @@ import os
 from datetime import date, timedelta
 from typing import Callable
 
+from quant import dbconn
 from . import dart, sec, sources as S, store, universe as U
 from .http import Fetch, redact, requests_fetch
 from quant.kr_calendar import is_kr_weekend
@@ -88,13 +89,17 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
 
 KR_DAILY_MAX_DAYS = 400  # 52주 통계(1년)까지. 한국은 현황용(실험 대상 아님) — 하루 약 4천 행, 저장 공간은 데이터 상태 화면에서 확인
 PARALLEL = {"data.go.kr": 4}  # 동시에 받을 개수(그 외 소스는 1개씩: 한도·순서가 중요)
+MAX_RECONNECTS = 5  # 한 번 실행에서 다시 연결하는 최대 횟수(DB가 정말 죽었으면 계속 붙잡지 않고 실패로 끝낸다)
 SAVE = {"fundamentals": store.upsert_fundamentals, "prices": store.upsert_prices, "macro": store.upsert_macro, "news": store.upsert_news}
 
 
 def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int = 5, out=print,
-        sources: set[str] | None = None, budget_s: float | None = None, clock=time.monotonic) -> dict:
+        sources: set[str] | None = None, budget_s: float | None = None, clock=time.monotonic,
+        reconnect: Callable[[], object] | None = None) -> dict:
     """budget_s: 이 시간을 넘기면 남은 작업은 시작하지 않고 '시간 부족'으로 남긴다.
-    (Actions 제한 시간에 걸려 로그·요약 없이 통째로 취소되는 일을 막는다)"""
+    (Actions 제한 시간에 걸려 로그·요약 없이 통째로 취소되는 일을 막는다)
+    reconnect: 새 DB 연결을 여는 함수. 오래 걸리는 수집 동안 DB(Neon)가 잠들어 연결이 끊기면
+    다시 연결해 그 작업의 저장부터 이어 간다(전에는 실행 전체가 실패했다)."""
     today = today or date.today()
     t0 = clock()
     secrets = [v for k, v in env.items() if any(w in k for w in ("KEY", "TOKEN", "SECRET", "DATABASE_URL", "AGENT")) and v]
@@ -116,6 +121,25 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
     if sources:
         jobs = [j for j in jobs if j[0] in sources]
         out(f"고른 소스만: {', '.join(sorted(sources))}")
+    state = {"conn": conn, "reconnects": 0}
+
+    def db(work):
+        """DB 작업 하나. 연결이 끊겼으면(DB가 잠듦 등) 다시 연결해 같은 작업을 한 번 더 한다.
+        끊긴 연결의 트랜잭션은 통째로 사라졌으므로 처음부터 다시 해도 안전하다(저장은 모두 upsert)."""
+        try:
+            return work(state["conn"])
+        except Exception:
+            if reconnect is None or not dbconn.is_lost(state["conn"]) or state["reconnects"] >= MAX_RECONNECTS:
+                raise
+        state["reconnects"] += 1
+        out(f"DB 연결이 끊겨 다시 연결함({state['reconnects']}번째) — 이 작업부터 이어서 저장")
+        try:
+            state["conn"].close()
+        except Exception:  # noqa: BLE001 — 이미 끊긴 연결
+            pass
+        state["conn"] = reconnect()
+        return work(state["conn"])
+
     # 응답이 느린 소스는 여러 개를 동시에 받는다(받기만 병렬, 저장·로그는 순서대로 하나씩)
     i = 0
     with ThreadPoolExecutor(max_workers=max(PARALLEL.values())) as pool:
@@ -138,28 +162,43 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                     return None, e, clock() - t
             results = list(pool.map(lambda j: timed(j[2]), batch)) if len(batch) > 1 else [timed(batch[0][2])]
             for (source, dataset, _, kind), (rows, err, secs) in zip(batch, results):
-                run_id = store.start_run(conn, source, dataset) if conn else None  # 실패하면 rollback으로 사라지므로 아래에서 새로 남긴다
-                try:
-                    if err is not None:
-                        raise err
-                    issues = check_prices(rows) if kind == "prices" else []
-                    if source == "westmetall" and not rows and dataset == f"LME_CU:{today.year}" and today.timetuple().tm_yday > 10:
-                        issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
-                    n = SAVE[kind](conn, rows) if conn and rows else len(rows)
-                    if conn:
-                        store.finish_run(conn, run_id, "partial" if issues else "success", n, "; ".join(issues[:20]) or None)
-                        conn.commit()
+                issues: list[str] = []
+                n = 0
+                if err is None:
+                    try:
+                        issues = check_prices(rows) if kind == "prices" else []
+                        if source == "westmetall" and not rows and dataset == f"LME_CU:{today.year}" and today.timetuple().tm_yday > 10:
+                            issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
+                        if conn:
+                            def save(c, source=source, dataset=dataset, kind=kind, rows=rows, issues=issues):
+                                run_id = store.start_run(c, source, dataset)
+                                k = SAVE[kind](c, rows) if rows else 0
+                                store.finish_run(c, run_id, "partial" if issues else "success", k, "; ".join(issues[:20]) or None)
+                                c.commit()
+                                return k
+                            n = db(save)
+                        else:
+                            n = len(rows)
+                    except Exception as e:  # 한 소스 실패가 나머지를 막지 않는다
+                        err = e
+                if err is None:
                     summary["ok"] += 1
                     summary["rows"] += n
                     summary["issues"] += len(issues)
                     out(f"{source} {dataset}: {n}건" + (f", 점검 {len(issues)}" if issues else "") + f" ({secs:.0f}초)")
-                except Exception as e:  # 한 소스 실패가 나머지를 막지 않는다
-                    if conn:
-                        conn.rollback()
-                        store.finish_run(conn, store.start_run(conn, source, dataset), "failed", 0, redact(f"{type(e).__name__}: {e}", secrets))
-                        conn.commit()
-                    summary["failed"] += 1
-                    out(f"{source} {dataset}: 실패 {type(e).__name__}: {e} ({secs:.0f}초)")
+                    continue
+                if conn:
+                    msg = redact(f"{type(err).__name__}: {err}", secrets)
+
+                    def fail(c, source=source, dataset=dataset, msg=msg):
+                        c.rollback()  # 실패한 저장은 되돌리고, 실패 기록만 새로 남긴다
+                        store.finish_run(c, store.start_run(c, source, dataset), "failed", 0, msg)
+                        c.commit()
+                    db(fail)
+                summary["failed"] += 1
+                out(f"{source} {dataset}: 실패 {type(err).__name__}: {err} ({secs:.0f}초)")
+    if state["reconnects"]:
+        out(f"DB 다시 연결: {state['reconnects']}번 (오래 걸린 수집 동안 DB가 잠들어 연결이 끊김)")
     if summary["skipped"]:
         out(f"시간 부족({budget_s:.0f}초 초과)으로 {summary['skipped']}개 작업을 건너뜀 — 다음 실행에서 이어서 받는다")
     out(f"합계: 성공 {summary['ok']}, 실패 {summary['failed']}, {summary['rows']}건, 점검 {summary['issues']}, 건너뜀 {summary['skipped']}")
@@ -175,13 +214,14 @@ def main() -> int:
     env = dict(os.environ)
     conn = None
     if env.get("DATABASE_URL"):
-        from quant import dbconn
         conn = dbconn.connect(env["DATABASE_URL"])
     else:
         print("DATABASE_URL 없음 → 저장 없이 건수만 확인")
     sources = {x.strip() for x in a.sources.split(",") if x.strip()} or None
     out = functools.partial(print, flush=True)  # 파이프(tee)여도 줄마다 바로 로그에 남긴다
-    s = run(env, requests_fetch(), conn, days=a.days, out=out, sources=sources, budget_s=a.budget_min * 60)
+    reconnect = (lambda: dbconn.connect(env["DATABASE_URL"])) if conn else None
+    s = run(env, requests_fetch(), conn, days=a.days, out=out, sources=sources, budget_s=a.budget_min * 60,
+            reconnect=reconnect)
     return 1 if s["ok"] == 0 and s["failed"] > 0 else 0
 
 
