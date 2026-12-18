@@ -130,6 +130,38 @@
     ".github/workflows/lab-*.yml",
     ".github/workflows/ledger.yml"
   ],
+  "lightTestPaths": [
+    "app/**/*.tsx",
+    "app/**/*.css",
+    "components/**",
+    "public/**",
+    "docs/**",
+    "*.md",
+    "scripts/screens/**",
+    "tests/*.test.mjs",
+    ".github/workflows/claude-*.yml",
+    ".github/workflows/plan-*.yml",
+    ".github/workflows/orchestrator.yml",
+    ".github/workflows/pm-*.yml",
+    ".github/workflows/codex-*.yml",
+    ".github/workflows/final-sync.yml",
+    ".github/workflows/wait.yml",
+    ".github/workflows/cleanup-branches.yml"
+  ],
+  "dataPaths": [
+    "quant/**",
+    "lib/**",
+    "db/**",
+    "tests/fixtures/**",
+    "tests/integration/**",
+    "app/api/**",
+    ".github/workflows/brief.yml",
+    ".github/workflows/dl-*.yml",
+    ".github/workflows/ingest.yml",
+    ".github/workflows/kr-*.yml",
+    ".github/workflows/lab-*.yml",
+    ".github/workflows/ledger.yml"
+  ],
   "skillPaths": {
     "quant-research": [
       "quant/forecast/**",
