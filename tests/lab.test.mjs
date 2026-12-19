@@ -76,13 +76,13 @@ test('라운드 번호 연속·내림차순, exp id 중복 없음, measured 규�
     if (r.measured !== undefined) assert.ok(r.measured >= r.exps.length, `${r.round} measured`);
   }
   assert.equal(ROUNDS.find((r) => r.planIssue === 259).measured, 12);
-  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259, 274, 290, 300, 314, 323, 331, 335, 341, 348]);
-  assert.equal(ROUNDS[0].round, 27);
-  assert.equal(ROUNDS[0].planIssue, 348);
+  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259, 274, 290, 300, 314, 323, 331, 335, 341, 348, 380]);
+  assert.equal(ROUNDS[0].round, 28);
+  assert.equal(ROUNDS[0].planIssue, 380);
 });
 
-test('11~19차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => {
-  const table = { 274: 266, 290: 16, 300: 8, 314: 7, 323: 0, 331: 0, 335: 1, 341: 0, 348: 0 };
+test('11~20차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => {
+  const table = { 274: 266, 290: 16, 300: 8, 314: 7, 323: 0, 331: 0, 335: 1, 341: 0, 348: 0, 380: 3 };
   for (const [plan, n] of Object.entries(table)) {
     const r = ROUNDS.find((x) => x.planIssue === Number(plan));
     assert.ok(r, `planIssue ${plan} 라운드 없음`);
@@ -117,6 +117,14 @@ test('judgeNote 규칙', () => {
   if (to < 0) to = lines.length;
   const body = lines.slice(from, to).join('\n');
   for (const s of ['2.18%', '1.87%', '47783843840']) assert.ok(body.includes(s), `기록 절에 ${s} 없음`);
+  const r20 = ROUNDS.find((x) => x.planIssue === 380);                     // 20차: 화면 숫자 = LAB_RESULTS 결과 표
+  assert.equal(r20.judgeIssue, 554);
+  assert.equal(r20.exps.length, 3);
+  const f20 = lines.findIndex((l) => l.startsWith('### 20차 결과'));
+  assert.ok(f20 >= 0, 'LAB_RESULTS에 20차 결과 절 없음');
+  const body20 = lines.slice(f20, lines.findIndex((l, i) => i > f20 && l.startsWith('#'))).join('\n');
+  for (const s of ['43%', '−0.94%p', '+0.08%p', '−0.29%p', '50448765497', '676']) assert.ok(body20.includes(s), `20차 결과 절에 ${s} 없음`);
+  for (const s of ['−0.94%p', '+0.08%p', '−0.29%p']) assert.ok(r20.exps.some((e) => e.note.includes(s)), `20차 화면에 ${s} 없음`);
 });
 
 test('labTally가 measured를 반영한다', async () => {
