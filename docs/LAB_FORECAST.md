@@ -328,6 +328,7 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 - 코드 `quant/forecast/round21.py`(`lab-kr ids=R21_GATES` → `R21`), 테스트 `tests/test_round21.py`. 실행 전 기록과 PM 구현 결정은 `docs/LAB_RESULTS.md` 21차.
 - **결과(2026-12-19)**: 관문·S0 통과(실행 그릇 6개 — QUAL은 BE/ME 표가 없어 빠짐) 뒤 1회 측정에서 V1_VMT가 발견 관문을 모두 넘음(이긴 비율 61%, 사슬 +1.35%p, DSR 0.86, V0 대비 +0.60%p) → 확인 R21C로 올림. 누적 시도 678.
 - **확인(2026-12-19)**: R21C 2000-01~2025-06 관문 6개 모두 통과(사슬 +1.95%p, 이긴 비율 53%, 미국 ETF 판 vs SPY +1.58%p) → 주문 없는 장부 후보(판정 #561, 모의투자 아님). 실시간 장부 줄은 사람 결정.
+- **실행 가능한 신호 판 검산(R21X, 판정 #561 ②)**: ETF 종가 모멘텀·추세 + BE/ME 6개월 늦춤으로 2002-01~2025-06 한 번, 사슬 차이 ≤ 0이거나 계산할 수 없으면 장부를 열지 않음. 규칙은 docs/LAB_RESULTS.md 21차 R21X 절.
 
 ## 설계 S0 표 도구(quant/lab/s0.py)
 
