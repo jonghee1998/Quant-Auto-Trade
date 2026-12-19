@@ -92,8 +92,8 @@ test('11~21차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => 
     for (const e of r.exps) assert.equal(e.v, '탈락', `${e.id} 판정`);
   const r21 = ROUNDS.find((x) => x.planIssue === 556);                     // 21차: 발견 통과 칸은 확인(R21C) 전까지 '보류', 비교 팔은 탈락
   assert.deepEqual(r21.exps.map((e) => [e.id, e.v]), [['R21_V1_VMT', '보류'], ['R21_V0_MT', '탈락']]);
-  for (const s of ['61%', '+1.35%p', '0.86', '50486510560']) assert.ok(doc.includes(s), `LAB_RESULTS 21차에 ${s} 없음`);
-  for (const s of ['61%', '+1.35%p', '0.86']) assert.ok(r21.exps[0].note.includes(s), `21차 화면에 ${s} 없음`);
+  for (const s of ['61%', '+1.35%p', '0.86', '50486510560', '+1.95%p', '50488021831', '판정 #561']) assert.ok(doc.includes(s), `LAB_RESULTS 21차에 ${s} 없음`);
+  for (const s of ['61%', '+1.35%p', '0.86', '+1.95%p', '53%']) assert.ok(r21.exps[0].note.includes(s), `21차 화면에 ${s} 없음`);
 });
 
 test('judgeNote 규칙', () => {

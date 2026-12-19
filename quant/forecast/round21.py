@@ -955,6 +955,9 @@ def run_confirm(conn, store, *, sha: str, out, log=print, meta: dict) -> int:
     if oneshot.taken(conn, key) and not reason:
         raise SystemExit(f"{key}: 이미 잠겨 있다 — 확인은 한 번만")
     bowls = prom["bowls"]
+    meta = meta | {"n_trials": n_program(ROUND_CELLS), "n_trials_note": "확인은 올린 칸 1회라 누적 시도에 더하지 않음(확인까지 치면 +1)"}
+    if reason:
+        meta["rerun"] = {"reason": reason}
     src = load_raw(conn, store)
     d = build(src["ff"], end=LAST)
     frames = score_frames(d)
@@ -972,9 +975,10 @@ def run_confirm(conn, store, *, sha: str, out, log=print, meta: dict) -> int:
                                         "2000-01~2025-06", sha, plain(_strip(r)), False))
         conn.commit()
     e = r["etf"]
-    md = "\n".join([f"# 21차 확인(R21C) {prom['name']} — 2000-01~2025-06 · 그릇 {','.join(bowls)}", "",
+    head = [f"다시 잼: {reason}", ""] if reason else []
+    md = "\n".join(head + [f"# 21차 확인(R21C) {prom['name']} — 2000-01~2025-06 · 그릇 {','.join(bowls)} · 누적 N {meta['n_trials']}", "",
                     f"- 이긴 비율 {R11.pct(r['win'], 0)} · 사슬 차이 {R11.pp(r['chain_diff'])} · V0 대비 {R11.pp(r['vs_v0'])} · 고루 들기 대비 {R11.pp(r['vs_ew'])} · "
-                    f"2007~ 사슬 차이 {R11.pp(r['out_paper'])} · 미국 ETF 판(vs SPY) {R11.pp(e.get('chain_diff'))} · 원화 판(보고) {R11.pp(r.get('krw_report'))}",
+                    f"2007~ 사슬 차이 {R11.pp(r['out_paper'])} · 최고 12개월 뺌 {R11.pp(r.get('chain_diff_no_block'))} · 미국 ETF 판(vs SPY) {R11.pp(e.get('chain_diff'))} · 원화 판(보고) {R11.pp(r.get('krw_report'))}",
                     f"- 관문: {json.dumps(r['gates'], ensure_ascii=False)} → {'통과' if r['pass'] else '미달'}",
                     f"- 보고: TE {R11.pct(r.get('te'))} · 낙폭 {R11.pct(r.get('mdd'), 0)}(시장 {R11.pct(r.get('mdd_ref'), 0)}) · 최악 1년 {R11.pct(r.get('worst_1y'), 0)}"
                     f"(시장 {R11.pct(r.get('worst_1y_ref'), 0)}) · 일반 계좌 세후 판 {R11.pp(r.get('tax_general_report') if isinstance(r.get('tax_general_report'), float) else None)} · "
