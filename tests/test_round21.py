@@ -332,3 +332,5 @@ def test_confirm_runs_once_after_promotion(monkeypatch, tmp_path):
     c = st.puts["lab/r21/confirm.json"]
     assert set(c["gates"]) == {"사슬 > 시장", "이긴 비율 ≥ 50%", "사슬 > V0", "사슬 > 고루 들기", "2007-01~2025-06 사슬 차이 > 0", "미국 ETF 판 사슬 > SPY"}
     assert (tmp_path / "r21c.md").exists()
+    js = (tmp_path / "r21c.json").read_text()
+    assert "tax_general_report" in js and "mdd_ref" in js and "hac_report" in js            # 판정 #559 ②·④ 보고

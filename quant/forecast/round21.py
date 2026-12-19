@@ -920,6 +920,20 @@ def confirm_rows(d: Data, frames: dict, bowls: list[str], *, etf: dict | None = 
     else:
         r["krw_report"] = None
     r["kr_etf_report"] = "만들지 않음(국내 ETF 상장 뒤 구간 수익 판 — 보고만이라 이번 확인에서 생략)"
+    # 판정 #559 ②·④ — 보고만(관문 아님): 세후 판(일반 계좌, 팔 때 이익의 15.4%·평균 단가·손실 상계 없음, 시장은 끝까지 안 팜),
+    # 고루 들기 대비 HAC, 낙폭·최악 1년(시장과 나란히, 10%p 넘게 깊으면 표시)
+    try:
+        tb = [R19.tax_book(d, dd, bowls) for dd in decs["V1_VMT"]]
+        tn = pd.concat(tb, axis=1).mean(axis=1).loc[CONF_FIRST:].dropna()
+        r["tax_general_report"] = chain_diff(tn / tn.iloc[0], ref)
+    except Exception as e:  # noqa: BLE001 — 보고만
+        r["tax_general_report"] = {"error": type(e).__name__}
+    if len(ew):
+        y = R17.monthly(navs["V1_VMT"]) - R17.monthly(ref.loc[navs["V1_VMT"].index[0]:])
+        X = pd.DataFrame({"ew_mkt": R17.monthly(ew) - R17.monthly(ref.loc[ew.index[0]:])})
+        r["hac_report"] = R17.hac_alpha(y, X, lags=HAC_LAGS)
+    r["mdd_ref"] = W.max_drawdown(ref.loc[navs["V1_VMT"].index[0]:])
+    r["mdd_deeper_10pp_report"] = bool(r["mdd"] < r["mdd_ref"] - 0.10)
     g = {"사슬 > 시장": r["chain_diff"] > 0, "이긴 비율 ≥ 50%": r["win"] >= CONF_WIN_BAR, "사슬 > V0": r["vs_v0"] > 0,
          "사슬 > 고루 들기": r["vs_ew"] > 0, "2007-01~2025-06 사슬 차이 > 0": r["out_paper"] > 0,
          "미국 ETF 판 사슬 > SPY": (e.get("chain_diff") if e.get("chain_diff") is not None else float("nan")) > 0}
@@ -962,7 +976,9 @@ def run_confirm(conn, store, *, sha: str, out, log=print, meta: dict) -> int:
                     f"- 이긴 비율 {R11.pct(r['win'], 0)} · 사슬 차이 {R11.pp(r['chain_diff'])} · V0 대비 {R11.pp(r['vs_v0'])} · 고루 들기 대비 {R11.pp(r['vs_ew'])} · "
                     f"2007~ 사슬 차이 {R11.pp(r['out_paper'])} · 미국 ETF 판(vs SPY) {R11.pp(e.get('chain_diff'))} · 원화 판(보고) {R11.pp(r.get('krw_report'))}",
                     f"- 관문: {json.dumps(r['gates'], ensure_ascii=False)} → {'통과' if r['pass'] else '미달'}",
-                    f"- 보고: TE {R11.pct(r.get('te'))} · 낙폭 {R11.pct(r.get('mdd'), 0)} · 최악 1년 {R11.pct(r.get('worst_1y'), 0)} · V0 사슬 차이 {R11.pp(r.get('v0_chain_diff_report'))} · "
+                    f"- 보고: TE {R11.pct(r.get('te'))} · 낙폭 {R11.pct(r.get('mdd'), 0)}(시장 {R11.pct(r.get('mdd_ref'), 0)}) · 최악 1년 {R11.pct(r.get('worst_1y'), 0)}"
+                    f"(시장 {R11.pct(r.get('worst_1y_ref'), 0)}) · 일반 계좌 세후 판 {R11.pp(r.get('tax_general_report') if isinstance(r.get('tax_general_report'), float) else None)} · "
+                    f"HAC(고루 들기 대비) {json.dumps(plain(r.get('hac_report')), ensure_ascii=False)} · V0 사슬 차이 {R11.pp(r.get('v0_chain_diff_report'))} · "
                     f"ETF 판 시작 {e.get('start')} {e.get('why') or ''}"]) + "\n"
     _write(out, "r21c", md, {"meta": meta, "cell": prom["cell"], "bowls": bowls, "result": _strip(r)})
     return 0
