@@ -2,15 +2,18 @@
 
 export type LabPair = readonly [string, string];
 
+export type LabVerdict = '통과' | '가능성' | '탈락';
+
+export type LabExp = { id: string; name: string; v: LabVerdict; note: string };
+
 export type LabBranch = {
   name: string;
-  status: '후보 1' | '설계 전';
   idea: string;
   inputs: string;
   picks: string;
   retrain: string;
-  first: readonly [LabPair, LabPair];
-  step: 0 | 1 | 2 | 3; // 0=설계, 1=찾기, 2=확인, 3=실시간
+  next: readonly [LabPair, LabPair];
+  exps: readonly LabExp[];
 };
 
 export const LAB_RULES: readonly LabPair[] = [
@@ -18,7 +21,7 @@ export const LAB_RULES: readonly LabPair[] = [
   ['비교 대상', '구간 첫날 S&P 500을 사서 끝까지 보유(배당 재투자)'],
   ['구간', '3년, 시작일을 1년씩 밀며 여러 번'],
   ['판정', '구간 평균 수익이 S&P보다 높으면 후보, 이긴 횟수는 참고로만'],
-  ['다시 배우기', '1년에 한 번, 학습 자료 전부·최근 10년·최근 5년 세 판 비교'],
+  ['재학습', '1년에 한 번, 학습 자료 전부·최근 10년·최근 5년 세 판 비교'],
   ['손절', '산 뒤 S&P보다 10%p 넘게 더 빠지면 로직이 고르는 다른 것(S&P 포함)으로 갈아타기'],
   ['비용', '거래 비용만, 연금저축·ISA라 세금은 판정에서 뺌'],
   ['실제 매수', '국내 상장 ETF와 한국 주식'],
@@ -42,54 +45,66 @@ export const LAB_WHY: readonly LabPair[] = [
 export const LAB_BRANCHES: readonly LabBranch[] = [
   {
     name: '규칙으로 사고팔기',
-    status: '후보 1',
-    idea: '사람이 정한 점수 규칙으로 묶음을 골라요',
+    idea: '사람이 정한 점수 규칙으로 묶음을 고름',
     inputs: '오름세·추세, 싼 정도, 금리·수출 같은 경기 지표',
     picks: '미국 업종·스타일 묶음 6~10개 중 상위 2~3개',
     retrain: '규칙은 그대로, 조절값만 미리 정한 후보 중 1년마다 다시 고름',
-    first: [
-      ['A1 가치·오름세·추세 점수(V1)', '옛 기준 첫 통과, 새 기준으로 다시 재기, 주문 없는 장부 적기는 답 대기'],
+    next: [
       ['추세만 + S&P 대비 손절', '가장 단순한 비교판, 이걸 못 이기면 점수 규칙은 의미 없음'],
+      ['A1 새 기준 재측정', '3년 구간 평균으로 다시 잼'],
     ],
-    step: 1,
+    exps: [
+      {
+        id: 'R21_V1_VMT',
+        name: 'A1 가치·오름세·추세 점수(V1)',
+        v: '가능성',
+        note: '21차에서 옮겨 옴. 옛 기준 발견·확인 통과, 새 기준 재측정 전',
+      },
+    ],
   },
   {
     name: '머신러닝',
-    status: '설계 전',
-    idea: '지표 여러 개로 다음 3개월에 나을 묶음 순서를 학습해요',
+    idea: '지표 여러 개로 다음 3개월에 나을 묶음 순서를 학습',
     inputs: '묶음별 지표 20~40개(여러 기간 오름세, 흔들림, 싼 정도, 금리·환율)',
     picks: '다음 3개월 S&P보다 나을 순서대로 상위 2~3개',
-    retrain: '1년에 한 번 다시 학습, 학습 자료 세 판 비교',
-    first: [
+    retrain: '1년에 한 번, 학습 자료 세 판 비교',
+    next: [
       ['업종 묶음 순위 매기기(나무 모형)', '그래디언트 부스팅으로 순위만 예측'],
       ['같은 자료로 단순 회귀', '나무 모형이 이걸 못 이기면 버림'],
     ],
-    step: 0,
+    exps: [],
   },
   {
     name: '딥러닝',
-    status: '설계 전',
-    idea: '가격·지표의 흐름을 그대로 넣어 비중을 정해요',
+    idea: '가격·지표의 흐름을 그대로 넣어 비중을 정함',
     inputs: '묶음별 가격·지표의 최근 1~3년 흐름',
     picks: '묶음 비중(합 100%)',
     retrain: '1년에 한 번, 시작값을 5번 바꿔 돌린 평균으로 판정',
-    first: [
+    next: [
       ['작은 시계열 신경망(LSTM)', '비중을 직접 학습'],
       ['머신러닝 첫 실험과 맞대기', '자료가 적어 머신러닝보다 나을 때만 남김'],
     ],
-    step: 0,
+    exps: [],
   },
   {
     name: '그 외',
-    status: '설계 전',
     idea: '뉴스·공시 점수, 여러 갈래 후보 섞기',
     inputs: '뉴스·공시 점수, 다른 갈래 후보의 신호',
     picks: '한국 업종·종목, 또는 갈래를 섞은 비중',
     retrain: '뉴스는 과거 자료가 짧아 찾기 대신 실시간 기록부터',
-    first: [
+    next: [
       ['뉴스 점수로 한국 업종 기울이기', '돈 안 넣고 실시간 기록으로 시작'],
       ['세 갈래 후보 반씩 섞기', '갈래마다 후보가 생긴 뒤에'],
     ],
-    step: 0,
+    exps: [],
   },
 ];
+
+// 갈래마다 실험이 수백 개가 돼도 화면은 이 숫자로 보여 준다.
+export function branchTally(b: Pick<LabBranch, 'exps'>): { tried: number; promising: number; passed: number } {
+  return {
+    tried: b.exps.length,
+    promising: b.exps.filter((e) => e.v === '가능성').length,
+    passed: b.exps.filter((e) => e.v === '통과').length,
+  };
+}
