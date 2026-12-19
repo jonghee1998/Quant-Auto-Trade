@@ -1,6 +1,6 @@
 // 화면 테스트. 빌드된 앱(next build 이후)을 DB 없이 띄우고 모든 화면(routes.mjs)을 연다.
 // 검사: ① 응답 200, 서버 오류 화면 아님, 화면 글자가 있음  ② 서버 로그에 처리 안 된 오류 없음
-//       ③ (Playwright 브라우저가 있으면, CI에서는 필수) 390폭에서 페이지 오류·가로 넘침 없음, 스크린샷 <SCREENS_DIR>/<이름>-390.png
+//       ③ (Playwright 브라우저가 있으면, CI에서는 필수) 390폭에서 페이지 오류·가로 넘침 없음, 스크린샷 <SCREENS_DIR>/<이름>-390.png + 사파리 <이름>-webkit-390·360.png
 // DB 연결 정보(DATABASE_URL)는 지우고 띄운다. 운영 DB에 닿지 않고, 비밀값이 필요 없다. 하나라도 실패하면 exit 1.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -57,9 +57,14 @@ if (!haveBrowser) {
   if (process.env.CI) problems.push('CI인데 Playwright 브라우저가 없음');
   else console.log('ℹ️ Playwright 브라우저가 없어 화면 열기(③)는 건너뜀 — npx playwright install chromium');
 } else {
-  const browser = await pw.chromium.launch();
-  for (const r of ROUTES) {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  // 엔진 2.141.0: 크롬 390에 더해 사파리(WebKit) 390·360도 찍는다(<이름>-webkit-<폭>.png). 아이폰은 사파리 엔진이라 크롬만으론 못 잡는 모양이 있다.
+  const runs = [{ type: pw.chromium, tag: '', widths: [390] }];
+  if (existsSync(pw.webkit.executablePath())) runs.push({ type: pw.webkit, tag: '-webkit', widths: [390, 360] });
+  else if (process.env.CI) problems.push('CI인데 WebKit(사파리 엔진)이 없음 — npx playwright install --with-deps chromium webkit');
+  for (const { type, tag, widths } of runs) {
+  const browser = await type.launch();
+  for (const w of widths) for (const r of ROUTES) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 844 } });
     const page = await ctx.newPage();
     const errs = [];
     page.on('pageerror', (e) => errs.push(e.message));
@@ -68,14 +73,15 @@ if (!haveBrowser) {
       await page.goto(`${BASE}${r.path}`, { waitUntil: 'networkidle', timeout: 30_000 });
       await page.getByText(r.text, { exact: false }).first().waitFor({ state: 'visible', timeout: 15_000 });
       const size = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-      if (overflowed(size)) problems.push(`${r.path}: 390폭에서 가로 넘침 (${size.scrollWidth}>${size.clientWidth})`);
+      if (overflowed(size)) problems.push(`${r.path}${tag}: ${w}폭에서 가로 넘침 (${size.scrollWidth}>${size.clientWidth})`);
       const name = r.path === '/' ? 'home' : r.path.slice(1).replace(/[^\w-]+/g, '-');
-      await page.screenshot({ path: `${SCREENS_DIR}/${name}-390.png`, fullPage: true });
-    } catch (e) { problems.push(`${r.path}: 브라우저에서 확인 실패 (${String(e.message).split('\n')[0].slice(0, 160)})`); }
-    if (errs.length) problems.push(`${r.path}: 페이지 오류 ${errs.length}개 (${errs[0].slice(0, 160)})`);
+      await page.screenshot({ path: `${SCREENS_DIR}/${name}${tag}-${w}.png`, fullPage: true });
+    } catch (e) { problems.push(`${r.path}${tag}-${w}: 브라우저에서 확인 실패 (${String(e.message).split('\n')[0].slice(0, 160)})`); }
+    if (errs.length) problems.push(`${r.path}${tag}-${w}: 페이지 오류 ${errs.length}개 (${errs[0].slice(0, 160)})`);
     await ctx.close();
   }
   await browser.close();
+  }
 }
 
 if (problems.length) { console.error(`❌ 화면 테스트 문제 ${problems.length}건\n- ${problems.join('\n- ')}`); process.exit(1); }
