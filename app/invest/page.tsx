@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { Planned, TabBar } from '../../components/ui';
 import AccountLink from '../../components/AccountLink';
 import LabMatrix from '../../components/LabMatrix';
-import { ROUNDS, labTally } from '../../lib/labRounds';
+import { ROUNDS, labTally, labTrials, roundLabel } from '../../lib/labRounds';
 
 export default function InvestPage() {
   const t = labTally();
@@ -16,17 +16,17 @@ export default function InvestPage() {
         <div className="sub">지금 기본 전략</div>
         <p className="lead" style={{ margin: '4px 0 0', fontSize: 19, fontWeight: 600, letterSpacing: '-0.01em' }}>S&amp;P 500 보유 + 자동 적립</p>
         <p className="sub" style={{ marginTop: 8, lineHeight: 1.55 }}>
-          실험 {t.total}개 중 이보다 나은 규칙은 {t.count.후보 ? `${t.count.후보}개예요` : '아직 없어요'}. 주문은 꺼져 있어요.
+          누적 시도 {labTrials()}번 중 이보다 나은 규칙은 {t.count.후보 ? `${t.count.후보}개예요` : '아직 없어요'}. 주문은 꺼져 있어요.
         </p>
       </section>
       <Link href="/lab" className="card" style={{ display: 'block' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <h2>실험실</h2><span className="sub">{ROUNDS.length}차까지 보기</span>
+          <h2>실험실</h2><span className="sub">{roundLabel(ROUNDS[0])}까지 보기</span>
         </div>
         <div style={{ marginTop: 10 }}><LabMatrix light /></div>
-        <div className="sub" style={{ marginTop: 8 }}>칸 하나가 실험 하나. 후보 {t.count.후보}, 보류 {t.count.보류}, 탈락 {t.count.탈락}</div>
+        <div className="sub" style={{ marginTop: 8 }}>칸 하나가 결과를 적어 둔 실험 하나. 후보 {t.count.후보}, 보류 {t.count.보류}, 탈락 {t.count.탈락}</div>
         <p style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--line)', fontSize: 14, lineHeight: 1.55 }}>
-          <span className="b">최근 {ROUNDS[0].round}차</span> {ROUNDS[0].conclusion}
+          <span className="b">최근 {roundLabel(ROUNDS[0])}</span> {ROUNDS[0].conclusion}
         </p>
       </Link>
       <Planned title="백테스트" note="후보 전략의 세후 수익, 최악 손실, 회복 기간을 보여줘요." />
