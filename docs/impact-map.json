@@ -153,6 +153,7 @@
     "lib/auth/shared.ts",
     "lib/eventMarks.ts",
     "lib/format.ts",
+    "lib/labPlan.ts",
     "lib/labRounds.ts",
     "lib/memo.ts",
     "lib/payload.ts",
