@@ -76,20 +76,24 @@ test('라운드 번호 연속·내림차순, exp id 중복 없음, measured 규�
     if (r.measured !== undefined) assert.ok(r.measured >= r.exps.length, `${r.round} measured`);
   }
   assert.equal(ROUNDS.find((r) => r.planIssue === 259).measured, 12);
-  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259, 274, 290, 300, 314, 323, 331, 335, 341, 348, 380]);
-  assert.equal(ROUNDS[0].round, 28);
-  assert.equal(ROUNDS[0].planIssue, 380);
+  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259, 274, 290, 300, 314, 323, 331, 335, 341, 348, 380, 556]);
+  assert.equal(ROUNDS[0].round, 29);
+  assert.equal(ROUNDS[0].planIssue, 556);
 });
 
-test('11~20차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => {
-  const table = { 274: 266, 290: 16, 300: 8, 314: 7, 323: 0, 331: 0, 335: 1, 341: 0, 348: 0, 380: 3 };
+test('11~21차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => {
+  const table = { 274: 266, 290: 16, 300: 8, 314: 7, 323: 0, 331: 0, 335: 1, 341: 0, 348: 0, 380: 3, 556: 2 };
   for (const [plan, n] of Object.entries(table)) {
     const r = ROUNDS.find((x) => x.planIssue === Number(plan));
     assert.ok(r, `planIssue ${plan} 라운드 없음`);
     assert.equal(Math.max(r.measured ?? 0, r.exps.length), n, `planIssue ${plan} 잰 칸 수`);
   }
-  for (const r of ROUNDS.filter((x) => x.planIssue !== null && x.planIssue >= 274))
+  for (const r of ROUNDS.filter((x) => x.planIssue !== null && x.planIssue >= 274 && x.planIssue !== 556))
     for (const e of r.exps) assert.equal(e.v, '탈락', `${e.id} 판정`);
+  const r21 = ROUNDS.find((x) => x.planIssue === 556);                     // 21차: 발견 통과 칸은 확인(R21C) 전까지 '보류', 비교 팔은 탈락
+  assert.deepEqual(r21.exps.map((e) => [e.id, e.v]), [['R21_V1_VMT', '보류'], ['R21_V0_MT', '탈락']]);
+  for (const s of ['61%', '+1.35%p', '0.86', '50486510560']) assert.ok(doc.includes(s), `LAB_RESULTS 21차에 ${s} 없음`);
+  for (const s of ['61%', '+1.35%p', '0.86']) assert.ok(r21.exps[0].note.includes(s), `21차 화면에 ${s} 없음`);
 });
 
 test('judgeNote 규칙', () => {
