@@ -334,3 +334,6 @@ def test_confirm_runs_once_after_promotion(monkeypatch, tmp_path):
     assert (tmp_path / "r21c.md").exists()
     js = (tmp_path / "r21c.json").read_text()
     assert "tax_general_report" in js and "mdd_ref" in js and "hac_report" in js            # 판정 #559 ②·④ 보고
+    import json as _j
+    assert _j.loads(js)["meta"]["n_trials"] == 678                                       # 판정 #561: 확인 결과에 누적 시도 676이 찍히던 것
+    assert "최고 12개월 뺌" in (tmp_path / "r21c.md").read_text()
