@@ -164,3 +164,31 @@ test('골든크로스 판단(17차) KB_MIX 숫자 = LAB_RESULTS(S&P 혼자 vs 80
   assert.ok(c, '17차 결론에 "S&P 혼자가 80/20보다 … 높았" 문장 없음');
   assert.deepEqual(c.slice(1).map(Number), [spA, mixA, spB, mixB]);
 });
+
+test('화면 제목은 라운드 이름(20차 등)만 쓰고 내부 순번(round)을 "N차"로 보이지 않는다', async () => {
+  const { roundLabel } = await import('../lib/labRounds.ts');
+  for (const r of ROUNDS) {
+    const label = roundLabel(r);
+    assert.ok(r.title.startsWith(`${label}: `), `${r.round}: 제목이 '이름: 내용' 꼴이 아님 — ${r.title}`);
+    assert.ok(/차$/.test(label) || label === r.doc, `${r.round}: 제목 이름 '${label}'`);
+    assert.ok(label.startsWith(r.doc.replace(/\d+차$/, '')), `${r.round}: 제목 이름 '${label}'이 기록 '${r.doc}'과 다름`);
+  }
+  for (const f of ['app/lab/page.tsx', 'app/invest/page.tsx']) {
+    const s = readFileSync(f, 'utf8');
+    assert.ok(!/\.round\}차|ROUNDS\.length\}차/.test(s), `${f}: 내부 순번을 'N차'로 보임(28차 20차처럼 두 번호가 나옴)`);
+  }
+});
+
+test('화면 누적 시도 수 = LAB_RESULTS의 가장 큰 누적 시도 수', async () => {
+  const { labTrials } = await import('../lib/labRounds.ts');
+  const most = Math.max(...[...doc.matchAll(/누적 시도 (\d{3,})/g)].map((m) => Number(m[1])));
+  assert.equal(labTrials(), most, `화면 ${labTrials()} ≠ 기록 ${most} — 새 라운드 칸의 trials를 고친다`);
+});
+
+test('LAB_RESULTS에 결과가 적힌 가장 최근 라운드(N차)가 화면에 있다', () => {
+  const nums = heads.map((h) => /^(\d+)차/.exec(h)).filter(Boolean).map((m) => Number(m[1]));
+  const last = Math.max(...nums);
+  const body = doc.split('\n## ').find((s) => s.startsWith(`${last}차`)) ?? '';
+  const done = /탈락|통과|후보|닫/.test(body.split('\n')[0]) || /### \d+차 결과/.test(body);
+  if (done) assert.ok(ROUNDS.some((r) => r.doc === `${last}차`), `${last}차 결과가 기록에는 있는데 화면에 없음`);
+});
