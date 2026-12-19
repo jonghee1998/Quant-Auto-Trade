@@ -177,7 +177,7 @@ test('화면 제목은 라운드 이름(20차 등)만 쓰고 내부 순번(round
     assert.ok(/차$/.test(label) || label === r.doc, `${r.round}: 제목 이름 '${label}'`);
     assert.ok(label.startsWith(r.doc.replace(/\d+차$/, '')), `${r.round}: 제목 이름 '${label}'이 기록 '${r.doc}'과 다름`);
   }
-  for (const f of ['app/lab/page.tsx', 'app/invest/page.tsx']) {
+  for (const f of ['app/lab/page.tsx', 'app/lab/archive/page.tsx', 'app/invest/page.tsx']) {
     const s = readFileSync(f, 'utf8');
     assert.ok(!/\.round\}차|ROUNDS\.length\}차/.test(s), `${f}: 내부 순번을 'N차'로 보임(28차 20차처럼 두 번호가 나옴)`);
   }
