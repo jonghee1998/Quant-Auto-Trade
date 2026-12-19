@@ -1,7 +1,7 @@
 import { Back, TabBar } from '../../components/ui';
 import LabMatrix from '../../components/LabMatrix';
 import { pct, pp } from '../../lib/format';
-import { ROUNDS, divergeSpan, labTally, type LabExp, type Result, type Round, type Verdict } from '../../lib/labRounds';
+import { ROUNDS, divergeSpan, labTally, labTrials, type LabExp, type Result, type Round, type Verdict } from '../../lib/labRounds';
 
 const REPO = 'https://github.com/jonghee1998/Quant-Auto-Trade/issues/';
 const TAG: Record<Verdict, string> = { 후보: 'ok', 보류: 'warn', 탈락: '' };
@@ -57,7 +57,7 @@ function RoundCard({ r, open }: { r: Round; open: boolean }) {
     <details className="card round" open={open}>
       <summary>
         <div>
-          <h2>{r.round}차 {r.title}</h2>
+          <h2>{r.title}</h2>
           <div className="sub" style={{ marginTop: 2 }}>기록: {r.doc}</div>
           <div className="sub" style={{ marginTop: 2 }}>{counts}{n.후보 ? `, 후보 ${n.후보}` : ''}{n.보류 ? `, 보류 ${n.보류}` : ''}</div>
         </div>
@@ -79,6 +79,7 @@ function RoundCard({ r, open }: { r: Round; open: boolean }) {
 
 export default function LabPage() {
   const t = labTally();
+  const trials = labTrials();
   return (
     <main className="page">
       <Back href="/invest" label="투자" />
@@ -88,7 +89,7 @@ export default function LabPage() {
       </div>
       <section className="card dark">
         <p className="lead" style={{ fontSize: 17, fontWeight: 600, lineHeight: 1.45, letterSpacing: '-0.01em' }}>
-          실험 {t.total}번, S&amp;P 500을 이긴 후보는 {t.count.후보 ? `${t.count.후보}개예요` : '아직 없어요'}.
+          누적 시도 {trials}번, S&amp;P 500을 이긴 후보는 {t.count.후보 ? `${t.count.후보}개예요` : '아직 없어요'}.
         </p>
         <div style={{ marginTop: 12 }}><LabMatrix /></div>
         <div className="sub" style={{ marginTop: 10, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
@@ -96,7 +97,7 @@ export default function LabPage() {
           <span><i className="dot" style={{ background: '#E0A63A', marginRight: 5 }} />보류 {t.count.보류}</span>
           <span><i className="dot" style={{ background: '#3A3E47', marginRight: 5, outline: '1px solid var(--dark-line)' }} />탈락 {t.count.탈락}</span>
         </div>
-        <div className="sub" style={{ marginTop: 8 }}>칸 하나가 실험 하나. 1차부터 순서대로예요. 이름을 적지 않은 칸도 잰 실험이에요.</div>
+        <div className="sub" style={{ marginTop: 8 }}>칸 하나가 결과를 따로 적어 둔 실험 하나예요({t.total}개, 1차부터 순서대로). 누적 시도 {trials}번에는 칸으로 그리지 않은 비교 실험도 들어 있어요.</div>
       </section>
       <div className="sub" style={{ margin: '16px 16px 0', lineHeight: 1.55 }}>
         막대는 S&amp;P 500과의 차이예요. 오른쪽 초록이면 더 나아요.

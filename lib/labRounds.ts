@@ -4,7 +4,7 @@
 export type Verdict = '후보' | '보류' | '탈락';
 export type Result = { ret: number; bench: number; mdd: number; benchMdd: number };
 export type LabExp = { id: string; name: string; approach: string; v: Verdict; dev?: Result; valid?: Result; note: string };
-export type Round = { round: number; doc: string; measured?: number; title: string; conclusion: string; basis: string; planIssue: number | null; judgeIssue: number; judgeNote?: string; exps: LabExp[] };  // judgeIssue 0 = 판정 Issue 없음(링크 없음) — judgeNote가 있으면 그 이유를 보이고, 없으면 판정 요청 중. doc = docs/LAB_RESULTS.md 절 제목 앞부분, measured = 실제로 잰 칸 수(적어 둔 exps보다 많을 때만)
+export type Round = { round: number; doc: string; measured?: number; title: string; conclusion: string; basis: string; planIssue: number | null; judgeIssue: number; judgeNote?: string; trials?: number; exps: LabExp[] };  // judgeIssue 0 = 판정 Issue 없음(링크 없음) — judgeNote가 있으면 그 이유를 보이고, 없으면 판정 요청 중. doc = docs/LAB_RESULTS.md 절 제목 앞부분, measured = 실제로 잰 칸 수(적어 둔 exps보다 많을 때만), trials = 그 라운드 뒤 누적 시도 수(docs/LAB_RESULTS.md와 같아야 함 — 테스트가 확인). title은 '라운드 이름: 내용' 꼴(화면 제목에 그대로 씀)
 
 const r = (ret: number, bench: number, mdd: number, benchMdd: number): Result => ({ ret, bench, mdd, benchMdd });
 const D2 = (ret: number, mdd: number) => r(ret, 10.3, mdd, -19); // 2차 개발: S&P 청산 세후 +10.3%, 최악 −19%
@@ -28,13 +28,33 @@ const K6 = (ret: number, mdd: number) => r(ret, 12.7, mdd, -13); // 한국 6차 
 
 export const ROUNDS: Round[] = [
   {
+    round: 29, doc: '21차', title: '21차: A1 가치·모멘텀·추세 점수 합치기', planIssue: 556, judgeIssue: 559, trials: 678,
+    conclusion: '처음으로 발견과 확인을 모두 넘은 칸이 나왔다(V1_VMT) — 모의투자가 아니라 주문 없는 장부에 적기 시작할 후보다. 미국 그릇 6개(나스닥100·배당·에너지·금융·산업재 + 시장) 가운데 싼 정도·최근 1년 오름세·추세 점수를 더해 분기마다 상위 2개를 들면, 1936~1999년 1년 구간 61%에서 시장보다 나았고(사슬 +1.35%p, DSR 0.86), 한 번도 쓰지 않은 2000~2025년에도 사슬 +1.95%p·미국 ETF 판 +1.58%p였다. 다만 2000년 뒤 이긴 비율은 53%로 동전과 잘 구별되지 않고, 세금을 내면 +0.52%p로 줄며, 잃을 때는 시장만큼 잃는다(낙폭 −53%). 누적 시도 676 → 678.',
+    basis: '설계 #556 · 발견 켄 프렌치 미국 1936-07~1999-12(달러) · 관문 R21_GATES #50486157895 · 1회 측정 R21 #50486510560 · 확인 R21C #50488021831(2000-01~2025-06) · 확인 판정 #561 · 실행 그릇 6개(QUAL은 BE/ME 표가 없어 빠짐) · DSR 시도 수 = 잰 칸 2 + 가족 10 · 누적 시도 678',
+    exps: [
+      { id: 'R21_V1_VMT', name: 'V1_VMT', approach: '싼 정도(그릇 BE/ME를 자기 과거와 비교)·12-1개월 오름세·10개월 추세 순위를 1/3씩 더해 상위 2개, 분기마다 나눠 갈아타고 3위 안이면 그대로 둠', v: '보류', note: '발견·확인 모두 통과(장부 후보, 모의투자 아님). 1936~1999: 이긴 비율 61%, 사슬 +1.35%p, DSR 0.86, V0 대비 +0.60%p. 2000~2025: 이긴 비율 53%, 사슬 +1.95%p, 미국 ETF 판 +1.58%p, 일반 계좌 세후 +0.52%p, 낙폭 −53%(시장 −55%).' },
+      { id: 'R21_V0_MT', name: 'V0_MT', approach: 'V1에서 싼 정도 점수만 뺀 비교 판(오름세·추세만)', v: '탈락', note: '비교 팔(올리지 않음). 이긴 비율 54%로 55%에 못 미침, 사슬 차이 +0.76%p, DSR 0.62, 고루 들기 대비 −0.12%p.' },
+    ],
+  },
+  {
+    round: 28, doc: '20차', title: '20차: 거시 모멘텀 쌍 — 수출·금리로 국장↔미장 기울이기', planIssue: 380, judgeIssue: 554, trials: 676,
+    conclusion: '후보 없음. 잰 칸 3개 모두 탈락 — 수출이 빨라지거나 금리가 내리는 나라 쪽으로 나라 주식 비중을 0.2·0.5·0.8로 기울여도 1975~1999년 선진국 15개 나라에서 미국 시장 보유를 못 이겼다. 1975~87에는 조금 맞았지만 1988~99에는 셋 다 졌고, 비용(연 0.15~0.19%)이 아니라 신호에 힘이 없었다. 한국 대 미국 확인(2001~2025)은 열지 않았다. 거시 모멘텀 가족은 닫음. 누적 시도 673 → 676.',
+    basis: '설계 #380 · 발견 켄 프렌치 선진국 쌍 1975-01~1999-12(달러) · 관문 R20_GATES #50448581525 · 1회 측정 R20 #50448765497 · 국내 그릇 2개(코스피200·S&P500 대표형) · 합격 기준 단계화 ① (DSR 시도 수 = 잰 칸 3) · 누적 시도 676',
+    exps: [
+      { id: 'R20_X1_EXP', name: 'X1_EXP', approach: '수출 증가가 미국보다 빨라지는 나라 쪽으로 나라 주식 비중을 기울임(발표 늦춤 2개월)', v: '탈락', note: '1년 구간 이긴 비율 43%, 사슬 차이 −0.94%p, DSR 0.05. 고정 섞기보다 −0.72%p, 앞 절반 +0.36%p·뒤 절반 −2.73%p, 사슬이 미국보다 높은 쌍 27%. 관문 13개 중 앞 절반 하나만 넘음.' },
+      { id: 'R20_X2_RATE', name: 'X2_RATE', approach: '단기금리가 미국보다 더 내려간 나라 쪽으로 기울임(발표 늦춤 1개월, 금리 기록이 긴 11개 나라)', v: '탈락', note: '이긴 비율 48%, 사슬 차이 +0.08%p, DSR 0.20, 남는 이득 +0.02%p(t 0.04)로 사실상 0. 앞 절반 +1.91%p였다가 뒤 절반 −1.69%p로 사라짐.' },
+      { id: 'R20_X3_MIX', name: 'X3_MIX', approach: '수출 신호와 금리 신호의 순위를 반씩 섞어 기울임', v: '탈락', note: '이긴 비율 48%, 사슬 차이 −0.29%p, DSR 0.13. 섞어도 금리 하나보다 나빴고 뒤 절반 −1.73%p.' },
+    ],
+  },
+  {
     round: 27, doc: '19차', title: '19차: 그릇의 반기 계절성', planIssue: 348, judgeIssue: 0, judgeNote: '판정 없음 — 수익 계산 전 점검(S0)에서 닫음',
     conclusion: '후보 없음. 잰 칸 0 — 자료 관문은 모두 통과했지만 국내 ETF로 살 수 있는 그릇이 7개에서 5개로 줄어(반도체·소형주 탈락) 정보비율 상한이 0.30이 됐고, S1_HALF가 수익 계산 전 점검(S0)에서 μ* 2.18% > c 1.87%로 빠졌다. M1·M2는 S1이 넘을 때만 재는 칸이라 함께 재지 않았다. 상한·비용 가정은 결과를 본 뒤 바꾸지 않는다. 누적 시도 673 그대로.',
     basis: '설계 #348 · 관문 실행 R19_GATES #47783843840(잠금 없음) · 실행 그릇 5개(HITEC·ENRGY·MONEY·MANUF·BIGVAL) · S1_HALF N 4·53.2년·TE 6.2%·연 비용 0.62% · R19(잠금)·R19C 안 돌림 · 누적 시도 673 그대로',
     exps: [],
   },
   {
-    round: 26, doc: '18차', title: '18차: 돈의 흐름 둘째 라운드 — 국내 6개 업종 + 국내 ETF 좌수', planIssue: 341, judgeIssue: 343,    conclusion: '후보 없음. 잴 칸 0 — S0에서 9칸 모두 빠짐(6개 그릇에서 2개만 들어 자주 갈아타 회전 비용이 연 1.2~2.0%, 국내 ETF 좌수 K2는 자료 4.25년이라 우연 문턱 0.74). K1은 주문 없는 실시간 줄로 얼림. 미국 업종 좌수(F)는 닫음. 누적 시도 673 그대로.',
+    round: 26, doc: '18차', title: '18차: 돈의 흐름 둘째 라운드 — 국내 6개 업종 + 국내 ETF 좌수', planIssue: 341, judgeIssue: 343,
+    conclusion: '후보 없음. 잴 칸 0 — S0에서 9칸 모두 빠짐(6개 그릇에서 2개만 들어 자주 갈아타 회전 비용이 연 1.2~2.0%, 국내 ETF 좌수 K2는 자료 4.25년이라 우연 문턱 0.74). K1은 주문 없는 실시간 줄로 얼림. 미국 업종 좌수(F)는 닫음. 누적 시도 673 그대로.',
     basis: '국내 6개 업종 F 4칸 + 조건부 M 3칸 + 국내 ETF 좌수 K 2칸 = 9칸 · 모두 수익 계산 전 점검(S0)에서 빠짐 · 17차 T1 진단(현금으로 쉬는 값이 타이밍 몫보다 큼)은 시도 0 · 누적 시도 673',
     exps: [],
   },
@@ -177,7 +197,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 11, doc: '9차', title: '8차 후속: 고친 잣대로 다시 재기', planIssue: 116, judgeIssue: 149,
+    round: 11, doc: '9차', title: '9차: 8차 후속 — 고친 잣대로 다시 재기', planIssue: 116, judgeIssue: 149,
     conclusion: '후보 없음, 검증은 열지 않았다. 신경망은 잣대를 고치자 "그냥 S&P 보유"에 붙어 움직이지 않았고, 변동성 규칙의 이득은 전부 2008년 한 번에서 나왔다. 미국 지수 비중 조절은 이 구간에서 더 돌리지 않는다.',
     basis: '개발 2004~17 · 1억 원·그날 다 팔고 세금 낸 뒤(원화) · 조합 22개·시드 5개 · 누적 시도 237',
     exps: [
@@ -237,7 +257,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 8, doc: '8차', title: '머신러닝·딥러닝: 변동성 예측과 비중 직접 학습', planIssue: 109, judgeIssue: 114,
+    round: 8, doc: '8차', title: '8차: 머신러닝·딥러닝 — 변동성 예측과 비중 직접 학습', planIssue: 109, judgeIssue: 114,
     conclusion: '후보 없음, 검증은 열지 않았다. 변동성을 더 정확히 맞혀도 수익은 늘지 않았다. 비중 직접 학습은 손실 함수 흠 때문에 한 번 다시 잰다.',
     basis: '개발 2004~17 · 1억 원·그날 다 팔고 세금 낸 뒤(원화) · 조합 68개·시드 5개 · 누적 시도 205',
     exps: [
@@ -258,7 +278,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 7, doc: '7차', title: '여러 자산 ETF 추세추종·수익 겹치기', planIssue: 93, judgeIssue: 96,
+    round: 7, doc: '7차', title: '7차: 여러 자산 ETF 추세추종·수익 겹치기', planIssue: 93, judgeIssue: 96,
     conclusion: '후보 없음, 검증은 열지 않았다. 추세를 따라 갈아탄 쪽이 그냥 섞어 든 쪽보다 낮았다. 세금이 거의 없어도 져서, 지는 이유는 세금보다 뒷북이다.',
     basis: '개발 2004~17 · 1억 원·그날 다 팔고 세금 낸 뒤(원화) · 긴 과거 관문 1987~2003',
     exps: [
@@ -274,7 +294,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 6, doc: '6차', title: '나눠 파는 결말·계좌 순서·계좌 안 줄이기', planIssue: 85, judgeIssue: 89,
+    round: 6, doc: '6차', title: '6차: 나눠 파는 결말·계좌 순서·계좌 안 줄이기', planIssue: 85, judgeIssue: 89,
     conclusion: '후보 없음. 절세 매도는 검증에서 탈락(쌓인 이익이 작으면 수수료만 나감). 200일선·실업률 규칙은 1980~2022 긴 과거 관문에서 탈락해 완전히 닫음.',
     basis: '개발 2004~17 · 10년 나눠 파는 결말 기준 세후 내부수익률 · 세법 확인 필요',
     exps: [
@@ -287,7 +307,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 5, doc: '5차', title: '적립식·ISA·연금(세금 구조)', planIssue: 79, judgeIssue: 82,
+    round: 5, doc: '5차', title: '5차: 적립식·ISA·연금(세금 구조)', planIssue: 79, judgeIssue: 82,
     conclusion: '후보 없음. 세금 구조로 남는 건 연 0.1~0.2%p. 가장 큰 확실한 이득은 매매가 아니라 연금 세액공제(사람의 가계 결정).',
     basis: '개발 2004~17 · 세후 내부수익률(다 팔고 세금 낸 뒤) · 5차 엔진(배당 원가 반영)',
     exps: [
@@ -304,7 +324,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 4, doc: '4차', title: '세금·계좌 구조·환헤지', planIssue: 73, judgeIssue: 77,
+    round: 4, doc: '4차', title: '4차: 세금·계좌 구조·환헤지', planIssue: 73, judgeIssue: 77,
     conclusion: '후보 없음. 맞혀서 버는 전략은 없었다. 남은 건 절세 매도(기능)와 절세계좌(계좌 선택) — 측정을 고친 뒤 다시 본다.',
     basis: '개발 2004~17(환헤지는 1999~) · 1억 원·그날 다 팔고 세금 낸 뒤',
     exps: [
@@ -323,7 +343,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 3, doc: '3차', title: '절세 매도·일부만 줄이기', planIssue: 66, judgeIssue: 71,
+    round: 3, doc: '3차', title: '3차: 절세 매도·일부만 줄이기', planIssue: 66, judgeIssue: 71,
     conclusion: '후보 없음. 개발(2004~17)에서 좋아 보인 G02·D03을 검증에 올렸지만 둘 다 S&P보다 덜 벌었다. 좋은 숫자는 2008년 한 번에서 나왔다.',
     basis: '개발 2004~17 · 1억 원·그날 다 팔고 세금 낸 뒤',
     exps: [
@@ -340,7 +360,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 2, doc: '2차', title: '위험 조절 규칙·업종', planIssue: 59, judgeIssue: 62,
+    round: 2, doc: '2차', title: '2차: 위험 조절 규칙·업종', planIssue: 59, judgeIssue: 62,
     conclusion: '후보 없음. 11개 모두 S&P 그냥 보유보다 못해 검증에 올린 것이 없다.',
     basis: '개발 2010~17 · 1억 원·마지막 날 다 팔고 세금 낸 뒤 연수익',
     exps: [
@@ -358,7 +378,7 @@ export const ROUNDS: Round[] = [
     ],
   },
   {
-    round: 1, doc: '1차', title: '예측 기반 30개', planIssue: null, judgeIssue: 57,
+    round: 1, doc: '1차', title: '1차: 예측 기반 30개', planIssue: null, judgeIssue: 57,
     conclusion: '후보 없음. 가장 나은 타이밍(T04·T05)도 S&P와 사실상 구별 안 됨.',
     basis: '개발 2010~17 · 1천만 원·세금 전 연수익(연말 실현 세금은 반영)',
     exps: [
@@ -407,6 +427,17 @@ export function labTally(rounds: Pick<Round, 'round' | 'measured' | 'exps'>[] = 
     for (let i = r.exps.length; i < (r.measured ?? 0); i += 1) { count.탈락 += 1; cells.push('탈락'); }
   }
   return { total: count.후보 + count.보류 + count.탈락, count, cells };
+}
+
+/** 화면 제목에 쓰는 라운드 이름('20차', '한국 9차' 등) — title의 ':' 앞. 내부 순번(round)은 화면에 쓰지 않는다. */
+export function roundLabel(r: Pick<Round, 'title'>): string {
+  const i = r.title.indexOf(':');
+  return i > 0 ? r.title.slice(0, i) : r.title;
+}
+
+/** 누적 시도 수(가장 최근 라운드에 적은 trials). 화면 첫 문장에 쓴다. */
+export function labTrials(rounds: Pick<Round, 'round' | 'trials'>[] = ROUNDS): number {
+  return Math.max(0, ...rounds.map((x) => x.trials ?? 0));
 }
 
 /** S&P 대비 막대의 위치(%): 차이를 ±limit로 자르고, 가운데(50%)에서 좋은 쪽은 오른쪽·나쁜 쪽은 왼쪽으로. */

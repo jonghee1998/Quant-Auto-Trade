@@ -76,20 +76,24 @@ test('라운드 번호 연속·내림차순, exp id 중복 없음, measured 규�
     if (r.measured !== undefined) assert.ok(r.measured >= r.exps.length, `${r.round} measured`);
   }
   assert.equal(ROUNDS.find((r) => r.planIssue === 259).measured, 12);
-  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259, 274, 290, 300, 314, 323, 331, 335, 341, 348]);
-  assert.equal(ROUNDS[0].round, 27);
-  assert.equal(ROUNDS[0].planIssue, 348);
+  assert.deepEqual(ROUNDS.filter((r) => r.round >= 13).map((r) => r.planIssue).reverse(), [188, 221, 229, 235, 247, 259, 274, 290, 300, 314, 323, 331, 335, 341, 348, 380, 556]);
+  assert.equal(ROUNDS[0].round, 29);
+  assert.equal(ROUNDS[0].planIssue, 556);
 });
 
-test('11~19차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => {
-  const table = { 274: 266, 290: 16, 300: 8, 314: 7, 323: 0, 331: 0, 335: 1, 341: 0, 348: 0 };
+test('11~21차: planIssue별 잰 칸 수 표, 후보·보류 칸 없음', () => {
+  const table = { 274: 266, 290: 16, 300: 8, 314: 7, 323: 0, 331: 0, 335: 1, 341: 0, 348: 0, 380: 3, 556: 2 };
   for (const [plan, n] of Object.entries(table)) {
     const r = ROUNDS.find((x) => x.planIssue === Number(plan));
     assert.ok(r, `planIssue ${plan} 라운드 없음`);
     assert.equal(Math.max(r.measured ?? 0, r.exps.length), n, `planIssue ${plan} 잰 칸 수`);
   }
-  for (const r of ROUNDS.filter((x) => x.planIssue !== null && x.planIssue >= 274))
+  for (const r of ROUNDS.filter((x) => x.planIssue !== null && x.planIssue >= 274 && x.planIssue !== 556))
     for (const e of r.exps) assert.equal(e.v, '탈락', `${e.id} 판정`);
+  const r21 = ROUNDS.find((x) => x.planIssue === 556);                     // 21차: 발견 통과 칸은 확인(R21C) 전까지 '보류', 비교 팔은 탈락
+  assert.deepEqual(r21.exps.map((e) => [e.id, e.v]), [['R21_V1_VMT', '보류'], ['R21_V0_MT', '탈락']]);
+  for (const s of ['61%', '+1.35%p', '0.86', '50486510560', '+1.95%p', '50488021831', '판정 #561']) assert.ok(doc.includes(s), `LAB_RESULTS 21차에 ${s} 없음`);
+  for (const s of ['61%', '+1.35%p', '0.86', '+1.95%p', '53%']) assert.ok(r21.exps[0].note.includes(s), `21차 화면에 ${s} 없음`);
 });
 
 test('judgeNote 규칙', () => {
@@ -117,6 +121,14 @@ test('judgeNote 규칙', () => {
   if (to < 0) to = lines.length;
   const body = lines.slice(from, to).join('\n');
   for (const s of ['2.18%', '1.87%', '47783843840']) assert.ok(body.includes(s), `기록 절에 ${s} 없음`);
+  const r20 = ROUNDS.find((x) => x.planIssue === 380);                     // 20차: 화면 숫자 = LAB_RESULTS 결과 표
+  assert.equal(r20.judgeIssue, 554);
+  assert.equal(r20.exps.length, 3);
+  const f20 = lines.findIndex((l) => l.startsWith('### 20차 결과'));
+  assert.ok(f20 >= 0, 'LAB_RESULTS에 20차 결과 절 없음');
+  const body20 = lines.slice(f20, lines.findIndex((l, i) => i > f20 && l.startsWith('#'))).join('\n');
+  for (const s of ['43%', '−0.94%p', '+0.08%p', '−0.29%p', '50448765497', '676']) assert.ok(body20.includes(s), `20차 결과 절에 ${s} 없음`);
+  for (const s of ['−0.94%p', '+0.08%p', '−0.29%p']) assert.ok(r20.exps.some((e) => e.note.includes(s)), `20차 화면에 ${s} 없음`);
 });
 
 test('labTally가 measured를 반영한다', async () => {
@@ -155,4 +167,32 @@ test('골든크로스 판단(17차) KB_MIX 숫자 = LAB_RESULTS(S&P 혼자 vs 80
   const c = r.conclusion.match(/S&P 혼자가 80\/20보다 구간 A 연 ([\d.]+)% 대 ([\d.]+)%, 구간 B ([\d.]+)% 대 ([\d.]+)%로 높았/);
   assert.ok(c, '17차 결론에 "S&P 혼자가 80/20보다 … 높았" 문장 없음');
   assert.deepEqual(c.slice(1).map(Number), [spA, mixA, spB, mixB]);
+});
+
+test('화면 제목은 라운드 이름(20차 등)만 쓰고 내부 순번(round)을 "N차"로 보이지 않는다', async () => {
+  const { roundLabel } = await import('../lib/labRounds.ts');
+  for (const r of ROUNDS) {
+    const label = roundLabel(r);
+    assert.ok(r.title.startsWith(`${label}: `), `${r.round}: 제목이 '이름: 내용' 꼴이 아님 — ${r.title}`);
+    assert.ok(/차$/.test(label) || label === r.doc, `${r.round}: 제목 이름 '${label}'`);
+    assert.ok(label.startsWith(r.doc.replace(/\d+차$/, '')), `${r.round}: 제목 이름 '${label}'이 기록 '${r.doc}'과 다름`);
+  }
+  for (const f of ['app/lab/page.tsx', 'app/invest/page.tsx']) {
+    const s = readFileSync(f, 'utf8');
+    assert.ok(!/\.round\}차|ROUNDS\.length\}차/.test(s), `${f}: 내부 순번을 'N차'로 보임(28차 20차처럼 두 번호가 나옴)`);
+  }
+});
+
+test('화면 누적 시도 수 = LAB_RESULTS의 가장 큰 누적 시도 수', async () => {
+  const { labTrials } = await import('../lib/labRounds.ts');
+  const most = Math.max(...[...doc.matchAll(/누적 시도 (\d{3,})/g)].map((m) => Number(m[1])));
+  assert.equal(labTrials(), most, `화면 ${labTrials()} ≠ 기록 ${most} — 새 라운드 칸의 trials를 고친다`);
+});
+
+test('LAB_RESULTS에 결과가 적힌 가장 최근 라운드(N차)가 화면에 있다', () => {
+  const nums = heads.map((h) => /^(\d+)차/.exec(h)).filter(Boolean).map((m) => Number(m[1]));
+  const last = Math.max(...nums);
+  const body = doc.split('\n## ').find((s) => s.startsWith(`${last}차`)) ?? '';
+  const done = /탈락|통과|후보|닫/.test(body.split('\n')[0]) || /### \d+차 결과/.test(body);
+  if (done) assert.ok(ROUNDS.some((r) => r.doc === `${last}차`), `${last}차 결과가 기록에는 있는데 화면에 없음`);
 });

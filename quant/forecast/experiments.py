@@ -20,7 +20,7 @@ from .strategy import ForecastRanker, MarketTimer
 # 17차 #335(ETF 좌수 설정·환매 — round17.py, etf_shares.py).
 # 18차 #341(국내 6개 업종 F·국내 ETF 좌수 K — round18.py, 실시간 줄 ledger18.py).
 # 지금 번호 348 = 19차(그릇의 반기 계절성 S1 + 조건부 M1·M2 — round19.py).
-PLAN_ISSUE: int | None = 348
+PLAN_ISSUE: int | None = 556
 
 UNIVERSE = ["SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU", "XLB", "XLRE", "XLC",
             "SOXX", "EFA", "EEM", "EWJ", "VGK", "EWY", "EWT", "EWZ", "MCHI", "INDA", "TLT", "IEF", "GLD", "VNQ"]

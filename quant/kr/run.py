@@ -139,6 +139,24 @@ def main() -> int:
         from quant.forecast import ml16 as ML16
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         return ML16.run(R2(), sha=sha, out=out, log=lambda s: print(s, flush=True))
+    if a.mode == "run" and any(s.strip().startswith("R21") for s in a.ids.split(",")):   # 21차(설계 #556): 켄 프렌치 그릇·BE/ME(R2)·KRX ETF 전체(S2) + 원/달러·잠금·장부(DB)
+        from quant.forecast import round21 as R21
+        if not os.environ.get("DATABASE_URL"):
+            print("DATABASE_URL 없음 → 실행 안 함(21차는 잠금·장부가 DB에 있다)")
+            return 1
+        import psycopg
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        ids21 = {s.strip() for s in a.ids.split(",") if s.strip()}
+        return R21.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids21, sha=sha, out=out, log=lambda s: print(s, flush=True))
+    if a.mode == "run" and any(s.strip().startswith("R20") for s in a.ids.split(",")):   # 20차(설계 #380): 켄 프렌치 나라·미국(R2)·OECD 수출·금리(R2)·KRX ETF 전체(S2) + 잠금·장부(DB)
+        from quant.forecast import round20 as R20
+        if not os.environ.get("DATABASE_URL"):
+            print("DATABASE_URL 없음 → 실행 안 함(20차는 잠금·장부가 DB에 있다)")
+            return 1
+        import psycopg
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        ids20 = {s.strip() for s in a.ids.split(",") if s.strip()}
+        return R20.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids20, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R19") for s in a.ids.split(",")):   # 19차(설계 #348): 켄 프렌치(R2)·KRX ETF 전체(S2) + 원/달러·미국 ETF 가격·잠금·장부(DB)
         from quant.forecast import round19 as R19
         if not os.environ.get("DATABASE_URL"):
