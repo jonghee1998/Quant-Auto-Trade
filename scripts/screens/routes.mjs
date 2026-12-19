@@ -5,6 +5,7 @@ export const ROUTES = [
   { path: '/', page: 'app/page.tsx', text: '시장' },
   { path: '/trend', page: 'app/trend/page.tsx', text: '시장' },
   { path: '/lab', page: 'app/lab/page.tsx', text: '실험실' },
+  { path: '/lab/preview', page: 'app/lab/preview/page.tsx', text: '검증 기준' },
   { path: '/invest', page: 'app/invest/page.tsx', text: '투자' },
   { path: '/data', page: 'app/data/page.tsx', text: '데이터 상태' },
   { path: '/terms', page: 'app/terms/page.tsx', text: '용어 풀이' },
