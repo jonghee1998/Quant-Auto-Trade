@@ -204,5 +204,10 @@
     "quant/*/",
     "app/*/",
     "db/*/"
-  ]
+  ],
+  "heavyTestPaths": [
+    "tests/**/*.py",
+    "tests/fixtures/**"
+  ],
+  "screensSameForAnyBase": true
 }
