@@ -113,15 +113,22 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          key: playwright-wk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - if: steps.need.outputs.run != 'false'
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium webkit   # 엔진 2.141.0: 사파리(WebKit) 사진도
       - if: steps.need.outputs.run != 'false'
         run: npm run build
       - if: steps.need.outputs.run != 'false'
         run: npm run screens
         env:
           SCREENS_DIR: .screens
+      # 엔진 2.141.0: 사파리(WebKit) 390·360과 크롬 390 사진이 없으면 실패하고, 사진을 잡 로그에 남겨 PM이 사용자에게 보여 준다(사파리 먼저).
+      # 되돌리기: gh api repos/<저장소>/actions/jobs/<잡 id>/logs > log.txt && node scripts/screens/log-dump.mjs in log.txt <폴더>
+      - if: steps.need.outputs.run != 'false'
+        run: if [ -f "$RUNNER_TEMP/orch/screens-proof.mjs" ]; then node "$RUNNER_TEMP/orch/screens-proof.mjs" .screens; else echo "엔진 2.141 전 — 사진 확인 건너뜀"; fi
+      - name: 사진을 로그에 찍기
+        if: always() && steps.need.outputs.run != 'false' && github.event_name == 'pull_request'
+        run: node scripts/screens/log-dump.mjs out .screens
       - name: Keep screenshots
         if: always() && steps.need.outputs.run != 'false'
         uses: actions/upload-artifact@v4
