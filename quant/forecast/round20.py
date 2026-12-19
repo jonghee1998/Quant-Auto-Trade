@@ -474,8 +474,11 @@ def fake_rank(d: Data, cell: dict, real: float, reps: int = FAKE_REPS, seed: int
 
 
 def dsr_for(rows: dict, n: int) -> dict:
+    """칸마다 DSR(`multitest.dsr_cells` — 17~19차와 같음): T = 그 칸의 달 수, 시도 분산의 이웃 = 같은 가족(X) 칸.
+    늦게 연 X2·X3도 자기 표본 길이로 1/T 바닥을 잡는다(Codex #553)."""
+    from quant.lab import multitest as MT
     good = {k: v["_ex_monthly"] for k, v in rows.items() if "error" not in v}
-    return R13.dsr_monthly(good, n) if good else {}
+    return MT.dsr_cells(good, {k: "X" for k in good}, n) if good else {}
 
 
 def gate_cells(rows: dict, cs: list[dict]) -> dict:
@@ -507,8 +510,8 @@ def promote(gate: dict, rows: dict) -> str | None:
     order = ["X1_EXP", "X2_RATE", "X3_MIX"]
     ok = [n for n in order if gate["cells"].get(n, {}).get("pass")]
     if "X3_MIX" in ok:
-        vs = [rows["X3_MIX"].get(f"vs_{o}") for o in ("X1_EXP", "X2_RATE") if rows["X3_MIX"].get(f"vs_{o}") is not None]
-        if not vs or not all(x > 0 for x in vs if x == x):
+        vs = [rows.get("X3_MIX", {}).get(f"vs_{o}") for o in ("X1_EXP", "X2_RATE")]
+        if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in vs):   # 두 비교가 모두 있고 유한하고 > 0일 때만(Codex #553)
             ok.remove("X3_MIX")
     if not ok:
         return None

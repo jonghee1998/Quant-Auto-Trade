@@ -275,6 +275,24 @@ def test_promote_rules():
     rows = {"X3_MIX": {"vs_X1_EXP": 0.01, "vs_X2_RATE": 0.02}}
     assert R.promote(gate, rows) == "X3_MIX"
     assert R.promote({"cells": {"X1_EXP": {"pass": False}}}, {}) is None
+    # X3은 X1·X2 두 비교가 모두 있고 유한하고 > 0일 때만(하나라도 빠지거나 nan이면 자격 없음 — Codex #553)
+    only3 = {"cells": {"X1_EXP": {"pass": False}, "X2_RATE": {"pass": False}, "X3_MIX": {"pass": True, "dsr": 0.9}}}
+    assert R.promote(only3, {"X3_MIX": {"vs_X2_RATE": 0.02}}) is None
+    assert R.promote(only3, {"X3_MIX": {"vs_X1_EXP": float("nan"), "vs_X2_RATE": 0.02}}) is None
+    assert R.promote(only3, {"X3_MIX": {"vs_X1_EXP": 0.01, "vs_X2_RATE": 0.02}}) == "X3_MIX"
+
+
+def test_dsr_uses_each_cells_own_length():
+    """늦게 연(짧은) 칸은 자기 표본 길이로 1/T 바닥을 잡는다 — 가장 긴 칸의 길이를 빌리지 않는다(Codex #553)."""
+    from quant.lab import multitest as MT
+    rng = np.random.default_rng(3)
+    idx = pd.period_range("1975-01", "1999-12", freq="M")
+    long_ = pd.Series(rng.normal(0.002, 0.01, len(idx)), index=idx)
+    short = pd.Series(rng.normal(0.002, 0.01, 120), index=idx[-120:])
+    rows = {"X1_EXP": {"_ex_monthly": long_}, "X2_RATE": {"_ex_monthly": short}}
+    got = R.dsr_for(rows, 2)
+    want = MT.dsr_cells({"X1_EXP": long_, "X2_RATE": short}, {"X1_EXP": "X", "X2_RATE": "X"}, 2)
+    assert got == pytest.approx(want)
 
 
 def test_run_gates_only_without_db(tmp_path, data, monkeypatch):
