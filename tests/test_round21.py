@@ -303,3 +303,32 @@ def test_run_saves_cells_then_locks_then_measures(raw, monkeypatch, tmp_path):
 
 def test_confirm_without_promotion_does_nothing(tmp_path):
     assert R.run(None, FakeStore(), ids={"R21C"}, sha="t", out=tmp_path) == 0
+
+
+def test_seed_moves_last_decision_to_new_calendar():
+    days = pd.bdate_range("2001-12-20", "2002-03-29")
+    decs = [{pd.Timestamp("2001-10-31"): {"U": 0.5, "HITEC": 0.5}, pd.Timestamp("2002-01-31"): {"U": 0.5, "MONEY": 0.5}}]
+    out = R._seed(decs, days, pd.Timestamp("2002-01-01"))[0]
+    assert out[pd.Timestamp("2001-12-31")] == {"U": 0.5, "HITEC": 0.5} and out[pd.Timestamp("2002-01-31")] == {"U": 0.5, "MONEY": 0.5}
+
+
+def test_confirm_runs_once_after_promotion(monkeypatch, tmp_path):
+    from quant.kr import oneshot
+    raw = synth_raw(end="2005-12-31", seed=1)
+    order = []
+    monkeypatch.setattr(R, "load_raw", lambda conn, store: {"ff": raw, "manifest": MAN, "kr": None, "fx": pd.Series(dtype=float)})
+    days = pd.bdate_range("2001-06-01", "2005-12-30")
+    rng = np.random.default_rng(3)
+    etf = {t: pd.Series(100 * np.exp(np.cumsum(rng.normal(0.0002, 0.01, len(days)))), index=days) for t in ("QQQ", "XLE", "XLF", "XLI", "SPY")}
+    monkeypatch.setattr(R, "load_etf", lambda conn, store: etf)
+    monkeypatch.setattr(oneshot, "taken", lambda conn, key: [])
+    monkeypatch.setattr(oneshot, "acquire", lambda conn, key, **k: order.append(key))
+    st = FakeStore()
+    bowls = ["HITEC", "ENRGY", "MONEY", "MANUF", "BIGVAL", "U"]
+    st.puts["lab/r21/promote.json"] = {"name": "V1_VMT", "cell": R.cells()[0], "bowls": bowls}
+    monkeypatch.setattr(R, "LAST", pd.Timestamp("2005-12-30"))
+    assert R.run(None, st, ids={"R21C"}, sha="t", out=tmp_path) == 0
+    assert order == ["R21C"]
+    c = st.puts["lab/r21/confirm.json"]
+    assert set(c["gates"]) == {"사슬 > 시장", "이긴 비율 ≥ 50%", "사슬 > V0", "사슬 > 고루 들기", "2007-01~2025-06 사슬 차이 > 0", "미국 ETF 판 사슬 > SPY"}
+    assert (tmp_path / "r21c.md").exists()

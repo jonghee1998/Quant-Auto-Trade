@@ -48,6 +48,10 @@ FIRST_DEC = pd.Timestamp("1936-07-01")       # 첫 결정 달(그 달 마지막 
 HALF_SPLIT = pd.Timestamp("1968-01-01")      # 앞 1936-07~1967-12 · 뒤 1968-01~1999-12
 END_EARLY = pd.Timestamp("1998-12-31")       # 보고: 끝 민감도
 FX_FIRST = pd.Timestamp("1981-04-01")        # 보고: 원화 판
+CONF_FIRST = pd.Timestamp("2000-01-01")      # 확인 R21C: 2000-01~2025-06(결정은 1936년부터 이어서)
+ETF_FIRST = pd.Timestamp("2002-01-01")       # 확인 ETF 판 시작
+OUT_PAPER = pd.Timestamp("2007-01-01")       # 확인 관문: 2007-01~2025-06 사슬 차이 > 0
+CONF_WIN_BAR = 0.50
 LAST = R17.LAST
 COST = 0.0015
 FEE = 0.0020
@@ -75,6 +79,7 @@ BOWLS = {"HITEC": (IND_D, IND_M, "BusEq"), "ENRGY": (IND_D, IND_M, "Enrgy"), "MO
          "MANUF": (IND_D, IND_M, "Manuf"), "BIGVAL": (P6_D, P6_M, "BIG HiBM"), "QUAL": (OP_D, OP_M, "Hi 30")}
 U = "U"
 ALL = list(BOWLS) + [U]
+ETF = {"HITEC": "QQQ", "ENRGY": "XLE", "MONEY": "XLF", "MANUF": "XLI", "BIGVAL": "SCHD", "QUAL": "QUAL", U: "SPY"}
 FILES = [MKT_FILE, IND_D, IND_M, P6_D, P6_M, OP_D, OP_M]
 
 
@@ -736,7 +741,7 @@ def _strip(r: dict) -> dict:
 
 def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     """R21_GATES: 관문·S2·S0(잠금 없음, 평균 수익 출력 없음). R21: 관문 → S0 → 칸 목록 저장 → 잠금 → V1·V0 1회 → 판정 → 기록.
-    R21C: 올린 칸이 있을 때만 — 확인 코드는 그때 설계 #556 절차대로 만든다."""
+    R21C: 올린 칸이 있을 때만 — 설계 #556 확인 절차(`run_confirm`)."""
     from quant.kr import oneshot
     from quant.kr.run import fresh_conn
     t_0 = time.time()
@@ -744,11 +749,7 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     by = {c["name"]: c for c in cs}
     meta = {"plan_issue": PLAN_ISSUE, "round": 21, "code_version": sha, "n_trials": PREV_TRIALS, "cells": len(cs), "cells_hash": cells_hash(cs)}
     if "R21C" in ids:
-        prom = (store.get_json("lab/r21/promote.json", {}) or {}) if store is not None else {}
-        if not prom.get("name"):
-            print("21차 확인: 올린 칸 없음 → 돌리지 않는다(2000~2025-06은 가족 V에 깨끗한 채로 둠)")
-            return 0
-        raise SystemExit("21차 확인: 올린 칸이 있다 — 설계 #556 절차대로 확인 코드(R21C)를 만든 뒤 돌린다")
+        return run_confirm(conn, store, sha=sha, out=out, log=log, meta=meta)
     reason = os.environ.get("R21_RERUN") or None
     if "R21" in ids and oneshot.taken(conn, KEY) and not reason:
         raise SystemExit(f"{KEY}: 이미 잠겨 있다 — 한 번만 잰다")
@@ -824,4 +825,144 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     meta["elapsed_s"] = round(time.time() - t_0)
     _write(out, "r21", table(meta, g, pre, rows, gate, extra), {"meta": meta, "gates": g, "pre": pre, "gate": gate, "extra": extra,
                                                                "rows": {n: _strip(r) for n, r in rows.items()}})
+    return 0
+
+
+# ---------------------------------------------------------------- 확인 R21C(설계 #556 '검증으로 올리는 규칙')
+
+def load_etf(conn, store) -> dict[str, pd.Series]:
+    """확인 ETF 판: 미국 상장 ETF 수정 종가(DB) + SCHD(R2 `us/etf_shares/px`). 2025-07 뒤 줄은 읽지 않는다."""
+    out: dict[str, pd.Series] = {}
+    if conn is not None and hasattr(conn, "cursor"):
+        codes = sorted({v for k, v in ETF.items() if v != "SCHD"})
+        with conn.cursor() as cur:
+            cur.execute("""select i.code, p.date, p.close * p.adj_factor from prices_daily p join instruments i on i.id = p.instrument_id
+                           where i.market = 'US' and i.code = any(%s) and p.date <= %s""", (codes, LAST.date()))
+            pr = pd.DataFrame(cur.fetchall(), columns=["code", "date", "adj"])
+        for t, g in pr.groupby("code"):
+            out[t] = g.assign(date=pd.to_datetime(g["date"])).set_index("date")["adj"].astype(float).sort_index()
+    if store is not None:
+        try:
+            from quant.ingest import etf_shares as E
+            f = store.get_frame(f"{E.PX_ROOT}/SCHD.parquet")
+            if f is not None and len(f):
+                f = f.assign(date=pd.to_datetime(f["date"])).set_index("date").sort_index()
+                out["SCHD"] = f.loc[f.index <= LAST, "adj_close"].astype(float)
+        except Exception:  # noqa: BLE001 — SCHD가 없으면 그 전처럼 켄 프렌치 값
+            pass
+    return out
+
+
+def _seed(decs: list[dict], days: pd.DatetimeIndex, first: pd.Timestamp) -> list[dict]:
+    """다른 달력(ETF)으로 옮김: first 전 마지막 결정의 보유로 first 직전 거래일에 열고, 그 뒤 결정은 그 달력의 같은 날 이하 마지막 날로."""
+    out = []
+    pre = days[days < first]
+    for dec in decs:
+        d2 = {}
+        before = [t for t in sorted(dec) if t < first]
+        if before and len(pre):
+            d2[pre[-1]] = dec[before[-1]]
+        d2 |= R19.asof_dec(days, {t: w for t, w in dec.items() if t >= first})
+        out.append(d2)
+    return out
+
+
+def etf_version(d: Data, decs: list[dict], cols: list[str], etf: dict[str, pd.Series]) -> dict:
+    """같은 결정으로 2002-01~: 그릇 수익을 미국 상장 ETF로(BIGVAL은 SCHD가 있는 날부터, 그 전은 켄 프렌치 값), U = SPY. 기준 SPY."""
+    need = [ETF[b] for b in cols if b != "BIGVAL"]
+    miss = [t for t in need if t not in etf or not len(etf[t])]
+    if miss:
+        return {"chain_diff": float("nan"), "why": f"가격 없음: {miss}"}
+    spy = etf["SPY"]
+    days = spy.loc[ETF_FIRST - pd.Timedelta(days=10):LAST].index
+    R = pd.DataFrame(index=days)
+    for b in cols:
+        if b == "BIGVAL":
+            r = etf["SCHD"].pct_change(fill_method=None).reindex(days) if "SCHD" in etf else pd.Series(np.nan, index=days)
+            R[b] = r.where(r.notna(), d.R["BIGVAL"].reindex(days))
+        else:
+            R[b] = etf[ETF[b]].pct_change(fill_method=None).reindex(days)
+    for b in ALL:
+        if b not in R.columns:
+            R[b] = np.nan
+    span = R.loc[ETF_FIRST:, cols]
+    holes = {b: int(span[b].isna().sum()) for b in cols}
+    if any(v > 0 for v in holes.values()):
+        return {"chain_diff": float("nan"), "why": "ETF 수익 빈 날", "holes": holes}
+    dd = _seed(decs, days, ETF_FIRST)
+    de = Data(days, R[U].fillna(0.0), pd.Series(0.0, index=days), R[ALL], d.x, d.bm_info, LAST)
+    nav, _ = run_book(de, dd)
+    return {"chain_diff": chain_diff(nav, spy.reindex(days)), "start": str(nav.dropna().index[0].date()) if len(nav.dropna()) else None,
+            "_nav": nav, "_ref": spy.reindex(days)}
+
+
+def confirm_rows(d: Data, frames: dict, bowls: list[str], *, etf: dict | None = None, fx: pd.Series | None = None) -> dict:
+    """확인 재료: V1·V0을 1936년부터 이어서 결정하고 2000-01~만 잰다(조절값·그릇·비용 그대로)."""
+    by = {c["name"]: c for c in cells()}
+    ref = level(d.mkt)
+    decs = {n: sleeve_decisions(scores(frames, by[n]["parts"], bowls)) for n in ("V1_VMT", "V0_MT")}
+    navs = {}
+    for n, dd in decs.items():
+        nav, _ = run_book(d, dd)
+        part = nav.loc[CONF_FIRST:].dropna()
+        navs[n] = part / part.iloc[0]
+    r = R17.score(navs["V1_VMT"], ref, COST)
+    r["vs_v0"] = chain_vs(navs["V1_VMT"], navs["V0_MT"])
+    ew = ew_book(d, frames, bowls).loc[CONF_FIRST:].dropna()
+    r["vs_ew"] = chain_vs(navs["V1_VMT"], ew / ew.iloc[0]) if len(ew) else float("nan")
+    r["out_paper"] = R17.slice_chain(navs["V1_VMT"], ref, OUT_PAPER, None, COST)
+    r["v0_chain_diff_report"] = chain_diff(navs["V0_MT"], ref)
+    e = etf_version(d, decs["V1_VMT"], bowls, etf or {})
+    r["etf"] = _strip(e)
+    if fx is not None and len(fx) and "_nav" in e:
+        f = fx.reindex(e["_nav"].index).ffill()
+        r["krw_report"] = chain_diff((e["_nav"] * f).dropna(), (e["_ref"] * f).dropna())
+    else:
+        r["krw_report"] = None
+    r["kr_etf_report"] = "만들지 않음(국내 ETF 상장 뒤 구간 수익 판 — 보고만이라 이번 확인에서 생략)"
+    g = {"사슬 > 시장": r["chain_diff"] > 0, "이긴 비율 ≥ 50%": r["win"] >= CONF_WIN_BAR, "사슬 > V0": r["vs_v0"] > 0,
+         "사슬 > 고루 들기": r["vs_ew"] > 0, "2007-01~2025-06 사슬 차이 > 0": r["out_paper"] > 0,
+         "미국 ETF 판 사슬 > SPY": (e.get("chain_diff") if e.get("chain_diff") is not None else float("nan")) > 0}
+    r["gates"] = {a: bool(b) for a, b in g.items()}
+    r["pass"] = all(r["gates"].values())
+    return r
+
+
+def run_confirm(conn, store, *, sha: str, out, log=print, meta: dict) -> int:
+    """R21C: 올린 칸(V1_VMT)만, 2000-01~2025-06 한 번. 올린 칸이 없으면 돌리지 않는다."""
+    from quant.kr import oneshot
+    from quant.kr.run import fresh_conn
+    prom = (store.get_json("lab/r21/promote.json", {}) or {}) if store is not None else {}
+    if not prom.get("name"):
+        print("21차 확인: 올린 칸 없음 → 돌리지 않는다(2000~2025-06은 가족 V에 깨끗한 채로 둠)")
+        return 0
+    key = KEY + "C"
+    reason = os.environ.get("R21_RERUN") or None
+    if oneshot.taken(conn, key) and not reason:
+        raise SystemExit(f"{key}: 이미 잠겨 있다 — 확인은 한 번만")
+    bowls = prom["bowls"]
+    src = load_raw(conn, store)
+    d = build(src["ff"], end=LAST)
+    frames = score_frames(d)
+    etf = load_etf(conn, store)
+    conn = fresh_conn(conn)
+    oneshot.acquire(conn, key, plan=PLAN_ISSUE, period="valid", sha=sha, data_version=f"cell:{prom['name']}|bowls:{','.join(bowls)}", reason=reason)
+    r = confirm_rows(d, frames, bowls, etf=etf, fx=src.get("fx"))
+    log(f"21차 확인 {prom['name']}: {'통과' if r['pass'] else '미달'}")
+    if store is not None:
+        store.put_json("lab/r21/confirm.json", {"plan": PLAN_ISSUE, "name": prom["name"], "pass": r["pass"], "gates": r["gates"]})
+    conn = fresh_conn(conn)
+    if conn is not None:
+        from quant.lab.registry import DbRegistry, Experiment
+        DbRegistry(conn).add(Experiment(f"R21C_{prom['name']}", prom["cell"]["id"], {"plan": PLAN_ISSUE, "round": 21, "confirm": True}, "valid",
+                                        "2000-01~2025-06", sha, plain(_strip(r)), False))
+        conn.commit()
+    e = r["etf"]
+    md = "\n".join([f"# 21차 확인(R21C) {prom['name']} — 2000-01~2025-06 · 그릇 {','.join(bowls)}", "",
+                    f"- 이긴 비율 {R11.pct(r['win'], 0)} · 사슬 차이 {R11.pp(r['chain_diff'])} · V0 대비 {R11.pp(r['vs_v0'])} · 고루 들기 대비 {R11.pp(r['vs_ew'])} · "
+                    f"2007~ 사슬 차이 {R11.pp(r['out_paper'])} · 미국 ETF 판(vs SPY) {R11.pp(e.get('chain_diff'))} · 원화 판(보고) {R11.pp(r.get('krw_report'))}",
+                    f"- 관문: {json.dumps(r['gates'], ensure_ascii=False)} → {'통과' if r['pass'] else '미달'}",
+                    f"- 보고: TE {R11.pct(r.get('te'))} · 낙폭 {R11.pct(r.get('mdd'), 0)} · 최악 1년 {R11.pct(r.get('worst_1y'), 0)} · V0 사슬 차이 {R11.pp(r.get('v0_chain_diff_report'))} · "
+                    f"ETF 판 시작 {e.get('start')} {e.get('why') or ''}"]) + "\n"
+    _write(out, "r21c", md, {"meta": meta, "cell": prom["cell"], "bowls": bowls, "result": _strip(r)})
     return 0
