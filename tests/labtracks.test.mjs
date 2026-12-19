@@ -61,3 +61,13 @@ test('화면 파일: preview 폴더 없고 lab 화면이 labTracks로 계산하�
     for (const b of BANNED) assert.ok(!s.includes(b), `${f}: 금지 글자 '${b}'`);
   }
 });
+
+test('문서: LAB.md·PROJECT_PLAN.md가 새 트랙 기준과 옛 기준을 구분한다', () => {
+  for (const f of ['docs/LAB.md', 'docs/PROJECT_PLAN.md']) {
+    const s = readFileSync(f, 'utf8');
+    assert.match(s, /새 트랙 기준/, `${f}: 새 트랙 기준 구분`);
+    assert.match(s, /3년 보유[^\n]*평균[^\n]*세후/, `${f}: 3년 평균 세후 조건`);
+    assert.match(s, /옛 기준[^\n]*보관/, `${f}: 옛 기준 보관`);
+    assert.match(s, /24개월[^\n]*12개월[^\n]*사람 승인/, `${f}: 실전 투입 단계 유지`);
+  }
+});
