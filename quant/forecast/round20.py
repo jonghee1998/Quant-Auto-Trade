@@ -481,11 +481,16 @@ def dsr_for(rows: dict, n: int) -> dict:
     return MT.dsr_cells(good, {k: "X" for k in good}, n) if good else {}
 
 
-def gate_cells(rows: dict, cs: list[dict]) -> dict:
+def n_program(k: int, runs_before: int = 0) -> int:
+    """프로그램 전체 누적 시도 수: 예전 673 + 이번에 잰 칸 수 × (앞선 잠금 실행 수 + 1) — 다시 재면(R20_RERUN) 그만큼 는다(19차와 같음)."""
+    return PREV_TRIALS + k * (runs_before + 1)
+
+
+def gate_cells(rows: dict, cs: list[dict], runs_before: int = 0) -> dict:
     """발견 관문(설계 #380 '통과 기준' — 모두)."""
     k = len(rows)
     dsr = dsr_for(rows, k)
-    dsr_all = dsr_for(rows, PREV_TRIALS + k)
+    dsr_all = dsr_for(rows, n_program(k, runs_before))
     dsr_cons = dsr_for(rows, k + R13_PAIR_CELLS)
     out = {}
     for n, r in rows.items():
@@ -802,7 +807,7 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     if store is not None:
         store.put_json("lab/r20/cells.json", {"hash": meta["cells_hash"], "plan": PLAN_ISSUE, "cells": cs, "measure": measure_ids, "pre": plain(pre)})
     conn = fresh_conn(conn)
-    before = len(oneshot.taken(conn, KEY))
+    before = R19._lock_count(conn, KEY)          # 앞선 잠금 실행 수(잠금 줄만 센다 — 결과 줄은 세지 않음)
     oneshot.acquire(conn, KEY, plan=PLAN_ISSUE, period=PERIOD, sha=sha, data_version=f"cells:{meta['cells_hash']}|measure:{','.join(measure_ids)}",
                     reason=reason)
     rows: dict = {}
@@ -816,9 +821,9 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
         for o in ("X1_EXP", "X2_RATE"):
             if o in rows and "error" not in rows[o]:
                 rows["X3_MIX"][f"vs_{o}"] = chain_vs(rows["X3_MIX"]["_nav"], rows[o]["_nav"])
-    gate = gate_cells(rows, cs)
+    gate = gate_cells(rows, cs, before)
     gate["promote"] = promote(gate, rows)
-    n_trials = PREV_TRIALS + len(rows)
+    n_trials = n_program(len(rows), before)
     meta.update({"n_trials": n_trials, "measured": len(rows)})
     if reason:
         meta["rerun"] = {"reason": reason, "run_no": before + 1}

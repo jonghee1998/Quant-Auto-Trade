@@ -310,3 +310,25 @@ def test_run_gates_only_without_db(tmp_path, data, monkeypatch):
     assert rc == 0
     md = (tmp_path / "r20.md").read_text()
     assert "S0" in md and "발견 결과" not in md                  # S2 자료 없음 → 관문 미달, 수익 표 없음
+
+
+def test_rerun_trial_accounting():
+    """다시 재면(R20_RERUN) 누적 시도가 앞선 잠금 실행만큼 는다 — 3칸 두 번이면 679(Codex #553)."""
+    assert R.n_program(3) == 676 and R.n_program(3, 1) == 679 and R.n_program(2, 2) == 679
+
+    class Cur:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def execute(self, q, args):
+            assert args == ("R20_LOCK",)
+        def fetchone(self):
+            return (1,)
+
+    class Conn:
+        def cursor(self):
+            return Cur()
+
+    from quant.forecast import round19 as R19
+    assert R19._lock_count(Conn(), R.KEY) == 1                 # 잠금 줄만 센다(결과 줄 R20_X1_EXP 등은 세지 않음)
