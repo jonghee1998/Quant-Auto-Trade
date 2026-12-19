@@ -748,6 +748,8 @@ def run(conn, store, *, ids: set[str], sha: str, out, log=print) -> int:
     cs = cells()
     by = {c["name"]: c for c in cs}
     meta = {"plan_issue": PLAN_ISSUE, "round": 21, "code_version": sha, "n_trials": PREV_TRIALS, "cells": len(cs), "cells_hash": cells_hash(cs)}
+    if "R21X" in ids:                                    # 실행 판 검산(판정 #561 ②) — 함수 안 import 로 순환을 피한다
+        from . import round21x; return round21x.run_exec(conn, store, sha=sha, out=out, log=log, meta=meta)  # noqa: E702
     if "R21C" in ids:
         return run_confirm(conn, store, sha=sha, out=out, log=log, meta=meta)
     reason = os.environ.get("R21_RERUN") or None
