@@ -1,0 +1,81 @@
+"""새 기준 테스트 등록 틀(규칙 8). 테스트 하나 = TestSpec 하나. REGISTRY는 이번 계획에서는 비어 있다(실제 20개는 다음 계획).
+
+'판' = rebal × train 한 조합(룰은 train 없음 → rebal만). '이웃' = 같은 판에서 조절값 하나만 한 칸 위·아래로 바꾼 것.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Callable
+
+from quant.lab.track import rules as R
+from quant.lab.track import schedule as SC
+from quant.lab.track import verdict as V
+
+TRACKS = ("rule", "ml", "dl", "etc")
+UNIVERSES = ("bowl", "stock", "mixed")
+ID_RE = re.compile(r"^TK_(RULE|ML|DL|ETC)_[0-9]+$")
+
+
+@dataclass
+class TestSpec:
+    __test__ = False                                  # pytest가 테스트 클래스로 모으지 않게
+
+    id: str                                           # 'TK_<트랙>_<번호>' 예 'TK_RULE_1'
+    track: str                                        # 'rule'|'ml'|'dl'|'etc'
+    name: str
+    hypothesis: str
+    universe: str                                     # 'bowl'|'stock'|'mixed'
+    n_e: int
+    n_s: int
+    knobs: dict                                       # {이름: (값, 한 칸 아래, 한 칸 위)} 최대 3개
+    score: Callable                                   # score(d, data, knobs, model) → {자산: 점수}(SPX 포함)
+    rebal: tuple = R.REBAL                            # ('M', 'Q')
+    train: tuple | None = None                        # ('all','y10','y5') 또는 None(룰)
+    fit: Callable | None = None                       # fit(train_data, knobs) → model|None
+    korea: bool = False                               # 한국 자산을 고르는 테스트(한국 확인 필요)
+    etf_map: dict | None = None                       # {그릇 열: 미국 ETF 티커} — ETF 대응(확인의 실제 ETF 판)
+    ff_names: list = field(default_factory=list)
+    etf_tickers: list = field(default_factory=list)
+    needs_data: list = field(default_factory=list)
+    first_year: int = 1927                            # 준비 기간이 끝나 첫 구간이 시작할 수 있는 해
+    kind_of: Callable | None = None                   # 자산 → 종류(rules.KINDS). 없으면 기본 규칙
+    kr_load: Callable | None = None                   # kr_load(conn, store) → (한국 자산 일 수익표, 같은 열의 일 배당률표, 못 읽은 이름 목록)
+
+    def __post_init__(self):
+        V.check_spec(self.knobs)                      # 4개 이상이면 ValueError
+        if not ID_RE.match(self.id):
+            raise ValueError(f"id는 'TK_<트랙>_<번호>' 꼴: {self.id!r}")
+        if self.track not in TRACKS or self.universe not in UNIVERSES:
+            raise ValueError("track·universe 값이 틀림")
+        if not self.rebal or any(r not in R.REBAL for r in self.rebal):
+            raise ValueError(f"rebal은 {R.REBAL} 중에서")
+        if self.train is not None and (not self.train or any(t not in SC.TRAIN_KINDS for t in self.train)):
+            raise ValueError(f"train은 {SC.TRAIN_KINDS} 중에서 또는 None")
+        for k, v in self.knobs.items():
+            if not (isinstance(v, tuple) and len(v) == 3):
+                raise ValueError(f"조절값 {k}: (값, 한 칸 아래, 한 칸 위) 세 개가 필요")
+        if self.track in ("ml", "dl") and (self.train is None or self.fit is None):
+            raise ValueError("ML·DL은 train과 fit이 필요")
+
+
+REGISTRY: dict = {}                                   # 이번 계획에서는 비워 둔다
+
+
+def variants(spec: TestSpec) -> list[tuple]:
+    """판 목록 [(rebal, train|None)]. 룰(train 없음)은 rebal만."""
+    trains = list(spec.train) if spec.train else [None]
+    return [(r, t) for r in spec.rebal for t in trains]
+
+
+def neighbors(spec: TestSpec, cell: tuple) -> list[dict]:
+    """판과 같은 rebal·train에서 조절값 하나씩 위·아래로 바꾼 이웃(판당 최대 2×조절값 수).
+    [{'knob', 'side'('lo'|'hi'), 'values'(조절값 전체 {이름: 값})}] — 기록 이름은 verdict.neighbor_names 순서(조절값마다 lo, hi)."""
+    if cell not in variants(spec):
+        raise ValueError(f"이 스펙의 판이 아님: {cell!r}")
+    base = {k: v[0] for k, v in spec.knobs.items()}
+    out = []
+    for k, v in spec.knobs.items():
+        for side, val in (("lo", v[1]), ("hi", v[2])):
+            out.append({"knob": k, "side": side, "values": {**base, k: val}})
+    return out
