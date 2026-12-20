@@ -21,6 +21,13 @@ test('CRITERIA 계좌 줄은 일반 계좌 하나이고 연금저축·ISA가 없
   assert.ok(!text.includes('연금저축') && !text.includes('ISA'));
 });
 
+test('CRITERIA 비용·세금 줄은 일반 계좌 세금이고 어디에도 계좌별이 없다', async () => {
+  const { CRITERIA } = await import('../lib/labTracks.ts');
+  const row = CRITERIA.find(([k]) => k === '비용·세금');
+  assert.ok(row[1].includes('일반 계좌 세금 전부 반영'));
+  assert.ok(!JSON.stringify(CRITERIA).includes('계좌별'));
+});
+
 test('trackTally: 빈 목록이면 모두 0', () => {
   const t = trackTally([]);
   assert.deepEqual(t.total, { tries: 0, promising: 0, passed: 0 });
