@@ -40,7 +40,7 @@ class TestSpec:
     needs_data: list = field(default_factory=list)
     first_year: int = 1927                            # 준비 기간이 끝나 첫 구간이 시작할 수 있는 해
     kind_of: Callable | None = None                   # 자산 → 종류(rules.KINDS). 없으면 기본 규칙
-    kr_load: Callable | None = None                   # kr_load(conn, store) → (한국 자산 일 수익표, 못 읽은 이름 목록)
+    kr_load: Callable | None = None                   # kr_load(conn, store) → (한국 자산 일 수익표, 같은 열의 일 배당률표, 못 읽은 이름 목록)
 
     def __post_init__(self):
         V.check_spec(self.knobs)                      # 4개 이상이면 ValueError

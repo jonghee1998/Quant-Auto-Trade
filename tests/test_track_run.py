@@ -319,10 +319,56 @@ def test_oos_korea_data_missing_waits_before_lock(monkeypatch, tmp_path):
     assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path) == 0 and conn.rows == []
 
 
+def kr_frames(cols=("KRX",), nan=False):
+    rets, _, _ = oos_frame()
+    vals = {c: (np.full(len(rets), np.nan) if nan else np.random.default_rng(5).normal(0.0012, 0.009, len(rets))) for c in cols}
+    return pd.DataFrame(vals, index=rets.index), pd.DataFrame(0.0, index=rets.index, columns=list(cols))
+
+
+def _waits(monkeypatch, tmp_path, kr_load):
+    s = register(monkeypatch, oos_spec(korea=True, kr_load=kr_load))
+    n = calls_counter(monkeypatch, s)
+    patch_load(monkeypatch, oos_frame())
+    conn, store = FakeConn(), FakeStore(disc=prom_json())
+    assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path) == 0
+    assert conn.rows == [] and n["n"] == 0 and "lab/track/TK_RULE_1/oos.json" not in store.puts
+
+
+def test_oos_korea_absent_frame_waits_before_lock(monkeypatch, tmp_path):
+    kr, kd = kr_frames()
+    bad = {
+        "none": (None, None, []), "empty": (pd.DataFrame(), pd.DataFrame(), []),
+        "allnan": (*kr_frames(nan=True), []),
+        "noindex": (pd.DataFrame({"KRX": [0.1]}, index=pd.to_datetime(["1990-01-01"])), kd, []),
+        "clash": (kr.rename(columns={"KRX": "SPX"}), kd.rename(columns={"KRX": "SPX"}), []),
+    }
+    for name, tup in bad.items():
+        _waits(monkeypatch, tmp_path, lambda c, st, t=tup: t)
+
+
+def test_oos_korea_dividend_missing_waits_before_lock(monkeypatch, tmp_path):
+    kr, kd = kr_frames()
+    for tup in ((kr, []), (kr, None, []), (kr, pd.DataFrame(), []), (kr, kd.rename(columns={"KRX": "OTHER"}), [])):
+        _waits(monkeypatch, tmp_path, lambda c, st, t=tup: t)
+
+
+def test_oos_korea_dividends_merged_into_div(monkeypatch, tmp_path):
+    kr, kd = kr_frames()
+    seen = []
+    inner = score_bowl
+
+    def score(d, data, knobs, model):
+        seen.append("KRX" in data["div"].columns)
+        return inner(d, data, knobs, model)
+    register(monkeypatch, oos_spec(korea=True, kr_load=lambda c, st: (kr, kd, []), score=score))
+    patch_load(monkeypatch, oos_frame())
+    assert run(FakeConn(), FakeStore(disc=prom_json()), ["TK_RULE_1"], "oos", tmp_path) == 0
+    assert seen and all(seen)
+
+
 def test_oos_korea_confirm_runs_when_data_present(monkeypatch, tmp_path):
-    rets, fx, div = oos_frame()
-    kr = pd.DataFrame({"KRX": np.random.default_rng(5).normal(0.0012, 0.009, len(rets))}, index=rets.index)
-    s = register(monkeypatch, oos_spec(korea=True, kr_load=lambda c, st: (kr, [])))
+    kr, kd = kr_frames()
+    s = register(monkeypatch, oos_spec(korea=True, kr_load=lambda c, st: (kr, kd, [])))
     patch_load(monkeypatch, oos_frame())
     conn, store = FakeConn(), FakeStore(disc=prom_json())
     assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path) == 0
@@ -366,6 +412,17 @@ def test_md_has_no_six_digit_code(monkeypatch, tmp_path):
     run(conn, FakeStore(), ["TK_RULE_2"], "disc", tmp_path, logs)
     texts = [p.read_text(encoding="utf-8") for p in tmp_path.glob("*.md")] + logs
     assert texts and not any(re.search(r"(?<!\d)\d{6}(?!\d)", t) for t in texts)
+
+
+def test_md_hides_korea_missing_names(monkeypatch, tmp_path):   # 한국 못 읽은 이름이 6자리 코드여도 공개 산출물엔 건수만
+    register(monkeypatch, oos_spec(korea=True, kr_load=lambda c, st: (None, None, ["123456", "654321"])))
+    patch_load(monkeypatch, oos_frame())
+    conn, store, logs = FakeConn(), FakeStore(disc=prom_json()), []
+    assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path, logs) == 0
+    texts = [p.read_text(encoding="utf-8") for p in tmp_path.glob("track-*")] + logs
+    assert texts and not any(re.search(r"(?<!\d)\d{6}(?!\d)", t) for t in texts)
+    assert any("한국 자료 2개" in t for t in texts) and conn.rows == []
+    assert store.puts["lab/track/TK_RULE_1/oos_wait.json"]["kr_missing"] == ["123456", "654321"]   # 이름은 R2에만
 
 
 # ---------------------------------------------------------------- 연결(진입점·문서)

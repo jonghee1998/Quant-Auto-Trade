@@ -181,6 +181,33 @@ def _promising_cells(store, spec) -> list[tuple]:
         return []
 
 
+def _join_korea(spec, conn, store, rets, div):
+    """한국 자산 일 수익·배당표를 미국 표에 붙인다 → (rets, div, 못 읽은 것 목록). 목록이 비어 있지 않으면 자료 대기.
+    kr_load(conn, store) → (수익표, 배당률표, 못 읽은 이름 목록). 표가 없음·빈 표·정렬 뒤 값 없는 열·열 겹침·배당 열 없음은 모두 못 읽음."""
+    if spec.kr_load is None:
+        return rets, div, ["한국 자료 읽기 없음"]
+    try:
+        got = spec.kr_load(conn, store)
+        kr, kdiv, kr_missing = got if len(got) == 3 else (got[0], None, got[-1])
+    except Exception as e:  # noqa: BLE001
+        return rets, div, [f"한국 자료 읽기 실패({type(e).__name__})"]
+    bad = list(kr_missing or [])
+    if bad:
+        return rets, div, bad
+    if not isinstance(kr, pd.DataFrame) or not len(kr.columns):
+        return rets, div, ["한국 자료 없음"]
+    if any(c in rets.columns for c in kr.columns):
+        return rets, div, ["한국 자료 열 겹침"]
+    al = kr.reindex(rets.index)
+    dead = [c for c in al.columns if not np.isfinite(al[c].to_numpy(dtype=float)).any()]
+    if dead:
+        return rets, div, [f"한국 자료 값 없음 {len(dead)}열"]
+    if not isinstance(kdiv, pd.DataFrame) or any(c not in kdiv.columns for c in kr.columns):
+        return rets, div, ["한국 배당 자료 없음"]
+    kd = kdiv[list(kr.columns)].reindex(rets.index).fillna(0.0)
+    return rets.join(al), (div.join(kd) if len(div.columns) else kd), []
+
+
 def _oos(conn, store, spec, sha, out, log) -> int:
     from quant.kr import oneshot
     cells = _promising_cells(store, spec)
@@ -189,21 +216,20 @@ def _oos(conn, store, spec, sha, out, log) -> int:
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n유망 아님 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "유망 아님", "pass": False})
         return 0
     rets, fx, div, meta, missing = _load(conn, store, spec)
+    kr_missing = []
     if spec.korea:
-        if spec.kr_load is None:
-            missing.append("한국 자료 읽기 없음")
-        else:
-            try:
-                kr, kr_missing = spec.kr_load(conn, store)
-                missing += list(kr_missing or [])
-                if kr is not None and len(kr.columns) and not kr_missing:
-                    rets = rets.join(kr.reindex(rets.index))
-            except Exception as e:  # noqa: BLE001
-                missing.append(f"한국 자료 읽기 실패({type(e).__name__})")
-    if missing:
+        rets, div, kr_missing = _join_korea(spec, conn, store, rets, div)
+    if missing or kr_missing:
         missing = sorted(dict.fromkeys(missing))
-        log(f"{spec.id}: {WAIT} — 없는 자료 {len(missing)}개 → 잠그지 않음")
-        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: {', '.join(missing)}\n", {"id": spec.id, "status": WAIT, "missing": missing, "pass": False})
+        kr_missing = sorted(dict.fromkeys(kr_missing))
+        pub = missing + ([f"한국 자료 {len(kr_missing)}개"] if kr_missing else [])   # 한국 쪽 이름은 공개 산출물에 쓰지 않는다
+        log(f"{spec.id}: {WAIT} — 없는 자료 {len(pub)}개 → 잠그지 않음")
+        if kr_missing:
+            try:
+                store.put_json(f"lab/track/{spec.id}/oos_wait.json", {"id": spec.id, "kr_missing": kr_missing})   # 이름은 R2에만
+            except Exception:  # noqa: BLE001
+                pass
+        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: {', '.join(pub)}\n", {"id": spec.id, "status": WAIT, "missing": pub, "pass": False})
         return 0
     reason = os.environ.get("TK_RERUN") or None
     dv = _data_version(meta)
