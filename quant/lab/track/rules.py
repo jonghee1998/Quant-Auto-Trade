@@ -27,6 +27,10 @@ SPX_SOURCE = {
     "total_return": True,
 }
 
+MKT_FILE = "F-F_Research_Data_Factors_daily"   # SPX 그릇 판의 켄 프렌치 파일(Mkt-RF + RF)
+SHILLER_NAME = "ie_data"                       # 실러 표(R2 longrun/ie_data) — 배당수익률 D/P
+FX_SERIES = "DEXKOUS"                          # 원/달러(DB macro_series)
+MAX_KNOBS = 3                                  # 조절값 상한(4개 이상 스펙은 거부)
 LAST = pd.Timestamp("2025-06-30")   # 이 날 뒤 자료는 봉인(읽자마자 버림)
 DISC_END = pd.Timestamp("1999-12-31")
 DISC_LAST_START_YEAR = 1997         # 탐색: 1999-12-31 안에 끝나는 마지막 시작 해
