@@ -7,6 +7,7 @@ export const ROUTES = [
   { path: '/lab', page: 'app/lab/page.tsx', text: '트랙별 현황' },
   { path: '/lab/archive', page: 'app/lab/archive/page.tsx', text: '지난 실험 보관함' },
   { path: '/invest', page: 'app/invest/page.tsx', text: '투자' },
+  { path: '/invest/preview', page: 'app/invest/preview/page.tsx', text: '지금 기본 전략' },
   { path: '/data', page: 'app/data/page.tsx', text: '데이터 상태' },
   { path: '/terms', page: 'app/terms/page.tsx', text: '용어 풀이' },
   { path: '/news/screens-sample', page: 'app/news/[id]/page.tsx', text: '데이터 연결 중' },
