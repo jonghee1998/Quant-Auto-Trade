@@ -1,0 +1,469 @@
+"""구간 장부(새 기준 규칙 8): 3년 구간 하나를 일반 계좌 하나로 굴린다.
+
+- 묶음(ETF·주식)별로 칸을 나누고, 교체일(매달/분기 마지막 거래일)에 decide(d)의 점수로 빠진 칸만 바꾼다.
+- 결정은 그날 종가 자료, 체결은 다음 거래일 종가. 구간 끝 날에는 결정도 체결도 없이 liquidation만.
+- 체결·비용·해외 상장 세금은 household.Household. 국내 주식(비과세+거래세)·국내 상장 해외 ETF(15.4%)·FEE_GAP은
+  household.py를 바꾸지 않고 여기서 처리한다(국내 주식은 세금 없는 임시 장부로 팔아 같은 현금에 합친다).
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+
+import pandas as pd
+
+from quant.lab.household import Book, Costs5, Household, TAX
+from quant.lab.track import rules as R
+
+SPX = R.SPX
+
+
+# ------------------------------------------------------------------ 순수 규칙
+
+def sleeve_weights(n_e: int, n_s: int) -> tuple[float, float]:
+    """(ETF 묶음, 주식 묶음) 비중. 둘 다 있으면 주식 = min(STOCK_CAP, n_s/(n_e+n_s))."""
+    if n_e < 0 or n_s < 0 or n_e + n_s == 0:
+        raise ValueError("칸 수는 0 이상이고 하나는 있어야 한다")
+    if n_s == 0:
+        return 1.0, 0.0
+    if n_e == 0:
+        return 0.0, 1.0
+    w_s = min(R.STOCK_CAP, n_s / (n_e + n_s))
+    return 1.0 - w_s, w_s
+
+
+def _num(x) -> bool:
+    try:
+        return x is not None and math.isfinite(float(x))
+    except (TypeError, ValueError):
+        return False
+
+
+def fill_slots(scores: dict, held: list, stopped, n: int, spx_score: float) -> list:
+    """한 묶음의 칸 n개를 채운다. scores: 이 묶음 후보 {자산: 점수}(SPX 제외), held: 지금 칸별 자산('SPX'·None 가능).
+
+    SPX보다 점수가 높은 후보만 들어간다. 든 것은 순위가 ceil(BUFFER×n) 안이면 유지. 빠진 칸(과 빈 칸)을 먼저
+    새 후보로 채우고, 후보가 남으면 SPX 칸에, 모자라면 빠진 칸은 SPX로. 이미 SPX인 칸은 가능한 한 그대로(SPX를 팔았다 다시 사지 않음)."""
+    if n <= 0:
+        return []
+    if not _num(spx_score):
+        raise ValueError("SPX 점수를 모름 — 실패로 처리")
+    held = list(held)[:n] + [None] * max(0, n - len(held))
+    elig = {a: float(s) for a, s in scores.items() if a != SPX and a not in stopped and _num(s) and float(s) > spx_score}
+    order = sorted(elig, key=lambda a: (-elig[a], a))
+    rank = {a: i + 1 for i, a in enumerate(order)}
+    limit = math.ceil(R.BUFFER * n)
+    new, dropped, spx_slots = list(held), [], []
+    for i, h in enumerate(held):
+        if h == SPX:
+            spx_slots.append(i)
+        elif h is None or rank.get(h, limit + 1) > limit:
+            dropped.append(i)
+    kept = {h for i, h in enumerate(held) if h not in (None, SPX) and i not in dropped}
+    fresh = [a for a in order if a not in kept]
+    for i in dropped + spx_slots:
+        new[i] = fresh.pop(0) if fresh else SPX
+    return new
+
+
+def annualized(liq: float) -> float:
+    """구간 연율 = (청산 세후 ÷ 투자금)^(1/구간 년수) − 1."""
+    if not _num(liq):
+        return float("nan")                           # 모름은 -100%가 아니라 NaN
+    return (liq / R.CAPITAL) ** (1.0 / R.WINDOW_YEARS) - 1.0 if liq > 0 else -1.0
+
+
+def _weekday_on_or_after(d: pd.Timestamp) -> pd.Timestamp:
+    while d.weekday() >= 5:
+        d += pd.Timedelta(days=1)
+    return d
+
+
+def _weekday_on_or_before(d: pd.Timestamp) -> pd.Timestamp:
+    while d.weekday() >= 5:
+        d -= pd.Timedelta(days=1)
+    return d
+
+
+def window_bounds(index: pd.DatetimeIndex, years, *, closes_year_end: bool = False) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """시작 해마다 (1월 첫 거래일, WINDOW_YEARS년 뒤 12월 마지막 거래일). 자료가 모자라거나 봉인(LAST) 넘는 구간은 뺀다.
+
+    거래일 달력이 없으므로 평일 기준으로 확인한다: 첫날은 1월 2일 이후 첫 평일(또는 1월 2일이 월요일 대체 휴일이면 그 다음 날),
+    끝 날은 12월 31일 이전 마지막 평일(연말 휴장 시장은 closes_year_end=True로 그 앞 평일도 허용). 첫날 앞 거래일이 있어야 하고
+    중간에 달이 비었거나 2주 넘게 빈 구간은 뺀다."""
+    out = []
+    for y in years:
+        a = index[index.year == y]
+        z = index[index.year == y + R.WINDOW_YEARS - 1]
+        if len(a) == 0 or len(z) == 0 or z[-1] > R.LAST or index.get_loc(a[0]) == 0:
+            continue
+        first = _weekday_on_or_after(pd.Timestamp(y, 1, 2))
+        okf = {first} | ({first + pd.Timedelta(days=1)} if first.day == 2 and first.weekday() == 0 else set())
+        last = _weekday_on_or_before(pd.Timestamp(y + R.WINDOW_YEARS - 1, 12, 31))
+        okl = {last} | ({_weekday_on_or_before(last - pd.Timedelta(days=1))} if closes_year_end else set())
+        if a[0] not in okf or z[-1] not in okl:
+            continue                                  # 첫·끝 거래일이 하루라도 잘렸음
+        span = index[(index >= a[0]) & (index <= z[-1])]
+        months = {(d.year, d.month) for d in span}
+        if len(months) != 12 * R.WINDOW_YEARS or span.to_series().diff().max() > pd.Timedelta(days=14):
+            continue                                  # 중간 달·해가 비었음
+        out.append((a[0], z[-1]))
+    return out
+
+
+# ------------------------------------------------------------------ 계좌(일반 계좌 하나)
+
+class _Acct:
+    def __init__(self, kinds: dict, costs: Costs5):
+        krw = frozenset(a for a, k in kinds.items() if k in R.KRW_KINDS)
+        self.kinds, self.hh = kinds, Household({"main": Book("foreign", cash=R.CAPITAL)}, krw, costs)
+        self.b = self.hh.books["main"]
+        self.tax = defaultdict(float)
+
+    def _mark(self):
+        self.hh.trades[-1]["book"] = "main"
+
+    def _cls(self, t):
+        return R.TAX_CLASS[self.kinds[t]]
+
+    def val(self, t, row, rate) -> float:
+        return float(row[t]) * (1.0 if t in self.hh.krw else rate)
+
+    def sell(self, t, row, rate, d, amt=None, qty=None) -> float:
+        """t를 qty주(또는 amt 원화 평가액)어치, 둘 다 None이면 전부 판다. 받은 돈(비용·즉시 세금 뺀 뒤)."""
+        b, hh = self.b, self.hh
+        if b.q.get(t, 0) <= 0:
+            return 0.0
+        if not _num(row[t]):
+            raise ValueError(f"{t}: 매도일 가격 없음")
+        if qty is None and amt is None:
+            qty = b.q[t]
+        before, ntr = b.cash, len(hh.trades)
+        if self._cls(t) == "kr_free":          # 매매차익 비과세: 세금 없는 임시 장부로 팔고 같은 현금에 합친다
+            sc = Book("isa", q={t: b.q[t]}, basis={t: b.basis[t]})
+            net = hh.sell(sc, t, amt or 0.0, row, rate, d, qty=qty)
+            if t in sc.q:
+                b.q[t], b.basis[t] = sc.q[t], sc.basis[t]
+            else:
+                b.q.pop(t), b.basis.pop(t)
+            b.cash += net
+            if self.kinds[t] in R.KR_SELL_KINDS:
+                tx = net * R.KR_SELL_TAX
+                b.cash -= tx
+                b.taxes += tx
+                self.tax["kr_free"] += tx
+                net -= tx
+            if len(hh.trades) > ntr:
+                self._mark()
+            return net
+        t0 = b.taxes
+        hh.sell(b, t, amt or 0.0, row, rate, d, qty=qty)
+        self.tax[self._cls(t)] += b.taxes - t0       # ②는 팔 때 15.4%, ①은 0(연말·청산에서)
+        if len(hh.trades) > ntr:
+            self._mark()
+        return b.cash - before
+
+    def buy(self, t, amt, row, rate, d) -> None:
+        if not _num(row[t]):
+            raise ValueError(f"{t}: 체결일 가격 없음")
+        ntr = len(self.hh.trades)
+        self.hh.buy(self.b, t, amt, row, rate, d)
+        if len(self.hh.trades) > ntr:
+            self._mark()
+
+    def dividends(self, prev_row, d, rate, div_yield) -> None:
+        """배당세만 현금에서 빼고 basis에 재투자 배당액을 더한다(수익은 이미 총수익 — 평가액에 다시 더하지 않음)."""
+        if div_yield is None or d not in div_yield.index:
+            return
+        b = self.b
+        t0 = b.taxes
+        self.hh.dividends(b, prev_row, d, rate, div_yield)      # 해외 상장(15%). 원화 자산은 household가 건너뛴다
+        self.tax["foreign"] += b.taxes - t0
+        for t, q in list(b.q.items()):
+            if t not in self.hh.krw or t not in div_yield.columns:
+                continue
+            y = div_yield.at[d, t]
+            if not (y and y > 0):
+                continue
+            gross = q * float(prev_row[t]) * y
+            tx = gross * TAX["domestic"]                      # 국내 상장 분배금 15.4%
+            b.cash -= tx
+            b.taxes += tx
+            self.tax[self._cls(t)] += tx
+            b.basis[t] += gross
+
+    def year_end(self, row, rate, d) -> None:
+        """해외 상장 그해 손익 통산·공제·22%(household.year_end). 모자란 현금은 보유분 비례 매도로 마련하되,
+        그 매도의 실현손익·즉시 세금도 같은 해에 넣어 다시 계산한다(필요한 현금이 채워질 때까지 되풀이)."""
+        b = self.b
+        for _ in range(60):
+            due = max(0.0, b.realized_year - TAX["deduction"]) * TAX["foreign"]
+            need = due - b.cash
+            hold = {t: self.val(t, row, rate) * q for t, q in b.q.items()}
+            tot = sum(hold.values())
+            if need <= 0.005 or tot <= 0:
+                break
+            for t, v in hold.items():
+                self.sell(t, row, rate, d, amt=min(v, need * v / tot))
+        held, b.q = b.q, {}                  # household의 비례 매도는 종류별 세금을 모르므로 쓰지 않는다
+        t0 = b.taxes
+        try:
+            self.hh.year_end(b, row, rate, d)
+        finally:
+            b.q = held
+        self.tax["foreign"] += b.taxes - t0
+
+    def nav(self, row, rate) -> float:
+        return self.b.value(row, self.hh.R(rate))
+
+    def _net(self, t, q, row, rate) -> float:
+        c = self.hh.c
+        k = t in self.hh.krw
+        return q * float(row[t]) * (1.0 if k else rate) * (1 - c.fee - c.slippage) * (1.0 if k else 1 - c.fx_spread)
+
+    def liquidation(self, row, rate) -> float:
+        """그날 다 팔고 세금까지 낸 뒤 원화. ①·②는 household.liquidation, ③은 비과세(+한국 주식 거래세)."""
+        b, hh = self.b, self.hh
+        for t in b.q:
+            if not _num(row[t]):
+                raise ValueError(f"{t}: 청산일 가격 없음")
+        parts = {c: {t: q for t, q in b.q.items() if self._cls(t) == c} for c in ("foreign", "domestic_etf", "kr_free")}
+        mk = lambda c, cash=0.0, real=0.0: Book("foreign", cash=cash, realized_year=real, q=dict(parts[c]),
+                                                 basis={t: b.basis[t] for t in parts[c]})
+        total = 0.0
+        for c, book in (("foreign", mk("foreign", b.cash, b.realized_year)), ("domestic_etf", mk("domestic_etf"))):
+            pre = book.cash + sum(self._net(t, q, row, rate) for t, q in book.q.items())
+            after = hh.liquidation(book, row, rate)
+            self.tax[c] += pre - after
+            total += after
+        for t, q in parts["kr_free"].items():
+            net = self._net(t, q, row, rate)
+            tx = net * R.KR_SELL_TAX if self.kinds[t] in R.KR_SELL_KINDS else 0.0
+            self.tax["kr_free"] += tx
+            total += net - tx
+        return total
+
+
+# ------------------------------------------------------------------ 구간 준비
+
+def _setup(rets, fx, start, end, kind_of, costs, fee_gap):
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    idx = rets.index
+    if not idx.is_monotonic_increasing or idx.has_duplicates:
+        raise ValueError("날짜 순서가 틀리거나 겹침")
+    if SPX not in rets.columns:
+        raise ValueError("rets에 SPX 열이 없다")
+    if start not in idx or end not in idx or start >= end:
+        raise ValueError("구간 시작·끝이 거래일이 아니다")
+    pos = idx.get_loc(start)
+    if pos == 0:
+        raise ValueError("구간 첫날 앞 거래일이 없다 — 첫날 매수는 전 거래일 점수로 정한다")
+    prior = idx[pos - 1]
+    W = idx[(idx >= start) & (idx <= end)]
+    kinds = {c: ("spx" if c == SPX else kind_of(c)) for c in rets.columns}
+    kinds = {c: k for c, k in kinds.items() if k in R.KINDS}
+    r = rets.loc[W].astype(float).copy()
+    if r[SPX].isna().any():
+        raise ValueError("SPX 수익률이 없는 날이 있다 — 기준·방어 자산 자료 모름은 실패")
+    for c, k in kinds.items():
+        if k in R.FEE_GAP_KINDS:
+            r[c] = r[c] - fee_gap / R.TRADING_DAYS     # 보수 차이는 일 수익에서 매일 뺀다
+    r.iloc[0] = 0.0
+    px = (1.0 + r).cumprod()
+    if start.year < R.US_CONFIRM_FIRST_YEAR:                  # 탐색(2000년 전): 환율을 쓰지 않는다 — 환율 1, 환전 비용 0
+        rate = pd.Series(1.0, index=W)
+        base = costs or Costs5()
+        costs = Costs5(base.fee, base.slippage, 0.0)
+    else:
+        if fx is None:
+            raise ValueError("2000년 이후 구간은 원/달러 환율이 필수다")
+        rate = fx.reindex(W).astype(float)
+        if rate.isna().any() or not ((rate > 0) & (rate < float("inf"))).all():
+            raise ValueError("구간 안에 환율이 없거나 0 이하·무한대인 날이 있다")
+        costs = costs or Costs5()
+    return W, px, rate, kinds, costs, prior
+
+
+def _year_last(W):
+    s = pd.Series(W, index=W)
+    return set(s.groupby(W.year).max())
+
+
+def _rebal_days(W, rebal):
+    if rebal not in R.REBAL_MONTHS:
+        raise ValueError(f"교체 주기는 {R.REBAL}")
+    s = pd.Series(W, index=W)
+    last = s.groupby([W.year, W.month]).max()
+    return {d for d in last if d.month in R.REBAL_MONTHS[rebal]}
+
+
+# ------------------------------------------------------------------ 기준
+
+def bench_window(rets, fx, div_yield, start, end, *, costs: Costs5 | None = None) -> float:
+    """기준: SPX를 구간 첫날 종가에 사서 끝까지 보유, 끝 날 청산 세후(같은 일반 계좌·같은 ① 세금)."""
+    W, px, rate, kinds, costs, _ = _setup(rets, fx, start, end, lambda c: None, costs, R.FEE_GAP)
+    a = _Acct({SPX: "spx"}, costs)
+    row0 = px.iloc[0]
+    a.buy(SPX, R.CAPITAL, row0, float(rate.iloc[0]), W[0])
+    yl, n = _year_last(W), len(W)
+    for i in range(1, n):
+        d, row, rt = W[i], px.iloc[i], float(rate.iloc[i])
+        a.dividends(px.iloc[i - 1], d, rt, div_yield)
+        if i < n - 1 and d in yl:
+            a.year_end(row, rt, d)
+    return a.liquidation(px.iloc[-1], float(rate.iloc[-1]))
+
+
+# ------------------------------------------------------------------ 전략 구간
+
+def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of, *,
+               costs: Costs5 | None = None, fee_gap: float = R.FEE_GAP) -> dict:
+    """구간 하나. decide(d) → {자산: 점수}(SPX 포함). 돌려주는 값: liq·nav·trades·stops·taxes_by_class·swaps."""
+    w_e, w_s = sleeve_weights(n_e, n_s)
+    W, px, rate, kinds, costs, prior = _setup(rets, fx, start, end, kind_of, costs, fee_gap)
+    acct = _Acct(kinds, costs)
+    b = acct.b
+    n_days = len(W)
+    rebal_days, yl = _rebal_days(W, rebal), _year_last(W)
+    sleeves = {"etf": (n_e, w_e), "stock": (n_s, w_s)}
+    slots = {s: [{"asset": None, "buy": 0.0, "spx": 0.0, "q": 0.0} for _ in range(n)] for s, (n, _) in sleeves.items()}
+    last = {"scores": {"etf": {}, "stock": {}}, "spx": float("nan")}
+    stopped: set = set()
+    stops, nav, pending, swaps = [], [], [], 0
+
+    def candidates(scores, sleeve, d):
+        out = {}
+        for a, s in scores.items():
+            if a == SPX or a not in rets.columns or R.SLEEVE_OF_KIND.get(kinds.get(a)) != sleeve:
+                continue
+            if _num(rets.at[d, a]):
+                out[a] = s
+        return out
+
+    def read(d):
+        scores = decide(d)
+        if SPX not in scores or not _num(scores[SPX]):
+            raise ValueError("decide가 SPX 점수를 주지 않았다 — 모름은 실패")
+        last["spx"] = float(scores[SPX])
+        for s in sleeves:
+            last["scores"][s] = candidates(scores, s, d)
+
+    def place(sl, t, row, rt, amt, d):
+        q0 = b.q.get(t, 0.0)
+        acct.buy(t, amt, row, rt, d)
+        sl["asset"] = t if t in b.q else None
+        sl["q"] = b.q.get(t, 0.0) - q0 if sl["asset"] else 0.0
+        if sl["asset"]:
+            sl["buy"], sl["spx"] = acct.val(t, row, rt), acct.val(SPX, row, rt)
+
+    def held_all():
+        return {sl["asset"] for ss in slots.values() for sl in ss if sl["asset"] not in (None, SPX)}
+
+    def flagged_slots(row, rt):
+        out = []
+        for s, ss in slots.items():
+            for j, sl in enumerate(ss):
+                a = sl["asset"]
+                if a in (None, SPX):
+                    continue
+                if not _num(row[a]):
+                    raise ValueError(f"{a}: 보유 중 가격 없음")
+                rel = (acct.val(a, row, rt) / sl["buy"] - 1.0) - (acct.val(SPX, row, rt) / sl["spx"] - 1.0)
+                if rel < R.STOP_REL - 1e-9:                    # 정확히 -10%p는 손절 아님(부동소수점 오차 흡수)
+                    out.append((s, j, a))
+        return out
+
+    def pick_stop(s):
+        cand, spx = last["scores"][s], last["spx"]
+        taken = held_all()
+        for a in sorted((x for x in cand if _num(cand[x])), key=lambda x: (-float(cand[x]), x)):
+            if float(cand[a]) > spx and a not in stopped and a not in taken:
+                return a
+        return SPX
+
+    def sell_slot(sl, row, rt, d):
+        """칸의 몫만 판다. SPX는 여러 칸이 같이 들 수 있어 칸별 보유 수량 비율로 판다."""
+        a = sl["asset"]
+        if not a:
+            return 0.0
+        qty = None
+        if a == SPX:
+            tot = sum(x["q"] for ss in slots.values() for x in ss if x["asset"] == SPX)
+            if tot > sl["q"]:
+                qty = b.q.get(SPX, 0.0) * sl["q"] / tot
+        got = acct.sell(a, row, rt, d, qty=qty)
+        sl["asset"], sl["q"] = None, 0.0
+        return got
+
+    def renorm_spx():
+        """연말 비례 매도로 계좌의 SPX 수량이 줄었으니 칸별 수량도 같은 비율로 맞춘다."""
+        sp = [x for ss in slots.values() for x in ss if x["asset"] == SPX]
+        tot = sum(x["q"] for x in sp)
+        if sp and tot > 0:
+            f = b.q.get(SPX, 0.0) / tot
+            for x in sp:
+                x["q"] *= f
+
+    def execute(d, row, rt):
+        nonlocal swaps
+        done = []
+        for op in pending:
+            sl = slots[op["sleeve"]][op["slot"]]
+            if op.get("stop") and sl["asset"] != op["from"]:
+                continue
+            got = sell_slot(sl, row, rt, d)
+            done.append((op, sl, got))
+        for op, sl, got in done:
+            t = op["to"] or pick_stop(op["sleeve"])
+            place(sl, t, row, rt, got, d)
+            swaps += 1
+            if op.get("rec") is not None:
+                op["rec"]["sold"] = d
+
+    # 구간 첫날: 전 거래일 점수로 정하고 첫날 종가에 산다
+    row0, rt0 = px.iloc[0], float(rate.iloc[0])
+    read(prior)
+    for s, (n, w) in sleeves.items():
+        for sl, t in zip(slots[s], fill_slots(last["scores"][s], [None] * n, set(), n, last["spx"])):
+            if not _num(rets.at[W[0], t]):
+                raise ValueError(f"{t}: 첫날 가격 없음")
+            place(sl, t, row0, rt0, w / n * R.CAPITAL, W[0])
+    nav.append(acct.nav(row0, rt0))
+
+    for i in range(1, n_days):
+        d, row, rt = W[i], px.iloc[i], float(rate.iloc[i])
+        end_day = i == n_days - 1
+        acct.dividends(px.iloc[i - 1], d, rt, div_yield)
+        if end_day:
+            nav.append(acct.nav(row, rt))
+            break                                    # 끝 날: 체결·결정 없이 liquidation만
+        if pending:
+            execute(d, row, rt)
+            pending = []
+        flagged = flagged_slots(row, rt)
+        if d in rebal_days:
+            stopped = {a for _, _, a in flagged}
+            read(d)
+            for s, ss in slots.items():
+                n = sleeves[s][0]
+                held = [sl["asset"] for sl in ss]
+                for j, t in enumerate(fill_slots(last["scores"][s], held, stopped, n, last["spx"])):
+                    if t != held[j]:
+                        rec = {"date": d, "asset": held[j], "sleeve": s, "slot": j, "sold": None} if held[j] in stopped else None
+                        if rec:
+                            stops.append(rec)
+                        pending.append({"sleeve": s, "slot": j, "to": t, "rec": rec})
+        else:
+            for s, j, a in flagged:
+                stopped.add(a)
+                rec = {"date": d, "asset": a, "sleeve": s, "slot": j, "sold": None}
+                stops.append(rec)
+                pending.append({"sleeve": s, "slot": j, "to": None, "stop": True, "from": a, "rec": rec})
+        if d in yl:
+            acct.year_end(row, rt, d)
+            renorm_spx()
+        nav.append(acct.nav(row, rt))
+
+    liq = acct.liquidation(px.iloc[-1], float(rate.iloc[-1]))
+    return {"liq": liq, "nav": pd.Series(nav, index=W), "trades": acct.hh.trades, "stops": stops,
+            "taxes_by_class": dict(acct.tax), "swaps": swaps}
