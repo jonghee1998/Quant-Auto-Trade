@@ -13,6 +13,14 @@ test('trackTally(): 지금 기록은 룰 1/1/0, 나머지 0, 합계 1/1/0', () =
   assert.deepEqual(t.total, { tries: 1, promising: 1, passed: 0 });
 });
 
+test('CRITERIA 계좌 줄은 일반 계좌 하나이고 연금저축·ISA가 없다', async () => {
+  const { CRITERIA } = await import('../lib/labTracks.ts');
+  const row = CRITERIA.find(([k]) => k === '계좌');
+  assert.deepEqual(row[1], ['일반 계좌(위탁계좌) 하나', '한국·미국 주식·ETF 모두 거래']);
+  const text = row[1].join(' ');
+  assert.ok(!text.includes('연금저축') && !text.includes('ISA'));
+});
+
 test('trackTally: 빈 목록이면 모두 0', () => {
   const t = trackTally([]);
   assert.deepEqual(t.total, { tries: 0, promising: 0, passed: 0 });
