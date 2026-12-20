@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from quant.lab.track import rules as R
@@ -54,6 +55,29 @@ def _rows(conn, sql: str, params) -> list | None:
             return list(cur.fetchall())
     except Exception:  # noqa: BLE001
         return None
+
+
+FX_CARRY_DAYS = 10     # 환율 관측이 없는 날(양국 휴일 차이)은 직전 관측을 이 달력일 수까지만 이월
+
+
+def _fx_on_calendar(obs: pd.Series, days: pd.DatetimeIndex) -> pd.Series:
+    """환율을 수익 달력(days)에 맞춘다: 직전 관측을 FX_CARRY_DAYS일까지 이월(과거 값만 — 미래 값은 쓰지 않음).
+    첫 관측 앞이거나 이월 한도를 넘은 날은 NaN으로 남긴다(채우지 않음)."""
+    if not len(days):
+        return obs
+    pos = obs.index.searchsorted(days, side="right") - 1
+    ok = pos >= 0
+    last = obs.index[np.where(ok, pos, 0)]
+    val = obs.to_numpy()[np.where(ok, pos, 0)]
+    fresh = ok & ((days - last) <= pd.Timedelta(days=FX_CARRY_DAYS))
+    val = np.where(fresh & (val > 0) & np.isfinite(val), val, np.nan)
+    return pd.Series(val, index=days)
+
+
+def _fx_gap(fx: pd.Series) -> bool:
+    """환율이 필요한 날(2000년 이후, 확인 구간)에 값이 없으면 True(모름 → 자료 대기)."""
+    need = fx[fx.index.year >= R.US_CONFIRM_FIRST_YEAR]
+    return len(need) == 0 or bool(need.isna().any())
 
 
 def _shiller_monthly(store) -> pd.Series | None:
@@ -120,8 +144,11 @@ def load(conn, store, ff_names, etf_tickers):
         f = _cut(f.assign(date=pd.to_datetime(f["date"])))
         f = f.dropna(subset=["value"])
         if len(f):
-            fx = pd.Series(f["value"].astype(float).to_numpy(), index=pd.DatetimeIndex(pd.to_datetime(f["date"]))).sort_index()
-    if fx.empty:
+            obs = pd.Series(f["value"].astype(float).to_numpy(), index=pd.DatetimeIndex(pd.to_datetime(f["date"])))
+            obs = obs[~obs.index.duplicated(keep="last")].sort_index()
+            fx = _fx_on_calendar(obs, rets.index)
+    if fx.empty or _fx_gap(fx):
+        fx = pd.Series(dtype=float)
         missing.append(R.FX_SERIES)
 
     div = pd.DataFrame()                                      # 실러를 못 읽으면 빈 표(0으로 채우지 않음)

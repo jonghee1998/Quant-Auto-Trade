@@ -93,9 +93,12 @@ def judge_pass(spec_flags, promising, us_bowl, us_etf, kr) -> bool:
         return False
     if promising is not True or not _pos(us_bowl):
         return False
-    if spec_flags.get("etf") and not _pos(us_etf):
+    etf, korea = spec_flags.get("etf"), spec_flags.get("korea")
+    if not isinstance(etf, bool) or not isinstance(korea, bool):   # 빠졌거나 bool이 아니면 모름 → 실패
         return False
-    if spec_flags.get("korea") and not _pos(kr):
+    if etf and not _pos(us_etf):
+        return False
+    if korea and not _pos(kr):
         return False
     return True
 

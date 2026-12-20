@@ -193,6 +193,14 @@ def test_pass_requires_kr_when_korea():
     assert V.judge_pass(spec, True, 0.01, 0.01, 0.01) is True
 
 
+def test_pass_requires_explicit_bool_flags():
+    for spec in ({"knobs": 3}, {"knobs": 3, "etf": None, "korea": None}, {"knobs": 3, "etf": False},
+                 {"knobs": 3, "korea": False}, {"knobs": 3, "etf": 0, "korea": False},
+                 {"knobs": 3, "etf": False, "korea": "no"}, {"knobs": 3, "etf": 1, "korea": 1}):
+        assert V.judge_pass(spec, True, 0.01, 0.01, 0.01) is False
+    assert V.judge_pass({"knobs": 3, "etf": False, "korea": False}, True, 0.01, None, None) is True
+
+
 def test_pass_rejects_bad_spec():
     assert V.judge_pass({"knobs": 4, "etf": True, "korea": False}, True, 0.01, 0.01, None) is False
     assert V.judge_pass({}, True, 0.01, 0.01, None) is False
@@ -325,6 +333,29 @@ def test_load_missing_fx_and_ticker():
     assert sorted(meta["missing"]) == ["DEXKOUS", "NOPE"]
     assert fx.empty and "NOPE" not in rets.columns and "TEST_ETF" in rets.columns
     assert "NOPE" not in dy.columns or dy["NOPE"].isna().all()
+
+
+def test_load_fx_aligned_to_return_calendar():
+    skip = D("2025-06-10")
+    fx_rows = [(d.date(), 1300.0 + i) for i, d in enumerate(DAYS) if d not in (skip, D("2025-06-11"))]
+    fx_rows = fx_rows[::-1] + fx_rows[:1]                       # 역순·중복
+    rets, fx, _, meta = load(FakeStore(GOOD), FakeDb(fx_rows, PX))
+    assert meta["missing"] == []
+    assert list(fx.index) == list(rets.index)                   # 수익 달력 전체에 값
+    assert not fx.isna().any()
+    assert fx[skip] == fx[D("2025-06-09")] and fx[D("2025-06-11")] == fx[D("2025-06-09")]   # 직전 관측 이월
+
+
+def test_load_fx_not_covering_calendar_is_missing():
+    late = [(D("2025-06-20").date(), 1300.0)]                   # 첫 관측이 달력 앞쪽 날보다 늦음
+    _, _, _, m = load(FakeStore(GOOD), FakeDb(late, PX))
+    assert "DEXKOUS" in m["missing"]
+    stale = [(D("2025-06-02").date(), 1300.0)]                  # 한참 전 값 하나뿐 → 이월 한도 넘음
+    _, _, _, m = load(FakeStore(GOOD), FakeDb(stale, PX))
+    assert "DEXKOUS" in m["missing"]
+    bad = [(d.date(), 0.0) for d in DAYS]
+    _, _, _, m = load(FakeStore(GOOD), FakeDb(bad, PX))
+    assert "DEXKOUS" in m["missing"]
 
 
 def test_load_no_conn_marks_db_items_missing():
