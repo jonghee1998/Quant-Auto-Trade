@@ -1,0 +1,148 @@
+"""새 기준 자료 읽기(규칙 8 (17)): 켄 프렌치 일 수익·실러 배당수익률·원/달러·미국 ETF 수정 종가 → 날짜×자산 표.
+
+- fail-closed: 어떤 읽기든 None·예외·(DB에) 줄 없음·봉인 뒤만 있어 빈 표면, 그 이름을 meta['missing']에 적고 그 열은 표에 넣지 않는다.
+  NaN을 0 수익으로 채우거나 열을 조용히 지우지 않는다. 부르는 쪽은 meta['missing']이 비어 있지 않으면 '자료 대기'로 처리한다.
+- 2025-07-01 뒤 줄은 읽자마자 버린다(rules.LAST, round21.load_raw와 같은 방식).
+- 인터넷·DB 없는 테스트를 위해 store(get_frame·get_json)·conn(cursor)을 주입받는다.
+- 열 이름: 시장 파일(rules.MKT_FILE)은 'SPX'(= Mkt-RF + RF, 총수익), 그 밖의 켄 프렌치 파일은 '<파일>/<계열>', ETF는 티커.
+"""
+from __future__ import annotations
+
+import pandas as pd
+
+from quant.lab.track import rules as R
+
+_PX_SQL = """select i.code, p.date, p.close * p.adj_factor from prices_daily p join instruments i on i.id = p.instrument_id
+             where i.market = 'US' and i.code = any(%s) and p.date <= %s"""
+_FX_SQL = """select distinct on (ref_date) ref_date, value from macro_series where series = %s and ref_date <= %s
+             order by ref_date, release_date desc"""
+
+
+def _cut(df: pd.DataFrame) -> pd.DataFrame:
+    return df[pd.to_datetime(df["date"]) <= R.LAST]
+
+
+def _ff_daily(store, name: str) -> pd.DataFrame | None:
+    """켄 프렌치 파일 하나의 일 표(날짜×계열, 소수). 못 읽거나 비면 None."""
+    try:
+        from quant.ingest import french as F
+        long = F.load(store, name)
+        if long is None or long.empty:
+            return None
+        long = _cut(long.assign(date=pd.to_datetime(long["date"])))
+        long = long[long["freq"] == "D"]
+        if long.empty:
+            return None
+        sec = None
+        if name != R.MKT_FILE:
+            from quant.forecast.round13 import vw_section
+            sec = vw_section(long, "D")
+        w = F.wide(long, sec, "D")
+        w.columns = [str(c).strip() for c in w.columns]
+        return w if len(w) and w.shape[1] else None
+    except Exception:  # noqa: BLE001 — 읽기 실패는 '모름'(missing)
+        return None
+
+
+def _rows(conn, sql: str, params) -> list | None:
+    """DB 질의. 연결이 없거나 예외면 None(모름)."""
+    if conn is None or not hasattr(conn, "cursor"):
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _shiller_monthly(store) -> pd.Series | None:
+    """실러 월 배당수익률 = D / P / 12(D는 연 배당, P는 지수). 봉인 뒤 달은 버린다. 못 읽으면 None."""
+    try:
+        from quant.ingest import longrun as L
+        long = L.load(store, R.SHILLER_NAME)
+        if long is None or long.empty:
+            return None
+        long = _cut(long.assign(date=pd.to_datetime(long["date"])))
+        w = long.pivot_table(index="date", columns="series", values="value", aggfunc="last").sort_index()
+        if "P" not in w.columns or "D" not in w.columns:
+            return None
+        y = (w["D"] / w["P"] / 12.0).dropna()
+        return y if len(y) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def load(conn, store, ff_names, etf_tickers):
+    """→ (rets, fx, div_yield, meta). rets: 날짜×자산 일 수익, fx: 원/달러 시리즈(없으면 빈 시리즈), div_yield: rets와 같은 모양의 일 배당률,
+    meta: {'missing': [...], 'sha': {파일: sha256|None}, 'last': 봉인 날}. 시장 파일(SPX)은 ff_names에 없어도 늘 읽는다."""
+    missing: list[str] = []
+    names = list(dict.fromkeys([R.MKT_FILE, *ff_names]))
+    cols: dict[str, pd.Series] = {}
+    for name in names:
+        w = _ff_daily(store, name)
+        if w is None:
+            missing.append(name)
+        elif name == R.MKT_FILE:
+            if "Mkt-RF" in w.columns and "RF" in w.columns:
+                cols["SPX"] = w["Mkt-RF"] + w["RF"]
+            else:
+                missing.append(name)
+        else:
+            for c in w.columns:
+                cols[f"{name}/{c}"] = w[c]
+    base = pd.DataFrame(cols).sort_index() if cols else pd.DataFrame()
+    days = base.index if "SPX" in cols else None            # 시장 파일이 있으면 그 달력이 기준
+
+    px = _rows(conn, _PX_SQL, (sorted(set(etf_tickers)), R.LAST.date())) if etf_tickers else []
+    etf_cols: dict[str, pd.Series] = {}
+    if etf_tickers and px is None:
+        missing += sorted(set(etf_tickers))
+    elif etf_tickers:
+        df = pd.DataFrame(px, columns=["code", "date", "adj"])
+        for t in sorted(set(etf_tickers)):
+            g = df[df["code"] == t]
+            g = _cut(g.assign(date=pd.to_datetime(g["date"])))
+            if g.empty:
+                missing.append(t)
+                continue
+            s = g.set_index(pd.to_datetime(g["date"]))["adj"].astype(float).sort_index()
+            etf_cols[t] = s.pct_change(fill_method=None)       # 첫 날은 NaN(0으로 채우지 않음)
+    if days is not None:
+        rets = pd.concat([base, pd.DataFrame({t: s.reindex(days) for t, s in etf_cols.items()})], axis=1)
+    else:
+        rets = pd.concat([base, pd.DataFrame(etf_cols)], axis=1).sort_index()
+
+    fxr = _rows(conn, _FX_SQL, (R.FX_SERIES, R.LAST.date()))
+    fx = pd.Series(dtype=float)
+    if fxr:
+        f = pd.DataFrame(fxr, columns=["date", "value"])
+        f = _cut(f.assign(date=pd.to_datetime(f["date"])))
+        f = f.dropna(subset=["value"])
+        if len(f):
+            fx = pd.Series(f["value"].astype(float).to_numpy(), index=pd.DatetimeIndex(pd.to_datetime(f["date"]))).sort_index()
+    if fx.empty:
+        missing.append(R.FX_SERIES)
+
+    div = pd.DataFrame()                                      # 실러를 못 읽으면 빈 표(0으로 채우지 않음)
+    my = _shiller_monthly(store)
+    if my is None:
+        missing.append(R.SHILLER_NAME)
+    elif len(rets):
+        per = rets.index.to_period("M")
+        n_days = pd.Series(1, index=rets.index).groupby(per).transform("sum")
+        month_y = pd.Series(my.to_numpy(), index=my.index.to_period("M"))
+        daily = pd.Series(month_y.reindex(per).to_numpy(), index=rets.index) / n_days   # 월 값 ÷ 그달 거래일 수
+        if daily.isna().any():
+            missing.append(f"{R.SHILLER_NAME}(기간 부족)")       # 값 없는 날을 0으로 채우지 않는다 — 표도 주지 않는다
+        else:
+            div = pd.DataFrame({c: daily for c in rets.columns}, index=rets.index)
+
+    man = {}
+    try:
+        man = store.get_json("ff/manifest.json", {}) or {}
+    except Exception:  # noqa: BLE001
+        pass
+    sha = {n: (man.get(n) or {}).get("sha256") if isinstance(man.get(n), dict) else None for n in names}
+    meta = {"missing": sorted(dict.fromkeys(missing)), "sha": sha, "last": str(R.LAST.date())}
+    return rets, fx, div, meta
