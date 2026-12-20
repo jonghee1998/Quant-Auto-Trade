@@ -292,12 +292,33 @@ def test_window_bounds():
     assert window_bounds(IDX[~((IDX.year == 2011) & (IDX.month == 6))], [2010]) == []  # 중간 달 없음
     assert window_bounds(IDX[IDX <= D("2012-12-04")], [2010]) == []                    # 마지막 달 중도 절단
     assert window_bounds(IDX[IDX >= D("2010-01-12")], [2010]) == []                    # 첫 달 중도 시작
-    assert window_bounds(IDX.drop(D("2010-01-04")), [2010]) == []                      # 첫 거래일 하루 잘림
-    assert window_bounds(IDX.drop(D("2012-12-31")), [2010]) == []                      # 끝 거래일 하루 잘림
-    assert window_bounds(IDX.drop(D("2012-12-31")), [2010], closes_year_end=True) == [(S10, D("2012-12-28"))]   # 연말 휴장 시장
+    assert window_bounds(IDX.drop(D("2010-01-04")), [2010], us_calendar=True) == []    # 첫 거래일 하루 잘림(미국 달력)
+    assert window_bounds(IDX.drop(D("2012-12-31")), [2010], us_calendar=True) == []    # 끝 거래일 하루 잘림(미국 달력)
+    assert window_bounds(IDX.drop(D("2012-12-31")), [2010]) == [(S10, D("2012-12-28"))]   # 달력 없으면 12월 마지막 주 안이면 인정
+    assert window_bounds(IDX.drop(D("2012-12-31")), [2010], closes_year_end=True, us_calendar=True) == [(S10, D("2012-12-28"))]   # 연말 휴장 시장
     assert window_bounds(IDX[IDX >= S10], [2010]) == []                                # 첫날 앞 거래일 없음
     gap = IDX[~((IDX >= D("2011-06-03")) & (IDX <= D("2011-06-24")))]                  # 36개월 다 있지만 2주 넘게 빠짐
     assert len({(d.year, d.month) for d in gap[(gap >= S10) & (gap <= E10)]}) == 36 and window_bounds(gap, [2010]) == []
+
+
+def test_window_bounds_real_calendars():
+    # 2007-01-02는 포드 애도일 휴장(SPECIAL_CLOSURES) → 첫 거래일 1월 3일
+    cal = pd.bdate_range("2005-12-01", "2011-02-28").drop([D("2007-01-01"), D("2007-01-02"), D("2008-01-01"), D("2009-01-01")])
+    for us in (False, True):
+        got = window_bounds(cal, [2007, 2008], us_calendar=us)
+        assert [s for s, _ in got] == [D("2007-01-03"), D("2008-01-02")]
+    assert window_bounds(cal.drop(D("2007-01-03")), [2007], us_calendar=True) == []   # 1/3도 빠지면 하루 잘림
+    # 1952년 전 토요일 거래: 1931-12-31은 목요일, 1933-01-02는 월요일; 1932년은 1월 2일(토)이 첫 거래일
+    sat = pd.bdate_range("1931-11-01", "1936-03-31", freq="C", weekmask="Mon Tue Wed Thu Fri Sat")
+    sat = sat[~((sat.month == 1) & (sat.day == 1))]
+    got = window_bounds(sat, [1932])
+    assert [s for s, _ in got] == [D("1932-01-02")]
+    # 12월 31일이 토요일인 해(1932-12-31=토)가 구간 끝: 1930 시작 구간
+    sat2 = pd.bdate_range("1929-11-01", "1934-03-31", freq="C", weekmask="Mon Tue Wed Thu Fri Sat")
+    sat2 = sat2[~((sat2.month == 1) & (sat2.day == 1))]
+    assert [e for _, e in window_bounds(sat2, [1930])] == [D("1932-12-31")]
+    # 달력 범위 밖(1932)은 us_calendar=True여도 느슨한 규칙으로 대체
+    assert len(window_bounds(sat, [1932], us_calendar=True)) == 1
 
 
 def test_rules_constants():

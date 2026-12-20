@@ -73,36 +73,39 @@ def annualized(liq: float) -> float:
     return (liq / R.CAPITAL) ** (1.0 / R.WINDOW_YEARS) - 1.0 if liq > 0 else -1.0
 
 
-def _weekday_on_or_after(d: pd.Timestamp) -> pd.Timestamp:
-    while d.weekday() >= 5:
-        d += pd.Timedelta(days=1)
-    return d
+def _us_ends(y_first: int, y_last: int, closes_year_end: bool):
+    """미국 거래일 달력(market_calendar, 특별 휴장 포함)의 허용 첫날·끝 날. 달력 밖 연도면 None."""
+    from datetime import date
+    from quant import market_calendar as mc
+    if not (mc.MIN_YEAR <= y_first and y_last <= mc.MAX_YEAR):
+        return None
+    f = mc.us_sessions(date(y_first, 1, 1), date(y_first, 1, 14))[0]
+    ls = mc.us_sessions(date(y_last, 12, 15), date(y_last, 12, 31))
+    ok_l = {ls[-1]} | ({ls[-2]} if closes_year_end and len(ls) > 1 else set())
+    return {pd.Timestamp(f)}, {pd.Timestamp(d) for d in ok_l}
 
 
-def _weekday_on_or_before(d: pd.Timestamp) -> pd.Timestamp:
-    while d.weekday() >= 5:
-        d -= pd.Timedelta(days=1)
-    return d
+def window_bounds(index: pd.DatetimeIndex, years, *, closes_year_end: bool = False,
+                  us_calendar: bool = False) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """시작 해마다 (그해 첫 줄, WINDOW_YEARS년째 마지막 줄)을 실제 자료의 거래일로 쓴다. 자료가 모자라거나 봉인(LAST) 넘는 구간은 뺀다.
 
-
-def window_bounds(index: pd.DatetimeIndex, years, *, closes_year_end: bool = False) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-    """시작 해마다 (1월 첫 거래일, WINDOW_YEARS년 뒤 12월 마지막 거래일). 자료가 모자라거나 봉인(LAST) 넘는 구간은 뺀다.
-
-    거래일 달력이 없으므로 평일 기준으로 확인한다: 첫날은 1월 2일 이후 첫 평일(또는 1월 2일이 월요일 대체 휴일이면 그 다음 날),
-    끝 날은 12월 31일 이전 마지막 평일(연말 휴장 시장은 closes_year_end=True로 그 앞 평일도 허용). 첫날 앞 거래일이 있어야 하고
-    중간에 달이 비었거나 2주 넘게 빈 구간은 뺀다."""
+    평일 가정은 쓰지 않는다(2007-01-02 휴장, 1952년 전 토요일 거래). 잘림 판정: 기본은 첫 줄이 1월 첫 주(1~7일) 안,
+    끝 줄이 12월 마지막 주(24일~) 안. us_calendar=True면 2000~2035 구간은 미국 거래일 달력(특별 휴장 포함)과 정확히 비교하고
+    (연말 휴장 시장은 closes_year_end=True로 그 앞 거래일도 허용) 달력 밖 연도는 기본 규칙으로 돌아간다.
+    첫날 앞 거래일이 있어야 하고 중간에 달이 비었거나 2주 넘게 빈 구간은 뺀다."""
     out = []
     for y in years:
         a = index[index.year == y]
         z = index[index.year == y + R.WINDOW_YEARS - 1]
         if len(a) == 0 or len(z) == 0 or z[-1] > R.LAST or index.get_loc(a[0]) == 0:
             continue
-        first = _weekday_on_or_after(pd.Timestamp(y, 1, 2))
-        okf = {first} | ({first + pd.Timedelta(days=1)} if first.day == 2 and first.weekday() == 0 else set())
-        last = _weekday_on_or_before(pd.Timestamp(y + R.WINDOW_YEARS - 1, 12, 31))
-        okl = {last} | ({_weekday_on_or_before(last - pd.Timedelta(days=1))} if closes_year_end else set())
-        if a[0] not in okf or z[-1] not in okl:
-            continue                                  # 첫·끝 거래일이 하루라도 잘렸음
+        ends = _us_ends(y, y + R.WINDOW_YEARS - 1, closes_year_end) if us_calendar else None
+        if ends is not None:
+            okf, okl = ends
+            if a[0] not in okf or z[-1] not in okl:
+                continue                              # 달력상 첫·끝 거래일이 하루라도 잘렸음
+        elif a[0].month != 1 or a[0].day > 7 or z[-1].month != 12 or z[-1].day < 24:
+            continue                                  # 첫 줄이 1월 첫 주 밖 / 끝 줄이 12월 마지막 주 밖(잘림)
         span = index[(index >= a[0]) & (index <= z[-1])]
         months = {(d.year, d.month) for d in span}
         if len(months) != 12 * R.WINDOW_YEARS or span.to_series().diff().max() > pd.Timedelta(days=14):
