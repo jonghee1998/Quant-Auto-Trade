@@ -68,6 +68,8 @@ test('문서: LAB.md·PROJECT_PLAN.md가 새 트랙 기준과 옛 기준을 구�
     assert.match(s, /새 트랙 기준/, `${f}: 새 트랙 기준 구분`);
     assert.match(s, /3년 보유[^\n]*평균[^\n]*세후/, `${f}: 3년 평균 세후 조건`);
     assert.match(s, /옛 기준[^\n]*보관/, `${f}: 옛 기준 보관`);
-    assert.match(s, /24개월[^\n]*12개월[^\n]*사람 승인/, `${f}: 실전 투입 단계 유지`);
+    assert.match(s, /6개월[^\n]*실제 투입/, `${f}: 모의매매 6개월 후 실제 투입`);
+    assert.match(s, /옛 기준 기록에만 적용/, `${f}: 장부·모의 단계는 옛 기준 기록에만`);
+    assert.doesNotMatch(s, /요약 문구|줄이지 않/, `${f}: 옛 해석 문구 없음`);
   }
 });
