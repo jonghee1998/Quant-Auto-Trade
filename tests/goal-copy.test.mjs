@@ -39,8 +39,8 @@ test('quant-research 스킬: 개정됐다면 옛 문구가 없다', () => {
   }
 });
 
-test('투자 탭에 개정 목표 문구가 있다', () => {
+test('투자 탭에 새 기준 문구가 있다', () => {
   const s = fs.readFileSync(path.join(ROOT, 'app/invest/page.tsx'), 'utf8');
-  assert.ok(s.includes('국내 상장 ETF'));
-  assert.ok(s.includes('연금저축'));
+  assert.ok(s.includes('한국·미국 ETF·주식'));
+  assert.ok(s.includes('일반 계좌'));
 });
