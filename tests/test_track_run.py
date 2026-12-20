@@ -425,6 +425,56 @@ def test_md_hides_korea_missing_names(monkeypatch, tmp_path):   # 한국 못 읽
     assert store.puts["lab/track/TK_RULE_1/oos_wait.json"]["kr_missing"] == ["123456", "654321"]   # 이름은 R2에만
 
 
+# ---------------------------------------------------------------- 한국·미국 달력 맞춤(합성 값)
+
+def _us_idx():   # 한국 휴장일(2021-02-12) 포함, 미국 휴장일(2021-02-15) 제외
+    return pd.to_datetime(["2021-02-10", "2021-02-11", "2021-02-12", "2021-02-16", "2021-02-17"])
+
+
+def test_align_kr_compounds_us_holiday_returns():
+    kr = pd.DataFrame({"KRX": [0.01, 0.02, 0.03, 0.04, 0.05]},
+                      index=pd.to_datetime(["2021-02-10", "2021-02-11", "2021-02-15", "2021-02-16", "2021-02-17"]))
+    out = TR.align_kr_returns(kr, _us_idx())
+    assert out["KRX"].loc["2021-02-16"] == pytest.approx(1.03 * 1.04 - 1)   # 15일(미국 휴장) 수익이 16일에 합쳐짐
+
+
+def test_align_kr_korean_holiday_is_flat_not_nan():
+    kr = pd.DataFrame({"KRX": [0.01, 0.02, 0.04, 0.05]},
+                      index=pd.to_datetime(["2021-02-10", "2021-02-11", "2021-02-16", "2021-02-17"]))
+    out = TR.align_kr_returns(kr, _us_idx())
+    assert out["KRX"].loc["2021-02-12"] == pytest.approx(0.0) and out["KRX"].notna().all()
+
+
+def test_align_kr_native_nan_carries_price():
+    kr = pd.DataFrame({"KRX": [0.01, np.nan, 0.03, 0.04, 0.05]},
+                      index=pd.to_datetime(["2021-02-10", "2021-02-11", "2021-02-12", "2021-02-16", "2021-02-17"]))
+    out = TR.align_kr_returns(kr, _us_idx())
+    assert out["KRX"].loc["2021-02-11"] == pytest.approx(0.0) and out["KRX"].loc["2021-02-12"] == pytest.approx(0.03)
+
+
+def test_align_kr_no_fill_after_last_valid():
+    kr = pd.DataFrame({"KRX": [0.01, 0.02, 0.03]}, index=pd.to_datetime(["2021-02-10", "2021-02-11", "2021-02-12"]))
+    out = TR.align_kr_returns(kr, _us_idx())
+    assert out["KRX"].loc["2021-02-16":].isna().all() and out["KRX"].loc[:"2021-02-12"].notna().all()
+
+
+def test_align_kr_dividends_summed_over_us_holiday():
+    kd = pd.DataFrame({"KRX": [0.0, 0.0, 0.01, 0.0, 0.0]},
+                      index=pd.to_datetime(["2021-02-10", "2021-02-11", "2021-02-15", "2021-02-16", "2021-02-17"]))
+    out = TR.align_kr_dividends(kd, _us_idx())
+    assert out["KRX"].loc["2021-02-16"] == pytest.approx(0.01) and out["KRX"].sum() == pytest.approx(0.01)
+
+
+def test_oos_korea_confirm_runs_with_korean_holidays(monkeypatch, tmp_path):
+    kr, kd = kr_frames()
+    kr, kd = kr.iloc[5::7].copy(), kd.iloc[5::7].copy()      # 한국은 7일마다만 열림(미국 날짜 대부분이 한국 휴장)
+    register(monkeypatch, oos_spec(korea=True, kr_load=lambda c, st: (kr, kd, [])))
+    patch_load(monkeypatch, oos_frame())
+    conn, store = FakeConn(), FakeStore(disc=prom_json())
+    assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path) == 0
+    assert {r["period"] for r in conn.results()} == {"oos_us", "oos_kr"}
+
+
 # ---------------------------------------------------------------- 연결(진입점·문서)
 
 def test_kr_run_dispatches_tk_ids(monkeypatch, tmp_path):

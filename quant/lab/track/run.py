@@ -181,6 +181,41 @@ def _promising_cells(store, spec) -> list[tuple]:
         return []
 
 
+def align_kr_returns(kr: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """한국 일 수익을 미국 거래일 달력에 누적 가격으로 맞춘다 — 일 수익을 그대로 reindex하지 않는다.
+    미국 휴장·한국 개장일의 수익은 다음 미국 거래일에 복리로 합쳐지고, 한국 휴장·미국 개장일은 가격 유지(수익 0).
+    한국 자료의 첫 값 앞·마지막 값 뒤는 NaN(없는 자료를 만들어 내지 않음)."""
+    kr = kr.sort_index()
+    kr = kr[~kr.index.duplicated(keep="last")].astype(float)
+    cum = (1.0 + kr).cumprod().ffill()                       # 한국 자체 결측일은 직전 가격 유지
+    union = cum.index.union(index)
+    lvl = cum.reindex(union).ffill().reindex(index)
+    out = lvl / lvl.shift(1) - 1.0
+    for c in kr.columns:
+        first, last = kr[c].first_valid_index(), kr[c].last_valid_index()
+        if first is None:
+            out[c] = np.nan
+            continue
+        out.loc[(out.index > last), c] = np.nan
+        out.loc[(out.index < first), c] = np.nan
+        if len(out) and first <= out.index[0] <= last:       # 구간 첫날: 그날 한국 수익(없으면 0)
+            v = kr[c].get(out.index[0], np.nan)
+            out.iloc[0, out.columns.get_loc(c)] = float(v) if np.isfinite(v) else 0.0
+    return out
+
+
+def align_kr_dividends(kd: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """한국 배당률을 미국 거래일에 맞춘다 — 미국 휴장일에 있던 배당은 다음 미국 거래일에 합산한다."""
+    kd = kd.sort_index()
+    kd = kd[~kd.index.duplicated(keep="last")].astype(float).fillna(0.0)
+    cum = kd.cumsum()
+    union = cum.index.union(index)
+    lvl = cum.reindex(union).ffill().fillna(0.0).reindex(index)
+    out = lvl.diff()
+    out.iloc[0] = kd.reindex([index[0]]).fillna(0.0).iloc[0] if len(index) else out.iloc[0]
+    return out.fillna(0.0)
+
+
 def _join_korea(spec, conn, store, rets, div):
     """한국 자산 일 수익·배당표를 미국 표에 붙인다 → (rets, div, 못 읽은 것 목록). 목록이 비어 있지 않으면 자료 대기.
     kr_load(conn, store) → (수익표, 배당률표, 못 읽은 이름 목록). 표가 없음·빈 표·정렬 뒤 값 없는 열·열 겹침·배당 열 없음은 모두 못 읽음."""
@@ -198,13 +233,13 @@ def _join_korea(spec, conn, store, rets, div):
         return rets, div, ["한국 자료 없음"]
     if any(c in rets.columns for c in kr.columns):
         return rets, div, ["한국 자료 열 겹침"]
-    al = kr.reindex(rets.index)
-    dead = [c for c in al.columns if not np.isfinite(al[c].to_numpy(dtype=float)).any()]
+    al = align_kr_returns(kr, rets.index)
+    dead =[c for c in al.columns if not np.isfinite(al[c].to_numpy(dtype=float)).any()]
     if dead:
         return rets, div, [f"한국 자료 값 없음 {len(dead)}열"]
     if not isinstance(kdiv, pd.DataFrame) or any(c not in kdiv.columns for c in kr.columns):
         return rets, div, ["한국 배당 자료 없음"]
-    kd = kdiv[list(kr.columns)].reindex(rets.index).fillna(0.0)
+    kd = align_kr_dividends(kdiv[list(kr.columns)], rets.index)
     return rets.join(al), (div.join(kd) if len(div.columns) else kd), []
 
 
