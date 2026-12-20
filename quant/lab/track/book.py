@@ -53,10 +53,18 @@ def fill_slots(scores: dict, held: list, stopped, n: int, spx_score: float) -> l
         if h is not None and h != R.SPX and h in order[:limit] and above(h) and h not in keep:
             out[i] = h
             keep.add(h)
-    fresh = iter([a for a in order if a not in keep and above(a)])
-    for i in range(n):
-        if out[i] is None:
-            out[i] = next(fresh, R.SPX)
+    fresh = [a for a in order if a not in keep and above(a)]
+    empty = [i for i in range(n) if out[i] is None]
+    k = min(len(empty), len(fresh))
+    need_spx = len(empty) - k
+    # 이미 SPX를 든 빈 칸은 SPX로 남을 몫만큼 앞에서부터 그대로 둔다(다시 매매하지 않음). 새 후보는 나머지 빈 칸에.
+    spx_held = [i for i in empty if held[i] == R.SPX]
+    other = [i for i in empty if held[i] != R.SPX]
+    targets = other + spx_held[need_spx:]
+    for i in empty:
+        out[i] = R.SPX
+    for i, a in zip(targets, fresh[:k]):
+        out[i] = a
     return out
 
 
@@ -256,7 +264,7 @@ def run_window(rets: pd.DataFrame, fx, div_yield, start, end, decide: Callable, 
     rdays = {d for d in mlast if rebal == "M" or d.month in R.QUARTER_MONTHS}
     ylast = _year_last(idx)
     decide_days: list = []
-    nav, pending, pending_stops = [], None, []
+    nav, pending, pending_stops, rebal_stops = [], None, [], []
 
     for i, d in enumerate(idx):
         px, rate = sim.prices.loc[d], _rate(fx, d)
@@ -276,7 +284,9 @@ def run_window(rets: pd.DataFrame, fx, div_yield, start, end, decide: Callable, 
                 hh.dividends(b, pv, d, rate, sim.dv)
             if pending is not None:  # 어제 정한 교체를 오늘 종가에
                 sim._apply(pending, px, rate, d)
-                pending = None
+                for j, old in rebal_stops:  # 교체일에 손절 조건이 걸린 칸도 stops에 보고
+                    sim.stops.append({"decided": idx[i - 1], "executed": d, "slot": j, "sold": old, "bought": pending.get(j)})
+                pending, rebal_stops = None, []
             for j in pending_stops:  # 어제 정한 손절을 오늘 종가에(대체는 마지막 교체일 점수)
                 a = sim._stop_pick(j)
                 old = sim.slots[j]["asset"]
@@ -289,7 +299,8 @@ def run_window(rets: pd.DataFrame, fx, div_yield, start, end, decide: Callable, 
                     decide_days.append(d)
                     now = {sim.slots[j]["asset"] for j in hits}
                     pending = sim._decide_targets(decide(d), now) or None
-                    sim.stopped = set()  # 다음 교체일까지만 다시 안 산다
+                    sim.stopped = set(now)  # 교체일에 손절된 것도 다음 교체일까지 다시 안 산다
+                    rebal_stops = [(j, sim.slots[j]["asset"]) for j in hits]
                 else:
                     for j in hits:
                         sim.stopped.add(sim.slots[j]["asset"])

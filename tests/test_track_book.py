@@ -59,6 +59,30 @@ def test_buffer_keeps_rank3_replaces_rank4():
     assert B.fill_slots(sc, ["A", "B"], {"A"}, 2, 0.0) == ["C", "B"]  # 손절한 것은 유지·후보 아님(A 빠지면 B가 3위로 유지)
 
 
+def test_fill_slots_spx_slot_stays_when_later_slot_vacates():
+    sc = {"SPX": 0.0, "B": 3, "C": -1}
+    assert B.fill_slots(sc, ["SPX", "C"], set(), 2, 0.0) == ["SPX", "B"]  # 매매 1건: C→B
+    assert B.fill_slots(sc, ["C", "SPX"], set(), 2, 0.0) == ["B", "SPX"]
+    sc = {"SPX": 0.0, "B": 5, "D": 4, "C": -1, "E": -1}
+    # 칸 3개 완충 5위 안: C·E 점수 < SPX라 빠짐, 후보 B·D → 빠진 두 칸에, SPX 칸은 그대로
+    assert B.fill_slots(sc, ["SPX", "C", "E"], set(), 3, 0.0) == ["SPX", "B", "D"]
+    assert B.fill_slots(sc, ["C", "SPX", "E"], set(), 3, 0.0) == ["B", "SPX", "D"]
+    # 새 후보가 1개뿐이면 빠진 칸 하나만 후보, 다른 빠진 칸은 SPX, 기존 SPX 칸 그대로
+    assert B.fill_slots({"SPX": 0.0, "B": 5, "C": -1, "E": -1}, ["SPX", "C", "E"], set(), 3, 0.0) == ["SPX", "B", "SPX"]
+
+
+def test_fill_slots_spx_slot_stays_when_no_candidates():
+    assert B.fill_slots({"SPX": 1.0, "A": 0.0}, ["SPX", "A"], set(), 2, 1.0) == ["SPX", "SPX"]
+    assert B.fill_slots({"SPX": 1.0}, ["SPX", "SPX"], set(), 2, 1.0) == ["SPX", "SPX"]
+
+
+def test_fill_slots_surplus_spx_slot_takes_candidate():
+    # 칸 2개 모두 SPX, 후보 1개 → 필요한 SPX 칸(앞)은 그대로, 남는 뒤 SPX 칸이 후보를 받음
+    assert B.fill_slots({"SPX": 0.0, "B": 3}, ["SPX", "SPX"], set(), 2, 0.0) == ["SPX", "B"]
+    # 보유가 유지되고 남는 칸이 SPX 칸이면 그 칸이 후보를 받음
+    assert B.fill_slots({"SPX": 0.0, "A": 9, "B": 3}, ["SPX", "A"], set(), 2, 0.0) == ["B", "A"]
+
+
 # ② 세금 손계산: 해외 22%·250만 공제, ISA 200만 비과세·9.9%
 def test_foreign_and_isa_tax_hand_values():
     d = pd.bdate_range("2021-03-01", periods=6)
@@ -136,6 +160,15 @@ def test_stop_replacement_next_rank_then_spx():
         ("A", "B", d[3], d[4]), ("B", "C", d[5], d[6]), ("C", "SPX", d[7], d[8])]
     # 손실이라 세금 0, 끝에 SPX 보유(A가 오르더라도 다시 사지 않음)
     assert r["liq"] == pytest.approx(CAP * 0.88 ** 3)
+
+
+def test_rebal_day_stop_asset_not_rebought_by_later_stop():
+    d = pd.bdate_range("2021-01-25", periods=20)  # 1/25.. ; d[4]=1/29 월말 교체일, d[5]=2/1
+    rets = frame(d, ["SPX", "A", "B", "C"], {(d[4], "A"): -0.20, (d[8], "B"): -0.20})
+    sc = {"SPX": 0.0, "A": 3.0, "B": 2.0, "C": 1.0}
+    r = run(rets, lambda x: sc, 1, 0, d[1], d[15])
+    assert [(x["sold"], x["bought"], x["decided"], x["executed"]) for x in r["stops"]] == [
+        ("A", "B", d[4], d[5]), ("B", "C", d[8], d[9])]  # B 손절 뒤 A(점수 최고)를 다시 사지 않음
 
 
 def test_stop_relative_to_spx_and_spx_slot_never_stopped():
