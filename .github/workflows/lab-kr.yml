@@ -1,0 +1,58 @@
+name: lab-kr
+# 한국 종목 순위 실험(quant/kr): R2의 한국 시세·재무로 점수 → 상위 N개 바구니. AI가 아니라 코드만 실행한다. 주문 코드 없음.
+# mode=summary: 자료 규모만(설계 전). mode=run: 실험 실행(Fable 설계 Issue가 있어야 한다). 결과에는 종목 이름·코드를 남기지 않는다.
+# 판정은 lab-fable(judge)를 이 실행 번호로 수동 실행한다.
+run-name: "lab-kr ${{ inputs.mode }} ${{ inputs.period }} ${{ inputs.ids }}"
+on:
+  workflow_dispatch:
+    inputs:
+      mode: { description: 'summary 또는 run', default: 'run' }
+      period: { description: 'dev 또는 valid', default: 'dev' }
+      ids: { description: '실험 고르기(쉼표, 빈칸=전부)', default: '' }
+permissions:
+  contents: read
+  issues: read
+concurrency:
+  group: lab-kr
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fable 설계 확인(run일 때만)
+        if: inputs.mode == 'run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(python3 -c "import ast;t=ast.parse(open('quant/kr/experiments.py').read());print(next((ast.literal_eval(s.value) for s in t.body if isinstance(s,ast.AnnAssign) and getattr(s.target,'id','')=='PLAN_ISSUE'),None))")
+          if [ "$n" = "None" ] || [ -z "$n" ]; then echo "::error::Fable 설계 Issue(PLAN_ISSUE)가 없다"; exit 1; fi
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n" --jq '[.labels[].name]|join(",")')
+          case ",$labels," in *",lab:fable-plan,"*) echo "설계 Issue #$n 확인";; *) echo "::error::#$n 에 lab:fable-plan 라벨이 없다"; exit 1;; esac
+      - run: python -m pip install -q -r requirements.txt
+      - name: Run
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          MODE: ${{ inputs.mode }}
+          PERIOD: ${{ inputs.period }}
+          IDS: ${{ inputs.ids }}
+        run: |
+          set -o pipefail
+          python -u -m quant.kr.run --mode "$MODE" --period "$PERIOD" --ids "$IDS" --out lab-out | tee "$RUNNER_TEMP/log.txt"
+          cat lab-out/*.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-kr-${{ inputs.mode }}-${{ inputs.period }}
+          path: lab-out/
+          retention-days: 30
