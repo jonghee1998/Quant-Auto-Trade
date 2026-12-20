@@ -15,7 +15,7 @@ test('옛 머리 문장이 app/ 에 없다', () => {
 });
 
 test('실험실 화면: dev 있을 때만 Res, measured·doc 읽음', () => {
-  const s = readFileSync('app/lab/page.tsx', 'utf8');
+  const s = readFileSync('app/lab/archive/page.tsx', 'utf8');
   assert.match(s, /e\.dev\s*(&&|\?)/);
   assert.ok(s.includes('r.measured'));
   assert.ok(s.includes('r.doc'));
