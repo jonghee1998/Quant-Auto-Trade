@@ -1,6 +1,8 @@
 """새 기준 자료 읽기(규칙 8 (17)): 켄 프렌치 일 수익·실러 배당수익률·원/달러·미국 ETF 수정 종가 → 날짜×자산 표.
 
 - fail-closed: 어떤 읽기든 None·예외·(DB에) 줄 없음·봉인 뒤만 있어 빈 표면, 그 이름을 meta['missing']에 적고 그 열은 표에 넣지 않는다.
+  줄은 있어도 최종(SPX 달력 정렬 뒤) 열에 유한한 수익이 하나도 없으면 그 이름도 missing이다(수정 종가 모두 null·0 이하·inf,
+  줄 하나뿐, 날짜가 모두 달력 밖). 시장 파일은 달력에 SPX 모름이 하루라도 있으면 missing(장부가 거부하는 자료).
   NaN을 0 수익으로 채우거나 열을 조용히 지우지 않는다. 부르는 쪽은 meta['missing']이 비어 있지 않으면 '자료 대기'로 처리한다.
 - 2025-07-01 뒤 줄은 읽자마자 버린다(rules.LAST, round21.load_raw와 같은 방식).
 - 인터넷·DB 없는 테스트를 위해 store(get_frame·get_json)·conn(cursor)을 주입받는다.
@@ -23,8 +25,29 @@ def _cut(df: pd.DataFrame) -> pd.DataFrame:
     return df[pd.to_datetime(df["date"]) <= R.LAST]
 
 
+def _finite(s: pd.Series) -> pd.Series:
+    """숫자로 바꾸고 ±inf는 NaN(모름)으로 — 0으로 채우지 않는다."""
+    return pd.to_numeric(s, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+
+
+def _usable(s: pd.Series) -> bool:
+    """최종(달력 정렬 뒤) 열에 유한한 수익이 하나라도 있으면 True. 없으면 그 열은 '모름'(missing)."""
+    return bool(np.isfinite(s.to_numpy(dtype=float)).any())
+
+
+def _etf_returns(g: pd.DataFrame) -> pd.Series:
+    """티커 하나의 수정 종가 줄 → 일 수익. 숫자 아님·null·비유한·0 이하 가격은 빼고, 날짜 정렬·중복 제거 뒤 계산.
+    계산 뒤 inf 수익은 NaN(모름). 첫 날은 NaN(0으로 채우지 않음)."""
+    s = pd.Series(pd.to_numeric(g["adj"], errors="coerce").astype(float).to_numpy(),
+                  index=pd.DatetimeIndex(pd.to_datetime(g["date"])))
+    s = s[np.isfinite(s.to_numpy()) & (s.to_numpy() > 0)]
+    s = s[~s.index.duplicated(keep="last")].sort_index()
+    return s.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan)
+
+
 def _ff_daily(store, name: str) -> pd.DataFrame | None:
-    """켄 프렌치 파일 하나의 일 표(날짜×계열, 소수). 못 읽거나 비면 None."""
+    """켄 프렌치 파일 하나의 일 표(날짜×계열, 소수). 못 읽거나 비면 None.
+    피벗이 전부 NaN인 계열을 조용히 지우므로, 표에서 사라진 계열도 전부 NaN 열로 되살려 부르는 쪽이 missing으로 적게 한다."""
     try:
         from quant.ingest import french as F
         long = F.load(store, name)
@@ -38,8 +61,12 @@ def _ff_daily(store, name: str) -> pd.DataFrame | None:
         if name != R.MKT_FILE:
             from quant.forecast.round13 import vw_section
             sec = vw_section(long, "D")
+        if sec is None:
+            sec = long["section"].iloc[0]
+        expected = list(dict.fromkeys(str(c).strip() for c in long.loc[long["section"] == sec, "series"]))
         w = F.wide(long, sec, "D")
         w.columns = [str(c).strip() for c in w.columns]
+        w = w.reindex(columns=expected)                   # 피벗이 지운 전부-NaN 계열도 열로 남겨 missing 판정을 받게 함
         return w if len(w) and w.shape[1] else None
     except Exception:  # noqa: BLE001 — 읽기 실패는 '모름'(missing)
         return None
@@ -102,24 +129,36 @@ def load(conn, store, ff_names, etf_tickers):
     meta: {'missing': [...], 'sha': {파일: sha256|None}, 'last': 봉인 날}. 시장 파일(SPX)은 ff_names에 없어도 늘 읽는다."""
     missing: list[str] = []
     names = list(dict.fromkeys([R.MKT_FILE, *ff_names]))
-    cols: dict[str, pd.Series] = {}
+    spx: pd.Series | None = None
+    bowls: dict[str, pd.Series] = {}
     for name in names:
         w = _ff_daily(store, name)
         if w is None:
             missing.append(name)
         elif name == R.MKT_FILE:
-            if "Mkt-RF" in w.columns and "RF" in w.columns:
-                cols["SPX"] = w["Mkt-RF"] + w["RF"]
-            else:
+            s = (_finite(w["Mkt-RF"]) + _finite(w["RF"])) if "Mkt-RF" in w.columns and "RF" in w.columns else None
+            # 장부는 구간 안에 SPX가 없는 날을 거부한다 — 시장 파일 달력에 SPX 모름이 하루라도 있으면 성공으로 넘기지 않는다
+            if s is None or not len(s) or s.isna().any():
                 missing.append(name)
+            else:
+                spx = s.sort_index()
         else:
             for c in w.columns:
-                cols[f"{name}/{c}"] = w[c]
-    base = pd.DataFrame(cols).sort_index() if cols else pd.DataFrame()
-    days = base.index if "SPX" in cols else None            # 시장 파일이 있으면 그 달력이 기준
+                bowls[f"{name}/{c}"] = _finite(w[c])
+    days = spx.index if spx is not None else None             # 시장 파일(SPX)이 있으면 그 달력이 기준
+
+    def _align(s: pd.Series) -> pd.Series:
+        return s.reindex(days) if days is not None else s
+
+    cols: dict[str, pd.Series] = {} if spx is None else {"SPX": spx}
+    for c, s in bowls.items():                                # 최종(달력 정렬 뒤) 열에 유한한 수익이 없으면 모름
+        s = _align(s)
+        if _usable(s):
+            cols[c] = s
+        else:
+            missing.append(c)
 
     px = _rows(conn, _PX_SQL, (sorted(set(etf_tickers)), R.LAST.date())) if etf_tickers else []
-    etf_cols: dict[str, pd.Series] = {}
     if etf_tickers and px is None:
         missing += sorted(set(etf_tickers))
     elif etf_tickers:
@@ -127,15 +166,14 @@ def load(conn, store, ff_names, etf_tickers):
         for t in sorted(set(etf_tickers)):
             g = df[df["code"] == t]
             g = _cut(g.assign(date=pd.to_datetime(g["date"])))
-            if g.empty:
+            s = _align(_etf_returns(g)) if len(g) else None
+            if s is None or not _usable(s):                   # 줄이 없거나, 줄은 있어도 쓸 수 있는 수익이 하나도 없음
                 missing.append(t)
-                continue
-            s = g.set_index(pd.to_datetime(g["date"]))["adj"].astype(float).sort_index()
-            etf_cols[t] = s.pct_change(fill_method=None)       # 첫 날은 NaN(0으로 채우지 않음)
+            else:
+                cols[t] = s
+    rets = pd.DataFrame(cols).sort_index() if cols else pd.DataFrame()
     if days is not None:
-        rets = pd.concat([base, pd.DataFrame({t: s.reindex(days) for t, s in etf_cols.items()})], axis=1)
-    else:
-        rets = pd.concat([base, pd.DataFrame(etf_cols)], axis=1).sort_index()
+        rets = rets.reindex(days)
 
     fxr = _rows(conn, _FX_SQL, (R.FX_SERIES, R.LAST.date()))
     fx = pd.Series(dtype=float)
@@ -160,7 +198,7 @@ def load(conn, store, ff_names, etf_tickers):
         n_days = pd.Series(1, index=rets.index).groupby(per).transform("sum")
         month_y = pd.Series(my.to_numpy(), index=my.index.to_period("M"))
         daily = pd.Series(month_y.reindex(per).to_numpy(), index=rets.index) / n_days   # 월 값 ÷ 그달 거래일 수
-        if daily.isna().any():
+        if not np.isfinite(daily.to_numpy(dtype=float)).all():    # 값 없음·inf(P=0 등)는 모름
             missing.append(f"{R.SHILLER_NAME}(기간 부족)")       # 값 없는 날을 0으로 채우지 않는다 — 표도 주지 않는다
         else:
             div = pd.DataFrame({c: daily for c in rets.columns}, index=rets.index)

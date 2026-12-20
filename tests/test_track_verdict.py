@@ -391,6 +391,89 @@ def test_load_shiller_coverage_gap_is_missing():
     assert dy.empty
 
 
+# ------------------------------------------------------------------ 줄은 있으나 쓸 수 없는 자료 (수정 2회차)
+
+def test_load_etf_rows_without_usable_returns_are_missing():
+    d = [x.date() for x in DAYS]
+    weekend = [x.date() for x in pd.date_range("2025-06-07", "2025-06-29") if x.dayofweek >= 5]
+    bad = {
+        "T_NULL": [(x, None) for x in d],                                        # 수정 종가 모두 null
+        "T_ONE": [(d[0], 10.0)],                                                 # 줄 하나 → 수익 0개
+        "T_BAD": [(d[0], 10.0), (d[1], None), (d[2], 0.0), (d[3], -1.0), (d[4], float("inf")),
+                  (d[5], "abc"), (d[6], NAN)],                                    # 유효 가격 하나 + 무효 가격
+        "T_SEAL": [(D("2025-06-30").date(), 10.0), (D("2025-07-01").date(), 11.0)],   # 봉인 앞·뒤 한 줄씩
+        "T_OFFCAL": [(x, 10.0 + i) for i, x in enumerate(weekend)],              # 수익이 모두 SPX 달력 밖
+        "T_INFRET": [(d[0], 1e-300), (d[1], 1e300)],                             # 계산 뒤 inf 수익
+    }
+    px = [("TEST_ETF", x, p) for _, x, p in PX] + [(t, x, p) for t, rows in bad.items() for x, p in rows]
+    for order in (["TEST_ETF", *bad], [*bad, "TEST_ETF"][::-1]):
+        rets, _, dy, meta = load(FakeStore(GOOD), FakeDb(FX, px), etf=order)
+        assert meta["missing"] == sorted(bad)
+        for t in bad:
+            assert t not in rets.columns and t not in dy.columns
+        assert "TEST_ETF" in rets.columns and "TEST_ETF" in dy.columns and "SPX" in rets.columns
+        assert rets["TEST_ETF"].iloc[1] == pytest.approx(11.0 / 10.0 - 1)
+
+
+def test_load_etf_zero_return_is_valid():
+    px = [("TEST_ETF", DAYS[0].date(), 10.0), ("TEST_ETF", DAYS[1].date(), 10.0)]
+    rets, _, _, meta = load(FakeStore(GOOD), FakeDb(FX, px), etf=["TEST_ETF"])
+    assert meta["missing"] == []
+    assert rets["TEST_ETF"].iloc[1] == 0.0 and rets["TEST_ETF"].iloc[2:].isna().all()   # 뒤는 모름(0으로 안 채움)
+
+
+def test_load_etf_unordered_rows_same_returns():
+    a, _, _, _ = load(FakeStore(GOOD), FakeDb(FX, PX), etf=["TEST_ETF"])
+    b, _, _, m = load(FakeStore(GOOD), FakeDb(FX, PX[::-1] + PX[:3]), etf=["TEST_ETF"])
+    assert m["missing"] == []
+    pd.testing.assert_series_equal(a["TEST_ETF"], b["TEST_ETF"])
+
+
+def _ff_rows(days, series_vals, section="S"):
+    return pd.DataFrame([(section, "D", d, s, v(i) if callable(v) else v)
+                         for i, d in enumerate(days) for s, v in series_vals.items()],
+                        columns=["section", "freq", "date", "series", "value"])
+
+
+def test_load_spx_and_bowl_without_finite_values_are_missing():
+    odd = lambda i: 0.001 if i % 2 else NAN                    # noqa: E731
+    even = lambda i: NAN if i % 2 else 0.0001                  # noqa: E731
+    disjoint = _ff_rows(DAYS, {"Mkt-RF": odd, "RF": even})     # 두 계열 날짜가 엇갈려 합이 전부 NaN
+    r, _, _, m = load(FakeStore({**GOOD, f"ff/{MKT}.parquet": disjoint}), FakeDb(FX, PX))
+    assert MKT in m["missing"] and "SPX" not in r.columns
+    gap = _ff_rows(DAYS, {"Mkt-RF": 0.001, "RF": lambda i: NAN if i == 5 else 0.0001})   # 달력 중간 하루 SPX 모름
+    r, _, _, m = load(FakeStore({**GOOD, f"ff/{MKT}.parquet": gap}), FakeDb(FX, PX))
+    assert MKT in m["missing"] and "SPX" not in r.columns
+    bowl = _ff_rows(DAYS, {"Hi": 0.002, "Lo": float("inf"), "Gone": NAN}, section="Value Weight Returns")
+    r, _, dy, m = load(FakeStore({**GOOD, "ff/Bowl.parquet": bowl}), FakeDb(FX, PX), ff=["Bowl"])
+    assert m["missing"] == ["Bowl/Gone", "Bowl/Lo"]
+    assert "Bowl/Lo" not in r.columns and "Bowl/Gone" not in r.columns and "Bowl/Lo" not in dy.columns
+    assert "Bowl/Hi" in r.columns and r["Bowl/Hi"].iloc[0] == pytest.approx(0.002) and "SPX" in r.columns
+
+
+def test_load_fx_carry_boundaries():
+    def rows(drop=(), add=()):
+        return [(d.date(), 1300.0) for d in DAYS if d not in drop] + [(x.date(), v) for x, v in add]
+    hole = [d for d in DAYS if D("2025-06-09") <= d <= D("2025-06-16")]           # 직전 관측 06-06(금)
+    _, fx, _, m = load(FakeStore(GOOD), FakeDb(rows(hole), PX))                    # 06-16 - 06-06 = 10일 → 이월
+    assert m["missing"] == [] and fx[D("2025-06-16")] == 1300.0
+    _, fx, _, m = load(FakeStore(GOOD), FakeDb(rows(hole + [D("2025-06-17")]), PX))  # 06-17 - 06-06 = 11일 → 모름
+    assert "DEXKOUS" in m["missing"] and fx.empty
+    _, fx, _, m = load(FakeStore(GOOD), FakeDb(rows([D("2025-06-09")], [(D("2025-06-07"), 1500.0)]), PX))
+    assert m["missing"] == [] and fx[D("2025-06-09")] == 1500.0                    # 주말 관측은 다음 거래일에(과거 값)
+    _, fx, _, m = load(FakeStore(GOOD), FakeDb(rows([D("2025-06-02")]), PX))       # 첫날엔 미래 관측뿐 → 역채움 안 함
+    assert "DEXKOUS" in m["missing"] and fx.empty
+    _, fx, _, m = load(FakeStore(GOOD), FakeDb(rows([D("2025-06-12")], [(D("2025-06-12"), float("inf"))]), PX))
+    assert "DEXKOUS" in m["missing"] and fx.empty
+
+
+def test_load_shiller_nonfinite_is_missing():
+    months = shiller_long(MONTHS)
+    months.loc[(months["date"] == D("2025-06-01")) & (months["series"] == "P"), "value"] = 0.0   # D/P = inf
+    _, _, dy, m = load(FakeStore({**GOOD, "longrun/ie_data.parquet": months}), FakeDb(FX, PX))
+    assert any(x.startswith("ie_data") for x in m["missing"]) and dy.empty
+
+
 # ------------------------------------------------------------------ windows3.table (합성)
 
 def test_windows_table_synthetic():
