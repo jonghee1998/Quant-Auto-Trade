@@ -368,3 +368,5 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 - **점검 범위 테스트의 한계**: `quant/forecast/ledger*.py` 이름과 `ROOT = f"ledger/<이름>/{VERSION}"` 형식만 본다. 다른 디렉터리(`quant/kr/` 등)나 다른 파일 이름·형식으로 생긴 장부는 잡지 못한다 — 그런 장부를 만들면 점검에 직접 더해야 한다.
 - 수익·신호·보유·state 값은 읽지도 찍지도 않는다. 주문 없음.
 - 뉴스·공시 특성 연결 도구(실험 아님, 새 라운드 아님): `quant/text_panel.py` → `quant/forecast/text_feats.py`(`wide`·`with_text`) → `features.stack`. 쓰는 법은 `docs/LAB.md` 규칙 절 아래.
+
+새 기준 공통 틀(실험 아님, 시도 0): 예측 모델(ML·DL) 쪽은 재학습 일정(해마다 1월 첫 거래일 앞에서 다시 학습, 학습 자료 판 all·y10·y5, 학습 끝과 첫 예측 사이 틈 = 맞히는 기간)을 `docs/LAB.md` 규칙 8의 15에 고정했다. 코드 `quant/lab/track/schedule.py`는 다음 스텝.
