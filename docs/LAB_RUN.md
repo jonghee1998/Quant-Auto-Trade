@@ -6,6 +6,7 @@
 | 검토 | `lab-idea` 워크플로가 Fable 검토 댓글(판정·다듬은 가설·주의·겹침·시험 계획) | Fable(ORCH_FABLE off면 Opus) |
 | 시험 승인 | `lab:approve` 라벨 → `[plan] 실험: …` Issue 생성 → plan-review → 엔진 구현 | 나 / 자동 아이디어는 '시험할 만함'이면 자동 |
 | 실행 | Actions → `lab-run` → 전략 이름·dev/valid·Issue 번호 → 결과 표가 댓글로 | 코드(AI 아님), DB 필요 |
+| 새 기준 트랙 테스트 | `lab-kr mode=run ids=TK_… period=dev`(탐색)/`valid`(확인, 테스트마다 한 번 — 다시 재려면 `TK_RERUN`에 이유). 등록된 테스트는 아직 없다(`quant/lab/track/spec.py` REGISTRY 비어 있음) | 코드(AI 아님), DB·R2 필요 |
 | 자동 아이디어 | 변수 `LAB_AUTO=on`이면 매주 월 09:23 KST Fable이 2개 제출(`lab:auto`) | Fable |
 
 - 월 실험 계획 상한: 변수 `LAB_MONTHLY_PLANS`(기본 10). 시도 수는 `experiments` 표에 쌓이고 우연 보정(DSR)에 쓰인다.
