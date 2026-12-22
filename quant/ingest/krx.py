@@ -48,21 +48,50 @@ def num(v) -> float | None:
         return None
 
 
+BLOCK_KEYS = ("OutBlock_1", "outBlock_1", "output")
+
+
+def out_block(data, source: str, d: date) -> list[dict]:
+    """KRX 응답 → 하루치 원본 줄. 모르는 응답 모양은 휴장일(빈 목록)로 치지 않고 HttpError.
+    - 아는 키(BLOCK_KEYS) 가운데 있는 첫 키의 값: 목록은 그대로, dict는 한 줄, None·빈 글자는 빈 목록, 그 밖의 형은 오류.
+    - 아는 키가 하나도 없으면 완전히 빈 {}이면서 달력이 그날을 휴장이라고 할 때만 빈 목록, 그 밖은 오류.
+    - 요청한 날과 다른 BAS_DD·basDd가 오면 오류. 메시지에는 소스 이름·날짜만 쓰고 본문·키 이름은 쓰지 않는다."""
+    bad = HttpError(f"{source}: {d.isoformat()} 응답 모양 이상")
+    if not isinstance(data, dict):
+        raise bad
+    key = next((k for k in BLOCK_KEYS if k in data), None)
+    if key is None:
+        if data or not _calendar_closed(d):
+            raise bad
+        return []
+    v = data[key]
+    if v is None or (isinstance(v, str) and v == ""):
+        return []
+    if isinstance(v, dict):
+        v = [v]
+    if not isinstance(v, list) or any(not isinstance(r, dict) for r in v):
+        raise bad
+    want = d.strftime("%Y%m%d")
+    for r in v:
+        got = str(r.get("BAS_DD") or r.get("basDd") or "").replace("-", "").replace("/", "").strip()
+        if got and got != want:
+            raise HttpError(f"{source}: 요청한 날({want})과 다른 날({got})이 왔다")
+    return v
+
+
+def _calendar_closed(d: date) -> bool:
+    """달력이 지원하는 연도에서 휴장일(주말 포함)로 확인된 날만 True. 달력 밖 연도는 모름 → False."""
+    from quant.kr_calendar import KR_MAX_YEAR, KR_MIN_YEAR, is_kr_session
+    return KR_MIN_YEAR <= d.year <= KR_MAX_YEAR and not is_kr_session(d)
+
+
 def raw_day(fetch: Fetch, market: str, d: date, key: str) -> list[dict]:
     """하루치 원본 줄. 휴장일은 빈 목록. 다른 날짜가 오면 멈춘다(요청한 날과 다르면 쓰면 안 된다)."""
     if market not in MARKETS:
         raise ValueError(f"시장: {sorted(MARKETS)} 중 하나")
     data = get_json(fetch, f"{BASE}/{MARKETS[market]}.json", {"basDd": d.strftime("%Y%m%d")},
                     {"AUTH_KEY": key}, source=f"krx/{market}")
-    rows = data.get("OutBlock_1") or data.get("outBlock_1") or data.get("output") or []
-    if isinstance(rows, dict):
-        rows = [rows]
-    want = d.strftime("%Y%m%d")
-    for r in rows:
-        got = str(r.get("BAS_DD") or r.get("basDd") or "").replace("-", "").strip()
-        if got and got != want:
-            raise HttpError(f"krx/{market}: 요청한 날({want})과 다른 날({got})이 왔다")
-    return rows
+    return out_block(data, f"krx/{market}", d)
 
 
 def day_rows(fetch: Fetch, market: str, d: date, key: str) -> list[dict]:

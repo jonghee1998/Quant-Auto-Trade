@@ -4,7 +4,7 @@
 - 지수: 'KOSPI 시리즈 일별시세정보'(idx/kospi_dd_trd). 하루 한 번 부르면 그날 KOSPI 시리즈 지수 전부(코스피 200 포함)가 온다.
 - ETF: 'ETF 일별매매정보'(etp/etf_bydd_trd). 그날 상장 ETF 전부가 오지만 실험에 쓰는 것만 남긴다
   (코스피200 대표 069500, 이름이나 기초지수 이름에 S&P500이 든 것, 그리고 2026-12-03부터 미국 주식 ETF 전부 — 후보 장부 `ledger_cand`).
-- 2010-01-04부터 어제까지 평일만 부른다. 휴장일은 빈 응답 → manifest에 0줄로 적어 다시 부르지 않는다.
+- 2010-01-04부터 어제까지 평일만 부른다. 휴장일은 빈 응답 → manifest에 0줄로 적어 다시 부르지 않는다. 달력상 거래일이 비었거나 값 검사에 못 미치면 0으로 굳히지 않고 기다린다(`run`·`run_all`, docs/DATA_SOURCES.md).
 - 하루 한도(키 1개 10,000번)를 넘지 않게 --calls로 끊고, 받은 날은 건너뛴다. 실패하면 받은 데까지 저장하고 멈춘다.
 - 키: KRX_API_KEY + 서비스별 이용신청(지수 'KOSPI 시리즈 일별시세정보', 증권상품 'ETF 일별매매정보'). 없으면 401.
 - 약관: 비상업적 이용, 재배포 금지 → 원자료는 R2(`kr/idx/<연도>.parquet`, `kr/etf/<연도>.parquet`)에만. 로그에는 건수만.
@@ -20,7 +20,8 @@ from datetime import date, timedelta
 import pandas as pd
 
 from quant.ingest.http import Fetch, HttpError, get_json
-from quant.ingest.krx import BASE, FIRST, ident, num
+from quant.kr_calendar import KR_MAX_YEAR, KR_MIN_YEAR, is_kr_session
+from quant.ingest.krx import BASE, FIRST, ident, num, out_block
 
 SERVICES = {"idx": "idx/kospi_dd_trd", "etf": "etp/etf_bydd_trd", "etf_all": "etp/etf_bydd_trd"}
 IDX_FIELDS = {"IDX_CLSS": "cls", "IDX_NM": "name", "CLSPRC_IDX": "close", "CMPPREVDD_IDX": "chg", "FLUC_RT": "flt_rt",
@@ -57,15 +58,7 @@ def raw(fetch: Fetch, what: str, d: date, key: str) -> list[dict]:
     if what not in SERVICES:
         raise ValueError(f"what: {sorted(SERVICES)} 중 하나")
     data = get_json(fetch, f"{BASE}/{SERVICES[what]}.json", {"basDd": d.strftime("%Y%m%d")}, {"AUTH_KEY": key}, source=f"krx/{what}")
-    rows = data.get("OutBlock_1") or data.get("outBlock_1") or data.get("output") or []
-    if isinstance(rows, dict):
-        rows = [rows]
-    want = d.strftime("%Y%m%d")
-    for r in rows:
-        got = str(r.get("BAS_DD") or r.get("basDd") or "").replace("-", "").replace("/", "").strip()
-        if got and got != want:
-            raise HttpError(f"krx/{what}: 요청한 날({want})과 다른 날({got})이 왔다")
-    return rows
+    return out_block(data, f"krx/{what}", d)
 
 
 def idx_rows(rows: list[dict], d: date) -> list[dict]:
@@ -121,9 +114,67 @@ def weekdays(first: date, last: date) -> list[date]:
     return [first + timedelta(days=i) for i in range(max(n, 0)) if (first + timedelta(days=i)).weekday() < 5]
 
 
+WAIT_DAYS = 7                                                              # --recheck 7과 같은 창: 이보다 가까운 빈 거래일은 아직 안 올라온 것으로 기다린다
+NAME_K200 = "코스피 200"
+
+
+def _in_calendar(d: date) -> bool:
+    return KR_MIN_YEAR <= d.year <= KR_MAX_YEAR
+
+
+def _calendar_trading(d: date) -> bool:
+    """달력이 거래일이라고 하는 날(지원 연도 안 + 정규장 거래일)."""
+    return _in_calendar(d) and is_kr_session(d)
+
+
+def _num_ok(v) -> bool:
+    return v is not None and not pd.isna(v)
+
+
+def ok_day(what: str, d: date, raw_rows: list[dict], parsed: list[dict], prev: tuple | None) -> bool:
+    """'받은 날'인가. 달력이 거래일이라고 하는 날(KR_MIN_YEAR~KR_MAX_YEAR)에만 값을 검사하고, 그 밖의 날은 True(검사 없음).
+    원본 줄은 있는데 읽은 줄이 0이면(필드 이름이 바뀐 셈) HttpError. 원본 0줄이면 False.
+    idx: 이름이 '코스피 200'인 줄의 종가가 값. etf·etf_all: 069500 줄의 종가·NAV가 값이고 거래대금 > 0이며,
+    (종가, 거래대금)이 prev(앞 받은 날의 (종가, 거래대금))와 같지 않을 것(같으면 앞 날 되풀이)."""
+    if not _calendar_trading(d):
+        return True
+    if not raw_rows:
+        return False
+    if not parsed:
+        raise HttpError(f"krx/{what}: {d.isoformat()} 응답 모양 이상(읽은 줄 없음)")
+    if what == "idx":
+        return any(r["name"] == NAME_K200 and _num_ok(r["close"]) for r in parsed)
+    k = next((r for r in parsed if r["code"] == KODEX200), None)
+    if k is None or not _num_ok(k["close"]) or not _num_ok(k["nav"]) or not _num_ok(k["value"]) or not k["value"] > 0:
+        return False
+    return prev is None or (k["close"], k["value"]) != prev
+
+
+def _prev_etf(what: str, d: date, buf: dict[int, list[dict]], frames: dict, store) -> tuple | None:
+    """d보다 앞선 날 가운데 069500 줄의 종가가 값이고 거래대금 > 0인 가장 늦은 줄의 (종가, 거래대금)(round10.etf_trading_days와 같은 기준,
+    NAV 조건 없음). 이번 run에서 받은 줄(buf)과 저장된 해마다 parquet을 합쳐 d의 해에서 찾고, 없으면 작년에서 찾는다."""
+    iso = d.isoformat()
+    for y in (d.year, d.year - 1):
+        cands = [(r["date"], r["close"], r["value"]) for r in buf.get(y, []) if r["code"] == KODEX200]
+        if y not in frames:
+            frames[y] = store.get_frame(f"kr/{what}/{y}.parquet")
+        df = frames[y]
+        if df is not None and not df.empty:
+            k = df[df["code"] == KODEX200]
+            cands += list(zip(k["date"].astype(str), k["close"], k["value"]))
+        cands = [c for c in cands if c[0] < iso and _num_ok(c[1]) and _num_ok(c[2]) and c[2] > 0]
+        if cands:
+            best = max(cands, key=lambda c: c[0])
+            return float(best[1]), float(best[2])
+    return None
+
+
 def run(fetch: Fetch, store, key: str, what: str, calls: int, *, last: date | None = None, recheck: int = 0, log=print, sleep=time.sleep) -> dict:
     """아직 안 받은 평일을 calls번까지 부른다. 해마다 parquet 하나(받은 줄을 덧붙임), manifest는 {날짜: 줄 수}(휴장일 0).
-    recheck: last에서 그 날수 안의 '줄 0'(휴장일로 적힌) 날을 다시 부른다 — 매일 이어 받을 때 아직 안 올라온 날을 휴장일로 굳히지 않으려고."""
+    recheck: last에서 그 날수 안의 '줄 0'(휴장일로 적힌) 날을 다시 부른다 — 매일 이어 받을 때 아직 안 올라온 날을 휴장일로 굳히지 않으려고.
+    달력이 거래일이라는 날이 비었거나 값 검사(ok_day)에 못 미치면: last에서 7일 안이면 manifest에 적지 않고 거기서 멈춘다(stopped 'not_ready', wait=그 날).
+    7일 넘게 지났으면 임시휴장일일 수 있어 보류하고 뒤의 '받은 날'이 나오면 교차 확인(etf는 지수 manifest) 뒤 0으로 적는다. 안 나오면 stale.
+    반환의 wait는 이 날 앞까지만 이어진다는 뜻(멈춘 날, 없으면 None)."""
     parse, cols = PARSE[what]
     last = last or (date.today() - timedelta(days=1))
     man = store.get_json(f"kr/{what}/manifest.json", {}) or {}
@@ -133,7 +184,10 @@ def run(fetch: Fetch, store, key: str, what: str, calls: int, *, last: date | No
             man.pop(k_)
     todo = [d for d in weekdays(FIRST, last) if d.isoformat() not in man]
     buf: dict[int, list[dict]] = {}
-    n_calls, stopped = 0, None
+    frames: dict = {}
+    held: list[date] = []
+    n_calls, stopped, wait = 0, None, None
+    iman = (store.get_json("kr/idx/manifest.json", {}) or {}) if what != "idx" else {}
 
     def flush():
         for y, rows in sorted(buf.items()):
@@ -145,29 +199,94 @@ def run(fetch: Fetch, store, key: str, what: str, calls: int, *, last: date | No
             df = df.drop_duplicates(subset=[c for c in ("date", "name", "code") if c in df.columns], keep="last")
             store.put_frame(f"kr/{what}/{y}.parquet", df.sort_values("date").reset_index(drop=True))
         buf.clear()
+        frames.clear()
         store.put_json(f"kr/{what}/manifest.json", man)
+
+    def early(d: date) -> str:
+        return min([d, *held]).isoformat()
+
+    def confirm_held() -> date | None:
+        """보류한 날을 0으로 적어도 되나. idx는 그대로 적고, etf·etf_all은 지수 manifest 값이 0(임시휴장 확인)일 때만. 막힌 가장 이른 날(없으면 None)."""
+        if what == "idx":
+            return None
+        cur = store.get_json("kr/idx/manifest.json", {}) or {}
+        return next((h for h in held if cur.get(h.isoformat()) != 0), None)
 
     for d in todo:
         if n_calls >= calls:
-            stopped = "calls"
+            stopped, wait = "calls", early(d)
             break
+        calendar_day = _calendar_trading(d)
+        believed = calendar_day or d.year > KR_MAX_YEAR                  # 달력이 없는 먼 해는 모름 → 거래일 쪽
         try:
-            rows = parse(raw(fetch, what, d, key), d)
+            rr = raw(fetch, what, d, key)
+            rows = parse(rr, d)
+            prev = _prev_etf(what, d, buf, frames, store) if (calendar_day and what != "idx" and rr and rows) else None
+            if calendar_day:
+                got = ok_day(what, d, rr, rows, prev)
+            else:
+                got = bool(rr)
+                if believed and rr and not rows:                          # 달력 밖 연도: 값 검사는 없지만 읽은 줄이 0이면 필드가 바뀐 것
+                    raise HttpError(f"krx/{what}: {d.isoformat()} 응답 모양 이상(읽은 줄 없음)")
         except HttpError as e:
-            stopped = f"{type(e).__name__}: {str(e)[:100]}"
+            stopped, wait = f"{type(e).__name__}: {str(e)[:100]}", early(d)
             break
         n_calls += 1
-        man[d.isoformat()] = len(rows)
-        buf.setdefault(d.year, []).extend(rows)
+        if believed and got:                                              # 받은 날: 보류를 풀어 줄 수 있다
+            if calendar_day and what != "idx" and iman.get(d.isoformat(), -1) == 0:
+                # 지수가 이 거래일을 휴장으로 굳혔다 → 저장하지 않고, 지수 0을 지워 다음 실행의 idx가 다시 묻게 한다
+                cur = store.get_json("kr/idx/manifest.json", {}) or {}
+                cur.pop(d.isoformat(), None)
+                store.put_json("kr/idx/manifest.json", cur)
+                stopped, wait = "stale", early(d)
+                break
+            blocked = confirm_held()
+            if blocked is not None:
+                stopped, wait = "stale", blocked.isoformat()
+                break
+            for h in held:
+                man[h.isoformat()] = 0
+            if held:
+                log(f"krx {what}: 거래일인데 줄 없는 날 {len(held)}일을 휴장으로 적음")
+            held.clear()
+            man[d.isoformat()] = len(rows)
+            buf.setdefault(d.year, []).extend(rows)
+        elif not believed:                                                # 휴장일·달력 앞 연도: 지금처럼 그대로
+            man[d.isoformat()] = len(rows)
+            buf.setdefault(d.year, []).extend(rows)
+        elif (last - d).days < WAIT_DAYS:                                 # 아직 안 올라온 것으로 보고 거기서 기다린다
+            stopped, wait = ("stale" if held else "not_ready"), early(d)
+            break
+        elif rr and what == "idx":                                        # 지수는 휴장일에 줄을 주지 않는다 → 줄이 있는데 못 받았으면 휴장이 아니다
+            stopped, wait = "stale", early(d)
+            break
+        else:
+            held.append(d)
         if len(buf) > 1 or sum(len(v) for v in buf.values()) > 200_000:
             flush()
         sleep(0.12)
+    if held and stopped in (None, "not_ready"):
+        stopped, wait = "stale", held[0].isoformat()
     flush()
-    got = sorted(k for k, v in man.items() if v)
-    s = {"what": what, "calls": n_calls, "left": max(len(todo) - n_calls, 0), "days_with_rows": len(got), "holidays": sum(1 for v in man.values() if not v),
-         "first": got[0] if got else None, "last": got[-1] if got else None, "rows": int(sum(man.values())), "stopped": stopped}
+    got_days = sorted(k for k, v in man.items() if v)
+    s = {"what": what, "calls": n_calls, "left": max(len(todo) - n_calls, 0), "days_with_rows": len(got_days), "holidays": sum(1 for v in man.values() if not v),
+         "first": got_days[0] if got_days else None, "last": got_days[-1] if got_days else None, "rows": int(sum(man.values())), "stopped": stopped, "wait": wait}
     log(f"krx {what} 요약: {s}")
     return s
+
+
+def run_all(fetch: Fetch, store, key: str, whats: list[str], calls: int, *, recheck: int = 0, last: date | None = None, log=print, sleep=time.sleep) -> int:
+    """whats를 차례로 받는다. idx가 wait(not_ready·stale·calls·HttpError)를 돌려주면 뒤의 etf·etf_all은 last를 그 하루 전으로 줄여
+    지수와 ETF 날짜가 어긋나지 않게 한다. 종료 코드: stale이나 HttpError가 하나라도 있으면 1, 그 밖(None·calls·not_ready)은 0."""
+    cur = last or (date.today() - timedelta(days=1))
+    bad = False
+    for what in whats:
+        s = run(fetch, store, key, what, calls, last=cur, recheck=recheck, log=log, sleep=sleep)
+        if s["stopped"] not in (None, "calls", "not_ready"):
+            bad = True
+        if what == "idx" and s["wait"]:
+            cur = min(cur, date.fromisoformat(s["wait"]) - timedelta(days=1))
+    return 1 if bad else 0
 
 
 def load(store, what: str) -> pd.DataFrame:
@@ -293,11 +412,7 @@ def main() -> int:
     if a.names:
         res = etf_names(requests_fetch(), R2(), key, [date.fromisoformat(x.strip()) for x in a.names.split(",") if x.strip()])
         return 0 if all(v for v in res.values()) else 1
-    store, ok = R2(), True
-    for what in (["idx", "etf"] if a.what == "both" else [a.what]):
-        s = run(requests_fetch(), store, key, what, a.calls, recheck=a.recheck)
-        ok = ok and (s["stopped"] in (None, "calls"))
-    return 0 if ok else 1
+    return run_all(requests_fetch(), R2(), key, ["idx", "etf"] if a.what == "both" else [a.what], a.calls, recheck=a.recheck)
 
 
 if __name__ == "__main__":
