@@ -21,8 +21,8 @@ from datetime import date, datetime, time as dtime, timedelta
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo
 
-from .http import Fetch, get_json, redact, requests_fetch
-from . import sec, store, universe
+from .http import Fetch, HttpError, get_json, redact, requests_fetch
+from . import dart as D, sec, store, universe
 
 DART_LIST_URL = "https://opendart.fss.or.kr/api/list.json"
 SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
@@ -40,8 +40,12 @@ NY = ZoneInfo("America/New_York")
 _END_OF_DAY = dtime(23, 59, 59)
 
 
+_LIST_SHAPE = "opendart 목록 모양 이상"
+_LIST_CUT = "opendart 목록이 잘림"
+
+
 class FilingsError(RuntimeError):
-    """메시지에는 상태 코드만 담는다(응답 message·키·URL 없음)."""
+    """메시지에는 상태 코드 또는 고정 문구만 담는다(응답 message·키·URL 없음)."""
 
 
 def _clean_title(text) -> str:
@@ -79,27 +83,28 @@ def kr_filings(fetch: Fetch, key: str, start: date, end: date, *, kinds: dict[st
     seen: set[str] = set()
     bgn, fin = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
     for ty, name in kinds.items():
-        page, total = 1, 1
-        while page <= total:
+        walk = D.ListWalk()
+        while walk.more():
             if meta["calls"] >= max_calls:
                 meta["truncated"] = True
                 break
             meta["calls"] += 1
             data = get_json(fetch, DART_LIST_URL,
-                            {"crtfc_key": key, "bgn_de": bgn, "end_de": fin, "pblntf_ty": ty, "page_no": page,
+                            {"crtfc_key": key, "bgn_de": bgn, "end_de": fin, "pblntf_ty": ty, "page_no": walk.page,
                              "page_count": PAGE_COUNT, "sort": "date", "sort_mth": "asc"},
                             source="opendart/filings", retries=retries, sleep=sleep)
-            st = str(data.get("status")) if isinstance(data, dict) else "None"
-            if st == "013":
-                break
-            if st != "000":
-                # STOP_STATUSES(키·권한·한도)를 포함한 모든 비정상 상태: 남은 호출을 멈추고 상태 코드만 올린다
-                raise FilingsError(f"opendart status {st}")
+            st = D.api_status(data)
             try:
-                total = int(data.get("total_page") or 0)
-            except (TypeError, ValueError):
-                total = 0
-            for it in data.get("list") or []:
+                if st == "013":
+                    walk.empty()   # 1쪽만 '자료 없음'
+                    break
+                if st != "000":
+                    # STOP_STATUSES(키·권한·한도)를 포함한 모든 비정상 상태: 남은 호출을 멈추고 상태 코드만 올린다
+                    raise FilingsError(f"opendart status {st}")
+                items = walk.take(data)
+            except HttpError as e:
+                raise FilingsError(_LIST_CUT if str(e) == D.LIST_CUT else _LIST_SHAPE) from None
+            for it in items:
                 code = _kr_code(it.get("stock_code"))
                 if code is None:
                     meta["dropped_unlisted"] += 1
@@ -123,9 +128,12 @@ def kr_filings(fetch: Fetch, key: str, start: date, end: date, *, kinds: dict[st
                 rows.append({"receipt_no": rno, "market": "KR", "code": code, "kind": name, "title": title,
                              "filed_at": _end_of_day(day, KST), "source": "opendart"})
                 meta["by_kind"][name] += 1
-            page += 1
         if meta["truncated"]:
-            break
+            break   # 호출 상한으로 멈춘 것은 partial — 개수 검사를 하지 않는다
+        try:
+            walk.finish()
+        except HttpError:
+            raise FilingsError(_LIST_CUT) from None
     meta["rows"] = len(rows)
     return rows, meta
 

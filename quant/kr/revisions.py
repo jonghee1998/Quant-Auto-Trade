@@ -25,6 +25,7 @@ import pandas as pd
 from typing import Callable
 
 from quant import dbconn
+from quant.ingest import dart as D
 from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
 BASE = "https://opendart.fss.or.kr/api"
@@ -48,11 +49,14 @@ def list_page(fetch: Fetch, key: str, bgn: str, end: str, corp_cls: str | None, 
                      **({"corp_code": corp_code} if corp_code else {}), "pblntf_ty": kind,
                      "last_reprt_at": "N", "page_no": page, "page_count": size, "sort": "date", "sort_mth": "asc"},
                     source="opendart/list", retries=retries, sleep=sleep)
-    st = str(data.get("status"))
+    st = D.api_status(data)
     if st == "013":
+        if page >= 2:   # 1쪽만 '자료 없음'이다. 2쪽부터 013이면 목록이 잘린 것
+            raise HttpError("opendart/list: 목록이 잘림")
         return {"list": [], "total_page": 0}
     if st != "000":
-        raise HttpError(f"opendart/list: status {st} {str(data.get('message', ''))[:80]}")
+        raise HttpError(f"opendart/list: status {st}")   # events.fetch_prelim이 'status 020'을 찾는다 — 형식 유지, message 글은 남기지 않는다
+    D.list_rows(data)   # 모양이 어긋나면 HttpError
     return data
 
 
@@ -73,7 +77,8 @@ def windows(y: int, today: date | None = None) -> list[tuple[str, str]]:
 def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sleep=time.sleep, cache=None, keep: set | None = None) -> list[dict]:
     """해 단위로 정기공시 전부(원본 + 정정). 돌려주는 줄: corp_code·접수번호·접수일·보고서 이름·정정인가.
     cache(R2 store)를 주면 해마다 받아 둔 목록을 저장하고, 다시 실행하면 그 해는 건너뛴다(12년치는 한 시간 넘게 걸린다).
-    keep: 이 고유번호들의 줄만 남긴다(종목코드가 있었던 회사 — 상장폐지된 회사 포함). 법인 구분 없이 받으면 비상장 회사가 많이 섞여 온다."""
+    keep: 이 고유번호들의 줄만 남긴다(종목코드가 있었던 회사 — 상장폐지된 회사 포함). 법인 구분 없이 받으면 비상장 회사가 많이 섞여 온다.
+    쪽 넘기기 검사(잘림·모양 이상은 HttpError)를 통과한 해만 저장한다. 이미 저장된 옛 캐시는 다시 검사하지 않는다."""
     out, calls = [], 0
     for y in range(year_from, year_to + 1):
         keep_year = cache is not None and y < (date.today().year)         # 올해는 공시가 계속 붙으니 저장하지 않는다
@@ -85,20 +90,21 @@ def filings(fetch: Fetch, key: str, year_from: int, year_to: int, log=print, sle
         year_rows = []
         for bgn, end in windows(y):
             for cls in CORP_CLS:
-                page, total = 1, 1
-                while page <= total:
-                    d = list_page(fetch, key, bgn, end, cls, page)
+                walk = D.ListWalk()
+                while walk.more():
+                    d = list_page(fetch, key, bgn, end, cls, walk.page)
                     calls += 1
-                    for it in d.get("list") or []:
+                    if not d["list"]:   # 1쪽 013(자료 없음)
+                        break
+                    for it in walk.take(d):
                         nm = str(it.get("report_nm") or "").strip()
                         if keep is not None and it.get("corp_code") not in keep:
                             continue
                         year_rows.append({"corp": it.get("corp_code"), "rcept": str(it.get("rcept_no") or ""),
                                           "rcept_dt": str(it.get("rcept_dt") or ""), "name": nm,
                                           "revised": bool(REVISED.match(nm)), "cls": cls or it.get("corp_cls")})
-                    total = int(d.get("total_page") or 0)
-                    page += 1
                     sleep(0.1)
+                walk.finish()   # 받은 항목 수가 total_count보다 적으면 목록이 잘린 것 → 이 해는 저장하지 않는다
         out += year_rows
         if keep_year:
             cache.put_json(f"{CACHE}-{y}.json", year_rows)

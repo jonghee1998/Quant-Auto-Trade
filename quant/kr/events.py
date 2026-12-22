@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 
+from quant.ingest import dart as D
 from quant.ingest.http import Fetch, HttpError
 
 from . import panel as P
@@ -39,13 +40,14 @@ def is_prelim(name: str) -> bool:
 
 def prelim_dates(fetch: Fetch, key: str, corp: str, bgn: str = PRELIM_RANGE[0], end: str = PRELIM_RANGE[1], sleep=time.sleep) -> tuple[list[str], int]:
     """한 회사의 잠정실적 공시 접수일(YYYYMMDD, 정정 포함) → (날짜들, 호출 수)."""
-    out, page, total, calls = [], 1, 1, 0
-    while page <= total:
-        d = R.list_page(fetch, key, bgn, end, None, page, kind="I", corp_code=corp, sleep=sleep)
+    out, calls, walk = [], 0, D.ListWalk()
+    while walk.more():
+        d = R.list_page(fetch, key, bgn, end, None, walk.page, kind="I", corp_code=corp, sleep=sleep)
         calls += 1
-        out += [str(it.get("rcept_dt") or "") for it in d.get("list") or [] if is_prelim(it.get("report_nm"))]
-        total = int(d.get("total_page") or 0)
-        page += 1
+        if not d["list"]:   # 1쪽 013 = 공시 없음
+            break
+        out += [str(it.get("rcept_dt") or "") for it in walk.take(d) if is_prelim(it.get("report_nm"))]
+    walk.finish()   # 목록이 잘리면 HttpError → fetch_prelim이 그 회사를 '받음'으로 굳히지 않는다
     return sorted(x for x in out if len(x) == 8), calls
 
 

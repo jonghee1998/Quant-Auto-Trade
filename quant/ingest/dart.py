@@ -99,6 +99,66 @@ def api_status(data) -> str:
     return "형식 밖"
 
 
+LIST_SHAPE = "opendart: 목록 모양 이상"
+LIST_CUT = "opendart: 목록이 잘림"
+
+
+def _positive_int(v) -> int | None:
+    """1 이상의 정수 또는 숫자 문자열만. 참거짓·소수·음수·0·빈 글은 None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if v >= 1 else None
+    if isinstance(v, str) and re.fullmatch(r"[0-9]+", v):
+        return int(v) if int(v) >= 1 else None
+    return None
+
+
+def list_rows(data) -> tuple[list[dict], int, int]:
+    """status 000인 list.json 응답 → (항목 목록, total_page, total_count). 모양이 어긋나면 HttpError.
+    OpenDART는 total_page·total_count를 늘 준다. 자료가 없으면 013을 주므로 000 + 빈 목록도 모르는 응답이다."""
+    if not isinstance(data, dict):
+        raise HttpError(LIST_SHAPE)
+    items = data.get("list")
+    pages, count = _positive_int(data.get("total_page")), _positive_int(data.get("total_count"))
+    if (not isinstance(items, list) or not items or not all(isinstance(x, dict) for x in items)
+            or pages is None or count is None):
+        raise HttpError(LIST_SHAPE)
+    return items, pages, count
+
+
+class ListWalk:
+    """list.json 쪽 넘기기 규칙(세 곳 공통). 1쪽의 013만 '자료 없음'이다.
+    다음 쪽이 있는지는 가장 최근 응답의 total_page로 정한다. 총 쪽수·총 건수가 앞 응답보다 늘어나는 것은 정상,
+    줄어들면 '목록이 잘림'. 마지막 쪽까지 읽은 뒤 받은 원본 항목 수가 total_count보다 적어도 '목록이 잘림'."""
+
+    def __init__(self) -> None:
+        self.page, self.pages, self.count, self.received = 1, 1, 0, 0
+
+    def more(self) -> bool:
+        return self.page <= self.pages
+
+    def empty(self) -> None:
+        """013 응답. 1쪽이면 자료 없음(예외 없음), 2쪽부터면 목록이 잘린 것."""
+        if self.page > 1:
+            raise HttpError(LIST_CUT)
+
+    def take(self, data) -> list[dict]:
+        """status 000 응답 한 쪽을 검사하고 항목을 돌려준다. 다음 쪽 번호로 넘어간다."""
+        items, pages, count = list_rows(data)
+        if pages < self.pages or count < self.count:
+            raise HttpError(LIST_CUT)
+        self.pages, self.count = pages, count
+        self.received += len(items)
+        self.page += 1
+        return items
+
+    def finish(self) -> None:
+        """끝까지 읽은 뒤 부른다(호출 상한으로 멈췄으면 부르지 않는다)."""
+        if self.received < self.count:
+            raise HttpError(LIST_CUT)
+
+
 def multi_accounts(fetch: Fetch, key: str, corp: list[str], year: int, reprt: str) -> list[dict]:
     data = get_json(fetch, f"{BASE}/fnlttMultiAcnt.json",
                     {"crtfc_key": key, "corp_code": ",".join(corp), "bsns_year": str(year), "reprt_code": reprt},
