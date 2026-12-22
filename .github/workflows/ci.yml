@@ -136,7 +136,7 @@ jobs:
   # 가짜 데이터만 쓰므로 비밀값이 필요 없다.
   screens:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -164,8 +164,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-wk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      - if: steps.need.outputs.run != 'false'
-        run: npx playwright install --with-deps chromium webkit   # 엔진 2.141.0: 사파리(WebKit) 사진도
+      # 엔진 2.170.0: 설치는 엔진 공통 pw-install.sh(6분에 끊고, 남은 apt-get·dpkg 정리 뒤 한 번 더). 엔진이 그 전 판이면 예전 명령.
+      - name: Playwright 브라우저 설치
+        if: steps.need.outputs.run != 'false'
+        timeout-minutes: 16
+        run: if [ -f "$RUNNER_TEMP/orch/pw-install.sh" ]; then bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit; else npx playwright install --with-deps chromium webkit; fi
       - if: steps.need.outputs.run != 'false'
         run: npm run build
       - if: steps.need.outputs.run != 'false'

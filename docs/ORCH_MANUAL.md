@@ -35,7 +35,15 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 - daily_brief에 사용할 수 있는 요약 없음 → 요약 없음
 - DB 읽기 오류 → DB 연결 실패
 
-지금 이 규칙과 어긋나는 보호 경로 두 곳은 PM PR로 고칩니다: `deploy-cf.yml`(smoke 실패 응답 본문 출력, 옛 빈 데이터 문구), `codex-login.yml`(승인 코드 출력). 워크플로 본문 검사: tests/public-log.test.mjs (고칠 예정 목록 PENDING_PM_PR). codex-login 승인 코드는 허브 본문이라 이 저장소 워크플로로 검사할 수 없습니다. securityStatusProblems는 PENDING_PM_PR가 남았거나, 이 문단 도입 문장 표시 또는 codex-login 승인 코드 출력 표시 중 하나라도 남아 있으면 로드맵 0.18을 done/na로 두지 못하게 막습니다.
+지금 이 규칙과 어긋나는 보호 경로 두 곳은 PM PR로 고칩니다: `deploy-cf.yml`(smoke 실패 응답 본문 출력, 옛 빈 데이터 문구), `codex-login.yml`(승인 코드 출력). 워크플로 본문 검사: tests/public-log.test.mjs (고칠 예정 목록 PENDING_PM_PR). `curl -o`·`tee`·`sort -o`·`cp`·`mv`·리다이렉션으로 응답 본문을 실행 요약(`$GITHUB_STEP_SUMMARY`)이나 `/dev/stderr`에 바로 쓰는 것도 이 검사가 막습니다. codex-login 승인 코드는 허브 본문이라 이 저장소 워크플로로 검사할 수 없습니다. securityStatusProblems는 PENDING_PM_PR가 남았거나, 이 문단 도입 문장 표시 또는 codex-login 승인 코드 출력 표시 중 하나라도 남아 있으면 로드맵 0.18을 done/na로 두지 못하게 막습니다.
+
+## 워크플로 실패 숨김 방지
+
+파이썬·노드 출력을 `| tee` 등으로 넘기는 run 단계는 맨 앞에 `set -o pipefail`을 두거나 같은 단계에 `shell: bash`를 적습니다.
+
+- 이유: GitHub Actions 리눅스 러너는 shell을 적지 않으면 `bash -e`(pipefail 꺼짐)로 돌립니다. 이때 `python … | tee …`는 파이썬이 실패해도 tee의 성공이 결과가 되어 실행이 초록색으로 끝납니다. `shell: bash`는 `bash --noprofile --norc -eo pipefail`로 돌립니다. job·워크플로의 `defaults.run.shell`은 검사가 읽지 않으므로 그것만으로는 인정하지 않습니다.
+- 검사: `tests/workflow-pipefail.test.mjs`(인터넷 없음, 파일만 읽음). 지원하지 않는 형태는 그 파일 맨 위 주석에 있습니다.
+- 지금 어긋난 세 곳은 `kr-backfill.yml` 39줄, `kr-fund-backfill.yml` 49·76줄입니다. 보호 경로라 PM PR로 고치고, 그 PR에서 `PENDING_PIPEFAIL`을 함께 비웁니다. 고치기 전에는 두 수집의 초록색이 성공의 증거가 아닙니다.
 
 ## 이 저장소 설정
 
@@ -68,3 +76,5 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 `npm run build` 뒤 `npm run screens`(= `node scripts/screens/run.mjs`, CI `screens` 잡이 이 이름으로 부름)가 앱을 DB 없이(`DATABASE_URL` 지움) 띄우고 `scripts/screens/routes.mjs`의 모든 화면(지금 9개)을 엽니다. 확인: 응답 200·서버 오류 화면 아님·화면 글자, 서버 로그 오류 없음, 390폭 브라우저에서 페이지 오류·가로 넘침 없음과 스크린샷(`.screens/`). DB가 없으니 모든 화면은 '데이터 연결 중' 상태로 뜨는 것이 정상이고, 운영 DB에 닿지 않으며 비밀값이 필요 없습니다. CI `screens` 잡이 이 파일이 있으면 자동으로 돌립니다.
 새 화면(`app/**/page.tsx`)을 만들면 `routes.mjs`에 한 줄을 더합니다. 빠지면 `tests/screens-routes.test.mjs`가 실패하고, 허브 doc-sync와 매일 점검 U3도 잡습니다. 데이터가 채워진 화면 확인(가짜 데이터)은 아직 없습니다.
+
+화면 검사용 브라우저 설치(2026-12-23, 허브 엔진 2.170.0): CI `screens` 잡의 "Playwright 브라우저 설치" 단계는 엔진 공통 `$RUNNER_TEMP/orch/pw-install.sh chromium webkit`을 씁니다. 6분에 끊고, 끊긴 설치가 남긴 apt-get·dpkg를 정리한 뒤 한 번 더 깔고, 두 번째도 안 되면 잡이 실패합니다(사파리 사진 검사는 건너뛰지 않음). 단계 제한 16분, 잡 제한 25분. 엔진이 그 전 판이면 예전 명령(`npx playwright install --with-deps chromium webkit`)으로 깝니다. 전에는 시간 제한·다시 깔기가 없어 설치가 멈추면 잡 20분을 다 쓰고 실패했습니다.
