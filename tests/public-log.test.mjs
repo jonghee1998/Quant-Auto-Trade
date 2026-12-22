@@ -5,9 +5,11 @@
 // eval·bash -c·sh -c 안쪽, 프로세스 치환 <(…)·>(…), 그룹 { }·( )의 입력 공유, sed w 명령,
 // 경로 표기 정규화(tmp//body, tmp/./body), uniq IN OUT처럼 위치 인자로 출력 파일을 주는 형태는
 // 읽기 명령으로 본다(과잉 탐지 허용), 목록에 없는 변환 명령(iconv·column·strings·hexdump·python 등).
-// curl 파이프 뒤 명령의 리다이렉션 파일, --output-dir·-D(헤더 저장)·--remote-name-all,
-// '-o -'(파일 '-'는 표준 출력인데 파일 저장으로 보아 놓침), exec 리다이렉션.
-// 지원: 짧은 옵션 묶음(-so, -obody, -sO)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>).
+// curl 파이프 뒤 명령의 리다이렉션 파일, --output-dir·-D(헤더 저장)·--remote-name-all, exec 리다이렉션,
+// /dev/stderr·/dev/fd/N 으로 저장, 명령 이름보다 앞에 쓴 리다이렉션, 백슬래시로 이스케이프한 연산자, >| .
+// 지원: 짧은 옵션 묶음(-so, -obody, -sO)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>),
+// -o -·/dev/stdout(옵션과 리다이렉션 모두), $GITHUB_STEP_SUMMARY 로 쓰기(중괄호·따옴표 표기 포함),
+// 따옴표·붙여 쓴 리다이렉션(>"f", "$u">f), here-doc 표식은 읽는 파일이 아님.
 // 또 공개 로그 예외가 남아 있으면(PENDING_PM_PR·매뉴얼 표시 문장) 로드맵 0.18이 done/na일 수 없다(securityStatusProblems).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,28 +50,56 @@ function logicalLines(body) {
 }
 
 // 단어로 나눈다(따옴표 안의 공백은 유지, 따옴표는 벗긴다). [{ w, q }]
+// 따옴표 밖의 > >> &> &>> < << <<< >& <& 는 앞의 숫자만 있는 따옴표 없는 단어(fd)와 함께
+// 별도 연산자 토큰 { op, fd, w: op, q: false }로 뗀다. 따옴표 안의 > < 는 일반 글자다.
 function tokenize(s) {
   const toks = [];
   let w = '', q = null, quoted = false, has = false;
-  for (const ch of s) {
+  const flush = () => {
+    if (has) toks.push({ w, q: quoted });
+    w = ''; quoted = false; has = false;
+  };
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
     if (q) {
       if (ch === q) q = null;
       else w += ch;
     } else if (ch === '"' || ch === "'") {
       q = ch; quoted = true; has = true;
     } else if (/\s/.test(ch)) {
-      if (has) toks.push({ w, q: quoted });
-      w = ''; quoted = false; has = false;
+      flush();
+    } else if (ch === '>' || ch === '<' || (ch === '&' && s[i + 1] === '>')) {
+      let fd = '';
+      if (!quoted && /^\d+$/.test(w)) { fd = w; w = ''; has = false; }
+      flush();
+      let op;
+      if (ch === '&') {
+        op = '&>'; i++;
+        if (s[i + 1] === '>') { op = '&>>'; i++; }
+      } else if (ch === '>') {
+        op = '>';
+        if (s[i + 1] === '>') { op = '>>'; i++; } else if (s[i + 1] === '&') { op = '>&'; i++; }
+      } else {
+        op = '<';
+        if (s[i + 1] === '<') {
+          op = '<<'; i++;
+          if (s[i + 1] === '<') { op = '<<<'; i++; } else if (s[i + 1] === '-') i++;
+        } else if (s[i + 1] === '&') { op = '<&'; i++; }
+      }
+      toks.push({ w: op, q: false, op, fd });
     } else {
       w += ch; has = true;
     }
   }
-  if (has) toks.push({ w, q: quoted });
+  flush();
   return toks;
 }
 
 const firstCmd = (toks) =>
-  toks.find((t) => t.q || (!KEYWORDS.has(t.w) && !/^[A-Za-z_]\w*=/.test(t.w)))?.w;
+  toks.find((t) => !t.op && (t.q || (!KEYWORDS.has(t.w) && !/^[A-Za-z_]\w*=/.test(t.w))))?.w;
+
+// 표준 출력이 가도 파일로 가지 않는 곳: /dev/stdout, 공개 실행 요약($GITHUB_STEP_SUMMARY, 중괄호 표기 포함)
+const STDOUT_LIKE = new Set(['/dev/stdout', '$GITHUB_STEP_SUMMARY', '${GITHUB_STEP_SUMMARY}']);
 
 // 한 줄을 명령 조각으로 자른다: ; && || | 와 주석(따옴표 밖 #). 명령 치환 $( )·` `의 안쪽은
 // 따로 조각이 되고, 바깥 명령은 치환 자리에 S를 남긴 채 이어진다(치환 뒤 인자도 같은 호출).
@@ -125,16 +155,18 @@ function analyze(seg) {
   const outs = [];
   let redir = false;
   for (let i = 0; i < toks.length; i++) {
-    const m = !toks[i].q && /^(\d*)(&>>|&>|>>|>|<)(.*)$/.exec(toks[i].w);
-    if (!m) { args.push(toks[i].w); continue; }
-    const [, fd, op, rest] = m;
-    if (op !== '<' && (fd === '' || fd === '1') && !rest.startsWith('&')) {
+    const t = toks[i];
+    if (!t.op) { args.push(t.w); continue; }
+    const nt = toks[i + 1];
+    const target = nt && !nt.op ? nt.w : undefined;
+    if (target !== undefined) i++;
+    if (t.op === '<') {
+      if (target !== undefined) args.push(target);
+    } else if (['>', '>>', '&>', '&>>'].includes(t.op) && (t.fd === '' || t.fd === '1')) {
+      if (target !== undefined && STDOUT_LIKE.has(target)) continue; // 파일로 가지 않음
       redir = true;
-      const target = rest === '' ? toks[i + 1]?.w : rest;
-      if (target !== undefined && !target.startsWith('&')) outs.push(target);
-    }
-    if (rest === '') i++;
-    if (op === '<') args.push(rest === '' ? toks[i]?.w : rest);
+      if (target !== undefined) outs.push(target);
+    } // <<, <<<(here-doc 표식), >&, <&(복제)는 파일이 아님
   }
   const cmd = firstCmd(toks);
   return { cmd, args: args.slice(args.indexOf(cmd) + 1), redir, outs, mode: seg.mode };
@@ -154,8 +186,10 @@ const CURL_LONG_ARG = new Set(['--data', '--data-raw', '--data-binary', '--data-
 function curlOutputs(args) {
   const files = [];
   let hasOut = false;
+  let stdout = false;
   const out = (f) => {
     if (f === undefined) return;
+    if (f === '-' || f === '/dev/stdout') { stdout = true; return; }
     hasOut = true;
     if (f !== '/dev/null') files.push(f);
   };
@@ -179,7 +213,7 @@ function curlOutputs(args) {
       }
     }
   }
-  return { hasOut, files };
+  return { hasOut, files, stdout };
 }
 
 // 파이프로 이어진 조각 묶음(파이프라인)으로 나눈다. 파이프는 같은 치환 단계 안에서만 잇는다.
@@ -216,7 +250,7 @@ export function publicLogProblems(workflows) {
           const co = curlOutputs(a.args);
           co.files.forEach((f) => files.add(f));
           // 본문이 이미 -o/-O로 갔으면 표준 출력 리다이렉션 파일은 -w 상태값 등이라 응답 파일이 아니다
-          if (!co.hasOut) a.outs.filter((f) => f !== '/dev/null').forEach((f) => files.add(f));
+          if (!co.hasOut || co.stdout) a.outs.filter((f) => f !== '/dev/null').forEach((f) => files.add(f));
         }
       }
     }
@@ -230,7 +264,8 @@ export function publicLogProblems(workflows) {
         for (const a of p) {
           if (a.redir) continue;
           if (isReader(a)) for (const f of files) if (a.args.includes(f)) found.add(`응답 본문 출력 (${f})`);
-          const direct = a.cmd === 'curl' && !curlOutputs(a.args).hasOut;
+          const co = a.cmd === 'curl' ? curlOutputs(a.args) : null;
+          const direct = co !== null && (!co.hasOut || co.stdout);
           if (direct && (p.length === 1 || p.slice(1).some(isReader))) found.add('응답 본문 출력 (curl 표준 출력)');
         }
       }
@@ -638,4 +673,75 @@ test('변환 명령: tr·cut·sort·uniq·rev·fold·jq·base64·xxd·od 지원 
   ]) {
     assert.deepEqual(bad(`${C}${c}`), [], c);
   }
+});
+
+const DIRECT = ['x.yml:1 응답 본문 출력 (curl 표준 출력)'];
+const L2 = ['x.yml:2 응답 본문 출력 (body.html)'];
+
+test('공개 로그: curl 표준 출력 표기 -o - 등은 직접 출력', () => {
+  for (const o of ['-o -', '-o-', '--output -', '--output=-', "-o '-'", '-o /dev/stdout', '--output=/dev/stdout',
+    '-so -', '-so-']) {
+    assert.deepEqual(bad(`curl -s "$u" ${o}`), DIRECT, o);
+  }
+  assert.deepEqual(bad('curl -s "$u" > /dev/stdout'), DIRECT);
+  assert.deepEqual(bad('curl -s "$u" -o - | head -c 800'), DIRECT);
+});
+
+test('공개 로그: -o - 를 닫는 사례는 0건', () => {
+  for (const s of [
+    'curl -s "$u" -o - > /dev/null',
+    'curl -s "$u" -o - | wc -c',
+    'curl -s "$u" -o - | grep -q ok',
+    'x=$(curl -s "$u" -o -)',
+    'curl -s "$u" -o - > body.html\nwc -c body.html',
+    'curl -s --data - "$u" -o /dev/null',
+  ]) assert.deepEqual(bad(s), [], s);
+});
+
+test('공개 로그: -o - 와 파일 출력 혼합', () => {
+  assert.deepEqual(bad('curl -s "$u" -o - > body.html\ncat body.html'), L2);
+  assert.deepEqual(bad('curl -s "$u" -o - -o body.html\ncat body.html'),
+    ['x.yml:1 응답 본문 출력 (curl 표준 출력)', 'x.yml:2 응답 본문 출력 (body.html)']);
+  assert.deepEqual(bad('curl -s "$u" -o body.html -o -\ncat body.html'),
+    ['x.yml:1 응답 본문 출력 (curl 표준 출력)', 'x.yml:2 응답 본문 출력 (body.html)']);
+});
+
+test('공개 로그: 따옴표·붙여 쓴 리다이렉션과 읽기', () => {
+  for (const r of ['>"body.html"', ">'body.html'", '>>"body.html"', '1>"body.html"', '&>"body.html"',
+    '> "body.html"', '>body.html']) {
+    assert.deepEqual(bad(`curl -s "$u" ${r}\nwc -c body.html`), [], r);
+    assert.deepEqual(bad(`curl -s "$u" ${r}\ncat body.html`), L2, r);
+    assert.deepEqual(bad(`curl -s "$u">body.html\ncat body.html`), L2);
+  }
+  assert.deepEqual(bad('x=$(curl -s "$u" >"body.html")\ncat body.html'), L2);
+  assert.deepEqual(bad(`${C}cat <"body.html"`), L2);
+  assert.deepEqual(bad(`${C}wc -c <"body.html"`), []);
+  assert.deepEqual(bad(`${C}cat body.html >"out.txt"`), []);
+  assert.deepEqual(bad(`${C}cat body.html >&2`), L2);
+  assert.deepEqual(bad(`${C}cat body.html > /dev/stdout`), L2);
+  assert.deepEqual(bad(`${C}cat body.html 2>&1`), L2);
+});
+
+test('공개 로그: 따옴표 안 > 는 연산자가 아님', () => {
+  assert.deepEqual(bad('curl -s "$u" ">"'), DIRECT);
+  assert.deepEqual(bad('curl -s "http://h/?a>b"'), DIRECT);
+  assert.deepEqual(bad(`${C}grep ">" body.html`), L2);
+  assert.deepEqual(bad(`${C}grep '<' body.html`), L2);
+  assert.deepEqual(bad('curl -s "$u" 2>"body.html"\ncat body.html'), DIRECT);
+  assert.deepEqual(bad(`${C}cat <<EOF\nEOF`), []);
+  assert.deepEqual(bad(`${C}cat <<< body.html`), []);
+});
+
+test('공개 로그: 공개 실행 요약으로 덧붙이면 출력', () => {
+  for (const t of ['>>"$GITHUB_STEP_SUMMARY"', '>> "$GITHUB_STEP_SUMMARY"', '>> "${GITHUB_STEP_SUMMARY}"',
+    '>> $GITHUB_STEP_SUMMARY', '>>${GITHUB_STEP_SUMMARY}']) {
+    assert.deepEqual(bad(`${C}cat body.html ${t}`), L2, t);
+  }
+  assert.deepEqual(bad('curl -s "$u" >> "$GITHUB_STEP_SUMMARY"'), DIRECT);
+  assert.deepEqual(bad(`${C}cat body.html >> out.txt`), []);
+});
+
+test('공개 로그: 대상 없는 리다이렉션도 던지지 않음', () => {
+  assert.doesNotThrow(() => bad('curl -s "$u" >'));
+  assert.doesNotThrow(() => bad('cat <'));
 });
