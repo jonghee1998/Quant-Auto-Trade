@@ -176,11 +176,36 @@ def _pct(s):
     return pd.Series(s).rank(pct=True)
 
 
+class MultiStore(FrameStore):
+    """json·frame 둘 다 되는 가짜 저장소(R2 대신)."""
+
+    def __init__(self, raise_json=False):
+        super().__init__()
+        self.puts, self.raise_json = {}, raise_json
+
+    def get_json(self, key, default=None):
+        if self.raise_json:
+            raise RuntimeError("읽기 실패(가짜)")
+        return self.puts.get(key, default)
+
+    def put_json(self, key, obj):
+        self.puts[key] = obj
+
+
+def _ingredient_json(store, cell=("M", "y5"), key="shaX|dataX", years=(1990, 1995)):
+    """재료 disc.json 한 칸(재료가 자기 지문으로 적어 둔 키·예측 해)."""
+    from quant.lab.track import verdict as V
+    for tid, kn in SE.INGREDIENTS.items():
+        store.puts[f"lab/track/{tid}/disc.json"] = {"id": tid, "cells": {V.cell_name(tid, *cell): {
+            "ident": {"sha": key.split("|")[0], "data": key.split("|")[1]}, "error": None, "model_years": list(years)}}}
+
+
 def test_etc5_is_weighted_sum_of_three_percentiles():
-    store, cell, sha = FrameStore(), ("M", "y5"), "sha|data"
-    assert CA.write_year(store, "TK_ML_2", cell, SE.ML2_KNOBS, sha, D.year, {D: ML_SC})
-    assert CA.write_year(store, "TK_DL_4", cell, SE.DL4_KNOBS, sha, D.year, {D: DL_SC})
-    SE.bind(store, sha, "", cell)
+    store, cell, key = MultiStore(), ("M", "y5"), "shaX|dataX"
+    assert CA.write_year(store, "TK_ML_2", cell, SE.ML2_KNOBS, key, D.year, {D: ML_SC})
+    assert CA.write_year(store, "TK_DL_4", cell, SE.DL4_KNOBS, key, D.year, {D: DL_SC})
+    _ingredient_json(store, cell, key)
+    SE.bind(store, "disc", "", cell)
     rule = SR.rule1(D, DATA, SE.RULE_KNOBS, None)
     for knobs in ({"w_rule": 1, "w_dl": 1}, {"w_rule": 0.5, "w_dl": 2}, {"w_rule": 2, "w_dl": 0.5}):
         got = SE.score(D, DATA, knobs, None)
@@ -193,34 +218,133 @@ def test_etc5_is_weighted_sum_of_three_percentiles():
         SE.score(D, DATA, {"w_rule": -1, "w_dl": 1}, None)
 
 
-def test_etc5_waits_without_ingredient_cache():
-    store, cell, sha = FrameStore(), ("M", "y5"), "sha|data"
+def test_etc5_ingredient_info_missing_waits():
+    cell = ("M", "y5")
     SE._SRC.clear()
-    with pytest.raises(SE.IngredientWait):                                 # 저장소 연결 없음
+    with pytest.raises(SE.IngredientWait):                                 # 묶지 않음
         SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
-    SE.bind(store, sha, "", cell)
-    with pytest.raises(SE.IngredientWait):                                 # 저장 없음
-        SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
-    CA.write_year(store, "TK_ML_2", cell, SE.ML2_KNOBS, sha, D.year, {D: ML_SC})
-    SE.bind(store, sha, "", cell)
-    with pytest.raises(SE.IngredientWait):                                 # DL_4만 없음
-        SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
-    CA.write_year(store, "TK_DL_4", cell, SE.DL4_KNOBS, sha, D.year, {D: DL_SC})
-    SE.bind(store, "다른 코드", "", cell)                                  # 코드 키가 다르면 없는 것으로 본다
+    store = MultiStore()
+    with pytest.raises(SE.IngredientWait):                                 # 재료 결과 없음
+        SE.bind(store, "disc", "", cell)
+    _ingredient_json(store, cell)
+    SE.bind(store, "disc", "", cell)                                        # 다시 묶어도 같다
+    SE.bind(store, "disc", "", cell)
+    with pytest.raises(SE.IngredientWait):                                 # 다른 판은 없음
+        SE.bind(store, "disc", "", ("Q", "y5"))
+    with pytest.raises(SE.IngredientWait):                                 # 확인 단계 키 없음
+        SE.bind(store, "oos_us", "", cell)
+    with pytest.raises(SE.IngredientWait):                                 # 읽기 실패
+        SE.bind(MultiStore(raise_json=True), "disc", "", cell)
+    for bad in ({"error": "ValueError"}, {"model_years": []}, {"ident": None}):
+        s2 = MultiStore()
+        _ingredient_json(s2, cell)
+        s2.puts["lab/track/TK_ML_2/disc.json"]["cells"]["TK_ML_2_M_y5"].update(bad)
+        with pytest.raises(SE.IngredientWait):
+            SE.bind(s2, "disc", "", cell)
+    SE.bind(store, "disc", "", cell)                                       # 묶었지만 저장 파일이 없으면 점수 때 대기
     with pytest.raises(SE.IngredientWait):
         SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
-    SE.bind(store, sha, "", ("Q", "y5"))                                   # 다른 판이면 없음
+    CA.write_year(store, "TK_ML_2", cell, SE.ML2_KNOBS, "다른 코드|dataX", D.year, {D: ML_SC})   # 키가 다르면 없는 것
+    CA.write_year(store, "TK_DL_4", cell, SE.DL4_KNOBS, "shaX|dataX", D.year, {D: DL_SC})
+    SE.bind(store, "disc", "", cell)
     with pytest.raises(SE.IngredientWait):
         SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
-    SE.bind(store, sha, "", cell)
-    SE.bind(store, sha, "", cell)                                          # 다시 묶어도 같다
-    assert SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
-    # 틀에서는 판 자료 대기로 기록된다(오류 이름만, 평균은 NaN)
-    spec = specs()["TK_ETC_5"]
-    SE._SRC.clear()
-    table, err = TR._safe_table(dataclasses.replace(spec, first_year=1945), DATA["rets"], DATA["fx"], DATA["div"], DATA, "disc", ("M", "y5"),
-                                {"w_rule": 1, "w_dl": 1}, cache_ctx=(store, "다른 코드", ""))
-    assert err == "IngredientWait" and table == []
+
+
+# --- 실제 틀 경로: 재료(ML_2 x 13열, DL_4 x 5열) disc → ETC_5 disc. 지문이 서로 다르다.
+
+def _etc_world(monkeypatch):
+    rets, fx, div, x = _frame()
+    sp = specs()
+    cols = list(B6)
+
+    def sc(d, data, knobs, model):
+        base = (d.dayofyear + 7 * d.year) % 11
+        return {SPX: 0.0, **{c: ((base * (i + 3)) % 7) / 100 for i, c in enumerate(cols)}}
+
+    def mk(tid, xcols):
+        return dataclasses.replace(sp[tid], first_year=1996, score=sc, fit=lambda td, kn, ctx: {"m": 1}, gated=False, feature_start=None,
+                                   extra_load=lambda c, s, xc=xcols: ({"x": x[xc]}, []))
+    ml2, dl4 = mk("TK_ML_2", list(FE.BOWL13)), mk("TK_DL_4", cols)
+    etc = dataclasses.replace(sp["TK_ETC_5"], first_year=1996, feature_start=None, extra_load=lambda c, s: ({"x": x[cols]}, []))
+    for s_ in (ml2, dl4, etc):
+        TRN.register(monkeypatch, s_)
+    TRN.patch_load(monkeypatch, (rets, fx, div))
+    return ml2, dl4, etc
+
+
+def _run(conn, store, ids, tmp_path, stage="disc"):
+    return TR.run(conn, store, ids, stage, "shaT", tmp_path, lambda s: None)
+
+
+def test_etc5_reads_real_ml2_dl4_caches_with_different_fingerprints(monkeypatch, tmp_path):
+    ml2, dl4, etc = _etc_world(monkeypatch)
+    conn, store = TRN.FakeConn(), MultiStore()
+    assert _run(conn, store, ["TK_ML_2@M_y5", "TK_DL_4@M_y5"], tmp_path) == 0
+    n_ing = len(conn.results("disc"))
+    assert n_ing == 5 + 3                                                       # ML_2 기본 + 이웃 4, DL_4 기본 + 이웃 2
+    ids = {t: store.puts[f"lab/track/{t}/disc.json"]["cells"][f"{t}_M_y5"] for t in ("TK_ML_2", "TK_DL_4")}
+    assert ids["TK_ML_2"]["ident"]["data"] != ids["TK_DL_4"]["ident"]["data"]          # x 13열 vs 5열: 지문이 다르다
+    assert ids["TK_ML_2"]["model_years"] and ids["TK_ML_2"]["windows"]
+    assert _run(conn, store, ["TK_ETC_5@M_y5"], tmp_path) == 0
+    rows = conn.results("disc")[n_ing:]
+    assert len(rows) == 1 + 2 * 2 and all(r["metrics"]["error"] is None and r["metrics"]["n_windows"] > 0 for r in rows)
+    c = store.puts["lab/track/TK_ETC_5/disc.json"]["cells"]["TK_ETC_5_M_y5"]
+    assert c["windows"] and c["ident"]["data"] != ids["TK_ML_2"]["ident"]["data"]
+    # 재료가 다른 코드로 다시 돌면 새 키로 읽는다(옛 키 캐시는 쓰지 않음)
+    assert TR.run(conn, store, ["TK_ML_2@M_y5"], "disc", "shaNEW", tmp_path, lambda s: None) == 0
+    assert store.puts["lab/track/TK_ML_2/disc.json"]["cells"]["TK_ML_2_M_y5"]["ident"]["sha"] == "shaNEW"
+    before = len(conn.results("disc"))
+    assert _run(conn, store, ["TK_ETC_5@M_y5"], tmp_path) == 0
+    assert len(conn.results("disc")) == before + 5 and all(r["metrics"]["error"] is None for r in conn.results("disc")[before:])
+
+
+def test_etc5_windows_limited_to_ingredient_years(monkeypatch, tmp_path):
+    ml2, dl4, etc = _etc_world(monkeypatch)
+    conn, store = TRN.FakeConn(), MultiStore()
+    assert _run(conn, store, ["TK_ML_2@M_y5", "TK_DL_4@M_y5"], tmp_path) == 0
+    yrs = store.puts["lab/track/TK_ML_2/disc.json"]["cells"]["TK_ML_2_M_y5"]["model_years"]
+    assert {1995, 1996, 1997, 1998} <= set(yrs)
+    spec = SP.REGISTRY["TK_ETC_5"]
+    args = (spec, *_rd(), "disc", ("M", "y5"), {"w_rule": 1, "w_dl": 1})
+    assert TR._table(*args, cache_ctx=(store, "", ""))                 # 두 재료 예측 해가 다 있으면 구간이 나온다
+    cell = store.puts["lab/track/TK_DL_4/disc.json"]["cells"]["TK_DL_4_M_y5"]
+    cell["model_years"] = [y for y in yrs if y != 1997]                # 한 재료가 1997 예측을 안 가짐 → 1996 시작 구간(1995~1998 필요)은 뺀다
+    assert TR._table(*args, cache_ctx=(store, "", "")) == []           # 자료 대기로 끝나지 않고, 못 도는 구간만 빠진다
+    assert SE.eligible_years(SE._SRC["infos"]) == frozenset(y for y in yrs if y != 1997)
+
+
+def _rd():
+    rets, fx, div, x = _frame()
+    return rets, fx, div, {"rets": rets, "fx": fx, "div": div, "x": x[list(B6)]}
+
+
+def test_etc5_disc_waits_without_ledger_rows(monkeypatch, tmp_path):
+    ml2, dl4, etc = _etc_world(monkeypatch)
+    conn, store = TRN.FakeConn(), MultiStore()
+    assert _run(conn, store, ["TK_ETC_5@M_y5"], tmp_path) == 0           # 재료보다 먼저: 대기
+    assert conn.results() == [] and "lab/track/TK_ETC_5/disc.json" not in store.puts
+    assert "자료 대기" in (tmp_path / "track-TK_ETC_5-disc.md").read_text(encoding="utf-8")
+    assert _run(conn, store, ["TK_ETC_5"], tmp_path) == 0                # 판 전부 대기
+    assert conn.results() == [] and "lab/track/TK_ETC_5/disc.json" not in store.puts
+    # 재료 결과는 있는데 예측 파일이 비어 있음(중간에 모자람) → 기록 0·합치지 않음
+    _ingredient_json(store, ("M", "y5"), "shaX|dataX", years=(1994, 1995, 1996, 1997, 1998))
+    assert _run(conn, store, ["TK_ETC_5@M_y5"], tmp_path) == 0
+    assert conn.results() == [] and "lab/track/TK_ETC_5/disc.json" not in store.puts
+    # 대기 때 합치지 않았으므로 재료가 생긴 뒤 다시 돌 수 있다
+    assert _run(conn, store, ["TK_ML_2@M_y5", "TK_DL_4@M_y5"], tmp_path) == 0
+    assert _run(conn, store, ["TK_ETC_5@M_y5"], tmp_path) == 0
+    assert "TK_ETC_5_M_y5" in store.puts["lab/track/TK_ETC_5/disc.json"]["cells"]
+
+
+def test_etc5_oos_waits_before_lock_without_ingredient_keys(monkeypatch, tmp_path):
+    ml2, dl4, etc = _etc_world(monkeypatch)
+    conn, store = TRN.FakeConn(), MultiStore()
+    store.puts["lab/track/TK_ETC_5/disc.json"] = {"id": "TK_ETC_5", "promising": True, "complete": True, "promising_cells": ["TK_ETC_5_M_y5"],
+                                                  "cells": {"TK_ETC_5_M_y5": {"promising": True}}}
+    assert _run(conn, store, ["TK_ETC_5"], tmp_path, "oos") == 0
+    assert conn.locks() == [] and conn.results() == []
+    assert "재료 예측 없음" in (tmp_path / "track-TK_ETC_5-oos.md").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------- ⑥ 학습 표본 정답 끝날 ≤ tr_e

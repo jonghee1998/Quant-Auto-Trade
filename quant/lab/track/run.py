@@ -95,19 +95,44 @@ def _models(spec, score_data, rebal, train, knobs):
     return out
 
 
+def _is_etc(spec) -> bool:
+    return getattr(spec.score, "__wrapped__", spec.score) is ETC.score
+
+
+def _model_years(spec, score_data, cell, knobs):
+    """이 판이 해마다 학습한 모델의 예측 해(정렬 목록). 학습 없는 판은 []. 학습하지 않고 계산 — ETC_5가 재료 구간을 맞추는 데 쓴다."""
+    m = _models(spec, score_data, cell[0], cell[1], knobs)
+    return sorted(m) if m else []
+
+
+def _etc_wait_cells(store, spec, cells, stage, tag=""):
+    """ETC_5 같은 합치기 테스트의 판 중 재료 결과를 못 읽는 판(자료 대기). 다른 테스트는 []."""
+    if not _is_etc(spec):
+        return []
+    out = []
+    for c in cells:
+        try:
+            ETC.ingredient_infos(store, c, stage, tag)
+        except ETC.IngredientWait:
+            out.append(c)
+    return out
+
+
 def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset(), cache_ctx=None):
     """cache_ctx = (저장소, 코드 sha, 자료 꼬리표) — 있으면 해마다 결정일 점수를 저장·재사용한다(보유 목록을 받는 점수는 제외)."""
     rebal, train = cell
     models = _models(spec, score_data, rebal, train, values)
     years = W3.start_years(stage, spec.first_year)
-    if models is not None:                            # 첫날 점수(앞 해 12월)부터 끝까지 모델이 있는 구간만
-        years = [y for y in years if all(k in models for k in range(y - 1, y + R.WINDOW_YEARS))]
+    have = None if models is None else set(models)
+    is_etc = bool(cache_ctx) and _is_etc(spec)
+    if is_etc:                                        # ETC_5: 재료 예측 저장을 읽을 곳을 알려 주고, 두 재료가 모두 예측한 해의 구간만 쓴다
+        have = set(ETC.eligible_years(ETC.bind(cache_ctx[0], stage, cache_ctx[2], cell)))
+    if have is not None:                              # 첫날 점수(앞 해 12월)부터 끝까지 모델(재료 예측)이 있는 구간만
+        years = [y for y in years if all(k in have for k in range(y - 1, y + R.WINDOW_YEARS))]
 
     with_held = B.accepts_held(spec.score, 5, varargs=False)
     yc = CA.YearCache(cache_ctx[0], spec.id, cell, values, cache_ctx[1], cache_ctx[2]) if (cache_ctx and models is not None and not with_held) else None
     last = [None]
-    if cache_ctx and spec.score is ETC.score:       # ETC_5: 재료 예측 저장을 읽을 곳(저장소·키·판)을 알려 준다
-        ETC.bind(cache_ctx[0], cache_ctx[1], cache_ctx[2], cell)
 
     def decide(d, held=()):
         y = int(d.year)
@@ -272,6 +297,7 @@ def _wrap_score(spec, fn, **kw):
     else:
         def sc(d, data, knobs, model):
             return fn(inner(d, data, knobs, model))
+    sc.__wrapped__ = inner
     return _dc.replace(spec, score=sc, **kw)
 
 
@@ -309,7 +335,8 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
     if spec.drop_col:
         def drop(sc):
             return {a: (float("nan") if a == spec.drop_col else v) for a, v in sc.items()}
-        no_drop, _ = _safe_table(_wrap_score(spec, drop), rets, fx, div, score_data, "disc", cell, base)
+        no_drop, _ = _safe_table(_wrap_score(spec, drop), rets, fx, div, score_data, "disc", cell, base,
+                                 cache_ctx=((store, "", "") if _is_etc(spec) else None))     # ETC_5는 재료 예측을 읽어야 하므로 저장소를 알려 준다(자체 저장은 없음)
     if spec.equal_hold:
         names = list(spec.equal_hold)
         eq_spec = _dc.replace(spec, track="rule", n_e=len(names), n_s=0, fit=None, train=None, score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
@@ -368,6 +395,14 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
     prior = _prior_trials(conn)                       # 실행 전에 한 번만 읽는다 — 기록 뒤 다시 세지 않음
     all_cells = SP.variants(spec)
     cells = [c for c in all_cells if only is None or c in only]
+    waiting = _etc_wait_cells(store, spec, cells, "disc")        # 재료 예측이 없는 판 = 자료 대기: 기록 0·합치지 않음(다음에 다시 돌 수 있게)
+    if waiting:
+        names = [V.cell_name(spec.id, *c) for c in waiting]
+        log(f"{spec.id}: {WAIT} — 재료 예측 없는 판 {len(waiting)}개 → 기록 없음")
+        cells = [c for c in cells if c not in waiting]
+        if not cells:
+            _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names})
+            return 0
     n_trials = V.trial_count(len(cells), sum(len(SP.neighbors(spec, c)) for c in cells), prior)
     reg = DbRegistry(conn)
     dv = _data_version(meta)
@@ -381,26 +416,43 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
         name = V.cell_name(spec.id, *cell)
         t_cell = time.monotonic()
 
+        pending, waited = [], []
+
         def run_one(rec_name, values, extra):
             table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, f"{sha}|{ident['data']}", ""))
+            if err == "IngredientWait":                    # 재료 예측이 중간에 모자람 → 이 판은 기록하지 않는다(자료 대기)
+                waited.append(rec_name)
             mean = V.train_mean(table)
             rep = V.report(table, n_trials=n_trials)
-            reg.add(Experiment(rec_name, spec.hypothesis, {"id": spec.id, "rebal": cell[0], "train": cell[1] or "rule", "knobs": values, **extra},
-                               "disc", dv, sha, {"mean": _n(mean), "n_windows": len(table), "wins": rep["wins"], "error": err}, False))
+            pending.append(Experiment(rec_name, spec.hypothesis, {"id": spec.id, "rebal": cell[0], "train": cell[1] or "rule", "knobs": values, **extra},
+                                      "disc", dv, sha, {"mean": _n(mean), "n_windows": len(table), "wins": rep["wins"], "error": err}, False))
             return mean, rep, err, table
         mean, rep, err, tbl = run_one(name, base, {})
         nb = {}
         for item, nm in zip(SP.neighbors(spec, cell), V.neighbor_names(name, spec.knobs)):
+            if waited:
+                break
             m, _, _, _ = run_one(nm, item["values"], {"neighbor": f"{item['knob']}_{item['side']}"})
             nb[nm] = m
+        if waited:
+            waiting.append(cell)
+            log(f"{name}: {WAIT} — 재료 예측 모자람 → 기록 없음")
+            continue
+        for e in pending:                                  # 판이 끝까지 돌았을 때만 장부에 쓴다
+            reg.add(e)
         promising = V.is_promising(mean, list(nb.values()))
         ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name)
         res[name] = {"ident": ident, "mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err,
                      "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in rep.items()},
+                     "model_years": _model_years(spec, score_data, cell, base),
                      "windows": {str(y): _n(v) for y, v in RP.diffs_by_year(tbl).items()}, "report_only": ro,
                      "elapsed_sec": round(time.monotonic() - t_cell, 1)}          # 판 하나(기본 + 이웃 + 보고만) 걸린 시간 — 150분 관문의 실제 값과 견주는 용도
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
                      + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else ""))
+    if not res:                                        # 모든 판이 자료 대기 — disc.json을 건드리지 않는다
+        names = [V.cell_name(spec.id, *c) for c in waiting]
+        _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names})
+        return 0
     merged = {**old, **res}
     complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells)
     prom = [V.cell_name(spec.id, *c) for c in all_cells if V.cell_name(spec.id, *c) in merged and merged[V.cell_name(spec.id, *c)].get("promising") is True]
@@ -409,7 +461,8 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
           "complete": complete, "promising": bool(prom) and complete}
     store.put_json(f"lab/track/{spec.id}/disc.json", js)
     md = (f"# {spec.id} 탐색(1999-12-31 안에 끝나는 구간)\n\n기록 {n_trials - prior}줄(판 {len(cells)} + 이웃 {n_trials - prior - len(cells)}) · 시도 수 n = {n_trials}(누적 {prior} 포함)\n\n"
-          + "\n".join(lines) + f"\n\n유망 판 {len(prom)}개 · 판 {len(merged)}/{len(all_cells)}개 모임\n")
+          + "\n".join(lines) + f"\n\n유망 판 {len(prom)}개 · 판 {len(merged)}/{len(all_cells)}개 모임\n"
+          + (f"\n{WAIT}(재료 예측 없음, 기록 없음): {', '.join(V.cell_name(spec.id, *c) for c in waiting)}\n" if waiting else ""))
     _write(out, f"track-{spec.id}-disc", md, js)
     log(f"{spec.id} 탐색: 판 {len(cells)}개, 유망 {len(prom)}개, n={n_trials}, 판 모임 {'완료' if complete else f'{len(merged)}/{len(all_cells)}'}")
     return 0
@@ -523,6 +576,12 @@ def _oos(conn, store, spec, sha, out, log) -> int:
                 pass
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: {', '.join(pub)}\n", {"id": spec.id, "status": WAIT, "missing": pub, "pass": False})
         return 0
+    ewait = _etc_wait_cells(store, spec, cells, "oos_us")           # 재료 확인 결과(예측 저장 키)가 없으면 잠그기 전에 자료 대기
+    if ewait:
+        names = [V.cell_name(spec.id, *c) for c in ewait]
+        log(f"{spec.id}: {WAIT} — 재료 예측 없는 판 {len(ewait)}개 → 잠그지 않음")
+        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names, "pass": False})
+        return 0
     reason = os.environ.get("TK_RERUN") or None
     dv = _data_version(meta)
     oneshot.acquire(conn, f"{spec.id}_OOS", plan=None, period="oos_us", sha=sha, data_version=dv, reason=reason)   # 계산 전에 잠근다
@@ -537,7 +596,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
     res, lines, fps = {}, [], {}
     for cell in cells:
         name = V.cell_name(spec.id, *cell)
-        row = {}
+        keys = {}                                           # 이 판의 예측 저장 키(꼬리표별) — ETC_5가 재료로 읽는다
 
         def run_one(tag, period, book, stage, cols, sd=score_data, dv_=div):
             if book is None or sd is None:
@@ -546,7 +605,9 @@ def _oos(conn, store, spec, sha, out, log) -> int:
             fkey = id(sd)
             if fkey not in fps:
                 fps[fkey] = _fingerprint(sd)
-            table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, f"{sha}|{dv}|{fps[fkey]}", ctag))
+            ckey = f"{sha}|{dv}|{fps[fkey]}"
+            keys[ctag] = ckey
+            table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, ckey, ctag))
             mean = V.train_mean(table)
             reg.add(Experiment(f"{spec.id}_OOS_{tag}_{cell[0]}_{cell[1] or 'rule'}", spec.hypothesis, {"id": spec.id, "knobs": base, "rerun_reason": reason},
                                period, dv, sha, {"mean": _n(mean), "n_windows": len(table), "error": err}, False))
@@ -558,7 +619,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
             kr_m, _, _ = run_one("KR", "oos_kr", etf_book_kr if etf_book_kr is not None else rets_kr, "oos_kr", etf_cols, score_kr, div_kr)
         ok = V.judge_pass({"knobs": len(spec.knobs), "etf": bool(spec.etf_map), "korea": spec.korea}, True, us_bowl, us_etf, kr_m)
         ro_etf = _clean(RP.extras(t_etf, common=RP.common_window_mean(t_etf, first_valid))) if t_etf is not None else None   # 보고만
-        res[name] = {"us_bowl": _n(us_bowl), "us_etf": _n(us_etf), "kr": _n(kr_m), "pass": ok,
+        res[name] = {"us_bowl": _n(us_bowl), "us_etf": _n(us_etf), "kr": _n(kr_m), "pass": ok, "cache_keys": dict(keys), "model_years": _model_years(spec, score_data, cell, base),
                      "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in V.report(t_bowl).items()},
                      "report_only": {"bowl": _clean(RP.extras(t_bowl)) if t_bowl is not None else None, "etf": ro_etf},
                      "badges": list(spec.badges)}

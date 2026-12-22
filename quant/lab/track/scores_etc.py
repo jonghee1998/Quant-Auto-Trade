@@ -24,10 +24,50 @@ class IngredientWait(RuntimeError):
     """재료 예측 저장이 없다 → 그 판은 자료 대기."""
 
 
-def bind(store, sha_key, tag, cell):
-    """run._table이 판마다 부른다: 재료 캐시를 읽을 저장소·키·판."""
+INGREDIENTS = {"TK_ML_2": ML2_KNOBS, "TK_DL_4": DL4_KNOBS}
+
+
+def cell_info(store, test_id, cell, stage, tag) -> tuple[str, frozenset]:
+    """재료 테스트가 자기 실행에서 R2에 적어 둔 (예측 저장 키, 예측 해 집합). 키는 재료의 자료 지문으로 만들어져
+    ETC_5의 지문과 다르므로 재료의 disc.json(탐색)·oos.json(확인)에 적힌 값을 그대로 쓴다. 못 읽으면 IngredientWait(fail-closed)."""
+    from quant.lab.track import verdict as V
+    name = V.cell_name(test_id, *cell)
+    try:
+        oos = str(stage).startswith("oos")
+        js = store.get_json(f"lab/track/{test_id}/{'oos' if oos else 'disc'}.json", None)
+        if not isinstance(js, dict) or js.get("id") != test_id:
+            raise KeyError("재료 결과 없음")
+        c = js["cells"][name]
+        if oos:
+            key = c["cache_keys"][tag]
+        else:
+            if c.get("error") is not None:
+                raise ValueError("재료 판 오류")
+            key = f"{c['ident']['sha']}|{c['ident']['data']}"
+        years = frozenset(int(y) for y in c["model_years"])
+        if not isinstance(key, str) or not years:
+            raise ValueError("재료 키·예측 해 없음")
+        return key, years
+    except Exception as e:  # noqa: BLE001 — 읽기 실패·없음·형식 오류는 모두 자료 대기
+        raise IngredientWait(f"{test_id}: 재료 결과를 읽지 못함({type(e).__name__})") from e
+
+
+def ingredient_infos(store, cell, stage, tag) -> dict:
+    return {tid: cell_info(store, tid, cell, stage, tag) for tid in INGREDIENTS}
+
+
+def eligible_years(infos) -> frozenset:
+    """두 재료가 모두 예측을 가진 해(교집합)."""
+    sets = [y for _, y in infos.values()]
+    return frozenset.intersection(*sets) if sets else frozenset()
+
+
+def bind(store, stage, tag, cell):
+    """run._table이 판마다 부른다: 재료 예측 저장을 읽을 저장소·판. 재료 결과를 못 읽으면 IngredientWait(→ 판 자료 대기)."""
     _SRC.clear()
-    _SRC.update(store=store, sha=sha_key, tag=tag, cell=tuple(cell), mem={})
+    infos = ingredient_infos(store, tuple(cell), stage, tag)
+    _SRC.update(store=store, tag=tag, cell=tuple(cell), mem={}, infos=infos)
+    return infos
 
 
 def _ingredient(test_id, knobs, d) -> dict:
@@ -36,7 +76,7 @@ def _ingredient(test_id, knobs, d) -> dict:
     y = int(pd.Timestamp(d).year)
     key = (test_id, y)
     if key not in _SRC["mem"]:
-        _SRC["mem"][key] = CA.read_year(_SRC["store"], test_id, _SRC["cell"], knobs, _SRC["sha"], y, _SRC["tag"])
+        _SRC["mem"][key] = CA.read_year(_SRC["store"], test_id, _SRC["cell"], knobs, _SRC["infos"][test_id][0], y, _SRC["tag"])
     sc = _SRC["mem"][key].get(pd.Timestamp(d))
     if not sc:
         raise IngredientWait(f"{test_id}: {pd.Timestamp(d).date()} 예측 저장 없음")
