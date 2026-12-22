@@ -71,22 +71,23 @@ const OP_RE = /&>>|&>|>>|>|<<<|<<-?|</y;
 // 따옴표 밖 연산자는 { w: 연산자, q: false, op, fd } 토큰으로 따로 뗀다(fd는 바로 앞 숫자만 단어, 없으면 '').
 function tokenize(s) {
   const toks = [];
-  let w = '', q = null, quoted = false, has = false;
+  let w = '', q = null, quoted = false, has = false, lit = false;
   const push = () => {
-    if (has) toks.push({ w, q: quoted });
-    w = ''; quoted = false; has = false;
+    if (has) toks.push({ w, q: quoted, lit });
+    w = ''; quoted = false; has = false; lit = false;
   };
   for (let i = 0; i < s.length;) {
     const ch = s[i];
     const st = quoteStep(s, i, q);
     if (st.len === 2) {
       const e = s[i + 1];
+      if (e === '$') lit = true; // 이스케이프한 $ 는 변수 확장이 아님
       w += q === '"' && !'"\\$`'.includes(e) ? ch + e : e;
       has = true; i += 2; continue;
     }
     if (q) {
       if (st.q === null) q = null;
-      else w += ch;
+      else { w += ch; if (q === "'") lit = true; } // 작은따옴표 안은 확장 없음
       i++; continue;
     }
     if (st.q) { q = st.q; quoted = true; has = true; i++; continue; }
@@ -169,13 +170,15 @@ function analyze(seg) {
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     if (!t.op) { args.push(t.w); continue; }
-    const next = toks[i + 1] && !toks[i + 1].op ? toks[i + 1].w : undefined;
+    const nt = toks[i + 1] && !toks[i + 1].op ? toks[i + 1] : undefined;
+    const next = nt?.w;
     if (next !== undefined) i++; // 대상 단어는 인자가 아님
     if (t.op === '<<' || t.op === '<<-' || t.op === '<<<') continue; // here-doc 표식은 읽는 파일이 아님
     if (t.op === '<') { if (next !== undefined) args.push(next); continue; }
     if ((t.fd === '' || t.fd === '1') && !(next ?? '').startsWith('&')) {
       // /dev/stdout·공개 실행 요약은 파일로 가지 않고 로그에 남는다
-      if (next !== undefined && PUBLIC_SINK.has(next)) continue;
+      // (변수 표기는 작은따옴표·이스케이프면 리터럴 파일 이름이라 제외)
+      if (next !== undefined && PUBLIC_SINK.has(next) && (next === '/dev/stdout' || !nt.lit)) continue;
       redir = true;
       if (next !== undefined) outs.push(next);
     }
@@ -753,6 +756,21 @@ test('here-doc 표식은 읽는 파일이 아님', () => {
   assert.deepEqual(bad(`${C}cat <<EOF\nEOF`), []);
   assert.deepEqual(bad(`${C}cat <<< body.html`), []);
   assert.deepEqual(bad(`${C}cat <<body.html`), []);
+});
+
+test('리터럴 요약 변수 표기는 공개 대상이 아님', () => {
+  const lit = ["'$GITHUB_STEP_SUMMARY'", "'${GITHUB_STEP_SUMMARY}'", String.raw`\$GITHUB_STEP_SUMMARY`,
+    String.raw`"\$GITHUB_STEP_SUMMARY"`];
+  for (const t of lit) {
+    for (const op of ['>', '>>', '>']) {
+      assert.deepEqual(bad(`curl -s "$u" ${op} ${t}`), [], t);
+      assert.deepEqual(bad(`curl -s "$u" ${op}${t}`), [], t);
+      assert.deepEqual(bad(`${C}cat body.html ${op} ${t}`), [], t);
+    }
+  }
+  assert.deepEqual(bad(`${C}cat body.html > '/dev/stdout'`), BODY2);
+  assert.deepEqual(bad(`${C}cat body.html > "$GITHUB_STEP_SUMMARY"`), BODY2);
+  assert.deepEqual(bad(`${C}cat body.html > $GITHUB_STEP_SUMMARY`), BODY2);
 });
 
 test('인용 경계 고정표: 이스케이프·따옴표 ①~⑦', () => {
