@@ -29,7 +29,8 @@ INGREDIENTS = {"TK_ML_2": ML2_KNOBS, "TK_DL_4": DL4_KNOBS}
 
 def cell_info(store, test_id, cell, stage, tag) -> tuple[str, frozenset]:
     """재료 테스트가 자기 실행에서 R2에 적어 둔 (예측 저장 키, 예측 해 집합). 키는 재료의 자료 지문으로 만들어져
-    ETC_5의 지문과 다르므로 재료의 disc.json(탐색)·oos.json(확인)에 적힌 값을 그대로 쓴다. 못 읽으면 IngredientWait(fail-closed)."""
+    ETC_5의 지문과 다르므로 재료의 disc.json(탐색)·oos.json(확인)에 적힌 값을 그대로 쓴다.
+    확인은 재료 판의 errors에 그 꼬리표가 있고 오류가 없을 때만 받는다(규칙 8 (25)). 못 읽으면 IngredientWait(fail-closed)."""
     from quant.lab.track import verdict as V
     name = V.cell_name(test_id, *cell)
     try:
@@ -39,6 +40,8 @@ def cell_info(store, test_id, cell, stage, tag) -> tuple[str, frozenset]:
             raise KeyError("재료 결과 없음")
         c = js["cells"][name]
         if oos:
+            if c["errors"][tag] is not None:                  # 키가 없으면(옛 모양·재지 않은 꼬리표) KeyError — 모름도 자료 대기
+                raise ValueError("재료 판 오류")
             key = c["cache_keys"][tag]
         else:
             if c.get("error") is not None:
