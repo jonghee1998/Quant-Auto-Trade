@@ -43,6 +43,12 @@ class TestSpec:
     extra_load: Callable | None = None                # extra_load(conn, store) → ({이름: 날짜 인덱스 표}, 못 읽은 이름 목록). score_data에 이름 그대로 들어간다
     feature_start: Callable | None = None             # feature_start(score_data) → 특성이 다 있는 첫 날(학습 길이를 그날부터 셈). 없으면 수익표 첫 날
     kr_load: Callable | None = None                   # kr_load(conn, store) → (한국 자산 일 수익표, 같은 열의 일 배당률표, 못 읽은 이름 목록)
+    etf_lag_extra: tuple = ()                         # 확인의 실제 ETF 판에서 6개월 늦춰 쓸 추가 표 이름(BE/ME)
+    gated: bool = False                               # True면 관문(TK_GATES)이 gates.json에 '통과'를 적은 테스트만 탐색·확인이 돈다
+    drop_col: str | None = None                       # 보고만: 이 열을 후보에서 뺀 판(예 HITEC 뺀 판)
+    equal_hold: tuple | None = None                   # 보고만: 이 그릇들을 고루 든 기준(칸 수 = 그릇 수)
+    pair_with: tuple = ()                             # 보고만: 짝 비교할 다른 테스트 id(같은 판·같은 시작 해끼리)
+    badges: tuple = ()                                # 고정 딱지(예 '이미 본 구간')
 
     def __post_init__(self):
         V.check_spec(self.knobs)                      # 4개 이상이면 ValueError
