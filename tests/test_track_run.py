@@ -214,9 +214,10 @@ def test_disc_run_error_is_recorded_and_not_promising(monkeypatch, tmp_path):
     register(monkeypatch, mk(score=boom))
     patch_load(monkeypatch, disc_frame())
     conn, store = FakeConn(), FakeStore()
-    assert run(conn, store, ["TK_RULE_1"], "disc", tmp_path) == 0
+    assert run(conn, store, ["TK_RULE_1"], "disc", tmp_path) == 3
     assert len(conn.results()) == 14 and all(r["metrics"]["error"] == "RuntimeError" for r in conn.results())
     assert store.puts["lab/track/TK_RULE_1/disc.json"]["promising"] is False
+    assert store.puts["lab/track/TK_RULE_1/disc.json"]["complete"] is False
 
 
 # ---------------------------------------------------------------- ②~⑥ oos

@@ -5,6 +5,7 @@ stage 'oos'(확인): disc.json에서 유망 판만 → 자료 전부 있는지 �
 모름(파일 없음·읽기 예외·형식 오류·자료 대기)은 늘 실패 쪽 — 잠그지도 돌리지도 않는다. 공개 로그·md에는 수익률·비율·건수·날짜·지수 이름만.
 판 하나가 수십 분이라 그사이 DB가 놀던 연결을 끊는다: 자료 읽기 전·잠금 직전·장부 쓰기 직전마다 연결을 다시 열고, 탐색은 판이 끝날 때마다 disc.json을 저장한다(규칙 8 (21)).
 관문·판 합치기·예측 저장은 코드 지문(code, codekey.py)이 같을 때만 이어 쓰고, 장부·잠금 줄에는 커밋 sha를 적는다(규칙 8 (22)).
+탐색의 계산 오류는 '유망 아님'으로 숨기지 않는다: 장부·disc.json에 종류를 적고 complete False·종료 코드 3(규칙 8 (23)).
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ from quant.lab.track import windows3 as W3
 
 DOC_TRIALS = 678            # 문서(LAB_RESULTS) 기준 누적 시도 — DB가 이보다 적게 세어도 이 밑으로는 내리지 않는다
 WAIT = "자료 대기"
+CALC_ERROR = 3              # 종료 코드: 결과는 저장했지만 이번에 잰 판(관문은 테스트)에 계산 오류가 있다(규칙 8 (23))
 RETRY_WAITS = (5, 15)       # 연결 다시 열기·결과 저장: 실패하면 이 초만큼 쉬고 다시(모두 3번)
 
 
@@ -219,6 +221,34 @@ def _safe_table(*a, **k):
         return [], f"{type(e).__name__}"
 
 
+def fail_kind(table, err):
+    """실행 하나의 계산 오류 종류(없으면 None): 예외가 났으면 그 이름, 구간 0개는 None(규칙 8 (14)의 '실패'이지 계산 오류가 아님),
+    구간표에 유한한 diff가 없는 줄이 하나라도 있으면 'NotFinite'."""
+    if err:
+        return err
+    return "NotFinite" if any(not isinstance(r, dict) or not V._num(r.get("diff")) for r in (table or [])) else None
+
+
+def _safe_model_years(spec, score_data, cell, knobs):
+    """_model_years를 예외 없이 → (예측 해 목록, 오류 종류|None). 오류면 목록은 [] — ETC_5의 cell_info가 빈 목록을 거부한다."""
+    try:
+        return _model_years(spec, score_data, cell, knobs), None
+    except Exception as e:  # noqa: BLE001 — 종류만 남기고 원문은 버린다
+        return [], type(e).__name__
+
+
+def _cell_ok(c) -> bool:
+    """disc.json의 판에 계산 오류가 없음이 확인됐나. 오류 키가 없는 옛 모양 판은 모름 → False."""
+    return "error" in c and c["error"] is None and c.get("neighbor_errors") == {}
+
+
+def _cell_errors(c) -> list[str]:
+    """판의 계산 오류 문구 ['기본 ValueError', '이웃 2개 KeyError', …]. 오류가 적혀 있지 않으면 []."""
+    nb = c.get("neighbor_errors")
+    kinds = list(nb.values()) if isinstance(nb, dict) else []
+    return ([f"기본 {c['error']}"] if c.get("error") is not None else []) + [f"이웃 {kinds.count(k)}개 {k}" for k in dict.fromkeys(kinds)]
+
+
 def _etf_rets(spec, rets):
     """실제 ETF 판 자료: 열 이름은 그대로 두고 내용을 미국 ETF 수정 종가 수익으로 바꾼다(SPX는 SPY). 없으면 None."""
     need = ["SPY", *spec.etf_map.values()]
@@ -387,15 +417,18 @@ def _fingerprint(sd) -> str:
 def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table, name) -> dict:
     """보고만 항목(규칙 8 H) — 장부에 줄을 남기지 않는다. 못 만든 것은 None(판정에 안 씀)."""
     no_drop = eq = None
+    errors = {}
     if spec.drop_col:
         def drop(sc):
             return {a: (float("nan") if a == spec.drop_col else v) for a, v in sc.items()}
-        no_drop, _ = _safe_table(_wrap_score(spec, drop), rets, fx, div, score_data, "disc", cell, base,
-                                 cache_ctx=((store, "", "") if _is_etc(spec) else None))     # ETC_5는 재료 예측을 읽어야 하므로 저장소를 알려 준다(자체 저장은 없음)
+        no_drop, err = _safe_table(_wrap_score(spec, drop), rets, fx, div, score_data, "disc", cell, base,
+                                   cache_ctx=((store, "", "") if _is_etc(spec) else None))     # ETC_5는 재료 예측을 읽어야 하므로 저장소를 알려 준다(자체 저장은 없음)
+        errors["no_drop"] = fail_kind(no_drop, err)
     if spec.equal_hold:
         names = list(spec.equal_hold)
         eq_spec = _dc.replace(spec, track="rule", n_e=len(names), n_s=0, fit=None, train=None, score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
-        eq, _ = _safe_table(eq_spec, rets, fx, div, score_data, "disc", (cell[0], None), base)
+        eq, err = _safe_table(eq_spec, rets, fx, div, score_data, "disc", (cell[0], None), base)
+        errors["equal_hold"] = fail_kind(eq, err)
     mine = RP.diffs_by_year(table)
     pairs, means = {}, {}
     for pid in spec.pair_with:
@@ -416,6 +449,7 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
         pairs["best"] = {**pairs[b], "id": b}
     ex = RP.extras(table, no_drop=no_drop, equal_hold=eq, pair=pairs if spec.pair_with else None)
     ex["badges"] = RP.badges(spec.badges, ex)
+    ex["errors"] = {k: v for k, v in errors.items() if v is not None}      # 보고만이라 판정·complete·종료 코드에는 쓰지 않는다
     return _clean(ex)
 
 
@@ -476,9 +510,9 @@ def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
     def save(cell, name):
         """지금까지 모인 판(이번에 아직 다시 재지 않은 같은 ident의 옛 판 + 이번에 끝낸 판)을 disc.json에 저장하고 그 내용을 돌려준다."""
         merged = {**old, **res}
-        complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells)
+        complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells) and all(_cell_ok(c) for c in merged.values())      # 계산 오류가 있거나 모르는 판이 섞이면 확정하지 않는다
         prom = [V.cell_name(spec.id, *c) for c in all_cells if V.cell_name(spec.id, *c) in merged and merged[V.cell_name(spec.id, *c)].get("promising") is True]
-        # 테스트 전체 'promising'은 모든 판이 모였을 때만 확정 — 모자라면 False(확인 단계는 잠그지 않음)
+        # 테스트 전체 'promising'은 모든 판이 계산 오류 없이 모였을 때만 확정 — 아니면 False(확인 단계는 잠그지 않음)
         js = {"id": spec.id, "sha": sha, "code": code, "prior_trials": prior, "n_trials": n_trials, "cells": merged, "promising_cells": prom,
               "complete": complete, "promising": bool(prom) and complete}
         _save(store, f"lab/track/{spec.id}/disc.json", js, log, f"{name}: 장부는 썼으나 저장 실패, 다시 돌리면 줄이 또 쌓임")
@@ -491,31 +525,36 @@ def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
 
         pending, waited = [], []
 
-        def run_one(rec_name, values, extra):
+        def run_one(rec_name, values, extra, years_err=None):
+            """years_err = 모델 해 계산의 오류 종류(기본 실행만) — 점수 계산에 오류가 없을 때만 이 실행의 오류로 적는다."""
             table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, f"{code}|{ident['data']}", ""))
             if err == "IngredientWait":                    # 재료 예측이 중간에 모자람 → 이 판은 기록하지 않는다(자료 대기)
                 waited.append(rec_name)
+            err = fail_kind(table, err) or years_err
             mean = V.train_mean(table)
             rep = V.report(table, n_trials=n_trials)
             pending.append(Experiment(rec_name, spec.hypothesis, {"id": spec.id, "rebal": cell[0], "train": cell[1] or "rule", "knobs": values, **extra},
                                       "disc", dv, sha, {"mean": _n(mean), "n_windows": len(table), "wins": rep["wins"], "error": err}, False))
             return mean, rep, err, table
-        mean, rep, err, tbl = run_one(name, base, {})
-        nb = {}
+        model_years, years_err = _safe_model_years(spec, score_data, cell, base)      # 장부 줄(pending)을 만들기 전에 — 장부와 disc.json의 오류가 같게
+        mean, rep, err, tbl = run_one(name, base, {}, years_err)
+        nb, nb_err = {}, {}
         for item, nm in zip(SP.neighbors(spec, cell), V.neighbor_names(name, spec.knobs)):
             if waited:
                 break
-            m, _, _, _ = run_one(nm, item["values"], {"neighbor": f"{item['knob']}_{item['side']}"})
+            m, _, kind, _ = run_one(nm, item["values"], {"neighbor": f"{item['knob']}_{item['side']}"})
             nb[nm] = m
+            if kind is not None:
+                nb_err[nm] = kind
         if waited:
             waiting.append(cell)
             log(f"{name}: {WAIT} — 재료 예측 모자람 → 기록 없음")
             continue
         promising = V.is_promising(mean, list(nb.values()))
         ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name)
-        done = {"ident": ident, "mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err,
+        done = {"ident": ident, "mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err, "neighbor_errors": nb_err,
                 "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in rep.items()},
-                "model_years": _model_years(spec, score_data, cell, base),
+                "model_years": model_years,
                 "windows": {str(y): _n(v) for y, v in RP.diffs_by_year(tbl).items()}, "report_only": ro,
                 "elapsed_sec": round(time.monotonic() - t_cell, 1)}          # 판 하나(기본 + 이웃 + 보고만) 걸린 시간 — 150분 관문의 실제 값과 견주는 용도
         # 계산이 모두 끝난 뒤: 새 연결 → 장부 → 곧바로 저장(사이에 긴 계산을 두지 않는다). 연결을 끝내 못 열면 이 판은 장부·disc.json 어디에도 없다.
@@ -527,18 +566,26 @@ def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
         res[name] = done
         js = save(cell, name)
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
-                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else ""))
+                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else "")
+                     + (f" · 계산 오류({err})" if err is not None else "") + (f" · 이웃 계산 오류 {len(nb_err)}개" if nb_err else "")
+                     + (f" · 보고만 계산 오류({', '.join(f'{k}: {v}' for k, v in ro['errors'].items())})" if ro.get("errors") else ""))
     if not res:                                        # 모든 판이 자료 대기 — disc.json을 건드리지 않는다
         names = [V.cell_name(spec.id, *c) for c in waiting]
         _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names})
         return 0
     merged, prom, complete = js["cells"], js["promising_cells"], js["complete"]      # 마지막에 끝낸 판의 저장본이 곧 마지막 저장본(뒤에 못 잰 판이 있어도 내용이 같다)
+    bad = [(c, _cell_errors(merged[n])) for c in all_cells if (n := V.cell_name(spec.id, *c)) in merged]      # 이전 실행에서 남은 오류 판도 함께 알린다
+    bad = [f"{_at(spec.id, c)}({' · '.join(es)})" for c, es in bad if es]
+    bad_line = f"{spec.id}: 계산 오류 판 {len(bad)}개 — {', '.join(bad)}" if bad else ""
     md = (f"# {spec.id} 탐색(1999-12-31 안에 끝나는 구간)\n\n기록 {n_trials - prior}줄(판 {len(cells)} + 이웃 {n_trials - prior - len(cells)}) · 시도 수 n = {n_trials}(누적 {prior} 포함)\n\n"
-          + "\n".join(lines) + f"\n\n유망 판 {len(prom)}개 · 판 {len(merged)}/{len(all_cells)}개 모임\n"
+          + "\n".join(lines) + f"\n\n유망 판 {len(prom)}개 · 판 {len(merged)}/{len(all_cells)}개 모임\n" + (f"\n{bad_line}\n" if bad else "")
           + (f"\n{WAIT}(재료 예측 없음, 기록 없음): {', '.join(V.cell_name(spec.id, *c) for c in waiting)}\n" if waiting else ""))
     _write(out, f"track-{spec.id}-disc", md, js)
-    log(f"{spec.id} 탐색: 판 {len(cells)}개, 유망 {len(prom)}개, n={n_trials}, 판 모임 {'완료' if complete else f'{len(merged)}/{len(all_cells)}'}")
-    return 0
+    if bad:
+        log(bad_line)
+    state = "완료" if complete else f"{len(merged)}/{len(all_cells)}" + ("(계산 오류이거나 오류 기록이 없는 판 있음 — 확정 아님)" if len(merged) == len(all_cells) else "")
+    log(f"{spec.id} 탐색: 판 {len(cells)}개, 유망 {len(prom)}개, n={n_trials}, 판 모임 {state}")
+    return 0 if all(_cell_ok(c) for c in res.values()) else CALC_ERROR      # 이번에 잰 판만 본다(결과는 이미 저장됨)
 
 
 def _promising_cells(store, spec) -> list[tuple]:
@@ -733,7 +780,7 @@ def _parse_ids(wanted):
 
 
 def run(conn, store, ids, stage, sha, out, log=print, code=None) -> int:
-    """종료 코드: 0 정상(자료 대기·유망 아님 포함), 1 DB 없음(탐색), 2 모르는 TK id. 확인에서 DB 없음·잠김은 SystemExit(oneshot.acquire).
+    """종료 코드: 0 정상(자료 대기·유망 아님 포함), 1 DB 없음(탐색), 2 모르는 TK id, 3 계산 오류(탐색·관문 — 뒤 id까지 돌고 저장한 뒤). 확인에서 DB 없음·잠김은 SystemExit(oneshot.acquire).
     ids에 'TK_GATES'(혼자)면 관문 모드(시도 0, 장부 기록 없음). 'TK_X@M_all'은 탐색에서 그 판만(확인 단계에서는 id의 전체 판을 쓴다).
     sha = 커밋 번호(장부·잠금 줄에 적음), code = 코드 지문(관문·판 합치기·예측 저장을 이어 쓸지 가림, None이면 sha)."""
     code = sha if code is None else code
