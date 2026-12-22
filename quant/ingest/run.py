@@ -186,6 +186,8 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                             issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
                         if source == "fred" and not rows and dataset not in S.FRED_REVISED_DAILY:
                             issues = ["0건(계열이 끊겼거나 응답이 바뀌었을 수 있음)"]
+                        if not rows and (source in ("google_news", "naver") or (source == "finnhub" and dataset == "market")):
+                            issues = ["0건(질의가 막혔거나 응답이 바뀌었을 수 있음)"]  # 종목 뉴스 빈 목록은 주말·연휴에 정상
                         if conn:
                             def save(c, source=source, dataset=dataset, kind=kind, rows=rows, issues=issues):
                                 run_id = store.start_run(c, source, dataset)
