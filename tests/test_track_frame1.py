@@ -147,8 +147,8 @@ def test_fit_gets_tables_cut_at_train_end_and_ctx(monkeypatch, tmp_path):
     def score(d, data, knobs, model):
         assert model is not None and model["y"] < d                       # 그날 앞 학습 끝 날의 모델
         return {"SPX": 0.5, TRN.BOWL: 0.9}
-    spec = TRN.mk("TK_ML_1", "ml", train=("all",), fit=fit, score=score, first_year=1996,
-                  extra_load=lambda c, s: ({"macro": extra_tab(idx)}, []), feature_start=lambda sd: D("1982-01-01"))
+    spec = TRN.mk("TK_ML_1", "ml", train=("all",), fit=fit, score=score, first_year=1997,
+                  extra_load=lambda c, s: ({"macro": extra_tab(idx)}, []), feature_start=lambda sd: D("1980-01-01"))
     TRN.register(monkeypatch, spec)
     TRN.patch_load(monkeypatch, (rets, fx, div))
     assert run(FakeConn(), FakeStore(), ["TK_ML_1"], "disc", tmp_path) == 0
@@ -159,10 +159,10 @@ def test_fit_gets_tables_cut_at_train_end_and_ctx(monkeypatch, tmp_path):
             assert t.index.max() <= ctx["tr_e"], name                     # 모든 표의 마지막 날 ≤ 학습 끝 날
         assert train_data["rets"].index.max() == ctx["tr_e"]              # 학습 끝 날은 포함
         assert {"rebal", "h", "train", "feature_start"} <= set(ctx)
-        assert ctx["h"] == (1 if ctx["rebal"] == "M" else 3) and ctx["train"] == "all" and ctx["feature_start"] == D("1982-01-01")
+        assert ctx["h"] == (1 if ctx["rebal"] == "M" else 3) and ctx["train"] == "all" and ctx["feature_start"] == D("1980-01-01")
     assert {c["rebal"] for _, c in calls} == {"M", "Q"}
     first = min(c["tr_e"] for _, c in calls)
-    assert first >= D("1982-01-01") + pd.DateOffset(years=15)            # 학습 길이는 feature_start부터 셈
+    assert first >= D("1980-01-01") + pd.DateOffset(years=15)            # 학습 길이는 feature_start부터 셈
 
 
 # ---------------------------------------------------------------- C. 학습 길이 시작점

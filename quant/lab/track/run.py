@@ -6,6 +6,7 @@ stage 'oos'(확인): disc.json에서 유망 판만 → 자료 전부 있는지 �
 """
 from __future__ import annotations
 
+import dataclasses as _dc
 import datetime as _dt
 import json
 import math
@@ -17,7 +18,9 @@ import pandas as pd
 
 from quant.lab.registry import DbRegistry, Experiment
 from quant.lab.track import book as B
+from quant.lab.track import cache as CA
 from quant.lab.track import data as TD
+from quant.lab.track import report as RP
 from quant.lab.track import rules as R
 from quant.lab.track import schedule as SC
 from quant.lab.track import spec as SP
@@ -62,8 +65,20 @@ def _cut_at(x, end):
     return x
 
 
+class _Lazy:
+    """해마다 모델: 처음 쓸 때만 학습한다(캐시가 있으면 학습하지 않음)."""
+
+    def __init__(self, f):
+        self.f, self.done, self.v = f, False, None
+
+    def get(self):
+        if not self.done:
+            self.v, self.done = self.f(), True
+        return self.v
+
+
 def _models(spec, score_data, rebal, train, knobs):
-    """해마다 재학습한 모델 {예측 해: model}. 재학습이 없는 룰(또는 fit 없음)은 None.
+    """해마다 재학습할 모델 {예측 해: _Lazy}. 재학습이 없는 룰(또는 fit 없음)은 None.
     fit(train_data, knobs, ctx): train_data는 score_data의 모든 표를 학습 끝 날(tr_e)에서 자른 사전(모델이 스스로 자르지 않음)."""
     if train is None or spec.fit is None:
         return None
@@ -73,11 +88,12 @@ def _models(spec, score_data, rebal, train, knobs):
     out = {}
     for tr_s, tr_e, pr_s, _ in SC.train_slices(rets.index, train, h, fs):
         ctx = {"rebal": rebal, "h": h, "train": train, "feature_start": fs, "tr_s": tr_s, "tr_e": tr_e}
-        out[int(pr_s.year)] = spec.fit({k: _cut_at(v, tr_e) for k, v in score_data.items()}, knobs, ctx)
+        out[int(pr_s.year)] = _Lazy(lambda ctx=ctx, tr_e=tr_e: spec.fit({k: _cut_at(v, tr_e) for k, v in score_data.items()}, knobs, ctx))
     return out
 
 
-def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset()):
+def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset(), cache_ctx=None):
+    """cache_ctx = (저장소, 코드 sha, 자료 꼬리표) — 있으면 해마다 결정일 점수를 저장·재사용한다(보유 목록을 받는 점수는 제외)."""
     rebal, train = cell
     models = _models(spec, score_data, rebal, train, values)
     years = W3.start_years(stage, spec.first_year)
@@ -85,12 +101,29 @@ def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_col
         years = [y for y in years if all(k in models for k in range(y - 1, y + R.WINDOW_YEARS))]
 
     with_held = B.accepts_held(spec.score, 5, varargs=False)
+    yc = CA.YearCache(cache_ctx[0], spec.id, cell, values, cache_ctx[1], cache_ctx[2]) if (cache_ctx and models is not None and not with_held) else None
+    last = [None]
 
     def decide(d, held=()):
-        m = None if models is None else models[int(d.year)]
-        return spec.score(d, score_data, values, m, list(held)) if with_held else spec.score(d, score_data, values, m)
-    return W3.table(book_rets, fx, div, years, decide, spec.n_e, spec.n_s, rebal, _kind_fn(spec, etf_cols),
-                    us_calendar=(stage == "oos_us"))
+        y = int(d.year)
+        if yc is not None:
+            if last[0] is not None and last[0] != y:
+                yc.flush(last[0])                     # 해가 바뀌면 앞 해를 저장 — 끊겨도 이어 돌 수 있게
+            last[0] = y
+            hit = yc.get(d)
+            if hit is not None:
+                return hit
+        m = None if models is None else models[y].get()
+        sc = spec.score(d, score_data, values, m, list(held)) if with_held else spec.score(d, score_data, values, m)
+        if yc is not None:
+            yc.put(d, sc)
+        return sc
+    try:
+        return W3.table(book_rets, fx, div, years, decide, spec.n_e, spec.n_s, rebal, _kind_fn(spec, etf_cols),
+                        us_calendar=(stage == "oos_us"))
+    finally:
+        if yc is not None:
+            yc.flush()
 
 
 def _safe_table(*a, **k):
@@ -111,6 +144,30 @@ def _etf_rets(spec, rets):
     for col, t in spec.etf_map.items():
         r[col] = rets[t]
     return r, set(spec.etf_map)
+
+
+def _etf_score_data(spec, rets, score_data):
+    """확인의 실제 ETF 판 점수 자료(규칙 8 G): 수익 열은 ETF 수정 종가 수익 — 상장 전 기간은 같은 그릇(SPX는 켄 프렌치 시장) 수익을 이어 붙인다.
+    spec.etf_lag_extra의 표(BE/ME)는 6개월 늦춘다(ETF 시대에는 6개월 늦게 알 수 있던 값만). 매매(장부) 자료는 _etf_rets(상장 전 NaN)가 따로 만든다.
+    ETF 열이 없으면 None."""
+    need = ["SPY", *spec.etf_map.values()]
+    if any(t not in rets.columns for t in need):
+        return None
+    r = rets.copy()
+    for col, t in [("SPX", "SPY"), *spec.etf_map.items()]:
+        first = rets[t].first_valid_index()
+        if first is None:
+            return None
+        pre = rets.index < first
+        r[col] = rets[t].where(~pre, rets[col])
+    sd = {**score_data, "rets": r}
+    for name in spec.etf_lag_extra:
+        t = score_data.get(name)
+        if isinstance(t, (pd.DataFrame, pd.Series)) and isinstance(t.index, pd.DatetimeIndex):
+            t = t.copy()
+            t.index = t.index + pd.DateOffset(months=6)
+            sd[name] = t
+    return sd
 
 
 def _data_version(meta):
@@ -173,17 +230,107 @@ def _pct(x):
     return "—" if _n(x) is None else f"{x * 100:+.2f}%p"
 
 
-def _disc(conn, store, spec, sha, out, log) -> int:
+def _gate_ok(store, spec, log) -> bool:
+    """gated 스펙은 관문(TK_GATES)이 gates.json에 '통과'를 적은 경우에만 돈다. 없음·읽기 실패·형식 오류는 모름 → 돌지 않음."""
+    if not spec.gated:
+        return True
+    try:
+        js = store.get_json("lab/track/gates.json", None)
+        t = ((js or {}).get("tests") or {}).get(spec.id) if isinstance(js, dict) else None
+        ok = isinstance(t, dict) and t.get("pass") is True
+    except Exception:  # noqa: BLE001
+        ok = False
+    if not ok:
+        log(f"{spec.id}: 관문 미통과(또는 gates.json 없음) → 실행 안 함, 기록 없음")
+    return ok
+
+
+def _clean(x):
+    """JSON용 재귀 정리: 비유한 수는 None."""
+    if isinstance(x, dict):
+        return {str(k): _clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        return float(x) if math.isfinite(x) else None
+    if isinstance(x, np.integer):
+        return int(x)
+    return x
+
+
+def _wrap_score(spec, fn, **kw):
+    """spec.score를 fn(scores) → scores로 감싼 스펙(인자 수는 그대로: 5개 받으면 보유 목록도 넘김)."""
+    inner = spec.score
+    if B.accepts_held(inner, 5, varargs=False):
+        def sc(d, data, knobs, model, held):
+            return fn(inner(d, data, knobs, model, held))
+    else:
+        def sc(d, data, knobs, model):
+            return fn(inner(d, data, knobs, model))
+    return _dc.replace(spec, score=sc, **kw)
+
+
+def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table, name) -> dict:
+    """보고만 항목(규칙 8 H) — 장부에 줄을 남기지 않는다. 못 만든 것은 None(판정에 안 씀)."""
+    no_drop = eq = None
+    if spec.drop_col:
+        def drop(sc):
+            return {a: (float("nan") if a == spec.drop_col else v) for a, v in sc.items()}
+        no_drop, _ = _safe_table(_wrap_score(spec, drop), rets, fx, div, score_data, "disc", cell, base)
+    if spec.equal_hold:
+        names = list(spec.equal_hold)
+        eq_spec = _dc.replace(spec, n_e=len(names), n_s=0, fit=None, train=None, score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
+        eq, _ = _safe_table(eq_spec, rets, fx, div, score_data, "disc", (cell[0], None), base)
+    mine = RP.diffs_by_year(table)
+    pairs, means = {}, {}
+    for pid in spec.pair_with:
+        try:
+            w = {int(k): float(v) for k, v in store.get_json(f"lab/track/{pid}/disc.json", None)["cells"][name]["windows"].items() if v is not None}
+            pairs[pid] = RP.paired(mine, w)
+            ys = set(mine) & set(w)
+            means[pid] = sum(w[y] for y in ys) / len(ys) if ys else None
+        except Exception:  # noqa: BLE001 — 상대 결과가 없거나 틀리면 모름
+            pairs[pid] = None
+    good = [k for k, v in pairs.items() if v and means.get(k) is not None]
+    if len(spec.pair_with) > 1 and good:                  # 'ETC_5 − 세 재료 중 최고': 같은 시작 해에서 평균이 가장 높은 재료와 비교
+        b = max(good, key=lambda k: means[k])
+        pairs["best"] = {**pairs[b], "id": b}
+    ex = RP.extras(table, no_drop=no_drop, equal_hold=eq, pair=pairs if spec.pair_with else None)
+    ex["badges"] = RP.badges(spec.badges, ex)
+    return _clean(ex)
+
+
+def _read_disc(store, spec):
+    """'@' 합치기용 기존 disc.json의 cells. 없으면 {}, 읽기 예외는 그대로 올린다(모르면 돌지 않음)."""
+    js = store.get_json(f"lab/track/{spec.id}/disc.json", None)
+    if isinstance(js, dict) and js.get("id") == spec.id and isinstance(js.get("cells"), dict):
+        by = {V.cell_name(spec.id, *c) for c in SP.variants(spec)}
+        return {k: v for k, v in js["cells"].items() if k in by and isinstance(v, dict)}
+    return {}
+
+
+def _disc(conn, store, spec, sha, out, log, only=None) -> int:
     if conn is None:
         log(f"{spec.id}: DB 연결 없음 → 실행 안 함(모든 시도는 장부에 기록돼야 한다)")
         return 1
+    if not _gate_ok(store, spec, log):
+        _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n관문 미통과 — 실행 안 함\n", {"id": spec.id, "status": "관문 미통과"})
+        return 0
+    old = {}
+    if only is not None:
+        try:
+            old = _read_disc(store, spec)
+        except Exception as e:  # noqa: BLE001
+            log(f"{spec.id}: 기존 disc.json 읽기 실패({type(e).__name__}) → 실행 안 함, 기록 없음")
+            return 0
     rets, fx, div, meta, missing, extra = _load(conn, store, spec)
     if missing:
         log(f"{spec.id}: {WAIT} — 없는 자료 {len(missing)}개({', '.join(missing)}) → 기록 없음")
         _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: {', '.join(missing)}\n", {"id": spec.id, "status": WAIT, "missing": missing})
         return 0
     prior = _prior_trials(conn)                       # 실행 전에 한 번만 읽는다 — 기록 뒤 다시 세지 않음
-    cells = SP.variants(spec)
+    all_cells = SP.variants(spec)
+    cells = [c for c in all_cells if only is None or c in only]
     n_trials = V.trial_count(len(cells), sum(len(SP.neighbors(spec, c)) for c in cells), prior)
     reg = DbRegistry(conn)
     dv = _data_version(meta)
@@ -194,34 +341,43 @@ def _disc(conn, store, spec, sha, out, log) -> int:
         name = V.cell_name(spec.id, *cell)
 
         def run_one(rec_name, values, extra):
-            table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values)
+            table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, sha, ""))
             mean = V.train_mean(table)
             rep = V.report(table, n_trials=n_trials)
             reg.add(Experiment(rec_name, spec.hypothesis, {"id": spec.id, "rebal": cell[0], "train": cell[1] or "rule", "knobs": values, **extra},
                                "disc", dv, sha, {"mean": _n(mean), "n_windows": len(table), "wins": rep["wins"], "error": err}, False))
-            return mean, rep, err
-        mean, rep, err = run_one(name, base, {})
+            return mean, rep, err, table
+        mean, rep, err, tbl = run_one(name, base, {})
         nb = {}
         for item, nm in zip(SP.neighbors(spec, cell), V.neighbor_names(name, spec.knobs)):
-            m, _, _ = run_one(nm, item["values"], {"neighbor": f"{item['knob']}_{item['side']}"})
+            m, _, _, _ = run_one(nm, item["values"], {"neighbor": f"{item['knob']}_{item['side']}"})
             nb[nm] = m
         promising = V.is_promising(mean, list(nb.values()))
-        res[name] = {"mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err, "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in rep.items()}}
-        lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}")
-    prom = [n for n, r in res.items() if r["promising"]]
-    js = {"id": spec.id, "sha": sha, "prior_trials": prior, "n_trials": n_trials, "cells": res, "promising_cells": prom, "promising": bool(prom)}
+        ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name)
+        res[name] = {"mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err,
+                     "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in rep.items()},
+                     "windows": {str(y): _n(v) for y, v in RP.diffs_by_year(tbl).items()}, "report_only": ro}
+        lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
+                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else ""))
+    merged = {**old, **res}
+    complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells)
+    prom = [V.cell_name(spec.id, *c) for c in all_cells if V.cell_name(spec.id, *c) in merged and merged[V.cell_name(spec.id, *c)].get("promising") is True]
+    # 테스트 전체 'promising'은 모든 판이 모였을 때만 확정 — 모자라면 False(확인 단계는 잠그지 않음)
+    js = {"id": spec.id, "sha": sha, "prior_trials": prior, "n_trials": n_trials, "cells": merged, "promising_cells": prom,
+          "complete": complete, "promising": bool(prom) and complete}
     store.put_json(f"lab/track/{spec.id}/disc.json", js)
-    md = f"# {spec.id} 탐색(1999-12-31 안에 끝나는 구간)\n\n기록 {n_trials - prior}줄(판 {len(cells)} + 이웃 {n_trials - prior - len(cells)}) · 시도 수 n = {n_trials}(누적 {prior} 포함)\n\n" + "\n".join(lines) + f"\n\n유망 판 {len(prom)}개\n"
+    md = (f"# {spec.id} 탐색(1999-12-31 안에 끝나는 구간)\n\n기록 {n_trials - prior}줄(판 {len(cells)} + 이웃 {n_trials - prior - len(cells)}) · 시도 수 n = {n_trials}(누적 {prior} 포함)\n\n"
+          + "\n".join(lines) + f"\n\n유망 판 {len(prom)}개 · 판 {len(merged)}/{len(all_cells)}개 모임\n")
     _write(out, f"track-{spec.id}-disc", md, js)
-    log(f"{spec.id} 탐색: 판 {len(cells)}개, 유망 {len(prom)}개, n={n_trials}")
+    log(f"{spec.id} 탐색: 판 {len(cells)}개, 유망 {len(prom)}개, n={n_trials}, 판 모임 {'완료' if complete else f'{len(merged)}/{len(all_cells)}'}")
     return 0
 
 
 def _promising_cells(store, spec) -> list[tuple]:
-    """disc.json에서 유망 판(이 스펙의 판 이름과 맞는 것만). 없음·읽기 예외·형식 오류는 []."""
+    """disc.json에서 유망 판(이 스펙의 판 이름과 맞는 것만). 없음·읽기 예외·형식 오류·판이 다 모이지 않음은 []."""
     try:
         js = store.get_json(f"lab/track/{spec.id}/disc.json", None)
-        if not isinstance(js, dict) or js.get("promising") is not True or js.get("id") != spec.id:
+        if not isinstance(js, dict) or js.get("promising") is not True or js.get("id") != spec.id or js.get("complete", True) is not True:
             return []
         names = js.get("promising_cells")
         if not isinstance(names, list) or not names:
@@ -301,6 +457,9 @@ def _join_korea(spec, conn, store, rets, div):
 
 def _oos(conn, store, spec, sha, out, log) -> int:
     from quant.kr import oneshot
+    if not _gate_ok(store, spec, log):
+        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n관문 미통과 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "관문 미통과", "pass": False})
+        return 0
     cells = _promising_cells(store, spec)
     if not cells:
         log(f"{spec.id}: 유망 판 없음(탐색 기록 없음·읽기 실패·형식 오류 포함) → 잠그지 않고 돌리지 않음")
@@ -329,6 +488,8 @@ def _oos(conn, store, spec, sha, out, log) -> int:
     score_data = {"rets": rets, "fx": fx, "div": div, **extra}
     score_kr = {**score_data, "rets": rets_kr, "div": div_kr} if spec.korea else None
     etf_book, etf_cols = _etf_rets(spec, rets) if spec.etf_map else (None, set())
+    score_etf = _etf_score_data(spec, rets, score_data) if spec.etf_map else None      # 점수 자료: ETF 수익(상장 전은 그릇 수익)·6개월 늦춘 BE/ME
+    first_valid = {c: rets[t].first_valid_index() for c, t in ({"SPX": "SPY", **spec.etf_map}.items() if spec.etf_map and "SPY" in rets.columns else {})} if etf_book is not None else {}
     etf_book_kr = _etf_rets(spec, rets_kr)[0] if spec.korea and spec.etf_map else None
     base = {k: v[0] for k, v in spec.knobs.items()}
     res, lines = {}, []
@@ -337,21 +498,25 @@ def _oos(conn, store, spec, sha, out, log) -> int:
         row = {}
 
         def run_one(tag, period, book, stage, cols, sd=score_data, dv_=div):
-            if book is None:
+            if book is None or sd is None:
                 return float("nan"), None, WAIT
-            table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols)
+            ctag = {"US_BOWL": "", "US_ETF": "etf", "KR": "kr"}[tag]
+            table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, sha, ctag))
             mean = V.train_mean(table)
             reg.add(Experiment(f"{spec.id}_OOS_{tag}_{cell[0]}_{cell[1] or 'rule'}", spec.hypothesis, {"id": spec.id, "knobs": base, "rerun_reason": reason},
                                period, dv, sha, {"mean": _n(mean), "n_windows": len(table), "error": err}, False))
             return mean, table, err
         us_bowl, t_bowl, _ = run_one("US_BOWL", "oos_us", rets, "oos_us", set())
-        us_etf, t_etf, e_etf = (run_one("US_ETF", "oos_us", etf_book, "oos_us", etf_cols) if spec.etf_map else (float("nan"), None, None))
+        us_etf, t_etf, e_etf = (run_one("US_ETF", "oos_us", etf_book, "oos_us", etf_cols, score_etf) if spec.etf_map else (float("nan"), None, None))
         kr_m = float("nan")
         if spec.korea:
             kr_m, _, _ = run_one("KR", "oos_kr", etf_book_kr if etf_book_kr is not None else rets_kr, "oos_kr", etf_cols, score_kr, div_kr)
         ok = V.judge_pass({"knobs": len(spec.knobs), "etf": bool(spec.etf_map), "korea": spec.korea}, True, us_bowl, us_etf, kr_m)
+        ro_etf = _clean(RP.extras(t_etf, common=RP.common_window_mean(t_etf, first_valid))) if t_etf is not None else None   # 보고만
         res[name] = {"us_bowl": _n(us_bowl), "us_etf": _n(us_etf), "kr": _n(kr_m), "pass": ok,
-                     "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in V.report(t_bowl).items()}}
+                     "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in V.report(t_bowl).items()},
+                     "report_only": {"bowl": _clean(RP.extras(t_bowl)) if t_bowl is not None else None, "etf": ro_etf},
+                     "badges": list(spec.badges)}
         lines.append(f"- {name}: 미국 그릇 판 {_pct(us_bowl)} · 미국 ETF 판 {_pct(us_etf)} · 한국 {_pct(kr_m)} · 통과 {'예' if ok else '아니오'}")
     passed = any(r["pass"] for r in res.values())
     js = {"id": spec.id, "sha": sha, "cells": res, "pass": passed, "rerun": bool(reason)}
@@ -361,17 +526,48 @@ def _oos(conn, store, spec, sha, out, log) -> int:
     return 0
 
 
+def _parse_ids(wanted):
+    """['TK_DL_3@M_all', 'TK_RULE_1', …] → {id: 판 집합|None(전부)}. 모르는 id·판이면 None.
+    '@<rebal>_<train|rule>'는 그 판(기본 + 이웃)만 돌린다. 같은 id가 판 없이도 들어 있으면 전부."""
+    jobs: dict = {}
+    for w in wanted:
+        sid, at, cn = w.partition("@")
+        spec = SP.REGISTRY.get(sid)
+        if spec is None:
+            return None
+        if not at:
+            jobs[sid] = None
+            continue
+        rebal, _, train = cn.partition("_")
+        cell = (rebal, None if train == "rule" else train)
+        if cell not in SP.variants(spec):
+            return None
+        if sid not in jobs:
+            jobs[sid] = set()
+        if jobs[sid] is not None:
+            jobs[sid].add(cell)
+    return jobs
+
+
 def run(conn, store, ids, stage, sha, out, log=print) -> int:
-    """종료 코드: 0 정상(자료 대기·유망 아님 포함), 1 DB 없음(탐색), 2 모르는 TK id. 확인에서 DB 없음·잠김은 SystemExit(oneshot.acquire)."""
+    """종료 코드: 0 정상(자료 대기·유망 아님 포함), 1 DB 없음(탐색), 2 모르는 TK id. 확인에서 DB 없음·잠김은 SystemExit(oneshot.acquire).
+    ids에 'TK_GATES'(혼자)면 관문 모드(시도 0, 장부 기록 없음). 'TK_X@M_all'은 탐색에서 그 판만(확인 단계에서는 id의 전체 판을 쓴다)."""
     wanted = sorted({str(i).strip() for i in (ids or []) if str(i).strip()})
-    if not wanted or any(i not in SP.REGISTRY for i in wanted):
+    if "TK_GATES" in wanted:
+        if wanted != ["TK_GATES"]:
+            log("TK_GATES는 다른 id와 함께 쓰지 않는다")
+            return 2
+        from quant.lab.track import gates as G
+        return G.run(conn, store, sha, out, log)
+    jobs = _parse_ids(wanted) if wanted else None
+    if not wanted or jobs is None:
         log("모르는 TK id: " + ", ".join(wanted or ["(없음)"]))
         return 2
     if stage not in ("disc", "oos"):
         log(f"stage는 disc·oos: {stage!r}")
         return 2
     code = 0
-    for i in wanted:
+    for i, cells in jobs.items():
         spec = SP.REGISTRY[i]
-        code = max(code, (_disc if stage == "disc" else _oos)(conn, store, spec, sha, out, log))
+        code = max(code, _disc(conn, store, spec, sha, out, log, only=cells) if stage == "disc" else _oos(conn, store, spec, sha, out, log))
     return code
