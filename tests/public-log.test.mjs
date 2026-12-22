@@ -6,11 +6,17 @@
 // 경로 표기 정규화(tmp//body, tmp/./body), uniq IN OUT처럼 위치 인자로 출력 파일을 주는 형태는
 // 읽기 명령으로 본다(과잉 탐지 허용), 목록에 없는 변환 명령(iconv·column·strings·hexdump·python 등).
 // curl 파이프 뒤 명령의 리다이렉션 파일, --output-dir·-D(헤더 저장)·--remote-name-all, exec 리다이렉션.
-// 또 범위 밖(이번에도 지원하지 않음): /dev/stderr·/dev/fd/N 으로 저장, 명령 이름보다 앞에 쓴 리다이렉션,
-// 백슬래시로 이스케이프한 연산자(\>), >|, 한 명령의 복수 stdout 리다이렉션 우선순위,
-// -o 또는 tee 로 요약 파일($GITHUB_STEP_SUMMARY)에 쓰기, 그 밖의 셸 이스케이프 해석. 이들만으로 FAIL하지 않는다.
+// 또 범위 밖(이번에도 지원하지 않음): /dev/fd/N·/proc/self/fd, &2 밖의 FD 복제·추가 FD,
+// 명령 이름보다 앞에 쓴 리다이렉션, 백슬래시로 이스케이프한 연산자(\>), >|,
+// 한 명령의 복수 stdout 리다이렉션 우선순위, 그 밖의 셸 이스케이프 해석,
+// dd of=, cp -t, install, awk·sed 안에서 파일 쓰기, ${GITHUB_STEP_SUMMARY:-…} 같은 변형 표기,
+// 변수에 담은 응답을 나중에 echo로 쓰기, 응답 파일을 다른 이름으로 복사한 뒤 읽기,
+// env·sudo·timeout 같은 실행 보조 명령 뒤에 오는 명령, sort 짧은 옵션 묶음(-uo F),
+// 그룹 { }·( )의 출력을 통째로 공개 파일에 쓰기. 이들만으로 FAIL하지 않는다.
 // 지원: 짧은 옵션 묶음(-so, -obody, -sO)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>),
 // -o -·/dev/stdout(옵션과 리다이렉션 모두), $GITHUB_STEP_SUMMARY(중괄호·따옴표 표기 포함)로 쓰기,
+// 공개 파일(요약 파일·/dev/stderr)에 바로 쓰기 — curl -o, tee, sort -o, cp·mv, 리다이렉션(>&2 포함),
+// 마지막 출력이 닫히거나 변수에 담겨도 건너뛰지 않음(publicWrites),
 // 따옴표·붙여 쓴 리다이렉션(>"f", 주소>f). 인용은 한 줄 규칙: 작은따옴표 안은 그대로,
 // 그 밖과 큰따옴표 안은 백슬래시 쌍을 먼저 소비하며 이스케이프되지 않은 따옴표만 상태를 바꾼다(quoteStep 한 곳).
 // 또 공개 로그 예외가 남아 있으면(PENDING_PM_PR·매뉴얼 표시 문장) 로드맵 0.18이 done/na일 수 없다(securityStatusProblems).
@@ -161,30 +167,40 @@ function segments(text) {
 // 파일로 가지 않고 공개 로그·실행 요약에 남는 출력 대상
 const PUBLIC_SINK = new Set(['/dev/stdout', '$GITHUB_STEP_SUMMARY', '${GITHUB_STEP_SUMMARY}']);
 
+// 이름을 직접 적어 쓰면 공개되는 파일. /dev/stdout은 '표준 출력'으로 따로 다루므로 여기 없다.
+// 변수 표기는 단어 전체가 같고 리터럴(작은따옴표·이스케이프)이 아닐 때만.
+const isPublicFile = (w, lit) =>
+  w === '/dev/stderr' || (!lit && (w === '$GITHUB_STEP_SUMMARY' || w === '${GITHUB_STEP_SUMMARY}'));
+
 // 조각 해석: 명령, 인자(리다이렉션 제외), 표준 출력 리다이렉션 여부
+// words: args와 같은 순서의 [{ w, lit, input }] (input은 < 로 받은 파일)
+// pub: 자기 표준 출력을 공개 파일이나 &2로 돌림, away: 표준 출력이 파이프 뒤로 가지 않음
 function analyze(seg) {
   const toks = tokenize(seg.text);
-  const args = [];
+  const words = [];
   const outs = [];
-  let redir = false;
+  let redir = false, pub = false, away = false;
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
-    if (!t.op) { args.push(t.w); continue; }
+    if (!t.op) { words.push({ w: t.w, lit: t.lit, input: false }); continue; }
     const nt = toks[i + 1] && !toks[i + 1].op ? toks[i + 1] : undefined;
     const next = nt?.w;
     if (next !== undefined) i++; // 대상 단어는 인자가 아님
     if (t.op === '<<' || t.op === '<<-' || t.op === '<<<') continue; // here-doc 표식은 읽는 파일이 아님
-    if (t.op === '<') { if (next !== undefined) args.push(next); continue; }
-    if ((t.fd === '' || t.fd === '1') && !(next ?? '').startsWith('&')) {
+    if (t.op === '<') { if (next !== undefined) words.push({ w: next, lit: nt.lit, input: true }); continue; }
+    if (t.fd !== '' && t.fd !== '1') continue;
+    if (next === '&2' || (nt && isPublicFile(next, nt.lit))) { pub = true; away = true; }
+    if (!(next ?? '').startsWith('&')) {
       // /dev/stdout·공개 실행 요약은 파일로 가지 않고 로그에 남는다
       // (변수 표기는 작은따옴표·이스케이프면 리터럴 파일 이름이라 제외)
       if (next !== undefined && PUBLIC_SINK.has(next) && (next === '/dev/stdout' || !nt.lit)) continue;
-      redir = true;
-      if (next !== undefined) outs.push(next);
+      redir = true; away = true;
+      if (next !== undefined && next !== '/dev/stderr') outs.push(next);
     }
   }
   const cmd = firstCmd(toks);
-  return { cmd, args: args.slice(args.indexOf(cmd) + 1), redir, outs, mode: seg.mode };
+  const own = words.slice(words.findIndex((x) => x.w === cmd) + 1);
+  return { cmd, args: own.map((x) => x.w), words: own, redir, outs, pub, away, mode: seg.mode };
 }
 
 // curl 한 호출의 출력 옵션: { hasOut, files }
@@ -198,17 +214,22 @@ const CURL_LONG_ARG = new Set(['--data', '--data-raw', '--data-binary', '--data-
   '--write-out', '--proxy', '--proxy-user', '--cacert', '--cert', '--key', '--resolve', '--json', '--range',
   '--time-cond', '--upload-file', '--oauth2-bearer', '--dump-header', '--output-dir', '--config', '--limit-rate']);
 
-function curlOutputs(args) {
+// words는 analyze가 돌려준 인자 목록. pub: -o 값이 공개 파일(응답 파일로 세지 않음)
+function curlOutputs(words) {
+  const args = words.map((x) => x.w);
   const files = [];
   let hasOut = false;
   let stdout = false;
+  let pub = false;
+  let i = 0;
   const out = (f) => {
     if (f === undefined) return;
     if (f === '-' || f === '/dev/stdout') { stdout = true; return; }
     hasOut = true;
+    if (isPublicFile(f, words[i].lit)) { pub = true; return; } // i는 값이 든 단어를 가리킨다
     if (f !== '/dev/null') files.push(f);
   };
-  for (let i = 0; i < args.length; i++) {
+  for (; i < args.length; i++) {
     const a = args[i];
     if (a === '--output') out(args[++i]);
     else if (a.startsWith('--output=')) out(a.slice(9));
@@ -228,7 +249,7 @@ function curlOutputs(args) {
       }
     }
   }
-  return { hasOut, files, stdout };
+  return { hasOut, files, stdout, pub };
 }
 
 // 파이프로 이어진 조각 묶음(파이프라인)으로 나눈다. 파이프는 같은 치환 단계 안에서만 잇는다.
@@ -253,6 +274,51 @@ const isReader = (a) =>
   !(a.cmd === 'grep' && a.args.some((x) => /^-\w*q/.test(x))) &&
   !(a.cmd === 'sed' && a.args.some((x) => /^-\w*i/.test(x)));
 
+// sort의 출력 대상 단어 { w, lit }. -o가 없으면 null, 값이 없으면 w가 undefined.
+function sortTarget(words) {
+  for (let i = 0; i < words.length; i++) {
+    const { w, lit, input } = words[i];
+    if (input) continue;
+    if (w === '-o' || w === '--output') return { w: words[i + 1]?.w, lit: words[i + 1]?.lit };
+    if (w.startsWith('--output=')) return { w: w.slice(9), lit };
+    if (w.startsWith('-o')) return { w: w.slice(2), lit };
+  }
+  return null;
+}
+
+// 파이프라인 하나에서 응답 본문을 공개 파일에 바로 쓰는 문제 메시지들.
+// 마지막 표준 출력이 닫혔거나 변수에 담겨도 중간에 쓴 것은 공개되므로 건너뛰지 않는다.
+// flow: 앞 명령에서 표준 출력으로 흘러온 본문의 메시지 목록. files: 응답 파일 이름 집합.
+function publicWrites(pipe, files) {
+  const found = new Set();
+  const report = (msgs) => msgs.forEach((m) => found.add(m));
+  const fileMsgs = (words) => words.filter((x) => files.has(x.w)).map((x) => `응답 본문 출력 (${x.w})`);
+  let flow = [];
+  for (const a of pipe) {
+    const operands = a.words.filter((x) => !x.input && !x.w.startsWith('-'));
+    const target = a.cmd === 'sort' ? sortTarget(a.words) : null;
+    let body = []; // 이 명령이 표준 출력으로 내보내는 본문
+    if (a.cmd === 'curl') {
+      const co = curlOutputs(a.words);
+      if (co.pub) report(['응답 본문 출력 (curl 공개 출력)']);
+      if (!co.hasOut || co.stdout) body = ['응답 본문 출력 (curl 표준 출력)'];
+    } else if (target) {
+      if (isPublicFile(target.w, target.lit)) report([...flow, ...fileMsgs(a.words)]);
+    } else if (a.cmd === 'tee') {
+      body = [...flow, ...fileMsgs(a.words.filter((x) => x.input))];
+      if (operands.some((x) => isPublicFile(x.w, x.lit))) report(body);
+    } else if (isReader(a)) {
+      body = [...flow, ...fileMsgs(a.words)];
+    } else if (a.cmd === 'cp' || a.cmd === 'mv') {
+      const dest = operands.pop();
+      if (dest && isPublicFile(dest.w, dest.lit)) report(fileMsgs(operands));
+    }
+    if (a.pub) report(body);
+    flow = a.away ? [] : body;
+  }
+  return found;
+}
+
 export function publicLogProblems(workflows) {
   const problems = [];
   for (const name of Object.keys(workflows).sort()) {
@@ -262,7 +328,7 @@ export function publicLogProblems(workflows) {
       for (const p of l.pipes) {
         for (const a of p) {
           if (a.cmd !== 'curl') continue;
-          const co = curlOutputs(a.args);
+          const co = curlOutputs(a.words);
           co.files.forEach((f) => files.add(f));
           // 본문이 이미 -o/-O로 갔으면 표준 출력 리다이렉션 파일은 -w 상태값 등이라 응답 파일이 아니다
           if (!co.hasOut || co.stdout) a.outs.filter((f) => f !== '/dev/null').forEach((f) => files.add(f));
@@ -279,11 +345,12 @@ export function publicLogProblems(workflows) {
         for (const a of p) {
           if (a.redir) continue;
           if (isReader(a)) for (const f of files) if (a.args.includes(f)) found.add(`응답 본문 출력 (${f})`);
-          const co = a.cmd === 'curl' ? curlOutputs(a.args) : null;
+          const co = a.cmd === 'curl' ? curlOutputs(a.words) : null;
           const direct = co !== null && (!co.hasOut || co.stdout);
           if (direct && (p.length === 1 || p.slice(1).some(isReader))) found.add('응답 본문 출력 (curl 표준 출력)');
         }
       }
+      for (const p of pipes) for (const m of publicWrites(p, files)) found.add(m);
       for (const m of found) problems.push(`${name}:${line} ${m}`);
       // 주석을 뺀 실제 echo 명령의 인자에 옛 문구가 있을 때만(다른 명령·주석의 문구는 제외)
       const oldEcho = pipes.some((p) => p.some((a) => a.cmd === 'echo' && a.args.join(' ').includes(OLD_EMPTY)));
@@ -791,4 +858,156 @@ test('인용 경계 고정표: 이스케이프·따옴표 ①~⑦', () => {
   const q7 = r`curl -s u -d "x\\" >body.html`; // ⑦ 백슬래시 2개 뒤 닫는 "
   assert.deepEqual(bad(q7), []);
   assert.deepEqual(bad(`${q7}\ncat body.html`), BODY2);
+});
+
+const S = '"$GITHUB_STEP_SUMMARY"';
+const PUB = ['x.yml:1 응답 본문 출력 (curl 공개 출력)'];
+
+test('공개 쓰기 A: curl -o 공개 파일', () => {
+  for (const c of [
+    `curl -s "$u" -o ${S}`,
+    `curl -s "$u" -o${S}`,
+    'curl -s "$u" -o $GITHUB_STEP_SUMMARY',
+    'curl -s "$u" -o "${GITHUB_STEP_SUMMARY}"',
+    `curl -s "$u" --output ${S}`,
+    `curl -s "$u" --output=${S}`,
+    `curl -s "$u" -so ${S}`,
+    `curl -s "$u" -so${S}`,
+    'curl -s "$u" -o /dev/stderr',
+    'curl -s "$u" --output=/dev/stderr',
+    `curl -s "$u" -o ${S} > /dev/null`,
+    `curl -s "$u" -o ${S} | wc -c`,
+    `x=$(curl -s "$u" -o ${S})`,
+    'curl -s "$u" -o /dev/stderr 2>/dev/null', // 과잉 탐지로 고정
+    `curl -s "$u" -o ${S} -w '%{http_code}' > status.txt\ncat status.txt`,
+  ]) {
+    assert.deepEqual(bad(c), PUB, c);
+  }
+});
+
+test('공개 쓰기 B: 표준 출력 본문이 공개 파일로', () => {
+  for (const c of [
+    `curl -s "$u" | tee -a ${S} >/dev/null`,
+    `curl -s "$u" | tee ${S} | wc -c`,
+    `curl -s "$u" | tee copy.txt ${S} > /dev/null`,
+    `curl -s "$u" | tee --append ${S} > /dev/null`,
+    'curl -s "$u" | tee /dev/stderr > /dev/null',
+    `curl -s "$u" | tr a b | tee -a ${S} | wc -c`,
+    `curl -s "$u" | tee copy.txt | tee -a ${S} > /dev/null`,
+    `x=$(curl -s "$u" | tee -a ${S})`,
+    `x=$(curl -s "$u" >> ${S})`,
+    `curl -s "$u" >> ${S} | wc -c`,
+    'curl -s "$u" > /dev/stderr',
+    'curl -s "$u" >&2 | wc -c',
+    'x=$(curl -s "$u" >&2)',
+    `curl -s "$u" | tr a b >> ${S} | wc -c`,
+    `curl -s "$u" | sort -o${S}`,
+  ]) {
+    assert.deepEqual(bad(c), DIRECT, c);
+  }
+});
+
+test('공개 쓰기 C: 응답 파일이 공개 파일로', () => {
+  for (const c of [
+    `cat body.html | tee ${S} >/dev/null`,
+    `tee -a ${S} < body.html > /dev/null`,
+    'cat body.html > /dev/stderr',
+    `x=$(cat body.html >> ${S})`,
+    `cat body.html >> ${S} | wc -c`,
+    `sort -o ${S} body.html`,
+    `sort --output ${S} body.html`,
+    `cat body.html | sort --output=${S}`,
+    `cp body.html ${S}`,
+    `mv -f body.html ${S}`,
+    'cp body.html /dev/stderr',
+  ]) {
+    assert.deepEqual(bad(`${C}${c}`), BODY2, c);
+  }
+});
+
+test('공개 쓰기 D: 정상은 0건', () => {
+  for (const c of [
+    `curl -s "$u" -o '$GITHUB_STEP_SUMMARY'`,
+    String.raw`curl -s "$u" -o \$GITHUB_STEP_SUMMARY`,
+    `curl -s "$u" --output='$GITHUB_STEP_SUMMARY'`,
+    'curl -s "$u" -o "$GITHUB_STEP_SUMMARY.md"',
+    'curl -s "$u" -o /dev/null',
+    'curl -s "$u" -o out.txt',
+    `curl -s "$u" -d ${S} -o /dev/null`,
+    `curl -s "$u" -o /dev/null -w '%{http_code}' | tee -a ${S}`,
+    `curl -s "$u" -o body.html -w '%{http_code}' | tee -a ${S} > /dev/null`,
+    `curl -s "$u" | wc -c | tee -a ${S} > /dev/null`,
+    `curl -s "$u" | grep -q ok | tee -a ${S} > /dev/null`,
+    'curl -s "$u" | tee copy.txt > /dev/null',
+    `curl -s "$u" | tee '$GITHUB_STEP_SUMMARY' > /dev/null`,
+    'curl -s "$u" | tee /dev/stdout > /dev/null',
+    `curl -s "$u" > body.html | tee -a ${S}`,
+    'curl -s "$u" -o /dev/null 2> /dev/stderr',
+    'curl -s "$u" > /dev/null 2>&1',
+    'x=$(curl -s "$u" 2>&1)',
+    `python -m x | tee -a ${S}`,
+  ]) {
+    assert.deepEqual(bad(c), [], c);
+  }
+  for (const c of [
+    `wc -c body.html | tee -a ${S}`,
+    `wc -c < body.html | tee -a ${S} > /dev/null`,
+    `echo ok | tee -a ${S} > /dev/null`,
+    `wc -c body.html >> ${S}`,
+    'wc -c body.html > /dev/stderr',
+    'sort -o out.txt body.html',
+    'cp body.html out.txt',
+    `cp notes.txt ${S}`,
+    `cp body.html '$GITHUB_STEP_SUMMARY'`,
+  ]) {
+    assert.deepEqual(bad(`${C}${c}`), [], c);
+  }
+});
+
+test('공개 쓰기: sort 출력 대상', () => {
+  for (const o of [`-o ${S}`, `-o${S}`, `--output ${S}`, `--output=${S}`, '-o /dev/stderr']) {
+    assert.deepEqual(bad(`${C}x=$(sort ${o} body.html)`), BODY2, o);
+    assert.deepEqual(bad(`${C}x=$(sort body.html ${o})`), BODY2, o);
+    assert.deepEqual(bad(`${C}x=$(sort ${o} < body.html)`), BODY2, o);
+    assert.deepEqual(bad(`${C}x=$(sort ${o} notes.txt)`), [], o);
+  }
+  for (const o of ['-o out.txt', '-oout.txt', '--output out.txt', '--output=out.txt', "-o '$GITHUB_STEP_SUMMARY'"]) {
+    assert.deepEqual(bad(`${C}x=$(sort ${o} body.html)`), [], o);
+    // -o를 쓴 sort 뒤로는 본문이 흐르지 않는다
+    assert.deepEqual(bad(`${C}sort ${o} body.html | tee ${S} | wc -c`), [], o);
+  }
+});
+
+test('공개 쓰기: 겹침·순서·되풀이', () => {
+  // 겹침: 기존 판정과 새 판정이 함께 잡아도 1건, 서로 다른 본문이면 둘 다
+  assert.deepEqual(bad(`curl -s "$u" | tee ${S}`), DIRECT);
+  assert.deepEqual(bad(`${C}cat body.html | tee ${S}`), BODY2);
+  assert.deepEqual(bad(`${C}curl -s "$u" | cat - body.html | tee ${S} > /dev/null`),
+    ['x.yml:2 응답 본문 출력 (curl 표준 출력)', ...BODY2]);
+  // 순서: 저장 줄보다 앞에 있어도 잡고, 흐름은 앞에서 뒤로만 간다
+  assert.deepEqual(bad(`for p in a b; do\ncp body.html ${S}\n${C}done`), BODY2);
+  assert.deepEqual(bad(`${C}cat body.html | wc -c | tee ${S} > /dev/null`), []);
+  assert.deepEqual(bad(`${C}cat body.html | tee ${S} | wc -c`), BODY2);
+  assert.deepEqual(bad(`${C}cp ${S} body.html`), []);
+  assert.deepEqual(bad(`${C}cp body.html ${S} dir`), []);
+  // 표준 출력을 파일로 돌린 명령 뒤로는 흐르지 않는다
+  assert.deepEqual(bad(`${C}cat body.html > out.txt | tee ${S} > /dev/null`), []);
+  assert.deepEqual(bad(`${C}cat body.html > /dev/stderr | tee ${S} > /dev/null`), BODY2);
+  // 되풀이: 앞 파이프의 흐름이 다음 명령에 남지 않는다
+  assert.deepEqual(bad(`curl -s "$u" | tr a b > /dev/null; echo ok | tee -a ${S} > /dev/null`), []);
+  assert.deepEqual(bad(`curl -s "$u" | wc -c; cat notes.txt | tee -a ${S} > /dev/null`), []);
+  // /dev/stdout·-o - 는 표준 출력으로 흐르고, /dev/stderr는 응답 파일이 아니다
+  assert.deepEqual(bad(`curl -s "$u" -o - | tee ${S} > /dev/null`), DIRECT);
+  assert.deepEqual(bad(`${C}cat body.html > /dev/stdout | tee ${S} > /dev/null`), BODY2);
+  assert.deepEqual(bad('curl -s "$u" > /dev/stderr\ncat /dev/stderr'), DIRECT);
+  assert.deepEqual(bad('curl -s "$u" -o /dev/stderr\ncat /dev/stderr'), PUB);
+  // tee의 피연산자는 읽는 파일이 아니다
+  assert.deepEqual(bad(`${C}echo ok | tee body.html ${S} > /dev/null`), []);
+});
+
+test('공개 쓰기: 빈 입력·값 없는 옵션은 예외 없이 처리', () => {
+  for (const c of ['', '   \n\t', 'tee', 'tee >', 'cp', 'mv -f', 'sort -o', 'sort --output', 'cat body.html >']) {
+    assert.deepEqual(bad(c), [], c);
+  }
+  assert.deepEqual(bad('curl -s "$u" -o'), DIRECT);
 });
