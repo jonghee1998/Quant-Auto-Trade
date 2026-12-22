@@ -38,7 +38,7 @@ def test_registry_has_eight_with_line_counts(monkeypatch):
     monkeypatch.setattr(SP, "REGISTRY", {})
     importlib.reload(T14)                                   # 불러오면 REGISTRY에 들어간다
     want = {"TK_RULE_1": 14, "TK_RULE_2": 10, "TK_RULE_3": 14, "TK_RULE_4": 10, "TK_ML_1": 18, "TK_ML_2": 30, "TK_ML_3": 30, "TK_ML_5": 18}
-    assert set(SP.REGISTRY) == set(want)
+    assert set(want) <= set(SP.REGISTRY) and len(SP.REGISTRY) == 14      # 딥러닝 5개·ETC_5는 test_track_scores_dl.py
     for k, n in want.items():
         s = SP.REGISTRY[k]
         assert len(SP.variants(s)) * (1 + 2 * len(s.knobs)) == n, k
@@ -61,7 +61,8 @@ def test_registry_has_eight_with_line_counts(monkeypatch):
 
 
 PAIRS_H = {"TK_RULE_1": (), "TK_RULE_2": (), "TK_RULE_3": ("TK_RULE_1",), "TK_RULE_4": (),
-           "TK_ML_1": (), "TK_ML_2": (), "TK_ML_3": ("TK_ML_2",), "TK_ML_5": ("TK_ML_2",)}
+           "TK_ML_1": (), "TK_ML_2": (), "TK_ML_3": ("TK_ML_2",), "TK_ML_5": ("TK_ML_2",),
+           "TK_DL_1": (), "TK_DL_2": (), "TK_DL_3": (), "TK_DL_4": (), "TK_DL_5": (), "TK_ETC_5": ("TK_RULE_1", "TK_ML_2", "TK_DL_4")}
 
 
 def test_registry_pairs_match_design_h():
@@ -70,7 +71,7 @@ def test_registry_pairs_match_design_h():
     assert got == PAIRS_H
     for k, ps in got.items():                                  # 짝 상대는 같은 트랙의 등록된 테스트
         for p in ps:
-            assert p in got and specs()[p].track == specs()[k].track, (k, p)
+            assert p in got and (specs()[p].track == specs()[k].track or k == "TK_ETC_5"), (k, p)   # ETC_5는 세 트랙 재료와 비교
 
 
 def test_spec_imports_register_in_either_order():
@@ -79,7 +80,7 @@ def test_spec_imports_register_in_either_order():
     for first in ("quant.lab.track.tests14", "quant.lab.track.spec"):
         out = subprocess.run([sys.executable, "-c", f"import {first}; from quant.lab.track import spec; print(len(spec.REGISTRY))"],
                              capture_output=True, text=True, timeout=120)
-        assert out.returncode == 0 and out.stdout.strip() == "8", out.stderr
+        assert out.returncode == 0 and out.stdout.strip() == "14", out.stderr
 
 
 # ---------------------------------------------------------------- ② RULE_1 = round21 V1_VMT

@@ -1,7 +1,7 @@
-"""Fable 설계 #626 1차 14개 중 룰 4개·머신러닝 4개 등록(Step 4/5). 이 모듈을 불러오면 REGISTRY에 들어간다(spec.py 끝에서 불러옴).
+"""Fable 설계 #626 1차 14개 등록(룰 4·머신러닝 4: Step 4/5, 딥러닝 5·ETC_5: Step 5/5). 이 모듈을 불러오면 REGISTRY에 들어간다(spec.py 끝에서 불러옴).
 
 조절값·가설 문장·칸 수는 설계 그대로(결과를 본 뒤 바꾸지 않음). 모두 gated=True — 관문(ids=TK_GATES)이 gates.json에 통과를 적은 테스트만 탐색·확인이 돈다.
-실행은 이 계획 밖(시도 0, 누적 시도 678 그대로). 딥러닝 5개·ETC_5는 다음 스텝.
+실행은 이 계획 밖(시도 0, 누적 시도 678 그대로). 딥러닝 5개·ETC_5는 build_dl_etc가 더한다(Step 5/5).
 """
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import pandas as pd
 
 from quant.lab.track import feats as FE
 from quant.lab.track import kr as KR
+from quant.lab.track import scores_dl as SD
+from quant.lab.track import scores_etc as SE
 from quant.lab.track import scores_ml as SM
 from quant.lab.track import scores_rule as SR
 from quant.lab.track import spec as SP
@@ -99,6 +101,32 @@ def build_specs() -> list:
         ml("TK_ML_5", "트리 부스팅 + 보유 보너스", H0[:-1] + "고, 보유 보너스 효과가 있다(짝 비교 ML_5 − ML_2 > 0)", {"bonus_k": (2, 1, 4)}, SM.score_ml5, SM.fit_ml5,
            pair=("TK_ML_2",)),
     ]
+    out += build_dl_etc(ml_first)
+    return out
+
+
+def build_dl_etc(first) -> list:
+    """딥러닝 5개 + ETC_5(Step 5/5). 특성은 52주 창까지 다 있는 첫 날부터 센다(weekly)."""
+    def fs(cols):
+        return lambda data: FE.feature_start(data, cols, feats=FE.FEATS, weekly=True)
+
+    def dl(id_, name, knobs, score, fit, cols, desc):
+        return SP.TestSpec(id=id_, track="dl", name=name, hypothesis=H0, knobs=knobs, score=score, fit=fit, train=SEED_ROW, first_year=first,
+                           extra_load=FE.make_extra_load(cols), feature_start=fs(cols), **_common(cols, **_b6_report()))
+    flat, tok = FE.BOWL13, FE.B6_COLS
+    out = [
+        dl("TK_DL_1", "MLP(52주 + 특성)", {"hidden": (32, 16, 64), "weight_decay": (0.001, 0.0001, 0.01)}, SD.score_flat, SD.fit_mlp, flat, ""),
+        dl("TK_DL_2", "1D CNN(52주 + 특성)", {"channels": (16, 8, 32), "kernel": (5, 3, 9)}, SD.score_flat, SD.fit_cnn, flat, ""),
+        dl("TK_DL_3", "LSTM(52주 + 특성)", {"hidden": (16, 8, 32)}, SD.score_flat, SD.fit_lstm, flat, ""),
+        dl("TK_DL_4", "트랜스포머(B6 토큰)", {"d_model": (16, 8, 32)}, SD.score_tokens, SD.fit_transformer, tok, ""),
+        dl("TK_DL_5", "그릇 비중 softmax", {"hidden": (32, 16, 64)}, SD.score_tokens, SD.fit_softmax, tok, ""),
+    ]
+    hyp = H0[:-1] + "고, 세 재료를 섞은 효과가 있다(짝 비교 ETC_5 − 세 재료 중 최고 > 0)"
+    # gated=False: 재료 예측 저장이 있어야 돌므로(없으면 판 자료 대기) 재료 테스트(룰·ML_2·DL_4)의 관문이 곧 이 테스트의 관문이다
+    out.append(SP.TestSpec(id="TK_ETC_5", track="etc", name="룰·ML_2·DL_4 백분위 합치기", hypothesis=hyp,
+                           knobs={"w_rule": (1, 0.5, 2), "w_dl": (1, 0.5, 2)}, score=SE.score, train=SEED_ROW, first_year=first,
+                           extra_load=FE.make_extra_load(tok), feature_start=fs(tok), pair_with=("TK_RULE_1", "TK_ML_2", "TK_DL_4"),
+                           **{**_common(tok, **_b6_report()), "gated": False}))
     return out
 
 
