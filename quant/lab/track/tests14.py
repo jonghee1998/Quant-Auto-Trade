@@ -75,6 +75,7 @@ def build_specs() -> list:
         SP.TestSpec(id="TK_RULE_3", track="rule", name="B6 순위 평균 + SPX 추세 필터", hypothesis=H0,
                     knobs={"filter_m": (10, 8, 12), **rule_knobs}, score=SR.rule3, first_year=first_b6,
                     extra_load=FE.make_extra_load(b6), feature_start=_fstart(b6, ("v", "m", "r")), badges=("이미 본 구간",),
+                    pair_with=("TK_RULE_1",),           # 설계 H 짝 비교 RULE_3 − RULE_1(보고만, '덧붙임 효과 없음' 딱지의 근거)
                     **_common(b6, **_b6_report())),
     ]
     r4 = list(FE.RULE4_ETF)

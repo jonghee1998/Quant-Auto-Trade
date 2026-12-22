@@ -50,6 +50,7 @@ def test_registry_has_eight_with_line_counts(monkeypatch):
     assert SP.REGISTRY["TK_ML_2"].first_year == 1943
     assert SP.REGISTRY["TK_RULE_4"].n_e == 3 and SP.REGISTRY["TK_RULE_4"].korea and SP.REGISTRY["TK_RULE_4"].kr_load is KR.kr_load
     assert SP.REGISTRY["TK_ML_3"].pair_with == SP.REGISTRY["TK_ML_5"].pair_with == ("TK_ML_2",)
+    assert SP.REGISTRY["TK_RULE_3"].pair_with == ("TK_RULE_1",)              # 설계 H 짝 비교 RULE_3 − RULE_1
     assert set(FE.B6_ETF) == set(B6) and SP.REGISTRY["TK_RULE_1"].etf_map == FE.B6_ETF
     assert SP.REGISTRY["TK_RULE_2"].etf_map == {FE.QUAL_COL: "QUAL", FE.LVOL_COL: "USMV"}
     assert SP.REGISTRY["TK_RULE_1"].badges == SP.REGISTRY["TK_RULE_3"].badges == ("이미 본 구간",)
@@ -57,6 +58,19 @@ def test_registry_has_eight_with_line_counts(monkeypatch):
     assert SP.REGISTRY["TK_ML_2"].knobs == {"max_depth": (2, 1, 3), "n_estimators": (100, 50, 200)}
     assert SP.REGISTRY["TK_ML_3"].knobs == SP.REGISTRY["TK_ML_2"].knobs
     assert SP.REGISTRY["TK_RULE_1"].knobs["w_val"] == (1 / 3, 1 / 6, 1 / 2)
+
+
+PAIRS_H = {"TK_RULE_1": (), "TK_RULE_2": (), "TK_RULE_3": ("TK_RULE_1",), "TK_RULE_4": (),
+           "TK_ML_1": (), "TK_ML_2": (), "TK_ML_3": ("TK_ML_2",), "TK_ML_5": ("TK_ML_2",)}
+
+
+def test_registry_pairs_match_design_h():
+    """설계 #626 H의 짝 비교(RULE_3−RULE_1, ML_3−ML_2, ML_5−ML_2) 전체 — 빠지거나 다른 테스트에 붙으면 실패."""
+    got = {k: s.pair_with for k, s in specs().items()}
+    assert got == PAIRS_H
+    for k, ps in got.items():                                  # 짝 상대는 같은 트랙의 등록된 테스트
+        for p in ps:
+            assert p in got and specs()[p].track == specs()[k].track, (k, p)
 
 
 def test_spec_imports_register_in_either_order():
@@ -269,6 +283,76 @@ def test_rule1_disc_runs_with_fake_data_14_rows(monkeypatch, tmp_path):
     conn2, store2 = TRN.FakeConn(), TRN.FakeStore()
     assert TR.run(conn2, store2, ["TK_RULE_1"], "disc", "t", tmp_path, lambda s: None) == 0
     assert conn2.rows == []
+
+
+def test_rule3_pair_with_rule1_in_disc_report(monkeypatch, tmp_path):
+    """RULE_3 disc의 보고만 항목에 RULE_3 − RULE_1 짝 비교(같은 시작 해끼리)가 붙고, 평균 ≤ 0일 때만 '덧붙임 효과 없음'.
+    상대 결과가 없거나 틀리면 미확정(None)·딱지 없음. 장부 14줄·평균·유망 판정은 짝 비교와 무관하다."""
+    import copy
+    import dataclasses
+    rets, fx, div, x = _fake_b6_frame()
+    ex = lambda c, s: ({"x": x}, [])                                          # noqa: E731
+    s1 = dataclasses.replace(specs()["TK_RULE_1"], first_year=1995, extra_load=ex)
+    s3 = dataclasses.replace(specs()["TK_RULE_3"], first_year=1995, extra_load=ex)
+    TRN.register(monkeypatch, s1)
+    TRN.register(monkeypatch, s3)
+    TRN.patch_load(monkeypatch, (rets, fx, div))
+    class PutStore(TRN.FakeStore):                                             # 쓴 disc.json을 다시 읽는 가짜 저장소
+        def get_json(self, key, default=None):
+            return self.puts.get(key, default)
+    store = PutStore()
+    store.puts["lab/track/gates.json"] = {"tests": {"TK_RULE_1": {"pass": True}, "TK_RULE_3": {"pass": True}}}
+
+    def run3():
+        conn = TRN.FakeConn()
+        assert TR.run(conn, store, ["TK_RULE_3"], "disc", "t", tmp_path, lambda s: None) == 0
+        rows = conn.results("disc")
+        assert len(rows) == 14 and all(r["strategy"].startswith("TK_RULE_3") for r in rows)
+        js = store.puts["lab/track/TK_RULE_3/disc.json"]
+        verdict = {k: (c["mean"], c["promising"], c["neighbors"]) for k, c in js["cells"].items()}
+        return js["cells"], verdict, [r["metrics"]["mean"] for r in rows]
+
+    # 순서 RULE_3 먼저(RULE_1 결과 없음) → 미확정, 0으로 대체하지 않음
+    cells0, verdict0, means0 = run3()
+    for c in cells0.values():
+        assert c["report_only"]["pairs"] == {"TK_RULE_1": None}
+        assert "덧붙임 효과 없음" not in c["report_only"]["badges"]
+    # 순서 RULE_1 먼저 → RULE_3: RULE_1 실제 결과와 같은 시작 해끼리
+    assert TR.run(TRN.FakeConn(), store, ["TK_RULE_1"], "disc", "t", tmp_path, lambda s: None) == 0
+    d1 = copy.deepcopy(store.puts["lab/track/TK_RULE_1/disc.json"])
+    cells, verdict, means = run3()
+    assert verdict == verdict0 and means == means0
+    for name, c in cells.items():
+        p = c["report_only"]["pairs"]["TK_RULE_1"]
+        mine = {int(y): v for y, v in c["windows"].items() if v is not None}
+        other = {int(y): v for y, v in d1["cells"][name.replace("TK_RULE_3", "TK_RULE_1")]["windows"].items() if v is not None}
+        ys = sorted(set(mine) & set(other))
+        assert ys and p["n"] == len(ys)
+        assert p["mean"] == pytest.approx(sum(mine[y] - other[y] for y in ys) / len(ys))
+        assert ("덧붙임 효과 없음" in c["report_only"]["badges"]) == (p["mean"] <= 0)
+
+    def with_rule1(fn):
+        js = copy.deepcopy(d1)
+        for nm, c in js["cells"].items():
+            c["windows"] = {y: fn(nm, y, v) for y, v in c["windows"].items()}
+        store.puts["lab/track/TK_RULE_1/disc.json"] = js
+        return run3()
+
+    # 경계: 상대가 크게 높음(평균 < 0) · 정확히 같음(= 0) → 딱지, 상대가 크게 낮음(> 0) → 딱지 없음
+    mine_by = {nm.replace("TK_RULE_3", "TK_RULE_1"): c["windows"] for nm, c in cells.items()}
+    for fn, want in ((lambda nm, y, v: 5.0, True), (lambda nm, y, v: mine_by[nm].get(y), True), (lambda nm, y, v: -5.0, False)):
+        cs, vd, ms = with_rule1(fn)
+        assert vd == verdict0 and ms == means0
+        for c in cs.values():
+            p = c["report_only"]["pairs"]["TK_RULE_1"]
+            assert p is not None and (("덧붙임 효과 없음" in c["report_only"]["badges"]) is want), (want, p)
+    # 빈 값: 상대 windows가 모두 None(겹치는 해 없음) → 미확정
+    cs, _, _ = with_rule1(lambda nm, y, v: None)
+    assert all(c["report_only"]["pairs"]["TK_RULE_1"] is None and "덧붙임 효과 없음" not in c["report_only"]["badges"] for c in cs.values())
+    # 실패: 다른 id가 적힌 파일 → 모름
+    store.puts["lab/track/TK_RULE_1/disc.json"] = {**d1, "id": "TK_RULE_2"}
+    cs, _, _ = run3()
+    assert all(c["report_only"]["pairs"] == {"TK_RULE_1": None} for c in cs.values())
 
 
 # ---------------------------------------------------------------- ⑧ ML_3 거시 없음 → 자료 대기
