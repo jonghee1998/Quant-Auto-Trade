@@ -145,14 +145,43 @@ def _macro_store():
 def test_macro_uses_prev_month_rate_and_two_months_prices():
     m, bad = FE.macro_table(_macro_store())
     assert bad == []
-    row = m.loc["2001-06-01"]                                                    # 달 t = 17번째(0부터) → 금리는 16, 물가는 15
-    assert row["term"] == pytest.approx((2 * 16 + 50) - 16)
-    assert row["d6"] == pytest.approx(16 - 10)
-    assert row["credit"] == pytest.approx(1 + 0.01 * 16)
+    row = _macro_at(m, "2001-06-01")                                             # 달 t = 17번째(0부터): FRED 금리는 공개일(관측 + 45일) 기준 15번째, 물가는 전전달(15)
+    assert row["term"] == pytest.approx((2 * 15 + 50) - 15)
+    assert row["d6"] == pytest.approx(15 - 9)
+    assert row["credit"] == pytest.approx(1 + 0.01 * 15)
     assert row["infl"] == pytest.approx((100 + 15 ** 2) / (100 + 3 ** 2) - 1)       # CPI[15] / CPI[3] - 1
-    assert m.loc["2001-06-01"].equals(m.loc["2001-06-01"])
     _, bad = FE.macro_table(FS())
     assert bad                                                                    # 파일 없음 → 못 읽음
+
+
+def _macro_at(m, d):
+    return m.reindex([pd.Timestamp(d)], method="ffill").iloc[0]
+
+
+def test_macro_respects_release_dates_mid_month():
+    m, _ = FE.macro_table(_macro_store())
+    # 관측 15(2001-04-01)는 2001-05-16, 관측 16(2001-05-01)은 2001-06-15에 공개
+    assert _macro_at(m, "2001-06-14")["credit"] == pytest.approx(1 + 0.01 * 15)   # 공개 하루 전: 앞 값
+    assert _macro_at(m, "2001-06-15")["credit"] == pytest.approx(1 + 0.01 * 16)   # 공개 당일부터 새 값
+    assert _macro_at(m, "2001-06-01")["d6"] == pytest.approx(15 - 9)              # 달 초에 전달 값을 미리 보지 않음
+    assert _macro_at(m, "2001-06-15")["d6"] == pytest.approx(16 - 10)
+    assert np.isnan(_macro_at(m, "1999-01-01")["credit"])                         # 공개 전에는 값 없음
+    st = _macro_store()                                                           # 값이 있다가 다음 관측이 비면 NaN 유지(앞 값으로 채우지 않음)
+    f = st.frames["longrun/fred_BAA.parquet"]
+    f.loc[f["date"] == pd.Timestamp("2001-05-01"), "value"] = np.nan
+    m2, _ = FE.macro_table(st)
+    assert _macro_at(m2, "2001-06-14")["credit"] == pytest.approx(1 + 0.01 * 15)
+    assert _macro_at(m2, "2001-06-20")["credit"] != _macro_at(m2, "2001-06-20")["credit"]
+
+
+def test_macro_without_release_column_falls_back_to_45_days():
+    st = _macro_store()
+    for k in ("longrun/fred_TB3MS.parquet", "longrun/fred_BAA.parquet", "longrun/fred_AAA.parquet"):
+        st.frames[k] = st.frames[k].drop(columns=["release_date"])
+    m, bad = FE.macro_table(st)
+    assert bad == []
+    assert _macro_at(m, "2001-06-14")["credit"] == pytest.approx(1 + 0.01 * 15)
+    assert _macro_at(m, "2001-06-15")["credit"] == pytest.approx(1 + 0.01 * 16)
 
 
 # ---------------------------------------------------------------- ④ SPX 고정값 ⑤ m은 결정 달을 뺌
@@ -197,6 +226,32 @@ def test_train_samples_use_13_bowls_candidates_b6():
     assert all(c in FE.BOWL13 for c in w.cols)
 
 
+def _drop_hold(col, day):
+    d = {k: (v.copy() if hasattr(v, "copy") else v) for k, v in DATA.items()}
+    d["rets"].loc[pd.Timestamp(day), col] = np.nan
+    return d
+
+
+def test_train_samples_drop_labels_with_missing_returns_inside_hold():
+    c = FE.B6["HITEC"]
+    base = FE.train_samples(DATA, CTX)
+    i = [k for k, (dd, cc) in enumerate(zip(base.dates, base.cols)) if cc == c and dd.year == 1940 and dd.month == 6][0]
+    dec = base.dates[i]
+    mid = DATA["rets"].index[DATA["rets"].index.searchsorted(dec) + 10]           # 보유 중간 날
+    nxt = DATA["rets"].index[DATA["rets"].index.searchsorted(dec) + 1]            # 체결일(구간 첫 수익은 체결일 뒤부터)
+    for col, day, gone in ((c, mid, True), (SPX, mid, True)):
+        s = FE.train_samples(_drop_hold(col, day), CTX)
+        assert not any(dd == dec and cc == c for dd, cc in zip(s.dates, s.cols)) or not gone
+        if col == SPX:
+            assert not any(dd == dec for dd in s.dates)                           # SPX가 비면 그날 표본이 모두 빠짐
+    end = DATA["rets"].index[DATA["rets"].index.searchsorted(pd.Timestamp(1940, 8, 1))]
+    s = FE.train_samples(_drop_hold(c, end), CTX)
+    assert not any(dd == dec and cc == c for dd, cc in zip(s.dates, s.cols))
+    other = [cc for dd, cc in zip(s.dates, s.cols) if dd == dec]
+    assert other and c not in other                                               # 다른 그릇 표본은 남는다
+    assert any(dd == dec and cc == c for dd, cc in zip(base.dates, base.cols)) and nxt > dec
+
+
 def test_empty_returns_gives_no_samples():
     ctx = {**CTX}
     empty = {"rets": pd.DataFrame(columns=[*FE.BOWL13, SPX], index=pd.DatetimeIndex([])), "x": None, "macro": None}
@@ -223,6 +278,25 @@ def test_feature_start_and_first_year():
     assert FE.feature_start(DATA, FE.B6_COLS, macro=True, weekly=True) >= fs
     nox = {"rets": DATA["rets"]}
     assert FE.feature_start(nox, FE.B6_COLS) is None                           # v가 없으면 특성이 다 있는 날이 없다
+
+
+def test_feature_start_uses_only_requested_feats():
+    p = FE.Panel(DATA, FE.B6_COLS)
+    mr = FE.feature_start(nox := {"rets": DATA["rets"]}, FE.B6_COLS, feats=("m", "r"))
+    assert mr is not None and mr < pd.Timestamp("1939-07-01")                  # x 없이도 m·r이 찬 날
+    full = pd.DataFrame({k: p.f[k][p.cols].notna().all(axis=1) for k in ("m", "r")}).all(axis=1)
+    assert mr == full[full].index[0]
+    assert FE.feature_start(nox, FE.B6_COLS) is None                           # 기본값(5개 모두)은 예전과 같음
+    rets = DATA["rets"]
+    for cols in ([FE.QUAL_COL, FE.LVOL_COL], list(FE.RULE4_ETF)):              # RULE_2(OP·VAR)·RULE_4(업종 10개)
+        r2 = pd.DataFrame(rets[FE.B6_COLS[0]].to_numpy()[:, None].repeat(len(cols) + 1, 1), index=rets.index, columns=[*cols, SPX])
+        r2[SPX] = rets[SPX]
+        fs = FE.feature_start({"rets": r2}, cols, feats=("m", "r"))
+        assert fs is not None
+        mm = FE.Panel({"rets": r2}, cols)
+        ok = mm.f["m"][mm.cols].notna().all(axis=1) & mm.f["r"][mm.cols].notna().all(axis=1)
+        assert fs == ok[ok].index[0] and fs == pd.Timestamp("1930-12-01")       # mom_m(11)·trend_m(10)이 찬 첫 날
+    assert FE.feature_start(DATA, FE.B6_COLS, feats=("v", "m", "r")) >= pd.Timestamp("1939-07-01")
 
 
 # ---------------------------------------------------------------- ⑦ etf_map 키

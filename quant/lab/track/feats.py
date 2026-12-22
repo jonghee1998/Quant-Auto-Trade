@@ -112,6 +112,9 @@ def bm_x(store, cols) -> tuple[pd.DataFrame, list[str]]:
     return pd.DataFrame(xs).sort_index(), []
 
 
+FRED_LAG_DAYS = 45                                 # quant.ingest.longrun과 같은 규칙(관측 달 1일 + 45일에 알았다고 본다)
+
+
 def _monthly_series(df: pd.DataFrame, series: str) -> pd.Series:
     d = df[df["series"] == series]
     s = pd.Series(pd.to_numeric(d["value"], errors="coerce").to_numpy(float), index=pd.PeriodIndex(pd.to_datetime(d["date"]), freq="M"))
@@ -119,8 +122,20 @@ def _monthly_series(df: pd.DataFrame, series: str) -> pd.Series:
     return s.replace([np.inf, -np.inf], np.nan)
 
 
+def _release_series(df: pd.DataFrame, series: str) -> pd.Series:
+    """관측 달 → 공개일. release_date 열이 없거나 빈 줄은 관측 달 1일 + 45일."""
+    d = df[df["series"] == series]
+    idx = pd.PeriodIndex(pd.to_datetime(d["date"]), freq="M")
+    if "release_date" in d.columns:
+        rel = pd.Series(pd.to_datetime(d["release_date"]).to_numpy(), index=idx)
+    else:
+        rel = pd.Series(pd.NaT, index=idx, dtype="datetime64[ns]")
+    return rel[~rel.index.duplicated(keep="last")].sort_index()
+
+
 def macro_table(store) -> tuple[pd.DataFrame, list[str]]:
-    """거시 4개(term·d6·infl·credit). 인덱스 = 그달 1일(그달 내내 쓸 수 있음): 금리는 전달 값, 물가는 전전달 값."""
+    """거시 4개(term·d6·infl·credit). 인덱스 = 값을 알게 되는 날(공개일): FRED 금리는 release_date(없으면 관측 달 1일 + 45일),
+    Shiller 금리는 다음 달 1일, 물가는 전전달 1일. 결정 날 d의 값은 인덱스 ≤ d인 마지막 줄(Panel이 앞으로 채움)."""
     try:
         from quant.ingest import longrun as L
     except Exception:  # noqa: BLE001
@@ -144,14 +159,27 @@ def macro_table(store) -> tuple[pd.DataFrame, list[str]]:
         return pd.DataFrame(), ["거시 계열 비었음"]
     lo = min(p.index.min() for p in parts)
     hi = max(p.index.max() for p in parts)
-    pr = pd.period_range(lo, hi + 2, freq="M")
+    pr = pd.period_range(lo, hi, freq="M")
     tb3, baa, aaa, gs10, cpi = (p.reindex(pr) for p in parts)
-    term = (gs10 - tb3).shift(1)                       # 달 t 행 = t−1달 값
-    d6 = (tb3 - tb3.shift(6)).shift(1)
-    credit = (baa - aaa).shift(1)
-    infl = (cpi / cpi.shift(12) - 1.0).shift(2)        # 물가는 t−2달 값
-    out = pd.DataFrame({"term": term, "d6": d6, "infl": infl, "credit": credit})
-    out.index = pr.to_timestamp()                       # 달 시리즈(기간 색인)를 그달 1일(날짜 색인)로
+    start = pr.start_time
+    fred_av = {}
+    for key, nm in (("tb3", "TB3MS"), ("baa", "BAA"), ("aaa", "AAA")):
+        rel = _release_series(got[f"fred_{nm}"], nm).reindex(pr)
+        fred_av[key] = pd.Series(rel.to_numpy(dtype="datetime64[ns]"), index=pr).fillna(pd.Series(start + pd.Timedelta(days=FRED_LAG_DAYS), index=pr))
+    nxt = pd.Series((pr + 1).start_time, index=pr)      # Shiller 금리: 다음 달 1일부터
+    nxt2 = pd.Series((pr + 2).start_time, index=pr)     # 물가: 전전달 값 → 2달 뒤 1일부터
+    feats = {
+        "term": (gs10 - tb3, pd.concat([nxt, fred_av["tb3"]], axis=1).max(axis=1)),
+        "d6": (tb3 - tb3.shift(6), fred_av["tb3"]),
+        "credit": (baa - aaa, pd.concat([fred_av["baa"], fred_av["aaa"]], axis=1).max(axis=1)),
+        "infl": (cpi / cpi.shift(12) - 1.0, nxt2),
+    }
+    cols = {}
+    for k, (val, av) in feats.items():
+        s = pd.Series(val.to_numpy(float), index=pd.DatetimeIndex(av.to_numpy()))
+        cols[k] = s[~s.index.duplicated(keep="last")].sort_index()
+    ev = sorted(set().union(*(c.index for c in cols.values())))
+    out = pd.DataFrame({k: c.reindex(ev, method="ffill") for k, c in cols.items()}, index=pd.DatetimeIndex(ev))
     out = out.replace([np.inf, -np.inf], np.nan)
     out = out[out.index <= R.LAST]
     return (out, []) if np.isfinite(out.to_numpy(float)).any() else (pd.DataFrame(), ["거시 값 없음"])
@@ -310,11 +338,13 @@ def panel_for(data: dict, cols, mom_m: int = MOM_M, trend_m: int = TREND_M) -> P
     return p
 
 
-def feature_start(data: dict, cols, macro: bool = False, weekly: bool = False, mom_m: int = MOM_M, trend_m: int = TREND_M):
-    """특성이 그릇 모두에 다 있는 첫 날(없으면 None). 학습 길이(all·y10·y5)를 이 날부터 센다."""
+def feature_start(data: dict, cols, macro: bool = False, weekly: bool = False, mom_m: int = MOM_M, trend_m: int = TREND_M,
+                  feats=FEATS):
+    """테스트가 쓰는 특성(feats, 기본 5개 모두)이 그릇 모두에 다 있는 첫 날(없으면 None). 학습 길이(all·y10·y5)를 이 날부터 센다.
+    규칙 테스트는 쓰는 특성만 준다: RULE_1·3 ('v','m','r') · RULE_2·4 ('m','r')."""
     p = Panel(data, cols, mom_m, trend_m)
     ok = np.ones(len(p.days), bool)
-    for k in FEATS:
+    for k in feats:
         ok &= p.f[k][p.cols].notna().all(axis=1).to_numpy()
     if macro:
         ok &= (p.macro.notna().all(axis=1).to_numpy() if p.macro is not None else False)
@@ -386,6 +416,8 @@ def train_samples(train_data: dict, ctx: dict, *, cols=BOWL13, weekly_samples: b
     n = len(days)
     Xs, Ws, ys, ds, cs = [], [], [], [], []
     lv = p.lv
+    nn = p.logr.isna().cumsum()
+    nn = {c: nn[c].to_numpy() for c in nn.columns}                           # 열별 빈 수익 누적 개수(구간 완전성 검사)
     for i in sel:
         if weekly_samples:
             j = int(days.searchsorted(days[i] + pd.DateOffset(months=h), side="right") - 1)
@@ -401,11 +433,15 @@ def train_samples(train_data: dict, ctx: dict, *, cols=BOWL13, weekly_samples: b
         win = p.weekly(days[i]) if seq else None
         if seq and win is None:
             continue
+        if nn[SPX][fe] - nn[SPX][fi] > 0:                                    # 보유 구간 안에 SPX 수익이 빈 날이 있으면 정답을 모름
+            continue
         spx_ret = float(np.expm1(lv[SPX].iloc[fe] - lv[SPX].iloc[fi]))
         for ci, c in enumerate(p.cols):
             row = feat.loc[c, names].to_numpy(float)
             lab = float(np.expm1(lv[c].iloc[fe] - lv[c].iloc[fi])) - spx_ret
             if not (np.isfinite(row).all() and np.isfinite(lab)):
+                continue
+            if nn[c][fe] - nn[c][fi] > 0:                                    # 그릇도 마찬가지(빈 날을 0으로 치지 않음)
                 continue
             if seq and not np.isfinite(win[:, ci, :]).all():
                 continue
