@@ -1,0 +1,694 @@
+"""새 기준 트랙 테스트 실행기(규칙 8 (14)·(16)): lab-kr ids=TK_… period=dev(탐색)/valid(확인).
+
+stage 'disc'(탐색): 판 + 판마다의 이웃을 모두 돌려 실행마다 장부에 한 줄(period 'disc') → R2 lab/track/<id>/disc.json.
+stage 'oos'(확인): disc.json에서 유망 판만 → 자료 전부 있는지 확인 → '<id>_OOS' 잠금 → 미국(그릇·ETF)·한국 확인 → R2 lab/track/<id>/oos.json.
+모름(파일 없음·읽기 예외·형식 오류·자료 대기)은 늘 실패 쪽 — 잠그지도 돌리지도 않는다. 공개 로그·md에는 수익률·비율·건수·날짜·지수 이름만.
+"""
+from __future__ import annotations
+
+import dataclasses as _dc
+import datetime as _dt
+import hashlib
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from quant.lab.registry import DbRegistry, Experiment
+from quant.lab.track import book as B
+from quant.lab.track import cache as CA
+from quant.lab.track import data as TD
+from quant.lab.track import report as RP
+from quant.lab.track import rules as R
+from quant.lab.track import schedule as SC
+from quant.lab.track import scores_etc as ETC
+from quant.lab.track import spec as SP
+from quant.lab.track import verdict as V
+from quant.lab.track import windows3 as W3
+
+DOC_TRIALS = 678            # 문서(LAB_RESULTS) 기준 누적 시도 — DB가 이보다 적게 세어도 이 밑으로는 내리지 않는다
+WAIT = "자료 대기"
+
+
+def _n(x):
+    """JSON용: 유한한 수만 그대로, 나머지(NaN·inf·None)는 None."""
+    return float(x) if isinstance(x, (int, float, np.integer, np.floating)) and not isinstance(x, bool) and math.isfinite(x) else None
+
+
+def _kind_fn(spec: SP.TestSpec, etf_cols=frozenset()):
+    if spec.kind_of is not None:
+        base = spec.kind_of
+    else:
+        def base(c):
+            return "bowl" if "/" in str(c) else ("us_etf" if c in spec.etf_tickers else None)
+    return lambda c: "us_etf" if c in etf_cols else base(c)
+
+
+def _tickers(spec: SP.TestSpec) -> list[str]:
+    extra = ["SPY", *spec.etf_map.values()] if spec.etf_map else []
+    return list(dict.fromkeys([*spec.etf_tickers, *extra]))
+
+
+def _prior_trials(conn) -> int:
+    """실행 전 누적 시도(잠금·최종 평가 제외). 읽지 못하면 예외 — 모르면 돌지 않는다."""
+    from quant.kr.oneshot import NOT_LOCK
+    with conn.cursor() as cur:
+        cur.execute("select count(*) from experiments where not final and " + NOT_LOCK)
+        return max(DOC_TRIALS, int(cur.fetchone()[0]))
+
+
+def _cut_at(x, end):
+    """표(날짜 인덱스 DataFrame·Series)를 end까지만. 날짜 인덱스가 없는 값은 그대로."""
+    if isinstance(x, (pd.DataFrame, pd.Series)) and isinstance(x.index, pd.DatetimeIndex):
+        return x.loc[:end]
+    return x
+
+
+class _Lazy:
+    """해마다 모델: 처음 쓸 때만 학습한다(캐시가 있으면 학습하지 않음)."""
+
+    def __init__(self, f):
+        self.f, self.done, self.v = f, False, None
+
+    def get(self):
+        if not self.done:
+            self.v, self.done = self.f(), True
+        return self.v
+
+
+def _models(spec, score_data, rebal, train, knobs):
+    """해마다 재학습할 모델 {예측 해: _Lazy}. 재학습이 없는 룰(또는 fit 없음)은 None.
+    fit(train_data, knobs, ctx): train_data는 score_data의 모든 표를 학습 끝 날(tr_e)에서 자른 사전(모델이 스스로 자르지 않음)."""
+    if train is None or spec.fit is None:
+        return None
+    rets = score_data["rets"]
+    fs = spec.feature_start(score_data) if spec.feature_start is not None else None
+    h = 1 if rebal == "M" else 3
+    out = {}
+    for tr_s, tr_e, pr_s, _ in SC.train_slices(rets.index, train, h, fs):
+        ctx = {"rebal": rebal, "h": h, "train": train, "feature_start": fs, "tr_s": tr_s, "tr_e": tr_e}
+        out[int(pr_s.year)] = _Lazy(lambda ctx=ctx, tr_e=tr_e: spec.fit({k: _cut_at(v, tr_e) for k, v in score_data.items()}, knobs, ctx))
+    return out
+
+
+def _is_etc(spec) -> bool:
+    return getattr(spec.score, "__wrapped__", spec.score) is ETC.score
+
+
+def _model_years(spec, score_data, cell, knobs):
+    """이 판이 해마다 학습한 모델의 예측 해(정렬 목록). 학습 없는 판은 []. 학습하지 않고 계산 — ETC_5가 재료 구간을 맞추는 데 쓴다."""
+    m = _models(spec, score_data, cell[0], cell[1], knobs)
+    return sorted(m) if m else []
+
+
+def _etc_wait_cells(store, spec, cells, stage, tags=("",)):
+    """ETC_5 같은 합치기 테스트의 판 중 재료 결과·예측 저장(꼬리표마다)을 못 읽는 판(자료 대기). 다른 테스트는 []."""
+    if not _is_etc(spec):
+        return []
+    out = []
+    for c in cells:
+        try:
+            infos = ETC.ingredient_infos(store, c, stage, tags[0])
+            have = ETC.eligible_years(infos)
+            need = set()
+            for y in W3.start_years(stage, spec.first_year):          # _table이 실제로 읽는 해: 시작해 앞 해 12월부터 구간 끝해까지
+                span = range(y - 1, y + R.WINDOW_YEARS)
+                if all(k in have for k in span):
+                    need.update(span)
+            if not need:                                              # 두 재료가 함께 예측한 구간이 하나도 없으면 빈 결과로 끝나므로 자료 대기
+                raise ETC.IngredientWait("쓸 수 있는 구간 없음")
+            for tag in tags:
+                ETC.check_predictions(store, c, stage, tag, need)
+        except ETC.IngredientWait:
+            out.append(c)
+    return out
+
+
+def _etc_tags(spec):
+    """확인에서 이 테스트가 읽을 예측 저장 꼬리표: 미국 그릇('') + ETF 판('etf') + 한국('kr')."""
+    return ("",) + (("etf",) if spec.etf_map else ()) + (("kr",) if spec.korea else ())
+
+
+def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset(), cache_ctx=None):
+    """cache_ctx = (저장소, 코드 sha, 자료 꼬리표) — 있으면 해마다 결정일 점수를 저장·재사용한다(보유 목록을 받는 점수는 제외)."""
+    rebal, train = cell
+    models = _models(spec, score_data, rebal, train, values)
+    years = W3.start_years(stage, spec.first_year)
+    have = None if models is None else set(models)
+    is_etc = bool(cache_ctx) and _is_etc(spec)
+    if is_etc:                                        # ETC_5: 재료 예측 저장을 읽을 곳을 알려 주고, 두 재료가 모두 예측한 해의 구간만 쓴다
+        have = set(ETC.eligible_years(ETC.bind(cache_ctx[0], stage, cache_ctx[2], cell)))
+    if have is not None:                              # 첫날 점수(앞 해 12월)부터 끝까지 모델(재료 예측)이 있는 구간만
+        years = [y for y in years if all(k in have for k in range(y - 1, y + R.WINDOW_YEARS))]
+
+    with_held = B.accepts_held(spec.score, 5, varargs=False)
+    yc = CA.YearCache(cache_ctx[0], spec.id, cell, values, cache_ctx[1], cache_ctx[2]) if (cache_ctx and models is not None and not with_held) else None
+    last = [None]
+
+    def decide(d, held=()):
+        y = int(d.year)
+        if yc is not None:
+            if last[0] is not None and last[0] != y:
+                yc.flush(last[0])                     # 해가 바뀌면 앞 해를 저장 — 끊겨도 이어 돌 수 있게
+            last[0] = y
+            hit = yc.get(d)
+            if hit is not None:
+                return hit
+        m = None if models is None else models[y].get()
+        sc = spec.score(d, score_data, values, m, list(held)) if with_held else spec.score(d, score_data, values, m)
+        if yc is not None:
+            yc.put(d, sc)
+        return sc
+    try:
+        return W3.table(book_rets, fx, div, years, decide, spec.n_e, spec.n_s, rebal, _kind_fn(spec, etf_cols),
+                        us_calendar=(stage == "oos_us"))
+    finally:
+        if yc is not None:
+            yc.flush()
+
+
+def _safe_table(*a, **k):
+    """실행 하나. 계산 오류는 삼키지 않고 기록하되 평균은 NaN(통과 아님)으로 — 오류 이름만 남긴다."""
+    try:
+        return _table(*a, **k), None
+    except Exception as e:  # noqa: BLE001
+        return [], f"{type(e).__name__}"
+
+
+def _etf_rets(spec, rets):
+    """실제 ETF 판 자료: 열 이름은 그대로 두고 내용을 미국 ETF 수정 종가 수익으로 바꾼다(SPX는 SPY). 없으면 None."""
+    need = ["SPY", *spec.etf_map.values()]
+    if any(t not in rets.columns for t in need):
+        return None, set()
+    r = rets.copy()
+    r["SPX"] = rets["SPY"]
+    for col, t in spec.etf_map.items():
+        r[col] = rets[t]
+    return r, set(spec.etf_map)
+
+
+def _etf_score_data(spec, rets, score_data):
+    """확인의 실제 ETF 판 점수 자료(규칙 8 G): 수익 열은 ETF 수정 종가 수익 — 상장 전 기간은 같은 그릇(SPX는 켄 프렌치 시장) 수익을 이어 붙인다.
+    spec.etf_lag_extra의 표(BE/ME)는 6개월 늦춘다(ETF 시대에는 6개월 늦게 알 수 있던 값만). 매매(장부) 자료는 _etf_rets(상장 전 NaN)가 따로 만든다.
+    ETF 열이 없으면 None."""
+    need = ["SPY", *spec.etf_map.values()]
+    if any(t not in rets.columns for t in need):
+        return None
+    r = rets.copy()
+    for col, t in [("SPX", "SPY"), *spec.etf_map.items()]:
+        first = rets[t].first_valid_index()
+        if first is None:
+            return None
+        pre = rets.index < first
+        r[col] = rets[t].where(~pre, rets[col])
+    sd = {**score_data, "rets": r}
+    for name in spec.etf_lag_extra:
+        t = score_data.get(name)
+        if isinstance(t, (pd.DataFrame, pd.Series)) and isinstance(t.index, pd.DatetimeIndex):
+            t = t.copy()
+            t.index = t.index + pd.DateOffset(months=6)
+            sd[name] = t
+    return sd
+
+
+def _data_version(meta):
+    return "|".join(f"{k}:{(v or 'none')[:8]}" for k, v in sorted((meta.get("sha") or {}).items())) or "none"
+
+
+def _load_extra(conn, store, spec):
+    """spec.extra_load → ({이름: 표}, 못 읽은 이름 목록). 2025-06-30 뒤 줄은 버리고, 표가 아니거나 유한 값이 하나도 없는 표는 못 읽음."""
+    if spec.extra_load is None:
+        return {}, []
+    try:
+        got = spec.extra_load(conn, store)
+        tabs, bad = got
+        bad = [str(b) for b in (bad or [])]
+        if not isinstance(tabs, dict):
+            return {}, bad + ["추가 자료 형식 오류"]
+    except Exception as e:  # noqa: BLE001
+        return {}, [f"추가 자료 읽기 실패({type(e).__name__})"]
+    out = {}
+    for name, t in tabs.items():
+        try:
+            if not isinstance(t, (pd.DataFrame, pd.Series)):
+                raise TypeError
+            t = t.copy()
+            if not isinstance(t.index, pd.DatetimeIndex):
+                # 숫자·불리언 색인은 1970년 나노초로 읽히므로 날짜가 아님 → 못 읽음. 글자(날짜 문자열) 색인만 변환
+                if not (pd.api.types.is_object_dtype(t.index) or pd.api.types.is_string_dtype(t.index)):
+                    raise TypeError("날짜 색인 아님")
+                if not all(isinstance(x, (str, pd.Timestamp, _dt.date)) for x in t.index):
+                    raise TypeError("날짜 색인 아님")
+                t.index = pd.DatetimeIndex(pd.to_datetime(t.index))
+            if t.index.hasnans or len(t.index) == 0:
+                raise ValueError("날짜 비었음")
+            t = t.loc[t.index <= R.LAST].sort_index()
+            ok = np.isfinite(pd.DataFrame(t).apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)).any()
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            out[str(name)] = t
+        else:
+            bad.append(str(name))
+    return out, bad
+
+
+def _load(conn, store, spec):
+    rets, fx, div, meta = TD.load(conn, store, spec.ff_names, _tickers(spec))
+    extra, extra_bad = _load_extra(conn, store, spec)
+    missing = list(meta.get("missing") or []) + extra_bad
+    return rets, fx, div, meta, missing, extra
+
+
+def _write(out, name, md, js):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{name}.md").write_text(md, encoding="utf-8")
+    (out / f"{name}.json").write_text(json.dumps(js, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+
+
+def _pct(x):
+    return "—" if _n(x) is None else f"{x * 100:+.2f}%p"
+
+
+def _gate_ok(store, spec, log, sha) -> bool:
+    """gated 스펙은 관문(TK_GATES)이 gates.json에 '통과'를 적은 경우에만 돈다. 없음·읽기 실패·형식 오류는 모름 → 돌지 않음."""
+    if not spec.gated:
+        return True
+    try:
+        js = store.get_json("lab/track/gates.json", None)
+        t = ((js or {}).get("tests") or {}).get(spec.id) if isinstance(js, dict) else None
+        ok = isinstance(t, dict) and t.get("pass") is True and isinstance(sha, str) and bool(sha) and js.get("sha") == sha  # 관문이 잰 코드(sha)와 지금 돌릴 코드가 같을 때만
+    except Exception:  # noqa: BLE001
+        ok = False
+    if not ok:
+        log(f"{spec.id}: 관문 미통과(gates.json 없음·코드 sha 다름 포함) → 실행 안 함, 기록 없음")
+    return ok
+
+
+def _clean(x):
+    """JSON용 재귀 정리: 비유한 수는 None."""
+    if isinstance(x, dict):
+        return {str(k): _clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        return float(x) if math.isfinite(x) else None
+    if isinstance(x, np.integer):
+        return int(x)
+    return x
+
+
+def _wrap_score(spec, fn, **kw):
+    """spec.score를 fn(scores) → scores로 감싼 스펙(인자 수는 그대로: 5개 받으면 보유 목록도 넘김)."""
+    inner = spec.score
+    if B.accepts_held(inner, 5, varargs=False):
+        def sc(d, data, knobs, model, held):
+            return fn(inner(d, data, knobs, model, held))
+    else:
+        def sc(d, data, knobs, model):
+            return fn(inner(d, data, knobs, model))
+    sc.__wrapped__ = inner
+    return _dc.replace(spec, score=sc, **kw)
+
+
+def _pair_cell_name(pid, cell):
+    """짝 상대 테스트 pid에서 내 판(rebal, train)과 맞는 판 이름. 상대가 룰(train 없음)이면 같은 rebal의 'rule' 판,
+    상대에 내 train이 있으면 같은 train, 룰인 내가 ML 판을 짝으로 두면(맞는 판 없음) None. 상대가 등록돼 있지 않으면 같은 꼴로 이름만 만든다."""
+    rebal, train = cell
+    other = SP.REGISTRY.get(pid)
+    if other is None:
+        return V.cell_name(pid, rebal, train)
+    if rebal not in other.rebal:
+        return None
+    if other.train is None:
+        return V.cell_name(pid, rebal, None)
+    return V.cell_name(pid, rebal, train) if train in other.train else None
+
+
+def _fingerprint(sd) -> str:
+    """점수·학습 자료(표 전부)의 지문 — 자료가 고쳐지면 달라진다(예측 저장·'@' 합치기의 키)."""
+    h = hashlib.sha1()
+    for k in sorted(sd):
+        v = sd[k]
+        h.update(str(k).encode())
+        if isinstance(v, (pd.DataFrame, pd.Series)):
+            h.update(str(list(v.columns) if isinstance(v, pd.DataFrame) else v.name).encode() + str(len(v)).encode())
+            h.update(pd.util.hash_pandas_object(v, index=True).to_numpy().tobytes())
+        else:
+            h.update(repr(v).encode())
+    return h.hexdigest()[:12]
+
+
+def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table, name) -> dict:
+    """보고만 항목(규칙 8 H) — 장부에 줄을 남기지 않는다. 못 만든 것은 None(판정에 안 씀)."""
+    no_drop = eq = None
+    if spec.drop_col:
+        def drop(sc):
+            return {a: (float("nan") if a == spec.drop_col else v) for a, v in sc.items()}
+        no_drop, _ = _safe_table(_wrap_score(spec, drop), rets, fx, div, score_data, "disc", cell, base,
+                                 cache_ctx=((store, "", "") if _is_etc(spec) else None))     # ETC_5는 재료 예측을 읽어야 하므로 저장소를 알려 준다(자체 저장은 없음)
+    if spec.equal_hold:
+        names = list(spec.equal_hold)
+        eq_spec = _dc.replace(spec, track="rule", n_e=len(names), n_s=0, fit=None, train=None, score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
+        eq, _ = _safe_table(eq_spec, rets, fx, div, score_data, "disc", (cell[0], None), base)
+    mine = RP.diffs_by_year(table)
+    pairs, means = {}, {}
+    for pid in spec.pair_with:
+        try:
+            other = _pair_cell_name(pid, cell)
+            js = store.get_json(f"lab/track/{pid}/disc.json", None)
+            if other is None or not isinstance(js, dict) or js.get("id") != pid:
+                raise KeyError(pid)
+            w = {int(k): float(v) for k, v in js["cells"][other]["windows"].items() if v is not None}
+            pairs[pid] = RP.paired(mine, w)
+            ys = set(mine) & set(w)
+            means[pid] = sum(w[y] for y in ys) / len(ys) if ys else None
+        except Exception:  # noqa: BLE001 — 상대 결과가 없거나 틀리면 모름
+            pairs[pid] = None
+    good = [k for k, v in pairs.items() if v and means.get(k) is not None]
+    if len(spec.pair_with) > 1 and good:                  # 'ETC_5 − 세 재료 중 최고': 같은 시작 해에서 평균이 가장 높은 재료와 비교
+        b = max(good, key=lambda k: means[k])
+        pairs["best"] = {**pairs[b], "id": b}
+    ex = RP.extras(table, no_drop=no_drop, equal_hold=eq, pair=pairs if spec.pair_with else None)
+    ex["badges"] = RP.badges(spec.badges, ex)
+    return _clean(ex)
+
+
+def _read_disc(store, spec):
+    """'@' 합치기용 기존 disc.json의 cells. 없으면 {}, 읽기 예외는 그대로 올린다(모르면 돌지 않음)."""
+    js = store.get_json(f"lab/track/{spec.id}/disc.json", None)
+    if isinstance(js, dict) and js.get("id") == spec.id and isinstance(js.get("cells"), dict):
+        by = {V.cell_name(spec.id, *c) for c in SP.variants(spec)}
+        return {k: v for k, v in js["cells"].items() if k in by and isinstance(v, dict)}
+    return {}
+
+
+def _disc(conn, store, spec, sha, out, log, only=None) -> int:
+    if conn is None:
+        log(f"{spec.id}: DB 연결 없음 → 실행 안 함(모든 시도는 장부에 기록돼야 한다)")
+        return 1
+    if not _gate_ok(store, spec, log, sha):
+        _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n관문 미통과 — 실행 안 함\n", {"id": spec.id, "status": "관문 미통과"})
+        return 0
+    old = {}
+    if only is not None:
+        try:
+            old = _read_disc(store, spec)
+        except Exception as e:  # noqa: BLE001
+            log(f"{spec.id}: 기존 disc.json 읽기 실패({type(e).__name__}) → 실행 안 함, 기록 없음")
+            return 0
+    rets, fx, div, meta, missing, extra = _load(conn, store, spec)
+    if missing:
+        log(f"{spec.id}: {WAIT} — 없는 자료 {len(missing)}개({', '.join(missing)}) → 기록 없음")
+        _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: {', '.join(missing)}\n", {"id": spec.id, "status": WAIT, "missing": missing})
+        return 0
+    prior = _prior_trials(conn)                       # 실행 전에 한 번만 읽는다 — 기록 뒤 다시 세지 않음
+    all_cells = SP.variants(spec)
+    cells = [c for c in all_cells if only is None or c in only]
+    waiting = _etc_wait_cells(store, spec, cells, "disc")        # 재료 예측이 없는 판 = 자료 대기: 기록 0·합치지 않음(다음에 다시 돌 수 있게)
+    if waiting:
+        names = [V.cell_name(spec.id, *c) for c in waiting]
+        log(f"{spec.id}: {WAIT} — 재료 예측 없는 판 {len(waiting)}개 → 기록 없음")
+        cells = [c for c in cells if c not in waiting]
+        if not cells:
+            _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names})
+            return 0
+    n_trials = V.trial_count(len(cells), sum(len(SP.neighbors(spec, c)) for c in cells), prior)
+    reg = DbRegistry(conn)
+    dv = _data_version(meta)
+    score_data = {"rets": rets, "fx": fx, "div": div, **extra}
+    fp = _fingerprint(score_data)
+    ident = {"sha": sha, "knobs": CA.knob_hash(spec.knobs), "data": f"{dv}|{fp}"}
+    old = {k: v for k, v in old.items() if v.get("ident") == ident}      # 코드·조절값·자료가 다른 옛 판은 이어 쓰지 않는다(다시 돌려야 함)
+    base = {k: v[0] for k, v in spec.knobs.items()}
+    res, lines = {}, []
+    for cell in cells:
+        name = V.cell_name(spec.id, *cell)
+        t_cell = time.monotonic()
+
+        pending, waited = [], []
+
+        def run_one(rec_name, values, extra):
+            table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, f"{sha}|{ident['data']}", ""))
+            if err == "IngredientWait":                    # 재료 예측이 중간에 모자람 → 이 판은 기록하지 않는다(자료 대기)
+                waited.append(rec_name)
+            mean = V.train_mean(table)
+            rep = V.report(table, n_trials=n_trials)
+            pending.append(Experiment(rec_name, spec.hypothesis, {"id": spec.id, "rebal": cell[0], "train": cell[1] or "rule", "knobs": values, **extra},
+                                      "disc", dv, sha, {"mean": _n(mean), "n_windows": len(table), "wins": rep["wins"], "error": err}, False))
+            return mean, rep, err, table
+        mean, rep, err, tbl = run_one(name, base, {})
+        nb = {}
+        for item, nm in zip(SP.neighbors(spec, cell), V.neighbor_names(name, spec.knobs)):
+            if waited:
+                break
+            m, _, _, _ = run_one(nm, item["values"], {"neighbor": f"{item['knob']}_{item['side']}"})
+            nb[nm] = m
+        if waited:
+            waiting.append(cell)
+            log(f"{name}: {WAIT} — 재료 예측 모자람 → 기록 없음")
+            continue
+        for e in pending:                                  # 판이 끝까지 돌았을 때만 장부에 쓴다
+            reg.add(e)
+        promising = V.is_promising(mean, list(nb.values()))
+        ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name)
+        res[name] = {"ident": ident, "mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err,
+                     "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in rep.items()},
+                     "model_years": _model_years(spec, score_data, cell, base),
+                     "windows": {str(y): _n(v) for y, v in RP.diffs_by_year(tbl).items()}, "report_only": ro,
+                     "elapsed_sec": round(time.monotonic() - t_cell, 1)}          # 판 하나(기본 + 이웃 + 보고만) 걸린 시간 — 150분 관문의 실제 값과 견주는 용도
+        lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
+                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else ""))
+    if not res:                                        # 모든 판이 자료 대기 — disc.json을 건드리지 않는다
+        names = [V.cell_name(spec.id, *c) for c in waiting]
+        _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names})
+        return 0
+    merged = {**old, **res}
+    complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells)
+    prom = [V.cell_name(spec.id, *c) for c in all_cells if V.cell_name(spec.id, *c) in merged and merged[V.cell_name(spec.id, *c)].get("promising") is True]
+    # 테스트 전체 'promising'은 모든 판이 모였을 때만 확정 — 모자라면 False(확인 단계는 잠그지 않음)
+    js = {"id": spec.id, "sha": sha, "prior_trials": prior, "n_trials": n_trials, "cells": merged, "promising_cells": prom,
+          "complete": complete, "promising": bool(prom) and complete}
+    store.put_json(f"lab/track/{spec.id}/disc.json", js)
+    md = (f"# {spec.id} 탐색(1999-12-31 안에 끝나는 구간)\n\n기록 {n_trials - prior}줄(판 {len(cells)} + 이웃 {n_trials - prior - len(cells)}) · 시도 수 n = {n_trials}(누적 {prior} 포함)\n\n"
+          + "\n".join(lines) + f"\n\n유망 판 {len(prom)}개 · 판 {len(merged)}/{len(all_cells)}개 모임\n"
+          + (f"\n{WAIT}(재료 예측 없음, 기록 없음): {', '.join(V.cell_name(spec.id, *c) for c in waiting)}\n" if waiting else ""))
+    _write(out, f"track-{spec.id}-disc", md, js)
+    log(f"{spec.id} 탐색: 판 {len(cells)}개, 유망 {len(prom)}개, n={n_trials}, 판 모임 {'완료' if complete else f'{len(merged)}/{len(all_cells)}'}")
+    return 0
+
+
+def _promising_cells(store, spec) -> list[tuple]:
+    """disc.json에서 유망 판(이 스펙의 판 이름과 맞는 것만). 없음·읽기 예외·형식 오류·판이 다 모이지 않음은 []."""
+    try:
+        js = store.get_json(f"lab/track/{spec.id}/disc.json", None)
+        if not isinstance(js, dict) or js.get("promising") is not True or js.get("id") != spec.id or js.get("complete", True) is not True:
+            return []
+        names = js.get("promising_cells")
+        if not isinstance(names, list) or not names:
+            return []
+        by = {V.cell_name(spec.id, *c): c for c in SP.variants(spec)}
+        if not all(isinstance(n, str) and n in by for n in names):
+            return []
+        cells_js = js.get("cells")
+        if not isinstance(cells_js, dict) or not all(isinstance(cells_js.get(n), dict) and cells_js[n].get("promising") is True for n in names):
+            return []
+        return [by[n] for n in dict.fromkeys(names)]
+    except Exception:  # noqa: BLE001 — 읽기 실패는 유망 아님
+        return []
+
+
+def align_kr_returns(kr: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """한국 일 수익을 미국 거래일 달력에 누적 가격으로 맞춘다 — 일 수익을 그대로 reindex하지 않는다.
+    미국 휴장·한국 개장일의 수익은 다음 미국 거래일에 복리로 합쳐지고, 한국 휴장·미국 개장일은 가격 유지(수익 0).
+    한국 자료의 첫 값 앞·마지막 값 뒤는 NaN(없는 자료를 만들어 내지 않음)."""
+    kr = kr.sort_index()
+    kr = kr[~kr.index.duplicated(keep="last")].astype(float)
+    cum = (1.0 + kr).cumprod().ffill()                       # 한국 자체 결측일은 직전 가격 유지
+    union = cum.index.union(index)
+    lvl = cum.reindex(union).ffill().reindex(index)
+    out = lvl / lvl.shift(1) - 1.0
+    for c in kr.columns:
+        first, last = kr[c].first_valid_index(), kr[c].last_valid_index()
+        if first is None:
+            out[c] = np.nan
+            continue
+        out.loc[(out.index > last), c] = np.nan
+        out.loc[(out.index < first), c] = np.nan
+        if len(out) and first <= out.index[0] <= last:       # 구간 첫날: 그날 한국 수익(없으면 0)
+            v = kr[c].get(out.index[0], np.nan)
+            out.iloc[0, out.columns.get_loc(c)] = float(v) if np.isfinite(v) else 0.0
+    return out
+
+
+def align_kr_dividends(kd: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """한국 배당률을 미국 거래일에 맞춘다 — 미국 휴장일에 있던 배당은 다음 미국 거래일에 합산한다."""
+    kd = kd.sort_index()
+    kd = kd[~kd.index.duplicated(keep="last")].astype(float).fillna(0.0)
+    cum = kd.cumsum()
+    union = cum.index.union(index)
+    lvl = cum.reindex(union).ffill().fillna(0.0).reindex(index)
+    out = lvl.diff()
+    out.iloc[0] = kd.reindex([index[0]]).fillna(0.0).iloc[0] if len(index) else out.iloc[0]
+    return out.fillna(0.0)
+
+
+def _join_korea(spec, conn, store, rets, div):
+    """한국 자산 일 수익·배당표를 미국 표에 붙인다 → (rets, div, 못 읽은 것 목록). 목록이 비어 있지 않으면 자료 대기.
+    kr_load(conn, store) → (수익표, 배당률표, 못 읽은 이름 목록). 표가 없음·빈 표·정렬 뒤 값 없는 열·열 겹침·배당 열 없음은 모두 못 읽음."""
+    if spec.kr_load is None:
+        return rets, div, ["한국 자료 읽기 없음"]
+    try:
+        got = spec.kr_load(conn, store)
+        kr, kdiv, kr_missing = got if len(got) == 3 else (got[0], None, got[-1])
+    except Exception as e:  # noqa: BLE001
+        return rets, div, [f"한국 자료 읽기 실패({type(e).__name__})"]
+    bad = list(kr_missing or [])
+    if bad:
+        return rets, div, bad
+    if not isinstance(kr, pd.DataFrame) or not len(kr.columns):
+        return rets, div, ["한국 자료 없음"]
+    if any(c in rets.columns for c in kr.columns):
+        return rets, div, ["한국 자료 열 겹침"]
+    al = align_kr_returns(kr, rets.index)
+    dead =[c for c in al.columns if not np.isfinite(al[c].to_numpy(dtype=float)).any()]
+    if dead:
+        return rets, div, [f"한국 자료 값 없음 {len(dead)}열"]
+    if not isinstance(kdiv, pd.DataFrame) or any(c not in kdiv.columns for c in kr.columns):
+        return rets, div, ["한국 배당 자료 없음"]
+    kd = align_kr_dividends(kdiv[list(kr.columns)], rets.index)
+    return rets.join(al), (div.join(kd) if len(div.columns) else kd), []
+
+
+def _oos(conn, store, spec, sha, out, log) -> int:
+    from quant.kr import oneshot
+    if not _gate_ok(store, spec, log, sha):
+        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n관문 미통과 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "관문 미통과", "pass": False})
+        return 0
+    cells = _promising_cells(store, spec)
+    if not cells:
+        log(f"{spec.id}: 유망 판 없음(탐색 기록 없음·읽기 실패·형식 오류 포함) → 잠그지 않고 돌리지 않음")
+        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n유망 아님 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "유망 아님", "pass": False})
+        return 0
+    rets, fx, div, meta, missing, extra = _load(conn, store, spec)
+    kr_missing, rets_kr, div_kr = [], None, None
+    if spec.korea:                                    # 한국 열은 한국 확인(oos_kr) 표에만 — 미국 그릇·ETF 판 표에는 섞지 않는다
+        rets_kr, div_kr, kr_missing = _join_korea(spec, conn, store, rets, div)
+    if missing or kr_missing:
+        missing = sorted(dict.fromkeys(missing))
+        kr_missing = sorted(dict.fromkeys(kr_missing))
+        pub = missing + ([f"한국 자료 {len(kr_missing)}개"] if kr_missing else [])   # 한국 쪽 이름은 공개 산출물에 쓰지 않는다
+        log(f"{spec.id}: {WAIT} — 없는 자료 {len(pub)}개 → 잠그지 않음")
+        if kr_missing:
+            try:
+                store.put_json(f"lab/track/{spec.id}/oos_wait.json", {"id": spec.id, "kr_missing": kr_missing})   # 이름은 R2에만
+            except Exception:  # noqa: BLE001
+                pass
+        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: {', '.join(pub)}\n", {"id": spec.id, "status": WAIT, "missing": pub, "pass": False})
+        return 0
+    ewait = _etc_wait_cells(store, spec, cells, "oos_us", _etc_tags(spec))           # 재료 확인 결과(예측 저장 키)가 없으면 잠그기 전에 자료 대기
+    if ewait:
+        names = [V.cell_name(spec.id, *c) for c in ewait]
+        log(f"{spec.id}: {WAIT} — 재료 예측 없는 판 {len(ewait)}개 → 잠그지 않음")
+        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names, "pass": False})
+        return 0
+    reason = os.environ.get("TK_RERUN") or None
+    dv = _data_version(meta)
+    oneshot.acquire(conn, f"{spec.id}_OOS", plan=None, period="oos_us", sha=sha, data_version=dv, reason=reason)   # 계산 전에 잠근다
+    reg = DbRegistry(conn)
+    score_data = {"rets": rets, "fx": fx, "div": div, **extra}
+    score_kr = {**score_data, "rets": rets_kr, "div": div_kr} if spec.korea else None
+    etf_book, etf_cols = _etf_rets(spec, rets) if spec.etf_map else (None, set())
+    score_etf = _etf_score_data(spec, rets, score_data) if spec.etf_map else None      # 점수 자료: ETF 수익(상장 전은 그릇 수익)·6개월 늦춘 BE/ME
+    first_valid = {c: rets[t].first_valid_index() for c, t in ({"SPX": "SPY", **spec.etf_map}.items() if spec.etf_map and "SPY" in rets.columns else {})} if etf_book is not None else {}
+    etf_book_kr = _etf_rets(spec, rets_kr)[0] if spec.korea and spec.etf_map else None
+    base = {k: v[0] for k, v in spec.knobs.items()}
+    res, lines, fps = {}, [], {}
+    for cell in cells:
+        name = V.cell_name(spec.id, *cell)
+        keys = {}                                           # 이 판의 예측 저장 키(꼬리표별) — ETC_5가 재료로 읽는다
+
+        def run_one(tag, period, book, stage, cols, sd=score_data, dv_=div):
+            if book is None or sd is None:
+                return float("nan"), None, WAIT
+            ctag = {"US_BOWL": "", "US_ETF": "etf", "KR": "kr"}[tag]
+            fkey = id(sd)
+            if fkey not in fps:
+                fps[fkey] = _fingerprint(sd)
+            ckey = f"{sha}|{dv}|{fps[fkey]}"
+            keys[ctag] = ckey
+            table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, ckey, ctag))
+            mean = V.train_mean(table)
+            reg.add(Experiment(f"{spec.id}_OOS_{tag}_{cell[0]}_{cell[1] or 'rule'}", spec.hypothesis, {"id": spec.id, "knobs": base, "rerun_reason": reason},
+                               period, dv, sha, {"mean": _n(mean), "n_windows": len(table), "error": err}, False))
+            return mean, table, err
+        us_bowl, t_bowl, _ = run_one("US_BOWL", "oos_us", rets, "oos_us", set())
+        us_etf, t_etf, e_etf = (run_one("US_ETF", "oos_us", etf_book, "oos_us", etf_cols, score_etf) if spec.etf_map else (float("nan"), None, None))
+        kr_m = float("nan")
+        if spec.korea:
+            kr_m, _, _ = run_one("KR", "oos_kr", etf_book_kr if etf_book_kr is not None else rets_kr, "oos_kr", etf_cols, score_kr, div_kr)
+        ok = V.judge_pass({"knobs": len(spec.knobs), "etf": bool(spec.etf_map), "korea": spec.korea}, True, us_bowl, us_etf, kr_m)
+        ro_etf = _clean(RP.extras(t_etf, common=RP.common_window_mean(t_etf, first_valid))) if t_etf is not None else None   # 보고만
+        res[name] = {"us_bowl": _n(us_bowl), "us_etf": _n(us_etf), "kr": _n(kr_m), "pass": ok, "cache_keys": dict(keys), "model_years": _model_years(spec, score_data, cell, base),
+                     "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in V.report(t_bowl).items()},
+                     "report_only": {"bowl": _clean(RP.extras(t_bowl)) if t_bowl is not None else None, "etf": ro_etf},
+                     "badges": list(spec.badges)}
+        lines.append(f"- {name}: 미국 그릇 판 {_pct(us_bowl)} · 미국 ETF 판 {_pct(us_etf)} · 한국 {_pct(kr_m)} · 통과 {'예' if ok else '아니오'}")
+    passed = any(r["pass"] for r in res.values())
+    js = {"id": spec.id, "sha": sha, "cells": res, "pass": passed, "rerun": bool(reason)}
+    store.put_json(f"lab/track/{spec.id}/oos.json", js)
+    _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인(한 번만 잼)\n\n" + "\n".join(lines) + f"\n\n통과 {'예' if passed else '아니오'}\n", js)
+    log(f"{spec.id} 확인: 통과 {'예' if passed else '아니오'}")
+    return 0
+
+
+def _parse_ids(wanted):
+    """['TK_DL_3@M_all', 'TK_RULE_1', …] → {id: 판 집합|None(전부)}. 모르는 id·판이면 None.
+    '@<rebal>_<train|rule>'는 그 판(기본 + 이웃)만 돌린다. 같은 id가 판 없이도 들어 있으면 전부."""
+    jobs: dict = {}
+    for w in wanted:
+        sid, at, cn = w.partition("@")
+        spec = SP.REGISTRY.get(sid)
+        if spec is None:
+            return None
+        if not at:
+            jobs[sid] = None
+            continue
+        rebal, _, train = cn.partition("_")
+        cell = (rebal, None if train == "rule" else train)
+        if cell not in SP.variants(spec):
+            return None
+        if sid not in jobs:
+            jobs[sid] = set()
+        if jobs[sid] is not None:
+            jobs[sid].add(cell)
+    return jobs
+
+
+def run(conn, store, ids, stage, sha, out, log=print) -> int:
+    """종료 코드: 0 정상(자료 대기·유망 아님 포함), 1 DB 없음(탐색), 2 모르는 TK id. 확인에서 DB 없음·잠김은 SystemExit(oneshot.acquire).
+    ids에 'TK_GATES'(혼자)면 관문 모드(시도 0, 장부 기록 없음). 'TK_X@M_all'은 탐색에서 그 판만(확인 단계에서는 id의 전체 판을 쓴다)."""
+    wanted = sorted({str(i).strip() for i in (ids or []) if str(i).strip()})
+    if "TK_GATES" in wanted:
+        if wanted != ["TK_GATES"]:
+            log("TK_GATES는 다른 id와 함께 쓰지 않는다")
+            return 2
+        from quant.lab.track import gates as G
+        return G.run(conn, store, sha, out, log)
+    jobs = _parse_ids(wanted) if wanted else None
+    if not wanted or jobs is None:
+        log("모르는 TK id: " + ", ".join(wanted or ["(없음)"]))
+        return 2
+    if stage not in ("disc", "oos"):
+        log(f"stage는 disc·oos: {stage!r}")
+        return 2
+    code = 0
+    for i, cells in jobs.items():
+        spec = SP.REGISTRY[i]
+        code = max(code, _disc(conn, store, spec, sha, out, log, only=cells) if stage == "disc" else _oos(conn, store, spec, sha, out, log))
+    return code
