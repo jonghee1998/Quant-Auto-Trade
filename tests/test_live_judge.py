@@ -544,8 +544,14 @@ def test_main_without_r2_keys(monkeypatch, capsys):
     assert 'R2 키 없음' in capsys.readouterr().out
 
 
-def test_psycopg_import_only_inside_main():
+def test_dbconn_import_only_inside_main():
+    import ast
     import pathlib
-    src = pathlib.Path(J.__file__).read_text(encoding='utf-8').splitlines()
-    hits = [ln for ln in src if 'import psycopg' in ln]
-    assert hits and all(ln.startswith('    ') for ln in hits)
+    src = pathlib.Path(J.__file__).read_text(encoding='utf-8')
+    assert 'import psycopg' not in src and 'from psycopg' not in src
+
+    def hits(node):
+        return [n.lineno for n in ast.walk(node) if isinstance(n, (ast.Import, ast.ImportFrom)) and 'dbconn' in ast.unparse(n)]
+    tree = ast.parse(src)
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
+    assert hits(main) and hits(main) == hits(tree)

@@ -24,6 +24,7 @@ import pandas as pd
 
 from typing import Callable
 
+from quant import dbconn
 from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
 BASE = "https://opendart.fss.or.kr/api"
@@ -270,8 +271,7 @@ def main() -> int:
         fund = r2_fundamentals(store, a.y0, a.y1, codes)
         ranks = mcap_ranks(store, sorted({int(str(f["period"])[:4]) for f in fund}))
     elif os.environ.get("DATABASE_URL"):
-        import psycopg
-        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
             fund = db_fundamentals(conn, a.y0, a.y1, codes)
     else:
         print("DATABASE_URL 없음 → 공시 쪽 건수만 센다")

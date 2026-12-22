@@ -112,6 +112,7 @@ _마지막 갱신: 2026-12-19 (21차 R21X 검산 코드 · 21차 A1 설계 #556 
     - 반영됨(이 계획): securityStatusProblems가 codex-login 승인 코드 표시만 남아도 0.18 done/na를 거부(tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
     - 반영됨(이 계획): 공개 로그 검사 OUT_CMDS에 변환 명령 tr·cut·sort·uniq·rev·fold·jq·base64·xxd·od 추가(sort -o/--output은 제외, uniq IN OUT은 과잉 탐지 허용), 지원·비지원 사례 테스트(tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
     - 반영됨(이 계획): 공개 로그 검사 curlOutputs가 짧은 옵션 묶음(-so·-obody.html·-sO, 값 받는 옵션 CURL_SHORT_ARG 뒤는 출력 아님)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>) 파일도 응답 파일로 추적(파이프 뒤 리다이렉션·--output-dir·-D·-o -는 범위 밖, tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
+    - 반영됨(run #634): 브리프·실험실·한국 종목·장부 명령의 DB 접속 24곳을 `quant/dbconn.py`로 바꿔 접속 오류 원문(호스트·사용자 이름)이 공개 로그에 나오지 않음. `quant/` 전체에서 감싸지 않은 psycopg 접속을 막는 검사 추가(`tests/test_dbconn.py`). 시도 0·누적 시도 678 그대로. deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
 
 ## 계획 작성 체크리스트
 - 실제 코드 확인, 기존 테스트 충돌, 기계로 확인할 수 있는 done_when, 실패·경계 경우(휴장일·결측·분할·호출 제한).
