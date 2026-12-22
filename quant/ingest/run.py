@@ -91,7 +91,9 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
             if "map" not in cache:
                 cache["map"] = sec.ticker_map(f, ua)
             cik = cache["map"].get(t)
-            return sec.company_facts(f, cik, t, ua) if cik else []
+            if not cik:
+                raise HttpError("sec: CIK를 못 찾음")
+            return sec.company_facts(f, cik, t, ua)
         for t in U.US_STOCKS:
             jobs.append(("sec", t, lambda f, t=t: facts(f, t), "fundamentals"))
     return jobs
@@ -181,6 +183,8 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                     try:
                         if source == "tiingo" and not rows:  # 60일(새 종목도 5일) 창을 물었으므로 0건은 정상일 수 없다
                             raise HttpError("tiingo: 0건")
+                        if source == "sec" and not rows:  # 대상 10종목은 모두 10-K를 내는 미국 회사라 전체 이력 0건은 정상일 수 없다
+                            raise HttpError("sec: 0건")
                         issues = check_prices(rows) if kind == "prices" else []
                         if source == "westmetall" and not rows and dataset == f"LME_CU:{today.year}" and today.timetuple().tm_yday > 10:
                             issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
