@@ -167,7 +167,7 @@ jobs:
       # 엔진 2.170.0: 설치는 엔진 공통 pw-install.sh(6분에 끊고, 남은 apt-get·dpkg 정리 뒤 한 번 더). 엔진이 그 전 판이면 예전 명령.
       - name: Playwright 브라우저 설치
         if: steps.need.outputs.run != 'false'
-        timeout-minutes: 15
+        timeout-minutes: 16
         run: if [ -f "$RUNNER_TEMP/orch/pw-install.sh" ]; then bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit; else npx playwright install --with-deps chromium webkit; fi
       - if: steps.need.outputs.run != 'false'
         run: npm run build
