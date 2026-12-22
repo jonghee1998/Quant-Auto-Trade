@@ -2,7 +2,10 @@
 import json
 from datetime import date
 
-from quant.ingest.http import Response
+import pandas as pd
+import pytest
+
+from quant.ingest.http import HttpError, Response
 
 from quant.kr import backfill as B
 
@@ -19,6 +22,9 @@ class FakeStore:
 
     def put_frame(self, name, df):
         self.files[name] = df
+
+    def get_frame(self, name):
+        return self.files.get(name)
 
 
 def fake_fetch(holidays=("20200101",)):
@@ -52,14 +58,18 @@ def test_months_and_weekdays():
 def test_run_skips_done_months_and_refreshes_current_month():
     st, f = FakeStore(), fake_fetch()
     out = B.run(f, st, "가짜키", date(2020, 3, 4), limit=2, log=lambda s: None, sleep=lambda s: None)
-    assert out["done"] == 2 and out["left"] == 1 and sorted(k for k in st.json["kr/px/manifest.json"]) == ["2020-01", "2020-02"]
+    assert out["done"] == 2 and out["left"] == 1 and sorted(k for k in st.json["kr/px/manifest.json"]) == ["2020-01", "2020-03"]   # 지난 달 하나 + 이번 달
+    assert out["failed"] is False                                               # limit 때문에 달이 남은 것은 실패가 아니다
     assert st.json["kr/px/manifest.json"]["2020-01"]["days"] == 22              # 1월 평일 23일 중 휴일 하루는 빈 응답
     f2 = fake_fetch()
     out2 = B.run(f2, st, "가짜키", date(2020, 3, 4), limit=5, log=lambda s: None, sleep=lambda s: None)
-    assert out2["done"] == 1 and out2["left"] == 0 and all(c.startswith("202003") for c in f2.calls)   # 받은 달은 다시 안 받는다
+    assert out2["done"] == 2 and out2["left"] == 0 and {c[:6] for c in f2.calls} == {"202002", "202003"}   # 확정된 1월은 다시 안 받는다
     f3 = fake_fetch()
-    B.run(f3, st, "가짜키", date(2020, 3, 5), limit=5, log=lambda s: None, sleep=lambda s: None)
-    assert f3.calls and all(c.startswith("202003") for c in f3.calls)           # 이번 달만 다시 받는다
+    B.run(f3, st, "가짜키", date(2020, 3, 12), limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert {c[:6] for c in f3.calls} == {"202002", "202003"}                    # 2월은 월말 + 10일(3/10)까지 확정 전이라 한 번 더 받는다
+    f4 = fake_fetch()
+    B.run(f4, st, "가짜키", date(2020, 3, 13), limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert f4.calls and all(c.startswith("202003") for c in f4.calls)           # 이번 달만 다시 받는다
     assert list(st.files["kr/px/2020-03.parquet"].columns) == B.COLS
 
 
@@ -95,3 +105,674 @@ def test_fund_backfill_files_and_company_table_resume():
     assert y["done"] == 4 and again["done"] == 0 and "kr/fund/manifest-2019.json" in st2.json       # 연도별 기록, 받은 것은 건너뜀
     sh = FB.corp_table(fetch, Store(), "가짜키", codes, limit=5, shard=(1, 2), log=lambda s: None, sleep=lambda s: None)
     assert sh["total"] == 1                                                                           # 조각마다 자기 몫만
+
+
+# ------------------------------------------------------------------ 확정될 때까지 다시 받기·실패 표시 (run #666 Step 2)
+KEY = "FAKE-KEY-0001"
+MAN = "kr/px/manifest.json"
+SECRETS = ("TEST01", "TEST02", "가짜종목", KEY)
+
+
+def px(ym):
+    return f"kr/px/{ym}.parquet"
+
+
+def row(day, code="TEST01"):
+    return {"basDt": day, "srtnCd": code, "itmsNm": "가짜종목A", "mrktCtg": "KOSPI", "clpr": "1000", "fltRt": "1.0"}
+
+
+def envelope(items, total=None, code="00", msg="정상"):
+    return {"response": {"header": {"resultCode": code, "resultMsg": msg},
+                         "body": {"items": {"item": items} if items else "", "totalCount": len(items) if total is None else total}}}
+
+
+def portal(empty=(), special=None):
+    """날마다 한 줄을 주는 가짜 포털. empty: 0건인 날(YYYYMMDD 앞자리), special: 날 앞자리 -> 응답 본문 또는 던질 예외."""
+    calls = []
+
+    def fetch(url, params=None, headers=None):
+        day = params["basDt"]
+        calls.append(day)
+        for prefix, body in (special or {}).items():
+            if day.startswith(prefix):
+                if isinstance(body, Exception):
+                    raise body
+                return Response(200, json.dumps(body))
+        return Response(200, json.dumps(envelope([] if day.startswith(tuple(empty)) else [row(day)])))
+    fetch.calls = calls
+    return fetch
+
+
+def go(fetch, store, today, limit=2):
+    logs = []
+    return B.run(fetch, store, KEY, today, limit=limit, log=logs.append, sleep=lambda s: None), logs
+
+
+def settled_store(last=date(2027, 3, 1)):
+    """2020-01부터 last가 든 달까지 확정된 기록만 있는 보관소."""
+    st = FakeStore()
+    st.json[MAN] = {m: {"rows": 1, "days": 1, "codes": 1, "ret_missing": 0.0, "asked_through": "2027-04-20"} for m in B.months(B.START, last)}
+    return st
+
+
+def dates(store, ym):
+    return sorted(store.files[px(ym)]["date"].unique())
+
+
+def test_last_trading_day_is_filled_by_first_run_of_next_month():
+    st = settled_store()
+    out, _ = go(portal(), st, date(2027, 4, 30))                    # 금요일: 어제(4/29)까지만 받는다
+    assert dates(st, "2027-04")[-1] == "2027-04-29" and st.json[MAN]["2027-04"]["asked_through"] == "2027-04-29"
+    assert out["failed"] is False
+    out, _ = go(portal(), st, date(2027, 5, 3))                     # 다음 실행은 월요일, 이번 달은 5월이다
+    assert dates(st, "2027-04")[-1] == "2027-04-30" and st.json[MAN]["2027-04"]["asked_through"] == "2027-05-02"
+    assert out["failed"] is False and out["done"] == 1              # 5월은 아직 평일이 없어 자료 없음
+
+
+def test_settled_month_is_not_fetched_again():
+    st = settled_store()
+    go(portal(), st, date(2027, 4, 30))
+    f = portal()
+    go(f, st, date(2027, 5, 13))
+    assert {c[:6] for c in f.calls} == {"202704", "202705"}         # 월말 + 10일(5/10) 뒤 한 번 더 받아 확정
+    f = portal()
+    go(f, st, date(2027, 5, 14))
+    assert {c[:6] for c in f.calls} == {"202705"}
+
+
+def test_late_month_end_day_is_filled_before_settlement():
+    st = settled_store()
+    go(portal(empty=["20270430"]), st, date(2027, 5, 3))
+    assert dates(st, "2027-04")[-1] == "2027-04-29"
+    out, _ = go(portal(), st, date(2027, 5, 5))
+    assert dates(st, "2027-04")[-1] == "2027-04-30" and out["failed"] is False
+
+
+def test_month_end_and_asked_through():
+    assert B.month_end("2027-04") == date(2027, 4, 30)
+    assert B.month_end("2027-12") == date(2027, 12, 31) and B.month_end("2020-02") == date(2020, 2, 29)
+    assert B.asked_through({"asked_through": "2027-05-10"}) == date(2027, 5, 10)
+    for bad in (None, 3, "2027-05-10", [], {}, {"asked_through": None}, {"asked_through": 20270510}, {"asked_through": "모름"},
+                {"asked_through": "2027-02-30"}, {"asked_through": ""}, {"asked_through": " "}):
+        assert B.asked_through(bad) is None
+
+
+@pytest.mark.parametrize("ym,entry,expected", [
+    ("2027-04", "없음", True),                                 # manifest에 기록 없음
+    ("2027-05", {"asked_through": "2027-06-30"}, True),        # 이번 달은 늘 다시
+    ("2027-04", {"asked_through": "2027-05-09"}, True),        # 월말 + 9일
+    ("2027-04", {"asked_through": "2027-05-10"}, False),       # 월말 + 10일
+    ("2027-04", {"asked_through": "2027-05-11"}, False),
+    ("2027-04", {"asked_through": "모름"}, True),              # 값이 있는데 읽을 수 없음
+    ("2020-04", {"asked_through": None}, True),
+    ("2020-04", {"asked_through": ""}, True),
+    ("2020-04", {"asked_through": " "}, True),
+    ("2026-10", {"rows": 1}, False),                           # 예전 기록
+    ("2026-11", {"rows": 1}, True),
+    ("2015-06", {"rows": 1, "source": "krx"}, False),          # KRX 기록
+    ("2026-12", 1, True),                                      # dict가 아님
+    ("2020-12", None, True),
+])
+def test_needs_fetch_cases(ym, entry, expected):
+    assert B.needs_fetch(ym, {} if entry == "없음" else {ym: entry}, "2027-05") is expected
+
+
+def snapshot(store, ym):
+    return store.files[px(ym)].copy(), json.dumps(store.json[MAN])
+
+
+def assert_unchanged(store, ym, before):
+    pd.testing.assert_frame_equal(store.files[px(ym)], before[0])
+    assert json.dumps(store.json[MAN]) == before[1]
+
+
+@pytest.mark.parametrize("first_empty,then_empty", [
+    ([], ["20270406"]),                      # 있던 날 하나가 빈다
+    (["20270407"], ["20270406"]),            # 새 날이 하나 늘어 날짜 수는 같다
+])
+def test_saved_day_missing_from_new_response_is_not_overwritten(first_empty, then_empty):
+    st = settled_store()
+    go(portal(empty=[*first_empty, "20270430"]), st, date(2027, 5, 3))
+    before = snapshot(st, "2027-04")
+    out, logs = go(portal(empty=[*then_empty, "20270430"]), st, date(2027, 5, 3))
+    assert_unchanged(st, "2027-04", before)
+    assert out["failed"] is True and out["done"] == 0
+    assert "2027-04: 이전에 있던 날 1일이 새 응답에 없음 - 덮어쓰지 않음" in logs
+
+
+@pytest.mark.parametrize("again", [date(2027, 4, 15), date(2027, 4, 16)])      # 같은 날 다시 / 다음 날(새 날 4/15가 늘어 날짜 수는 같다)
+def test_current_month_losing_one_saved_day_is_not_overwritten(again):
+    st = settled_store()
+    go(portal(), st, date(2027, 4, 15))
+    before = snapshot(st, "2027-04")
+    out, logs = go(portal(empty=["20270406"]), st, again)
+    assert_unchanged(st, "2027-04", before)
+    assert out["failed"] is True and out["done"] == 0
+    assert "2027-04: 이전에 있던 날 1일이 새 응답에 없음 - 덮어쓰지 않음" in logs
+
+
+EMPTY_DAYS = [envelope([]), envelope([], code="03", msg="NODATA")]
+
+
+@pytest.mark.parametrize("body", EMPTY_DAYS)
+def test_current_month_total_empty_response_keeps_saved_file(body):
+    st = settled_store()
+    go(portal(), st, date(2027, 4, 15))
+    before = snapshot(st, "2027-04")
+    out, logs = go(portal(special={"202704": body}), st, date(2027, 4, 16))
+    assert_unchanged(st, "2027-04", before)
+    assert out["failed"] is True and not any("자료 없음" in s for s in logs)
+    assert "2027-04: 이전에 있던 날 10일이 새 응답에 없음 - 덮어쓰지 않음" in logs       # 빈 응답 규칙보다 보호가 먼저(4/1~4/14 평일 10일)
+
+
+@pytest.mark.parametrize("body", EMPTY_DAYS)
+def test_past_month_total_empty_response_keeps_saved_file(body):
+    st = settled_store()
+    go(portal(), st, date(2027, 4, 30))
+    before = snapshot(st, "2027-04")
+    out, logs = go(portal(special={"202704": body}), st, date(2027, 5, 3))
+    assert_unchanged(st, "2027-04", before)
+    assert out["failed"] is True and out["done"] == 0
+    assert "2027-04: 이전에 있던 날 21일이 새 응답에 없음 - 덮어쓰지 않음" in logs
+
+
+def test_empty_current_month_without_file_is_not_a_failure():
+    st = settled_store()
+    out, logs = go(portal(empty=["202704"]), st, date(2027, 4, 2))
+    assert out["failed"] is False and out["done"] == 0 and "2027-04: 자료 없음" in logs
+    assert st.files == {} and "2027-04" not in st.json[MAN]
+
+
+def test_empty_current_month_with_zero_row_file_is_a_failure():
+    st = settled_store()
+    st.files[px("2027-04")] = pd.DataFrame(columns=B.COLS)
+    out, logs = go(portal(empty=["202704"]), st, date(2027, 4, 2))
+    assert out["failed"] is True and "2027-04" not in st.json[MAN] and not any("자료 없음" in s for s in logs)
+
+
+def test_empty_past_month_is_a_failure():
+    st = settled_store()
+    out, logs = go(portal(empty=["202704"]), st, date(2027, 5, 20))
+    assert "2027-04: 실패(달 전체가 빈 응답) — 저장하지 않음" in logs and not any("자료 없음" in s for s in logs)
+    assert out["failed"] is True and px("2027-04") not in st.files and "2027-04" not in st.json[MAN]
+    assert px("2027-05") in st.files and out["done"] == 1           # 다음 달로는 넘어간다
+
+
+@pytest.mark.parametrize("body", [
+    envelope([row("20270405")], code="22", msg="TEST01 한도 초과"),
+    envelope([row("20270404")]),                                    # 요청한 날(4/5)과 다른 기준일
+    envelope([{**row("20270404"), "clpr": "0"}]),                   # 종가 0이라 버릴 줄이어도 기준일이 다르면 실패
+    envelope([{**row("20270405"), "basDt": None}]),
+    envelope(["TEST01 가짜종목A"]),                                 # 줄이 객체가 아님
+    ["TEST01"],
+])
+def test_bad_responses_mark_run_failed_and_save_nothing(body):
+    st = settled_store()
+    before = json.dumps(st.json[MAN])
+    out, logs = go(portal(special={"20270405": body}), st, date(2027, 4, 9))
+    assert out["failed"] is True and out["done"] == 0 and st.files == {} and json.dumps(st.json[MAN]) == before
+    assert any(s.startswith("2027-04: 실패(HttpError)") for s in logs) and not any(x in s for s in logs for x in SECRETS)
+
+
+def test_day_rows_rejects_other_date_with_requested_date_only():
+    with pytest.raises(HttpError) as e:
+        B.day_rows(portal(special={"20270405": envelope([row("20270404")])}), date(2027, 4, 5), KEY)
+    assert "2027-04-05" in str(e.value) and not any(x in str(e.value) for x in SECRETS)
+    no_date = {k: v for k, v in row("20270405").items() if k != "basDt"}
+    assert len(B.day_rows(portal(special={"20270405": envelope([no_date])}), date(2027, 4, 5), KEY)) == 1    # 기준일 칸이 없으면 요청한 날로 본다
+
+
+@pytest.mark.parametrize("where", ["fetch", "get_frame", "put_frame", "put_json"])
+def test_unexpected_exceptions_stop_run_without_leaking_messages(where):
+    boom = AttributeError(f"TEST01 가짜종목A {KEY}")
+    st = settled_store(last=date(2027, 2, 1))                       # 지난 달 2027-03이 아직 없다
+
+    def explode(*a, **k):
+        raise boom
+
+    f = portal(special={"202703": boom} if where == "fetch" else None)
+    if where != "fetch":
+        setattr(st, where, explode)
+    out, logs = go(f, st, date(2027, 4, 9))
+    assert out["failed"] is True and out["done"] == 0
+    assert "2027-03: 실패(AttributeError) — 멈춤" in logs
+    assert not any(c.startswith("202704") for c in f.calls)         # 원인을 모르니 이번 달도 시도하지 않는다
+    assert not any(x in s for s in logs for x in SECRETS)
+
+
+def test_file_write_failure_in_settling_run_leaves_month_unsettled():
+    st = settled_store()
+    go(portal(), st, date(2027, 4, 30))
+    before, real = snapshot(st, "2027-04"), st.put_frame
+
+    def explode(*a, **k):
+        raise OSError("가짜 쓰기 오류")
+
+    st.put_frame = explode
+    out, _ = go(portal(), st, date(2027, 5, 13))                    # 확정할 차례의 실행에서 파일 쓰기가 실패한다
+    assert out["failed"] is True
+    assert_unchanged(st, "2027-04", before)                         # 파일을 못 썼으면 manifest도 확정으로 남지 않는다
+    st.put_frame = real
+    out, _ = go(portal(), st, date(2027, 5, 14))
+    assert out["failed"] is False and dates(st, "2027-04")[-1] == "2027-04-30"
+    assert st.json[MAN]["2027-04"]["asked_through"] == "2027-05-13"
+
+
+def test_manifest_write_failure_is_not_counted_and_is_retried():
+    st = settled_store()
+    real = st.put_json
+
+    def explode(*a, **k):
+        raise OSError("가짜 쓰기 오류")
+
+    st.put_json = explode
+    out, _ = go(portal(), st, date(2027, 4, 9))
+    assert out["failed"] is True and out["last"] == "2027-03" and "2027-04" not in st.json[MAN]
+    st.put_json = real
+    out, _ = go(portal(), st, date(2027, 4, 9))
+    assert out["failed"] is False and out["last"] == "2027-04" and out["done"] == 1
+
+
+@pytest.mark.parametrize("limit", [1, 0])
+def test_limit_one_or_less_only_takes_current_month(limit):
+    st = FakeStore()
+    out, _ = go(fake_fetch(), st, date(2020, 3, 4), limit=limit)
+    assert (out["done"], out["left"], out["failed"]) == (1, 2, False) and list(st.json[MAN]) == ["2020-03"]
+
+
+def test_blocked_months_do_not_use_up_the_limit():
+    st = settled_store(last=date(2026, 12, 1))
+    for ym in ("2027-01", "2027-02"):                               # 저장된 날이 새 응답에서 사라진 달 둘
+        st.files[px(ym)] = pd.DataFrame([{**dict.fromkeys(B.COLS), "date": f"{ym}-15", "code": "TEST01"}])
+    out, _ = go(portal(empty=["20270115", "20270215"]), st, date(2027, 4, 9), limit=2)
+    assert out["failed"] is True and out["done"] == 2 and out["left"] == 2
+    assert dates(st, "2027-03")[-1] == "2027-03-31" and dates(st, "2027-04")[-1] == "2027-04-08"
+    assert dates(st, "2027-01") == ["2027-01-15"] and dates(st, "2027-02") == ["2027-02-15"]
+    assert "2027-01" not in st.json[MAN] and "2027-02" not in st.json[MAN]
+
+
+def test_past_month_http_error_still_tries_current_month_once():
+    bad = {"20270210": envelope([row("20270209")])}
+    st, f = settled_store(last=date(2027, 1, 1)), portal(special=bad)
+    out, _ = go(f, st, date(2027, 4, 9), limit=5)
+    assert out["failed"] is True and out["done"] == 1 and list(st.files) == [px("2027-04")]
+    assert not any(c.startswith("202703") for c in f.calls)         # 남은 지난 달은 처리하지 않는다
+    assert f.calls.count("20270401") == 1
+    st, f = settled_store(last=date(2027, 1, 1)), portal(special={**bad, "20270401": envelope([], code="22")})
+    out, _ = go(f, st, date(2027, 4, 9), limit=5)
+    assert out["failed"] is True and out["done"] == 0 and st.files == {} and "2027-04" not in st.json[MAN]
+
+
+@pytest.mark.parametrize("value", [RuntimeError(f"TEST01 {KEY}"), None, [], ["TEST01"], "TEST01", 0])
+def test_unreadable_manifest_fails_without_overwriting_it(value):
+    class Broken(FakeStore):
+        writes = 0
+
+        def get_json(self, name, default=None):
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        def put_json(self, name, obj):
+            self.writes += 1
+
+    st, f = Broken(), portal()
+    out, logs = go(f, st, date(2027, 4, 9))
+    assert out == {**B.summarize({}), "failed": True, "done": 0, "left": 0}
+    assert st.writes == 0 and st.files == {} and f.calls == []
+    why = "RuntimeError" if isinstance(value, Exception) else "dict 아님"
+    assert logs == [f"시세 목록 읽기 실패({why})"]
+
+
+def test_summarize_skips_unreadable_entries():
+    good = {"rows": 10, "days": 2, "codes": 5}
+    s = B.summarize({"2027-01": 1, "2027-02": good, "2027-03": {"rows": 1}, "2027-04": {**good, "rows": None}, "2027-05": {**good, "days": float("nan")},
+                     "2027-06": {**good, "codes": "5"}, "2027-07": {**good, "rows": 10 ** 400}, "2027-08": None})
+    assert (s["months"], s["first"], s["last"], s["days"], s["rows"]) == (2, "2027-02", "2027-07", 4, 10 ** 400 + 10)
+    assert B.summarize({"2027-01": None})["months"] == 0 and B.summarize({})["first"] is None
+
+
+def paged(second):
+    """하루가 두 쪽(한 쪽 2줄, 모두 3줄)인 가짜 포털. 둘째 쪽 응답만 갈아 끼운다."""
+    def fetch(url, params=None, headers=None):
+        d = params["basDt"]
+        if params["pageNo"] == 1:
+            return Response(200, json.dumps(envelope([row(d), row(d, "TEST02")], total=3)))
+        return Response(200, json.dumps(second(d)))
+    return fetch
+
+
+def test_day_rows_collects_all_pages():
+    rows = B.day_rows(paged(lambda d: envelope([row(d, "TEST03")], total=3)), date(2027, 4, 5), KEY, page_size=2)
+    assert [r["code"] for r in rows] == ["TEST01", "TEST02", "TEST03"]
+
+
+@pytest.mark.parametrize("second", [
+    lambda d: envelope([], code="03"),
+    lambda d: envelope([], total=0),
+    lambda d: envelope([row(d, "TEST03"), row(d, "TEST04")], total=4),
+])
+def test_second_page_problem_fails_the_day_and_the_month(second, monkeypatch):
+    with pytest.raises(HttpError):
+        B.day_rows(paged(second), date(2027, 4, 5), KEY, page_size=2)
+    real = B.day_rows
+    monkeypatch.setattr(B, "day_rows", lambda fetch, d, key: real(fetch, d, key, page_size=2))
+    st = settled_store()
+    out, _ = go(paged(second), st, date(2027, 4, 9))
+    assert out["failed"] is True and st.files == {} and "2027-04" not in st.json[MAN]
+
+
+def test_settled_month_warns_about_missing_sessions_by_count_only():
+    st = settled_store()
+    out, logs = go(portal(empty=["20270406", "20270407"]), st, date(2027, 5, 11))      # 어제 = 월말 + 10일
+    warn = [s for s in logs if "경고" in s]
+    assert len(warn) == 1 and warn[0].startswith("2027-04:") and " 2일" in warn[0] and out["failed"] is False
+    _, logs = go(portal(empty=["20270406"]), settled_store(), date(2027, 5, 10))        # 확정 전(어제 = 월말 + 9일)이면 경고하지 않는다
+    assert not any("경고" in s for s in logs)
+    st = FakeStore()
+    out, logs = go(portal(empty=["20200106"]), st, date(2020, 3, 4))                    # 달력 지원 범위(2024~2027) 밖은 건너뛴다
+    assert out["failed"] is False and "2020-01" in st.json[MAN] and not any("경고" in s for s in logs)
+
+
+class FixedDate(date):
+    @classmethod
+    def today(cls):
+        return cls(2027, 4, 9)
+
+
+def run_main(monkeypatch, store, fetch, hook=True, key=KEY):
+    """main을 가짜 포털·보관소로 돌린다 → (종료 코드, ledger_hook 호출 수)."""
+    hooks = []
+    monkeypatch.setattr(B, "date", FixedDate)
+    monkeypatch.setattr(B, "requests_fetch", lambda: fetch)
+    monkeypatch.setattr(B, "R2", lambda: store)
+    monkeypatch.setattr(B, "configured", lambda: True)
+    monkeypatch.setattr(B, "ledger_hook", lambda st: hooks.append(st) or hook)
+    monkeypatch.setattr("sys.argv", ["backfill", "--months", "2"])
+    if key is None:
+        monkeypatch.delenv("DATA_GO_KR_KEY", raising=False)
+    else:
+        monkeypatch.setenv("DATA_GO_KR_KEY", key)
+    return B.main(), len(hooks)
+
+
+@pytest.mark.parametrize("special,hook,key,expected", [
+    (None, True, KEY, (0, 1)),
+    ({"202704": envelope([], code="22")}, True, KEY, (1, 1)),                 # 시세 실패: 장부는 그래도 부른다
+    ({"202704": TypeError(f"TEST01 {KEY}")}, True, KEY, (1, 1)),
+    (None, False, KEY, (1, 1)),                                               # 장부 실패
+    (None, True, None, (0, 0)),                                               # 키 없음: 건너뜀
+], ids=["ok", "http-error", "type-error", "ledger-fail", "no-key"])
+def test_main_exit_codes(monkeypatch, capsys, special, hook, key, expected):
+    assert run_main(monkeypatch, settled_store(), portal(special=special), hook, key) == expected
+    printed = capsys.readouterr()
+    assert not any(x in printed.out + printed.err for x in SECRETS)
+
+
+def test_main_calls_ledger_hook_even_when_manifest_has_broken_entries(monkeypatch):
+    st = settled_store()
+    st.json[MAN].update({"2026-12": 7, "2027-01": {"rows": 1}, "2027-02": None})
+    assert run_main(monkeypatch, st, portal(special={"20": envelope([], code="22")})) == (1, 1)
+    assert st.json[MAN]["2026-12"] == 7 and st.files == {}
+
+
+def test_ledger_hook_reports_success_and_failure(monkeypatch):
+    from quant.kr import ledger
+    logs = []
+    assert B.ledger_hook(FakeStore(), log=logs.append) is True                # 시작 전이면 적지 않고 성공
+
+    def explode(*a, **k):
+        raise RuntimeError("TEST01 비밀")
+    monkeypatch.setattr(ledger, "record_due", explode)
+    assert B.ledger_hook(FakeStore(), log=logs.append) is False
+    assert logs[-1] == "장부: 실패(RuntimeError) — 다음 실행에서 다시 시도"
+
+
+def test_logs_never_contain_codes_names_or_key():
+    secret, logs = f"TEST01 가짜종목A {KEY}", []
+    cases = [(portal(), date(2027, 4, 30)),
+             (portal(empty=["20270406"]), date(2027, 5, 3)),                                                             # 덮어쓰기 보호
+             (portal(empty=["202705"]), date(2027, 5, 12)),
+             (portal(special={"202705": envelope([row("20270503")], code=secret, msg=secret)}), date(2027, 5, 13)),
+             (portal(special={"202705": envelope([{**row("20270503"), "basDt": secret}])}), date(2027, 5, 13)),
+             (portal(special={"202705": KeyError(secret)}), date(2027, 5, 13))]
+    st = settled_store()
+    for f, today in cases:
+        logs += go(f, st, today)[1]
+    assert any("KeyError" in s for s in logs) and any("HttpError" in s for s in logs) and any("덮어쓰지 않음" in s for s in logs)
+    assert any("자료 없음" in s for s in logs) and any("거래일" in s for s in logs)
+    assert not any(x in s for s in logs for x in SECRETS)
+
+
+# ------------------------------------------------------------------ 한국 재무·개황 오류를 저장하지 않고 종료 코드로 (run #666 Step 4)
+def _company_fetch(status_by_corp):
+    def fetch(url, params=None, headers=None):
+        st = status_by_corp.get(params["corp_code"], "000")
+        body = {"status": st, "message": "가짜 message 문구"}
+        if st == "000":
+            body.update({"induty_code": "26110", "corp_cls": "Y", "acc_mt": "12"})
+        return Response(200, json.dumps(body))
+    return fetch
+
+
+@pytest.mark.parametrize("status", ["020", "010", "800", None])
+def test_company_status_cases(status):
+    from quant.kr import fund_backfill as FB
+    ok = FB.company(_company_fetch({}), "가짜키", "00000001")
+    assert ok["induty_code"] == "26110" and ok["corp_cls"] == "Y"
+    assert FB.company(_company_fetch({"00000001": "013"}), "가짜키", "00000001") is None
+    if status is None:
+        def f(url, params=None, headers=None):
+            return Response(200, json.dumps({"message": "가짜 message 문구"}))
+    else:
+        f = _company_fetch({"00000001": status})
+    with pytest.raises(HttpError) as e:
+        FB.company(f, "가짜키", "00000001")
+    assert "가짜 message 문구" not in str(e.value) and str(e.value).startswith("opendart: status")
+
+
+def test_blank_profile_and_with_sector_ignores_nan():
+    from quant.kr import fund_backfill as FB
+    nan = float("nan")
+    assert FB.blank_profile({"induty_code": None, "corp_cls": nan, "acc_mt": ""})
+    assert FB.blank_profile({"induty_code": nan, "corp_cls": None, "acc_mt": None})
+    assert not FB.blank_profile({"induty_code": None, "corp_cls": "Y", "acc_mt": None})
+    assert not FB.blank_profile({"induty_code": "", "corp_cls": None, "acc_mt": "12"})
+    assert not FB.blank_profile({"induty_code": "26110", "corp_cls": None, "acc_mt": None})
+    st = FakeStore()
+    st.files["kr/corp.parquet"] = pd.DataFrame([{"code": "TEST01", "corp_code": "00000001", "induty_code": nan, "corp_cls": "Y", "acc_mt": "12"}],
+                                               columns=FB.CORP_COLS)
+    r = FB.corp_table(_company_fetch({}), st, "가짜키", {"TEST01": "00000001"}, limit=0, log=lambda s: None, sleep=lambda s: None)
+    assert r["with_sector"] == 0                                         # NaN은 '업종 코드 있음'이 아니다
+
+
+def test_corp_table_all_fail_stops_and_nothing_saved():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    codes = {"TEST01": "00000001", "TEST02": "00000002"}
+    r = FB.corp_table(_company_fetch({"00000001": "020", "00000002": "020"}), st, "가짜키", codes, limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert r["stopped"] is True and r["done"] == 0 and "kr/corp.parquet" not in st.files
+
+
+def test_corp_table_partial_failure_not_stopped():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    codes = {"TEST01": "00000001", "TEST02": "00000002"}
+    r = FB.corp_table(_company_fetch({"00000002": "020"}), st, "가짜키", codes, limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert r["stopped"] is False and r["done"] == 1 and r["left"] == 1
+    assert list(st.files["kr/corp.parquet"]["code"]) == ["TEST01"]       # 실패한 회사는 줄이 없다
+    r2 = FB.corp_table(_company_fetch({}), st, "가짜키", codes, limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert r2["done"] == 1 and r2["left"] == 0 and len(st.files["kr/corp.parquet"]) == 2   # 다음 실행이 다시 묻는다
+
+
+def test_corp_table_ten_failures_stop():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    codes = {f"TEST{i:02d}": f"{i:08d}" for i in range(1, 14)}
+    bad = {v: "020" for v in codes.values() if v != "00000001"}
+    logs = []
+    r = FB.corp_table(_company_fetch(bad), st, "가짜키", codes, limit=20, log=logs.append, sleep=lambda s: None)
+    assert r["stopped"] is True and r["done"] == 1                        # 성공이 있어도 실패 10번이면 멈춤
+    assert sum("멈춤" in s for s in logs) == 1
+
+
+def test_corp_table_requeries_blank_rows_new_first():
+    from quant.kr import fund_backfill as FB
+    nan = float("nan")
+    codes = {"TEST01": "00000001", "TEST02": "00000002", "TEST03": "00000003"}
+    asked = []
+
+    def fetch(url, params=None, headers=None):
+        asked.append(params["corp_code"])
+        return _company_fetch({"00000002": "013"})(url, params, headers)
+    st, logs = FakeStore(), []
+    st.files["kr/corp.parquet"] = pd.DataFrame([
+        {"code": "TEST01", "corp_code": "00000001", "induty_code": None, "corp_cls": None, "acc_mt": None},
+        {"code": "TEST02", "corp_code": "00000002", "induty_code": nan, "corp_cls": nan, "acc_mt": nan}], columns=FB.CORP_COLS)
+    r = FB.corp_table(fetch, st, "가짜키", codes, limit=1, log=logs.append, sleep=lambda s: None)
+    assert asked == ["00000003"] and r["requeried"] == 0                  # limit=1이면 새 회사가 빈 줄보다 먼저
+    asked.clear()
+    r = FB.corp_table(fetch, st, "가짜키", codes, limit=5, log=logs.append, sleep=lambda s: None)
+    assert asked == ["00000001", "00000002"] and r["requeried"] == 2 and r["still_blank"] == 1 and r["stopped"] is False
+    df = st.files["kr/corp.parquet"].set_index("code")
+    assert df.loc["TEST01", "induty_code"] == "26110" and FB.blank_profile(df.loc["TEST02"].to_dict())
+    assert any("빈 줄 다시 물음 2곳 · 채워짐 1곳 · 여전히 빔 1곳" in s for s in logs)
+    assert not any(c in s for s in logs for c in ("TEST01", "TEST02", "TEST03"))      # 종목 코드는 로그에 없다
+
+
+def test_corp_table_requery_http_error_keeps_old_row():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    st.files["kr/corp.parquet"] = pd.DataFrame([
+        {"code": "TEST01", "corp_code": "00000001", "induty_code": None, "corp_cls": None, "acc_mt": None},
+        {"code": "TEST02", "corp_code": "00000002", "induty_code": "26110", "corp_cls": "Y", "acc_mt": "12"}], columns=FB.CORP_COLS)
+    r = FB.corp_table(_company_fetch({"00000001": "020"}), st, "가짜키", {"TEST01": "00000001", "TEST02": "00000002"}, limit=5,
+                      log=lambda s: None, sleep=lambda s: None)
+    assert r["stopped"] is True and r["total"] == 2
+    assert r["requeried"] == 1 and r["still_blank"] == 1                  # 물었으나 실패한 빈 줄도 센다
+    assert sorted(st.files["kr/corp.parquet"]["code"]) == ["TEST01", "TEST02"]
+
+
+def test_corp_table_requery_mixed_failure_counts():
+    from quant.kr import fund_backfill as FB
+    st, logs = FakeStore(), []
+    blank = {"induty_code": None, "corp_cls": None, "acc_mt": None}
+    st.files["kr/corp.parquet"] = pd.DataFrame([{"code": f"TEST0{i}", "corp_code": f"0000000{i}", **blank} for i in (1, 2, 3)], columns=FB.CORP_COLS)
+    codes = {f"TEST0{i}": f"0000000{i}" for i in (1, 2, 3)}
+    r = FB.corp_table(_company_fetch({"00000001": "020", "00000002": "020"}), st, "가짜키", codes, limit=5, log=logs.append, sleep=lambda s: None)
+    assert (r["requeried"], r["still_blank"], r["stopped"]) == (3, 2, False)
+    assert any("빈 줄 다시 물음 3곳 · 채워짐 1곳 · 여전히 빔 2곳" in s for s in logs)
+
+
+def test_corp_table_requery_000_but_blank_counts_still_blank():
+    from quant.kr import fund_backfill as FB
+    st, logs = FakeStore(), []
+    blank = {"induty_code": None, "corp_cls": None, "acc_mt": None}
+    st.files["kr/corp.parquet"] = pd.DataFrame([{"code": f"TEST0{i}", "corp_code": f"0000000{i}", **blank} for i in (1, 2, 3)], columns=FB.CORP_COLS)
+    codes = {f"TEST0{i}": f"0000000{i}" for i in (1, 2, 3)}
+
+    def fetch(url, params=None, headers=None):
+        if params["corp_code"] == "00000003":
+            return _company_fetch({})(url, params, headers)
+        return Response(200, json.dumps({"status": "000", "induty_code": "", "corp_cls": " "}))     # 000이지만 세 칸이 빔
+    r = FB.corp_table(fetch, st, "가짜키", codes, limit=5, log=logs.append, sleep=lambda s: None)
+    assert (r["requeried"], r["still_blank"]) == (3, 2)
+    assert any("빈 줄 다시 물음 3곳 · 채워짐 1곳 · 여전히 빔 2곳" in s for s in logs)
+    assert sum(FB.blank_profile(x) for x in st.files["kr/corp.parquet"].to_dict("records")) == 2
+
+
+def test_corp_table_blank_retry_rotates_past_permanent_013():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    blank = {"induty_code": None, "corp_cls": None, "acc_mt": None}
+    st.files["kr/corp.parquet"] = pd.DataFrame([{"code": f"TEST0{i}", "corp_code": f"0000000{i}", **blank} for i in (1, 2, 3)], columns=FB.CORP_COLS)
+    codes = {f"TEST0{i}": f"0000000{i}" for i in (1, 2, 3)}
+    asked = []
+
+    def fetch(url, params=None, headers=None):
+        asked.append(params["corp_code"])
+        return _company_fetch({"00000001": "013"})(url, params, headers)
+    for _ in range(4):
+        FB.corp_table(fetch, st, "가짜키", codes, limit=1, log=lambda s: None, sleep=lambda s: None)
+    assert asked == ["00000001", "00000002", "00000003", "00000001"]      # 앞이 계속 013이어도 뒤 빈 줄이 채워진다
+    df = st.files["kr/corp.parquet"].set_index("code")
+    assert df.loc["TEST02", "induty_code"] == "26110" and df.loc["TEST03", "induty_code"] == "26110" and FB.blank_profile(df.loc["TEST01"].to_dict())
+
+
+def _fund_fetch(fail_year=None):
+    def fetch(url, params=None, headers=None):
+        if fail_year and params["bsns_year"] == str(fail_year):
+            return Response(200, json.dumps({"status": "020", "message": "가짜 message 문구"}))
+        return Response(200, json.dumps({"status": "000", "list": []}))
+    return fetch
+
+
+def test_fund_files_stopped_on_http_error():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    out = FB.fund_files(_fund_fetch(fail_year=2020), st, "가짜키", ["00000001"], date(2020, 6, 1), limit=100, years=[2019, 2020],
+                        log=lambda s: None, sleep=lambda s: None)
+    assert out["stopped"] is True and "kr/fund/manifest-2020.json" not in st.json
+    assert len(st.json["kr/fund/manifest-2019.json"]) == 4
+    assert FB.mark_refreshed(st, out, date(2020, 6, 1), 0, refresh=True) == [] and not any(k.startswith("kr/fund/refreshed-") for k in st.json)
+
+
+def test_fund_files_limit_left_not_stopped():
+    from quant.kr import fund_backfill as FB
+    out = FB.fund_files(_fund_fetch(), FakeStore(), "가짜키", ["00000001"], date(2020, 6, 1), limit=2, years=[2019],
+                        log=lambda s: None, sleep=lambda s: None)
+    assert out["done"] == 2 and out["left"] == 2 and out["stopped"] is False
+
+
+def _run_main(monkeypatch, argv, *, files=None, corp=None, xbrl=None, prelim=None, probe=None, key=True):
+    from quant.kr import fund_backfill as FB, fund_old, fund_xbrl, events
+    monkeypatch.setattr("sys.argv", ["fund_backfill"] + argv)
+    monkeypatch.setattr(FB, "requests_fetch", lambda: None)
+    monkeypatch.setattr(FB, "R2", lambda: FakeStore())
+    monkeypatch.setattr(FB, "configured", lambda: True)
+    monkeypatch.setattr(FB.D, "corp_codes", lambda fetch, k: {"TEST01": "00000001"})
+    monkeypatch.delenv("GITHUB_WORKFLOW", raising=False)
+    if key:
+        monkeypatch.setenv("OPENDART_KEY", "가짜키")
+    else:
+        monkeypatch.delenv("OPENDART_KEY", raising=False)
+    calls = []
+    monkeypatch.setattr(FB, "fund_files", lambda *a, **k: calls.append("files") or files)
+    monkeypatch.setattr(FB, "corp_table", lambda *a, **k: calls.append("corp") or corp)
+    monkeypatch.setattr(fund_old, "listed_by_month", lambda *a, **k: ({}, {}))
+    monkeypatch.setattr(fund_old, "sectors", lambda s: {})
+    monkeypatch.setattr(fund_old, "alive_codes", lambda s: set())
+    monkeypatch.setattr(fund_old, "alive_corps", lambda *a, **k: set())
+    monkeypatch.setattr(fund_xbrl, "universe", lambda *a, **k: set())
+    monkeypatch.setattr(fund_xbrl, "build_year", lambda *a, **k: xbrl)
+    monkeypatch.setattr(events, "prelim_targets", lambda *a, **k: [])
+    monkeypatch.setattr(events, "fetch_prelim", lambda *a, **k: prelim)
+    monkeypatch.setattr(fund_old, "probe", lambda *a, **k: probe)
+    return FB.main(), calls
+
+
+def test_fund_main_exit_codes(monkeypatch):
+    ok = {"done": 1, "left": 0, "files": 1, "stopped": False}
+    cok = {"done": 1, "stopped": False}
+    api = ["--reports", "3", "--companies", "5"]
+    assert _run_main(monkeypatch, api, files=ok, corp=cok) == (0, ["files", "corp"])
+    assert _run_main(monkeypatch, api, files=dict(ok, stopped=True), corp=cok) == (1, ["files", "corp"])   # 재무가 멈춰도 개황은 시도
+    assert _run_main(monkeypatch, api, files=ok, corp=dict(cok, stopped=True))[0] == 1
+    assert _run_main(monkeypatch, api, files=ok, corp=cok, key=False) == (0, [])                          # 키 없음 건너뜀
+    x = ["--year", "2012", "--reports", "1"]
+    base = {"멈춤": None, "이번에 끝낸 보고서": 3, "남은 보고서(사실 포함)": 5, "호출": 5}
+    assert _run_main(monkeypatch, x, xbrl=dict(base, 멈춤="020"))[0] == 1
+    assert _run_main(monkeypatch, x, xbrl=dict(base, **{"이번에 끝낸 보고서": 0}))[0] == 1                 # 전부 연결 실패
+    assert _run_main(monkeypatch, x, xbrl=dict(base, 멈춤="호출 한도(이번 실행)"))[0] == 0
+    assert _run_main(monkeypatch, x, xbrl=base)[0] == 0
+    assert _run_main(monkeypatch, x, xbrl=dict(base, **{"이번에 끝낸 보고서": 0, "남은 보고서(사실 포함)": 0}))[0] == 0
+    assert _run_main(monkeypatch, x, xbrl=dict(base, **{"이번에 끝낸 보고서": 0, "호출": 0}))[0] == 0
+    p = ["--year", "2017", "--reports", "0", "--companies", "0"]
+    pb = {"멈춤": None, "실패(다음에 다시)": 0}
+    assert _run_main(monkeypatch, p, prelim=dict(pb, 멈춤="020"))[0] == 1
+    assert _run_main(monkeypatch, p, prelim=dict(pb, **{"실패(다음에 다시)": 2}))[0] == 1
+    assert _run_main(monkeypatch, p, prelim=pb)[0] == 0
+    q = ["--year", "2012", "--reports", "0", "--companies", "0"]
+    assert _run_main(monkeypatch, q, probe={"멈춤": "020", "응답 상태": {}})[0] == 1
+    assert _run_main(monkeypatch, q, probe={"멈춤": None, "응답 상태": {"000": 4, "연결 실패": 1}})[0] == 1
+    assert _run_main(monkeypatch, q, probe={"멈춤": None, "응답 상태": {"000": 4, "013": 2}})[0] == 0

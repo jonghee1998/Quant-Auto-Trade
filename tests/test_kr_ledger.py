@@ -264,7 +264,7 @@ class Disk(G.MemoryStore):
         super().__init__()
         for m, g in px.groupby(px["date"].dt.strftime("%Y-%m")):
             self.frames[f"kr/px/{m}.parquet"] = g.assign(date=g["date"].dt.strftime("%Y-%m-%d"))
-        self.json["kr/px/manifest.json"] = {m[6:13]: {"rows": 1} for m in self.frames}
+        self.json["kr/px/manifest.json"] = {m[6:13]: {"rows": 1, "asked_through": "2027-06-30"} for m in self.frames}
         self.frames["kr/fund/2015FY.parquet"] = fund
 
 
@@ -283,6 +283,141 @@ def test_record_due_waits_for_each_condition_then_writes_in_order(live):
     assert not CODE.search("\n".join(logs)) and "nav" not in "\n".join(logs)
     again = G.record_due(st, today=date(2027, 3, 10), log=logs.append)
     assert [r for r in again if r["wrote"]] == []                                                             # 다시 불러도 덮어쓰지 않는다
+
+
+# ------------------------------------------------------------------ 월말·체결일 시세 확정(px_ready)
+WAIT_END, WAIT_EXEC = "월말 시세 확정 전", "체결일 시세 확정 전"
+
+
+def weekdays(start, end, drop=()):
+    """평일마다 줄이 있는 시세의 날짜. drop에 적은 날은 줄이 없다."""
+    d = pd.bdate_range(start, end)
+    return d[~d.isin(pd.to_datetime(list(drop)))]
+
+
+@pytest.mark.parametrize("month, entry, drop, waits", [
+    ("2027-04", {"asked_through": "2027-04-30"}, (), False),                       # 월말 당일까지 물어봤고 예정 마지막 거래일이 있다
+    ("2026-12", {"asked_through": "2026-12-31"}, ("2026-12-31",), False),          # 연말 휴장: 예정 마지막 거래일은 12-30
+    ("2027-04", None, (), True),                                                   # 달 기록이 없다
+    ("2027-04", {"rows": 1}, (), True),                                            # asked_through 칸이 없다
+    ("2027-04", {"asked_through": None}, (), True),
+    ("2027-04", {"asked_through": ""}, (), True),
+    ("2027-04", {"asked_through": "  "}, (), True),
+    ("2027-04", {"asked_through": "2027-13-01"}, (), True),                        # 날짜로 못 읽는다
+    ("2027-04", {"asked_through": 20270510}, (), True),
+    ("2027-04", "2027-05-10", (), True),                                           # 달 기록이 dict가 아니다
+    ("2027-04", {"asked_through": "2027-04-29"}, (), True),                        # 월말보다 이르다(줄이 있어도)
+    ("2027-04", {"asked_through": "2027-05-09"}, ("2027-04-30",), True),           # 월말 + 9일, 예정 마지막 거래일 없음
+    ("2027-04", {"asked_through": "2027-05-10"}, ("2027-04-30",), False),          # 월말 + 10일: 달력과 달라도 포털을 믿는다
+    ("2028-03", {"asked_through": "2028-04-09"}, (), True),                        # 달력 밖 연도
+    ("2028-03", {"asked_through": "2028-04-10"}, (), False),
+])
+def test_px_ready_signal_month_cases(month, entry, drop, waits):
+    nxt = G.shift_ym(month, 1)
+    man = {nxt: {"asked_through": f"{nxt}-28"}}                                    # 체결일 쪽은 늘 확정
+    if entry is not None:
+        man[month] = entry
+    ok, why = G.px_ready(man, weekdays(f"{month}-01", f"{nxt}-28", drop), month)
+    assert (ok, WAIT_END in why, WAIT_EXEC in why) == (not waits, waits, False)
+    assert why == "" or not ok
+
+
+@pytest.mark.parametrize("month, nxt_entry, drop, waits", [
+    ("2027-04", None, (), False),                                                  # 첫 예정 거래일(5/3) 줄이 있으면 기록을 묻지 않는다
+    ("2027-04", None, ("2027-05-03",), True),
+    ("2027-04", {"rows": 1}, ("2027-05-03",), True),
+    ("2027-04", {"asked_through": "모름"}, ("2027-05-03",), True),
+    ("2027-04", {"asked_through": "2027-05-10"}, ("2027-05-03",), True),           # 1일 + 9일
+    ("2027-04", {"asked_through": "2027-05-11"}, ("2027-05-03",), False),          # 1일 + 10일
+    ("2027-12", None, (), True),                                                   # 다음 달(2028-01)이 달력 밖 → 줄이 있어도 기록으로만 판단
+    ("2027-12", {"asked_through": "2028-01-10"}, (), True),
+    ("2027-12", {"asked_through": "2028-01-11"}, (), False),
+])
+def test_px_ready_exec_day_cases(month, nxt_entry, drop, waits):
+    nxt = G.shift_ym(month, 1)
+    man = {month: {"asked_through": str(BF.month_end(month))}}
+    if nxt_entry is not None:
+        man[nxt] = nxt_entry
+    ok, why = G.px_ready(man, weekdays(f"{month}-01", f"{nxt}-28", drop), month)
+    assert (ok, WAIT_EXEC in why, WAIT_END in why) == (not waits, waits, False)
+    assert why == "" or not ok
+
+
+def test_px_ready_waits_when_nothing_is_known():
+    asked = {"2027-04": {"asked_through": "2027-04-30"}}
+    assert G.px_ready(asked, pd.DatetimeIndex([]), "2027-04") == (False, WAIT_END)
+    for man in ({}, [], None, "2027-04"):
+        assert G.px_ready(man, weekdays("2027-04-01", "2027-05-28"), "2027-04") == (False, WAIT_END)
+
+
+def due_store(px, fund, start_month, asked):
+    """재무 갱신 표시는 이미 있고(2026·2027) 달별 asked_through만 asked로 바꾼 보관소. 장부에 쓰인 이름을 보는 함수도 준다."""
+    st = Disk(px, fund)
+    st.json[f"{G.ROOT}/start.json"] = {"start_month": start_month}
+    for y in (2026, 2027):
+        st.json[f"kr/fund/refreshed-{y}.json"] = {"at": "2027-06-20"}
+    for m, d in asked.items():
+        st.json["kr/px/manifest.json"][m]["asked_through"] = d
+    return st, lambda: sorted(k for k in [*st.json, *st.frames] if k.startswith(G.ROOT) and not k.endswith("start.json"))
+
+
+def test_record_due_waits_until_month_end_row_arrives(live):
+    """회귀: 월말 거래일이 빠진 시세로 적으면 신호일이 4/29로 굳는다(장부는 덮어쓰지 않는다)."""
+    px, fund, _ = live
+    px = px[px["date"] <= "2027-05-03"]
+    st, written = due_store(px[px["date"] != "2027-04-30"], fund, "2027-04", {"2027-04": "2027-04-29", "2027-05": "2027-05-04"})
+    logs = []
+    for _ in range(2):                                                             # 다시 불러도 그대로 기다린다
+        assert G.record_due(st, today=date(2027, 5, 5), log=logs.append) == [] and written() == []
+        assert logs[-1] == f"장부: 2027-04 - {WAIT_END}(기다림)"
+    ready, written = due_store(px, fund, "2027-04", {"2027-04": None, "2027-05": "2027-05-04"})
+    assert G.record_due(ready, today=date(2027, 5, 5), log=logs.append) == [] and written() == []     # 줄이 와도 기록을 못 읽으면 기다린다
+    ready.json["kr/px/manifest.json"]["2027-04"]["asked_through"] = "2027-05-04"
+    out = G.record_due(ready, today=date(2027, 5, 5), log=logs.append)
+    assert [r["month"] for r in out if r["wrote"]] == ["2027-04"]
+    s = ready.json[f"{G.ROOT}/2027-04.json"]
+    assert (s["signal"], s["exec"]) == ("2027-04-30", "2027-05-03")
+
+
+def test_record_due_waits_until_exec_day_arrives(live):
+    px, fund, _ = live
+    px = px[(px["date"] <= "2027-05-04") & (px["date"] != "2027-05-03")]           # 다음 달 첫 거래일만 빠졌다
+    st, written = due_store(px, fund, "2027-04", {"2027-04": "2027-05-04", "2027-05": "2027-05-04"})
+    logs = []
+    assert G.record_due(st, today=date(2027, 5, 5), log=logs.append) == [] and written() == []
+    assert logs == [f"장부: 2027-04 - 2027-05 {WAIT_EXEC}(기다림)"]
+
+
+def test_record_due_never_skips_an_unsettled_month(live):
+    px, fund, _ = live
+    st, written = due_store(px, fund, "2027-01", {"2027-01": "2027-01-30"})        # 1월만 확정 전, 2월부터는 확정
+    logs = []
+    assert G.record_due(st, today=date(2027, 6, 25), log=logs.append, limit=5) == [] and written() == []
+    assert len(logs) == 1 and "2027-01" in logs[0] and WAIT_END in logs[0]
+    st, written = due_store(px, fund, "2026-12", {"2027-01": "2027-01-30"})        # 앞 달을 적고 나서 막혀도 뒤 달로 가지 않는다
+    out = G.record_due(st, today=date(2027, 6, 25), log=logs.append, limit=5)
+    assert [r["month"] for r in out] == ["2026-12"] and written() == [f"{G.ROOT}/2026-12.json", f"{G.ROOT}/2026-12.parquet"]
+
+
+def test_record_due_checks_prices_before_fund_marker(live, monkeypatch):
+    px, fund, _ = live
+    st, written = due_store(px, fund, "2027-01", {"2027-01": "2027-01-30"})
+    monkeypatch.setattr(G, "fund_refreshed", lambda *a: pytest.fail("시세 확정 전에는 재무를 보지 않는다"))
+    logs = []
+    assert G.record_due(st, today=date(2027, 6, 25), log=logs.append) == [] and written() == []
+    assert logs == [f"장부: 2027-01 - {WAIT_END}(기다림)"]
+
+
+def test_record_due_wait_logs_carry_no_codes(live):
+    px, fund, _ = live
+    logs = []
+    end, _ = due_store(px, fund, "2027-04", {"2027-04": "2027-04-29"})
+    first, _ = due_store(px[px["date"] != "2027-05-03"], fund, "2027-04", {"2027-05": "2027-05-04"})
+    for st in (end, first):
+        assert G.record_due(st, today=date(2027, 6, 25), log=logs.append) == []
+    assert len(logs) == 2 and WAIT_END in logs[0] and WAIT_EXEC in logs[1]
+    text = "\n".join(logs)
+    assert not CODE.search(text) and "가짜종목" not in text
 
 
 def test_backfill_hook_swallows_ledger_failure():
