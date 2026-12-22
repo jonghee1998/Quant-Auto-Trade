@@ -32,32 +32,60 @@ test('CI의 Python 준비 단계는 모두 pip 캐시를 쓴다', () => {
   }
 });
 
-test('CI의 npm test는 수학 라이브러리 스레드를 1개로 둔다(병렬 작업끼리 CPU 다툼 방지)', () => {
-  const yml = read('.github/workflows/ci.yml');
-  const step = stepsOf(yml).find((s) => /^\s*run: npm test\s*$/m.test(s));
-  assert.ok(step, 'npm test 단계가 있어야 한다');
+// 2026-12-18 (엔진 2.102.0): 화면·문서만 바꾼 스텝의 파이썬 테스트는 pytest만 설치해 돌린다(전체 설치 45~50초 절약).
+// 대신 데이터를 건드린 스텝(full)은 여전히 전체 설치 뒤 전체 테스트를 돌려야 한다 — 그게 약해지지 않게 지킨다.
+// 2026-12-22: 작업을 checks(타입·node·고른 파이썬·빌드) / pytest(전체 파이썬 3개로 나눔) / test(필수 검사 이름, 둘을 모음)로 나눴다.
+const jobOf = (name) => { const yml = read('.github/workflows/ci.yml'); const m = new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [a-z][a-z-]*:\\n|$)`).exec(yml); assert.ok(m, `${name} 작업이 있어야 한다`); return m[1]; };
+const testJob = () => stepsOf(jobOf('checks'));
+const shardJob = () => stepsOf(jobOf('pytest'));
+const cond = (s) => (s.match(/\bif:\s*(.+)/) || [])[1]?.trim();
+
+test('전체 파이썬 테스트는 pytest 작업 3개로 나눠 돌고, 셋 다 tests 전체를 대상으로 병렬(-n auto)', () => {
+  const job = jobOf('pytest');
+  assert.match(job, /shard: \[1, 2, 3\]/);
+  assert.match(job, /fail-fast: false/, '하나가 실패해도 나머지 결과를 본다');
+  const step = shardJob().find((s) => /run: python3 -m pytest/.test(s));
+  assert.ok(step, '전체 파이썬 테스트 단계가 있어야 한다');
+  assert.match(step, /run: python3 -m pytest -q -n auto tests\s*$/m);   // 폴더·키워드로 좁히지 않는다
+  const args = /run: python3 -m pytest(.*)$/m.exec(step)[1];   // 'python3 -m pytest' 뒤의 인자만
+  assert.doesNotMatch(args, /\s(-k|-m|-x|--deselect|--ignore|--lf|--sw)\b/);
+  assert.match(step, /PYTEST_SHARD: \$\{\{ matrix\.shard \}\}\/3/);
+  assert.equal(cond(step), "steps.need.outputs.full != 'false'");
+});
+
+test('CI의 전체 파이썬 테스트는 수학 라이브러리 스레드를 1개로 둔다(병렬 작업끼리 CPU 다툼 방지)', () => {
+  const step = shardJob().find((s) => /run: python3 -m pytest/.test(s));
   for (const k of ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS']) assert.match(step, new RegExp(`\\n\\s+${k}:\\s*'?1'?\\b`));
 });
 
-// 2026-12-18 (엔진 2.102.0): 화면·문서만 바꾼 스텝의 파이썬 테스트는 pytest만 설치해 돌린다(전체 설치 45~50초 절약).
-// 대신 데이터를 건드린 스텝(full)은 여전히 전체 설치 뒤 전체 테스트를 돌려야 한다 — 그게 약해지지 않게 지킨다.
-const testJob = () => stepsOf(read('.github/workflows/ci.yml').split(/\n  pii:\n/)[0]);
-
-test('전체 테스트 길: requirements 전체 설치가 npm test보다 먼저, 같은 조건(full)으로 돈다', () => {
-  const steps = testJob();
-  const iInstall = steps.findIndex((s) => /run: python -m pip install -r requirements\.txt\s*$/m.test(s) && !/light-pytest/.test(s));
-  const iTest = steps.findIndex((s) => /^\s*run: npm test\s*$/m.test(s));
-  assert.ok(iInstall >= 0, '전체 설치 단계가 있어야 한다');
-  assert.ok(iTest > iInstall, '전체 설치가 npm test보다 앞서야 한다');
-  const cond = (s) => (s.match(/\bif:\s*(.+)/) || [])[1]?.trim();
-  assert.equal(cond(steps[iTest]), "steps.need.outputs.full != 'false'");
-  // 설치 조건은 npm test 조건을 반드시 덮어야 한다(전체 테스트인데 설치를 건너뛰면 안 됨)
-  assert.match(cond(steps[iInstall]) ?? '', /^steps\.need\.outputs\.full != 'false'( \|\| .+)?$/);
+test('전체 테스트 길: requirements 전체 설치가 전체 파이썬 테스트보다 먼저, 같은 조건(full)으로 돈다', () => {
+  const steps = shardJob();
+  const iInstall = steps.findIndex((s) => /run: python -m pip install -r requirements\.txt\s*$/m.test(s));
+  const iTest = steps.findIndex((s) => /run: python3 -m pytest/.test(s));
+  assert.ok(iInstall >= 0 && iTest > iInstall, '전체 설치가 테스트보다 앞서야 한다');
+  assert.equal(cond(steps[iInstall]), "steps.need.outputs.full != 'false'");
+  assert.equal(cond(steps.find((s) => /uses: actions\/setup-python/.test(s))), "steps.need.outputs.full != 'false'");
 });
 
-test('파이썬 준비(setup-python)는 전체 테스트와 고른 테스트 둘 다에서 돈다', () => {
+test("필수 검사 'test'는 checks와 pytest가 모두 통과해야 통과(실패·취소·건너뜀이면 실패)", () => {
+  const job = jobOf('test');
+  assert.match(job, /needs: \[checks, pytest\]/);
+  assert.match(job, /if: always\(\)/, '앞 작업이 실패해도 돌아서 실패로 남는다(건너뛰면 필수 검사가 통과로 보일 수 있음)');
+  assert.match(job, /CHECKS: \$\{\{ needs\.checks\.result \}\}/);
+  assert.match(job, /PYTEST: \$\{\{ needs\.pytest\.result \}\}/);
+  assert.match(job, /\[ "\$CHECKS" != "success" \] \|\| \[ "\$PYTEST" != "success" \]/);
+  assert.match(job, /exit 1/);
+});
+
+test('checks 작업은 node 테스트·타입·빌드를 늘 돈다', () => {
+  const job = jobOf('checks');
+  for (const r of [/run: npm run typecheck/, /run: npm run test:node\s*$/m, /run: npm run build/]) assert.match(job, r);
+  assert.doesNotMatch(job, /run: npm test\s*$/m, '전체 파이썬 테스트는 pytest 작업에서만(두 번 돌지 않게)');
+});
+
+test('checks의 파이썬 준비(setup-python)는 고른 파이썬 테스트가 있을 때만 돈다', () => {
   const step = testJob().find((s) => /^\s*uses: actions\/setup-python/m.test(s));
-  assert.match(step, /if: steps\.need\.outputs\.full != 'false' \|\| steps\.need\.outputs\.tests != ''/);
+  assert.match(step, /if: steps\.need\.outputs\.full == 'false' && steps\.need\.outputs\.tests != ''/);
 });
 
 test('고른 테스트 길: light-pytest로 돌리고, 옛 엔진이면 전체 설치 뒤 돌린다', () => {

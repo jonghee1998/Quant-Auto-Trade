@@ -360,14 +360,14 @@ def test_gates_reopen_per_test_and_isolate_failure(monkeypatch, tmp_path, net):
         TRN.register(monkeypatch, TRN.mk(sid, score=Score(net, TR2.clean_score).spec_fn(), gated=True))
     patch_load(monkeypatch, net, TRN.disc_frame())
 
-    def gates(logs):
+    def gates(logs, rc=0):
         store = Store()
-        assert go(net, store, ["TK_GATES"], tmp_path, logs=logs) == 0 and net.rows == []
+        assert go(net, store, ["TK_GATES"], tmp_path, logs=logs) == rc and net.rows == []
         return store.puts["lab/track/gates.json"]["tests"]
     t = gates([])
     assert [t[i]["pass"] for i in ids] == [True] * 3 and net.calls == 3
     net.calls, net.fail, logs = 0, {2, 3, 4}, []                   # 둘째 테스트의 다시 열기만 끝까지 실패
-    t = gates(logs)
+    t = gates(logs, rc=3)
     assert t["TK_RULE_2"] == {"pass": False, "reasons": ["관문 오류(FakeLost)"]}
     assert t[RULE]["pass"] is True and t["TK_RULE_3"]["pass"] is True
     assert_clean(logs)

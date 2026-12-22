@@ -368,7 +368,7 @@ def _oos_ingredients(store, cell, keys, years, write):
     from quant.lab.track import verdict as V
     for tid, kn in SE.INGREDIENTS.items():
         store.puts[f"lab/track/{tid}/oos.json"] = {"id": tid, "cells": {V.cell_name(tid, *cell): {
-            "cache_keys": dict(keys), "model_years": list(years)}}}
+            "cache_keys": dict(keys), "errors": {t: None for t in keys}, "model_years": list(years)}}}
         for tag, key in keys.items():
             if write(tag):
                 for y in years:
