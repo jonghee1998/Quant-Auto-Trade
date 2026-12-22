@@ -542,7 +542,7 @@ def test_gates_score_exception_is_failure(monkeypatch, tmp_path):
     TRN.register(monkeypatch, TRN.mk("TK_RULE_1", score=boom, gated=True))
     TRN.patch_load(monkeypatch, TRN.disc_frame())
     store = Store2()
-    assert run(FakeConn(), store, ["TK_GATES"], "disc", tmp_path) == 0
+    assert run(FakeConn(), store, ["TK_GATES"], "disc", tmp_path) == 3
     assert store.puts["lab/track/gates.json"]["tests"]["TK_RULE_1"]["pass"] is False
 
 
