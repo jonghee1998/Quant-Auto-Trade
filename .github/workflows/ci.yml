@@ -1,0 +1,239 @@
+name: ci
+# 엔진(orchestrator.yml)은 이름이 정확히 'ci'인 이 워크플로가 끝날 때 깨어난다. 이름을 바꾸지 않는다.
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  # 2026-12-22: 전체 파이썬 테스트(5.5~12분)를 pytest 작업 3개로 나눠 동시에 돈다. 필수 검사 이름 'test'는 맨 아래 모음 작업이 맡는다
+  # (저장소 규칙의 필수 검사 목록은 그대로). checks = 타입·node 테스트·고른 파이썬 테스트·빌드.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # doc-sync가 base와 비교
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+      - name: 구조 변경 ↔ 문서 정합성 (허브 매뉴얼 11장)
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: node "$RUNNER_TEMP/orch/doc-sync.mjs" "$BASE"
+      # 엔진 2.101.0: 데이터를 건드린 PR만 긴 파이썬 테스트를 돈다(그건 아래 pytest 작업). 기준: docs/impact-map.json lightTestPaths·dataPaths.
+      # 화면·문서만 바뀌면 full=false(가벼운 node 테스트만), 그 파일을 읽는 파이썬 테스트가 있으면 tests=로 그것만. 모르면 전체.
+      - name: 데이터 테스트가 필요한지
+        id: need
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/orch/tests-needed.mjs" ]; then echo "판단 도구 없음(옛 엔진) — 전체 테스트"; echo "full=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          node "$RUNNER_TEMP/orch/tests-needed.mjs" "$BASE"
+      - uses: actions/setup-python@v5
+        if: steps.need.outputs.full == 'false' && steps.need.outputs.tests != ''
+        with:
+          python-version: '3.12'
+          cache: pip   # 패키지(torch 등) 내려받기 재사용 — 검사 시간 줄이기(2026-12-12)
+          cache-dependency-path: requirements.txt
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:node
+      - name: 화면 경로 파일을 읽는 파이썬 테스트만
+        if: steps.need.outputs.full == 'false' && steps.need.outputs.tests != ''
+        env:
+          TESTS: ${{ steps.need.outputs.tests }}
+        # 엔진 2.102.0: pytest만 설치해 먼저 돌리고, 패키지가 없어 못 돈 흔적이 있으면 전체 설치 후 다시 돌린다(설치 45~50초 → 1초).
+        # 옛 엔진(light-pytest.mjs 없음)이면 예전처럼 전체 설치 후 돌린다.
+        run: |
+          if [ -f "$RUNNER_TEMP/orch/light-pytest.mjs" ]; then node "$RUNNER_TEMP/orch/light-pytest.mjs"; exit $?; fi
+          python -m pip install -r requirements.txt
+          python3 -m pytest -q $TESTS
+      - run: npm run build
+
+  # 전체 파이썬 테스트를 3개로 나눠 동시에(tests/conftest.py PYTEST_SHARD, 이름 순 k번째 → k % 3). 셋을 합치면 전체(tests/test_shard.py).
+  # 데이터를 건드리지 않은 PR(full=false)은 설치·테스트를 건너뛰고 바로 끝난다.
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # tests-needed가 base와 비교
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+      - name: 데이터 테스트가 필요한지
+        id: need
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/orch/tests-needed.mjs" ]; then echo "판단 도구 없음(옛 엔진) — 전체 테스트"; echo "full=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          node "$RUNNER_TEMP/orch/tests-needed.mjs" "$BASE"
+      - uses: actions/setup-python@v5
+        if: steps.need.outputs.full != 'false'
+        with:
+          python-version: '3.12'
+          cache: pip   # 패키지(torch 등) 내려받기 재사용 — 검사 시간 줄이기(2026-12-12)
+          cache-dependency-path: requirements.txt
+      - name: 파이썬 패키지 전체 설치 (전체 테스트일 때만)
+        if: steps.need.outputs.full != 'false'
+        run: python -m pip install -r requirements.txt
+      - name: 전체 파이썬 테스트 (3개 중 이 몫)
+        if: steps.need.outputs.full != 'false'
+        run: python3 -m pytest -q -n auto tests
+        env:   # pytest 병렬 작업 4개가 각자 CPU 전부를 쓰는 수학 라이브러리 스레드로 서로 다투지 않게(2026-12-12)
+          PYTEST_SHARD: ${{ matrix.shard }}/3
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+
+  # 필수 검사 'test': checks와 pytest 3개가 모두 통과해야 통과. 하나라도 실패·취소·건너뜀이면 실패.
+  test:
+    needs: [checks, pytest]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: checks·pytest 결과 모으기
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          PYTEST: ${{ needs.pytest.result }}
+        run: |
+          echo "checks=$CHECKS pytest=$PYTEST"
+          if [ "$CHECKS" != "success" ] || [ "$PYTEST" != "success" ]; then echo "통과하지 않은 작업이 있어요"; exit 1; fi
+
+  # 공개 저장소 개인정보 검사: 추가된 줄만 본다. 값은 로그에 다시 찍지 않는다.
+  pii:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+      - name: Scan added lines
+        env:
+          PII_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: node "$RUNNER_TEMP/orch/pii-scan.mjs" "$PII_BASE"
+
+  # 결과 화면 테스트: scripts/screens/run.mjs 가 생기면 자동으로 돈다(없으면 건너뜀).
+  # 가짜 데이터만 쓰므로 비밀값이 필요 없다.
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # 엔진 2.18.0(S2): 바뀐 파일로 화면 테스트가 필요한지 판단
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
+      # 화면과 무관한 파일만 바뀐 PR은 단계만 건너뛴다(잡은 성공으로 남아 필수 검사 'screens'가 통과). 기준: docs/impact-map.json screensSkipPaths
+      - name: 화면 테스트가 필요한지
+        id: need
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: |
+          if [ ! -f scripts/screens/run.mjs ]; then echo "화면 테스트 없음 — 건너뜀"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          node "$RUNNER_TEMP/orch/screens-needed.mjs" "$BASE"
+      - uses: actions/setup-node@v4
+        if: steps.need.outputs.run != 'false'
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.need.outputs.run != 'false'
+        run: npm ci
+      - name: Playwright 브라우저 캐시
+        if: steps.need.outputs.run != 'false'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-wk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      # 엔진 2.170.0: 설치는 엔진 공통 pw-install.sh(6분에 끊고, 남은 apt-get·dpkg 정리 뒤 한 번 더). 엔진이 그 전 판이면 예전 명령.
+      - name: Playwright 브라우저 설치
+        if: steps.need.outputs.run != 'false'
+        timeout-minutes: 16
+        run: if [ -f "$RUNNER_TEMP/orch/pw-install.sh" ]; then bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit; else npx playwright install --with-deps chromium webkit; fi
+      - if: steps.need.outputs.run != 'false'
+        run: npm run build
+      - if: steps.need.outputs.run != 'false'
+        run: npm run screens
+        env:
+          SCREENS_DIR: .screens
+      # 엔진 2.141.0: 사파리(WebKit) 390·360과 크롬 390 사진이 없으면 실패하고, 사진을 잡 로그에 남겨 PM이 사용자에게 보여 준다(사파리 먼저).
+      # 되돌리기: gh api repos/<저장소>/actions/jobs/<잡 id>/logs > log.txt && node scripts/screens/log-dump.mjs in log.txt <폴더>
+      - if: steps.need.outputs.run != 'false'
+        run: if [ -f "$RUNNER_TEMP/orch/screens-proof.mjs" ]; then node "$RUNNER_TEMP/orch/screens-proof.mjs" .screens; else echo "엔진 2.141 전 — 사진 확인 건너뜀"; fi
+      - name: 사진을 로그에 찍기
+        if: always() && steps.need.outputs.run != 'false' && github.event_name == 'pull_request'
+        run: node scripts/screens/log-dump.mjs out .screens
+      - name: Keep screenshots
+        if: always() && steps.need.outputs.run != 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: .screens/
+          include-hidden-files: true   # .screens는 숨김 폴더라 이 줄 없으면 upload-artifact v4가 빼고 올린다(허브 엔진 2.104.1)
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # DB 연동 테스트: 실제 PostgreSQL(가짜 데이터)에 db/migrations 를 순서대로 적용하고 tests/db/*.test.sql 을 실행한다.
+  # tests/db 가 없으면 잡 전체를 건너뛴다. 비밀값 없음. 운영 DB(Neon)에는 접근하지 않는다.
+  db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d app_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Migrations + DB tests
+        env:
+          PGPASSWORD: postgres
+          PGHOST: localhost
+          PGUSER: postgres
+          PGDATABASE: app_test
+        run: |
+          if [ ! -d tests/db ]; then echo "DB 테스트 없음 — 건너뜀"; exit 0; fi
+          for f in $(ls db/migrations/*.sql | sort); do echo "apply $f"; psql -v ON_ERROR_STOP=1 -q -f "$f"; done
+          [ -f db/seed.sql ] && psql -v ON_ERROR_STOP=1 -q -f db/seed.sql
+          for t in $(ls tests/db/*.test.sql 2>/dev/null | sort); do echo "test $t"; psql -v ON_ERROR_STOP=1 -q -f "$t"; done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip   # 패키지(torch 등) 내려받기 재사용 — 검사 시간 줄이기(2026-12-12)
+          cache-dependency-path: requirements.txt
+      - name: Python DB tests (store upsert)
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_test
+        run: |
+          if [ ! -d tests/integration ]; then echo "없음 — 건너뜀"; exit 0; fi
+          python -m pip install -q -r requirements.txt
+          python -m pytest -q tests/integration

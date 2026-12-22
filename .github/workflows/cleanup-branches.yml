@@ -1,0 +1,21 @@
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-cleanup-branches.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
+name: cleanup-branches
+run-name: "cleanup-branches (dry_run=${{ inputs.dry_run }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run: { description: "목록만 보고 지우지 않음", type: boolean, default: true }
+
+permissions: {}
+
+jobs:
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-cleanup-branches.yml@engine-stable
+    permissions:
+      contents: write
+      issues: read
+      pull-requests: read
+    with:
+      engine_ref: engine-stable
+      dry_run: ${{ inputs.dry_run }}
