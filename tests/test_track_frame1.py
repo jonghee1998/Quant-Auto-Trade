@@ -84,6 +84,42 @@ def test_extra_all_nan_table_is_missing(monkeypatch, tmp_path):
     assert run(conn, FakeStore(), ["TK_RULE_1"], "disc", tmp_path) == 0 and conn.rows == []
 
 
+def test_extra_numeric_or_non_date_index_is_missing(monkeypatch, tmp_path):
+    idx = TRN.disc_frame()[0].index
+    n = len(idx)
+    good = extra_tab(idx)
+    bads = {
+        "range": pd.DataFrame({"date": idx, "m1": np.linspace(0, 1, n)}),                       # 날짜가 열, 색인은 기본 정수
+        "float": pd.DataFrame({"m1": np.linspace(0, 1, n)}, index=np.arange(n, dtype=float)),
+        "bool": pd.DataFrame({"m1": [1.0, 2.0]}, index=[True, False]),
+        "text": pd.DataFrame({"m1": [1.0, 2.0]}, index=["가짜", "날짜아님"]),
+        "nat": pd.DataFrame({"m1": [1.0, 2.0]}, index=pd.DatetimeIndex([pd.NaT, idx[0]])),
+        "series": pd.Series(np.linspace(0, 1, n)),
+    }
+    for name, bad in bads.items():
+        TRN.register(monkeypatch, TRN.mk(extra_load=lambda c, s, b=bad: ({"macro": b, "ok": good}, [])))
+        TRN.patch_load(monkeypatch, TRN.disc_frame())
+        conn = FakeConn()
+        assert run(conn, FakeStore(), ["TK_RULE_1"], "disc", tmp_path) == 0, name
+        assert conn.rows == [], name
+        assert "macro" in (tmp_path / "track-TK_RULE_1-disc.md").read_text(encoding="utf-8"), name
+
+
+def test_extra_string_date_index_is_read_and_cut(monkeypatch, tmp_path):
+    idx = pd.date_range("1996-12-01", "2025-08-31", freq="D")
+    t = extra_tab(idx)
+    t.index = [d.strftime("%Y-%m-%d") for d in idx]
+    seen = {}
+
+    def score(d, data, knobs, model):
+        seen["last"], seen["type"] = data["macro"].index.max(), type(data["macro"].index)
+        return TRN.score_spx(d, data, knobs, model)
+    TRN.register(monkeypatch, TRN.mk(score=score, extra_load=lambda c, s: ({"macro": t}, [])))
+    TRN.patch_load(monkeypatch, TRN.disc_frame())
+    assert run(FakeConn(), FakeStore(), ["TK_RULE_1"], "disc", tmp_path) == 0
+    assert seen["last"] == D("2025-06-30") and seen["type"] is pd.DatetimeIndex
+
+
 def test_extra_rows_after_last_are_cut(monkeypatch, tmp_path):
     idx = pd.date_range("1996-12-01", "2025-08-31", freq="D")
     seen = {}

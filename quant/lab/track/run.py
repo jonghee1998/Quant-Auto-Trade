@@ -6,6 +6,7 @@ stage 'oos'(확인): disc.json에서 유망 판만 → 자료 전부 있는지 �
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import math
 import os
@@ -134,7 +135,15 @@ def _load_extra(conn, store, spec):
             if not isinstance(t, (pd.DataFrame, pd.Series)):
                 raise TypeError
             t = t.copy()
-            t.index = pd.DatetimeIndex(pd.to_datetime(t.index))
+            if not isinstance(t.index, pd.DatetimeIndex):
+                # 숫자·불리언 색인은 1970년 나노초로 읽히므로 날짜가 아님 → 못 읽음. 글자(날짜 문자열) 색인만 변환
+                if not (pd.api.types.is_object_dtype(t.index) or pd.api.types.is_string_dtype(t.index)):
+                    raise TypeError("날짜 색인 아님")
+                if not all(isinstance(x, (str, pd.Timestamp, _dt.date)) for x in t.index):
+                    raise TypeError("날짜 색인 아님")
+                t.index = pd.DatetimeIndex(pd.to_datetime(t.index))
+            if t.index.hasnans or len(t.index) == 0:
+                raise ValueError("날짜 비었음")
             t = t.loc[t.index <= R.LAST].sort_index()
             ok = np.isfinite(pd.DataFrame(t).apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)).any()
         except Exception:  # noqa: BLE001
