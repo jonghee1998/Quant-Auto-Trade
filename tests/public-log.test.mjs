@@ -5,9 +5,14 @@
 // eval·bash -c·sh -c 안쪽, 프로세스 치환 <(…)·>(…), 그룹 { }·( )의 입력 공유, sed w 명령,
 // 경로 표기 정규화(tmp//body, tmp/./body), uniq IN OUT처럼 위치 인자로 출력 파일을 주는 형태는
 // 읽기 명령으로 본다(과잉 탐지 허용), 목록에 없는 변환 명령(iconv·column·strings·hexdump·python 등).
-// curl 파이프 뒤 명령의 리다이렉션 파일, --output-dir·-D(헤더 저장)·--remote-name-all,
-// '-o -'(파일 '-'는 표준 출력인데 파일 저장으로 보아 놓침), exec 리다이렉션.
-// 지원: 짧은 옵션 묶음(-so, -obody, -sO)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>).
+// curl 파이프 뒤 명령의 리다이렉션 파일, --output-dir·-D(헤더 저장)·--remote-name-all, exec 리다이렉션.
+// 또 범위 밖(이번에도 지원하지 않음): /dev/stderr·/dev/fd/N 으로 저장, 명령 이름보다 앞에 쓴 리다이렉션,
+// 백슬래시로 이스케이프한 연산자(\>), >|, 한 명령의 복수 stdout 리다이렉션 우선순위,
+// -o 또는 tee 로 요약 파일($GITHUB_STEP_SUMMARY)에 쓰기, 그 밖의 셸 이스케이프 해석. 이들만으로 FAIL하지 않는다.
+// 지원: 짧은 옵션 묶음(-so, -obody, -sO)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>),
+// -o -·/dev/stdout(옵션과 리다이렉션 모두), $GITHUB_STEP_SUMMARY(중괄호·따옴표 표기 포함)로 쓰기,
+// 따옴표·붙여 쓴 리다이렉션(>"f", 주소>f). 인용은 한 줄 규칙: 작은따옴표 안은 그대로,
+// 그 밖과 큰따옴표 안은 백슬래시 쌍을 먼저 소비하며 이스케이프되지 않은 따옴표만 상태를 바꾼다(quoteStep 한 곳).
 // 또 공개 로그 예외가 남아 있으면(PENDING_PM_PR·매뉴얼 표시 문장) 로드맵 0.18이 done/na일 수 없다(securityStatusProblems).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,29 +52,63 @@ function logicalLines(body) {
   return out;
 }
 
+// 인용 경계와 소비 길이를 정하는 단 하나의 함수(segments·tokenize 공용).
+// 작은따옴표 안은 그대로(백슬래시도 글자). 그 밖과 큰따옴표 안은 백슬래시 쌍(\x)을 먼저 2글자로 소비한다.
+// 따라서 홀수 개 백슬래시 뒤의 "는 글자이고, 이스케이프되지 않은 따옴표만 상태를 바꾼다.
+// 반환: { len: 소비 글자 수(1 또는 2), q: 소비 뒤 따옴표 상태 }
+function quoteStep(s, i, q) {
+  const ch = s[i];
+  if (q === "'") return { len: 1, q: ch === "'" ? null : q };
+  if (ch === '\\' && i + 1 < s.length) return { len: 2, q };
+  if (q === '"') return { len: 1, q: ch === '"' ? null : q };
+  return { len: 1, q: ch === '"' || ch === "'" ? ch : null };
+}
+
+// 따옴표 밖 리다이렉션 연산자(긴 것 먼저)
+const OP_RE = /&>>|&>|>>|>|<<<|<<-?|</y;
+
 // 단어로 나눈다(따옴표 안의 공백은 유지, 따옴표는 벗긴다). [{ w, q }]
+// 따옴표 밖 연산자는 { w: 연산자, q: false, op, fd } 토큰으로 따로 뗀다(fd는 바로 앞 숫자만 단어, 없으면 '').
 function tokenize(s) {
   const toks = [];
-  let w = '', q = null, quoted = false, has = false;
-  for (const ch of s) {
-    if (q) {
-      if (ch === q) q = null;
-      else w += ch;
-    } else if (ch === '"' || ch === "'") {
-      q = ch; quoted = true; has = true;
-    } else if (/\s/.test(ch)) {
-      if (has) toks.push({ w, q: quoted });
-      w = ''; quoted = false; has = false;
-    } else {
-      w += ch; has = true;
+  let w = '', q = null, quoted = false, has = false, lit = false;
+  const push = () => {
+    if (has) toks.push({ w, q: quoted, lit });
+    w = ''; quoted = false; has = false; lit = false;
+  };
+  for (let i = 0; i < s.length;) {
+    const ch = s[i];
+    const st = quoteStep(s, i, q);
+    if (st.len === 2) {
+      const e = s[i + 1];
+      if (e === '$') lit = true; // 이스케이프한 $ 는 변수 확장이 아님
+      w += q === '"' && !'"\\$`'.includes(e) ? ch + e : e;
+      has = true; i += 2; continue;
     }
+    if (q) {
+      if (st.q === null) q = null;
+      else { w += ch; if (q === "'") lit = true; } // 작은따옴표 안은 확장 없음
+      i++; continue;
+    }
+    if (st.q) { q = st.q; quoted = true; has = true; i++; continue; }
+    if (/\s/.test(ch)) { push(); i++; continue; }
+    if (ch === '>' || ch === '<' || (ch === '&' && s[i + 1] === '>')) {
+      OP_RE.lastIndex = i;
+      const op = OP_RE.exec(s)[0];
+      let fd = '';
+      if (has && !quoted && /^\d+$/.test(w) && !op.startsWith('&')) { fd = w; w = ''; has = false; }
+      else push();
+      toks.push({ w: op, q: false, op, fd });
+      i += op.length; continue;
+    }
+    w += ch; has = true; i++;
   }
-  if (has) toks.push({ w, q: quoted });
+  push();
   return toks;
 }
 
 const firstCmd = (toks) =>
-  toks.find((t) => t.q || (!KEYWORDS.has(t.w) && !/^[A-Za-z_]\w*=/.test(t.w)))?.w;
+  toks.find((t) => !t.op && (t.q || (!KEYWORDS.has(t.w) && !/^[A-Za-z_]\w*=/.test(t.w))))?.w;
 
 // 한 줄을 명령 조각으로 자른다: ; && || | 와 주석(따옴표 밖 #). 명령 치환 $( )·` `의 안쪽은
 // 따로 조각이 되고, 바깥 명령은 치환 자리에 S를 남긴 채 이어진다(치환 뒤 인자도 같은 호출).
@@ -98,11 +137,12 @@ function segments(text) {
   };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i], nx = text[i + 1], pv = text[i - 1];
-    if (L.q === "'") { L.cur += ch; if (ch === "'") L.q = null; continue; }
+    const st = quoteStep(text, i, L.q);
+    // 작은따옴표 안 글자와 백슬래시 쌍은 원문 그대로 이어 붙인다(인용 벗기기는 tokenize만)
+    if (L.q === "'" || st.len === 2) { L.cur += text.slice(i, i + st.len); L.q = st.q; i += st.len - 1; continue; }
     if (ch === '$' && nx === '(') { open(false); i++; continue; }
     if (ch === '`') { if (L.tick) close(); else open(true); continue; }
-    if (L.q === '"') { L.cur += ch; if (ch === '"') L.q = null; continue; }
-    if (ch === '"' || ch === "'") { L.q = ch; L.cur += ch; continue; }
+    if (L.q === '"' || st.q !== L.q) { L.cur += ch; L.q = st.q; continue; }
     if (ch === '#' && (L.cur === '' || /\s$/.test(L.cur))) break;
     if (ch === ')' && stack.length) { close(); continue; }
     if (ch === ';' || ch === ')') { flush(';'); continue; }
@@ -118,6 +158,9 @@ function segments(text) {
   return segs;
 }
 
+// 파일로 가지 않고 공개 로그·실행 요약에 남는 출력 대상
+const PUBLIC_SINK = new Set(['/dev/stdout', '$GITHUB_STEP_SUMMARY', '${GITHUB_STEP_SUMMARY}']);
+
 // 조각 해석: 명령, 인자(리다이렉션 제외), 표준 출력 리다이렉션 여부
 function analyze(seg) {
   const toks = tokenize(seg.text);
@@ -125,16 +168,20 @@ function analyze(seg) {
   const outs = [];
   let redir = false;
   for (let i = 0; i < toks.length; i++) {
-    const m = !toks[i].q && /^(\d*)(&>>|&>|>>|>|<)(.*)$/.exec(toks[i].w);
-    if (!m) { args.push(toks[i].w); continue; }
-    const [, fd, op, rest] = m;
-    if (op !== '<' && (fd === '' || fd === '1') && !rest.startsWith('&')) {
+    const t = toks[i];
+    if (!t.op) { args.push(t.w); continue; }
+    const nt = toks[i + 1] && !toks[i + 1].op ? toks[i + 1] : undefined;
+    const next = nt?.w;
+    if (next !== undefined) i++; // 대상 단어는 인자가 아님
+    if (t.op === '<<' || t.op === '<<-' || t.op === '<<<') continue; // here-doc 표식은 읽는 파일이 아님
+    if (t.op === '<') { if (next !== undefined) args.push(next); continue; }
+    if ((t.fd === '' || t.fd === '1') && !(next ?? '').startsWith('&')) {
+      // /dev/stdout·공개 실행 요약은 파일로 가지 않고 로그에 남는다
+      // (변수 표기는 작은따옴표·이스케이프면 리터럴 파일 이름이라 제외)
+      if (next !== undefined && PUBLIC_SINK.has(next) && (next === '/dev/stdout' || !nt.lit)) continue;
       redir = true;
-      const target = rest === '' ? toks[i + 1]?.w : rest;
-      if (target !== undefined && !target.startsWith('&')) outs.push(target);
+      if (next !== undefined) outs.push(next);
     }
-    if (rest === '') i++;
-    if (op === '<') args.push(rest === '' ? toks[i]?.w : rest);
   }
   const cmd = firstCmd(toks);
   return { cmd, args: args.slice(args.indexOf(cmd) + 1), redir, outs, mode: seg.mode };
@@ -154,8 +201,10 @@ const CURL_LONG_ARG = new Set(['--data', '--data-raw', '--data-binary', '--data-
 function curlOutputs(args) {
   const files = [];
   let hasOut = false;
+  let stdout = false;
   const out = (f) => {
     if (f === undefined) return;
+    if (f === '-' || f === '/dev/stdout') { stdout = true; return; }
     hasOut = true;
     if (f !== '/dev/null') files.push(f);
   };
@@ -179,7 +228,7 @@ function curlOutputs(args) {
       }
     }
   }
-  return { hasOut, files };
+  return { hasOut, files, stdout };
 }
 
 // 파이프로 이어진 조각 묶음(파이프라인)으로 나눈다. 파이프는 같은 치환 단계 안에서만 잇는다.
@@ -216,7 +265,7 @@ export function publicLogProblems(workflows) {
           const co = curlOutputs(a.args);
           co.files.forEach((f) => files.add(f));
           // 본문이 이미 -o/-O로 갔으면 표준 출력 리다이렉션 파일은 -w 상태값 등이라 응답 파일이 아니다
-          if (!co.hasOut) a.outs.filter((f) => f !== '/dev/null').forEach((f) => files.add(f));
+          if (!co.hasOut || co.stdout) a.outs.filter((f) => f !== '/dev/null').forEach((f) => files.add(f));
         }
       }
     }
@@ -230,7 +279,8 @@ export function publicLogProblems(workflows) {
         for (const a of p) {
           if (a.redir) continue;
           if (isReader(a)) for (const f of files) if (a.args.includes(f)) found.add(`응답 본문 출력 (${f})`);
-          const direct = a.cmd === 'curl' && !curlOutputs(a.args).hasOut;
+          const co = a.cmd === 'curl' ? curlOutputs(a.args) : null;
+          const direct = co !== null && (!co.hasOut || co.stdout);
           if (direct && (p.length === 1 || p.slice(1).some(isReader))) found.add('응답 본문 출력 (curl 표준 출력)');
         }
       }
@@ -638,4 +688,107 @@ test('변환 명령: tr·cut·sort·uniq·rev·fold·jq·base64·xxd·od 지원 
   ]) {
     assert.deepEqual(bad(`${C}${c}`), [], c);
   }
+});
+
+const DIRECT = ['x.yml:1 응답 본문 출력 (curl 표준 출력)'];
+const BODY2 = ['x.yml:2 응답 본문 출력 (body.html)'];
+
+test('curl 직접 출력 완료 기준 1: -o - ·/dev/stdout 변형', () => {
+  for (const o of ['-o -', '-o-', '--output -', '--output=-', "-o '-'", '-o /dev/stdout',
+    '--output=/dev/stdout', '-so -', '-so-', '> /dev/stdout']) {
+    assert.deepEqual(bad(`curl -s "$u" ${o}`), DIRECT, o);
+  }
+  assert.deepEqual(bad('curl -s "$u" -o - | head -c 800'), DIRECT);
+});
+
+test('curl -o - 완료 기준 2: 0건', () => {
+  for (const s of ['curl -s "$u" -o - > /dev/null', 'curl -s "$u" -o - | wc -c', 'curl -s "$u" -o - | grep -q ok',
+    'x=$(curl -s "$u" -o -)', 'curl -s "$u" -o - > body.html\nwc -c body.html',
+    'curl -s --data - "$u" -o /dev/null']) {
+    assert.deepEqual(bad(s), [], s);
+  }
+});
+
+test('curl -o - 완료 기준 3: 파일로 돌린 뒤 읽기·-o 순서 무관', () => {
+  assert.deepEqual(bad('curl -s "$u" -o - > body.html\ncat body.html'), BODY2);
+  const both = ['x.yml:1 응답 본문 출력 (curl 표준 출력)', 'x.yml:2 응답 본문 출력 (body.html)'];
+  assert.deepEqual(bad('curl -s "$u" -o - -o body.html\ncat body.html'), both);
+  assert.deepEqual(bad('curl -s "$u" -o body.html -o -\ncat body.html'), both);
+});
+
+test('리다이렉션 따옴표·붙여 쓰기 완료 기준 4', () => {
+  const forms = ['>"body.html"', '>>"body.html"', '1>"body.html"', '&>"body.html"', '> "body.html"',
+    ">'body.html'", '>body.html'];
+  for (const f of forms) {
+    assert.deepEqual(bad(`curl -s "$u" ${f}\nwc -c body.html`), [], f);
+    assert.deepEqual(bad(`curl -s "$u" ${f}\ncat body.html`), BODY2, f);
+  }
+  for (const a of ['"$u">body.html', '$u>"body.html"']) {
+    assert.deepEqual(bad(`curl -s ${a}\nwc -c body.html`), [], a);
+    assert.deepEqual(bad(`curl -s ${a}\ncat body.html`), BODY2, a);
+  }
+  assert.deepEqual(bad('x=$(curl -s "$u" >"body.html")\ncat body.html'), BODY2);
+});
+
+test('완료 기준 5·6: 따옴표 연산자·입력 리다이렉션', () => {
+  assert.deepEqual(bad('curl -s "$u" -d ">"'), DIRECT);
+  assert.deepEqual(bad('curl -s "$u?a>b"'), DIRECT);
+  assert.deepEqual(bad("curl -s 'u?a<b' -o body.html\ngrep \">\" body.html"), BODY2);
+  assert.deepEqual(bad('curl -s "$u" 2>"body.html"\ncat body.html'), DIRECT);
+  assert.deepEqual(bad(`${C}cat <"body.html"`), BODY2);
+  assert.deepEqual(bad(`${C}wc -c <"body.html"`), []);
+  assert.deepEqual(bad(`${C}cat body.html >"out.txt"`), []);
+  assert.deepEqual(bad(`${C}cat body.html >&2`), BODY2);
+  assert.deepEqual(bad(`${C}cat body.html > /dev/stdout`), BODY2);
+  assert.deepEqual(bad(`${C}cat 1 >x\ncat body.html >&2`), ['x.yml:3 응답 본문 출력 (body.html)']);
+});
+
+test('공개 실행 요약 완료 기준 7', () => {
+  for (const t of ['>>"$GITHUB_STEP_SUMMARY"', '>> "$GITHUB_STEP_SUMMARY"', '>> ${GITHUB_STEP_SUMMARY}',
+    '>>"${GITHUB_STEP_SUMMARY}"', '>> $GITHUB_STEP_SUMMARY']) {
+    assert.deepEqual(bad(`${C}cat body.html ${t}`), BODY2, t);
+    assert.deepEqual(bad(`curl -s "$u" ${t}`), DIRECT, t);
+  }
+  assert.deepEqual(bad(`${C}cat body.html >> out.txt`), []);
+});
+
+test('here-doc 표식은 읽는 파일이 아님', () => {
+  assert.deepEqual(bad(`${C}cat <<EOF\nEOF`), []);
+  assert.deepEqual(bad(`${C}cat <<< body.html`), []);
+  assert.deepEqual(bad(`${C}cat <<body.html`), []);
+});
+
+test('리터럴 요약 변수 표기는 공개 대상이 아님', () => {
+  const lit = ["'$GITHUB_STEP_SUMMARY'", "'${GITHUB_STEP_SUMMARY}'", String.raw`\$GITHUB_STEP_SUMMARY`,
+    String.raw`"\$GITHUB_STEP_SUMMARY"`];
+  for (const t of lit) {
+    for (const op of ['>', '>>', '>']) {
+      assert.deepEqual(bad(`curl -s "$u" ${op} ${t}`), [], t);
+      assert.deepEqual(bad(`curl -s "$u" ${op}${t}`), [], t);
+      assert.deepEqual(bad(`${C}cat body.html ${op} ${t}`), [], t);
+    }
+  }
+  assert.deepEqual(bad(`${C}cat body.html > '/dev/stdout'`), BODY2);
+  assert.deepEqual(bad(`${C}cat body.html > "$GITHUB_STEP_SUMMARY"`), BODY2);
+  assert.deepEqual(bad(`${C}cat body.html > $GITHUB_STEP_SUMMARY`), BODY2);
+});
+
+test('인용 경계 고정표: 이스케이프·따옴표 ①~⑦', () => {
+  const r = String.raw;
+  const q1 = r`curl -s u -d "{\"k\":\"a>b\"}"`;
+  const q3 = r`curl -s u -d \"x`;
+  assert.deepEqual(bad(q1), DIRECT); // ①
+  assert.deepEqual(bad(r`curl -s u -d \"x\"`), DIRECT); // ②
+  assert.deepEqual(bad(`${q3} | head -c 8`), DIRECT); // ③
+  assert.deepEqual(bad(`${q3} | head -c 8 | wc -c`), []); // ④
+  assert.deepEqual(bad(`${q3} | wc -c`), []); // ④
+  for (const q of [q1, q3]) { // ⑤
+    const cmd = q === q3 ? `${q} >"body.html" | head -c 8` : `${q} >"body.html"`;
+    assert.deepEqual(bad(cmd), [], cmd);
+    assert.deepEqual(bad(`${cmd}\ncat body.html`), BODY2, cmd);
+  }
+  assert.deepEqual(bad(r`curl -s u -d '\"a>b' >/dev/null`), []); // ⑥
+  const q7 = r`curl -s u -d "x\\" >body.html`; // ⑦ 백슬래시 2개 뒤 닫는 "
+  assert.deepEqual(bad(q7), []);
+  assert.deepEqual(bad(`${q7}\ncat body.html`), BODY2);
 });
