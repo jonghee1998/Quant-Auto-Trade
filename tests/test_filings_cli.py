@@ -186,6 +186,25 @@ def test_us_no_cik_is_partial(monkeypatch):
     _assert_clean(text)
 
 
+def test_us_empty_company_list_is_failed():
+    conn = Conn()
+    s, text, _ = _run(Fake(tickers={}), conn, markets=("US",))
+    assert s["failed"] == 1 and s["ok"] == 0
+    [(src, status, rows, err)] = conn.finishes()
+    assert (src, status, rows) == ("sec_filings", "failed", 0)
+    assert conn.saved == []
+    _assert_clean(text + str(err))
+
+
+def test_us_mismatched_is_partial():
+    sub = _sub()
+    sub["filings"]["recent"]["accessionNumber"] = ["0000000001-24-000001", "0000000001-24-000002"]
+    conn = Conn()
+    _, text, _ = _run(Fake(sub=sub), conn, markets=("US",))
+    assert conn.finishes() == [("sec_filings", "partial", 1, "mismatched 1")]
+    _assert_clean(text)
+
+
 def test_kr_failure_does_not_block_us_and_hides_secrets():
     # HttpError 메시지(응답 앞부분)에 키·제목·종목 코드가 섞인 가짜 응답
     leaky = Response(401, f"bad key {FAKE_KEY} {TITLE_KR} TEST01 {FAKE_DB}")

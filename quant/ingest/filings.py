@@ -42,6 +42,7 @@ _END_OF_DAY = dtime(23, 59, 59)
 
 _LIST_SHAPE = "opendart 목록 모양 이상"
 _LIST_CUT = "opendart 목록이 잘림"
+_SEC_SHAPE = "sec 응답 모양 이상"
 
 
 class FilingsError(RuntimeError):
@@ -147,11 +148,14 @@ def us_filings(fetch: Fetch, user_agent: str, tickers: Iterable[str], start: dat
     headers = {"User-Agent": user_agent}
     if cik_map is None:
         cik_map = sec.ticker_map(fetch, user_agent)
-    meta: dict = {"calls": 0, "rows": 0, "no_cik": 0, "dropped_bad_date": 0, "duplicates": 0, "by_form": {}}
+    meta: dict = {"calls": 0, "rows": 0, "no_cik": 0, "dropped_bad_date": 0, "dropped_no_receipt": 0,
+                  "mismatched": 0, "duplicates": 0, "by_form": {}}
     rows: list[dict] = []
     seen: set[str] = set()
-    for raw in tickers:
-        ticker = str(raw).strip().upper()
+    names = [str(raw).strip().upper() for raw in tickers]
+    if names and not any(cik_map.get(t) is not None for t in names):
+        raise FilingsError("sec CIK 0개")
+    for ticker in names:
         cik = cik_map.get(ticker)
         if cik is None:
             meta["no_cik"] += 1
@@ -162,12 +166,17 @@ def us_filings(fetch: Fetch, user_agent: str, tickers: Iterable[str], start: dat
         data = get_json(fetch, SEC_SUBMISSIONS_URL.format(cik=int(cik)), None, headers,
                         source="sec/filings", retries=retries, sleep=sleep)
         filings = data.get("filings") if isinstance(data, dict) else None
-        recent = (filings.get("recent") if isinstance(filings, dict) else None) or {}
-        acc = recent.get("accessionNumber") or []
-        days = recent.get("filingDate") or []
-        forms = recent.get("form") or []
+        recent = filings.get("recent") if isinstance(filings, dict) else None
+        if not isinstance(recent, dict):
+            raise FilingsError(_SEC_SHAPE)
+        acc, days, forms = recent.get("accessionNumber"), recent.get("filingDate"), recent.get("form")
         descs = recent.get("primaryDocDescription")
-        n = min(len(acc), len(days), len(forms), *([len(descs)] if descs is not None else []))
+        if not all(isinstance(a, list) for a in (acc, days, forms)) or not (descs is None or isinstance(descs, list)):
+            raise FilingsError(_SEC_SHAPE)
+        lens = [len(a) for a in (acc, days, forms)] + ([len(descs)] if descs is not None else [])
+        if len(set(lens)) > 1:
+            meta["mismatched"] += 1
+        n = min(lens)
         for i in range(n):
             form = str(forms[i] or "").strip()
             if form not in US_FORMS:
@@ -180,6 +189,7 @@ def us_filings(fetch: Fetch, user_agent: str, tickers: Iterable[str], start: dat
                 continue
             rno = str(acc[i] or "").strip()
             if not rno:
+                meta["dropped_no_receipt"] += 1
                 continue
             if rno in seen:  # 한 회사에 티커가 여럿이면(같은 CIK) 같은 접수번호가 다시 나온다
                 meta["duplicates"] += 1
@@ -237,13 +247,16 @@ def _issues(meta: dict, market: str) -> list[str]:
     for k in ("dropped_bad_date", "dropped_no_title") + (("no_cik",) if market == "US" else ()):
         if meta.get(k, 0) > 0:
             out.append(f"{k} {meta[k]}")
+    for k in ("dropped_no_receipt", "mismatched"):
+        if meta.get(k, 0) > 0:
+            out.append(f"{k} {meta[k]}")
     return out
 
 
 def _cik_map(fetch: Fetch, user_agent: str, sleep) -> dict[str, int]:
-    # sec.ticker_map과 같은 표지만 재시도 sleep을 주입받기 위해 여기서 직접 부른다
-    data = get_json(fetch, sec.TICKERS_URL, None, {"User-Agent": user_agent}, source="sec/filings", sleep=sleep)
-    return {str(v["ticker"]).upper(): int(v["cik_str"]) for v in (data or {}).values()}
+    # sec.ticker_map과 같은 표지만 재시도 sleep을 주입받기 위해 여기서 직접 부른다(빈 표·모르는 모양은 HttpError)
+    return sec.parse_tickers(get_json(fetch, sec.TICKERS_URL, None, {"User-Agent": user_agent},
+                                      source="sec/filings", sleep=sleep))
 
 
 def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int = 3,
