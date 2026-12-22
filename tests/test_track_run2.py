@@ -602,11 +602,12 @@ def test_kr_run_passes_at_and_gates_ids(monkeypatch, tmp_path):
     monkeypatch.setattr(KR, "configured", lambda: True)
     monkeypatch.setattr(KR, "R2", lambda: "store")
     monkeypatch.setattr(psycopg, "connect", lambda url: "conn")
-    monkeypatch.setattr(TR, "run", lambda conn, store, ids, stage, sha, out, log: got.update(a=ids) or 0)
+    monkeypatch.setattr(TR, "run", lambda conn, store, ids, stage, sha, out, log, code: got.update(a=ids, code=code) or 0)
     monkeypatch.setenv("DATABASE_URL", "postgres://fake")
     for ids in ("TK_DL_3@M_all,TK_RULE_1", "TK_GATES"):
         monkeypatch.setattr(sys, "argv", ["x", "--mode", "run", "--period", "dev", "--ids", ids, "--out", str(tmp_path)])
         assert KR.main() == 0 and got["a"] == ids.split(",")
+        assert got.pop("code").startswith("src-")
 
 
 def test_public_outputs_have_no_six_digit_code(monkeypatch, tmp_path):

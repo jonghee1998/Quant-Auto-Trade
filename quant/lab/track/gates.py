@@ -181,8 +181,9 @@ def _one(conn, store, spec, clock) -> dict:
     return t
 
 
-def run(conn, store, sha, out, log=print, clock=time.monotonic) -> int:
-    """모든 등록 테스트의 관문을 재고 gates.json에 쓴다. 장부(experiments)에는 아무것도 쓰지 않는다(시도 0)."""
+def run(conn, store, sha, out, log=print, clock=time.monotonic, code=None) -> int:
+    """모든 등록 테스트의 관문을 재고 gates.json에 쓴다. 장부(experiments)에는 아무것도 쓰지 않는다(시도 0).
+    gates.json의 sha 자리에는 실행기가 비교하는 코드 지문(code, None이면 sha)을, commit에는 커밋 번호를 적는다."""
     tests = {}
     for sid in sorted(SP.REGISTRY):
         try:
@@ -191,7 +192,7 @@ def run(conn, store, sha, out, log=print, clock=time.monotonic) -> int:
         except Exception as e:  # noqa: BLE001 — 모르면 실패
             tests[sid] = {"pass": False, "reasons": [f"관문 오류({type(e).__name__})"]}
         log(f"{sid} 관문: {'통과' if tests[sid]['pass'] else '실패 — ' + '; '.join(tests[sid]['reasons'])}")
-    js = TR._clean({"sha": sha, "limit_min": LIMIT_MIN, "trials": 0, "tests": tests})
+    js = TR._clean({"sha": sha if code is None else code, "commit": sha, "limit_min": LIMIT_MIN, "trials": 0, "tests": tests})
     store.put_json("lab/track/gates.json", js)
     lines = [f"- {k}: {'통과' if v['pass'] else '실패'}" + (f" · {'; '.join(v['reasons'])}" if v["reasons"] else "")
              + (f" · 탐색 구간 {v['disc_windows']}" if v.get("disc_windows") else "") for k, v in tests.items()]

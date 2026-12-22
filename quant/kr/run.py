@@ -140,13 +140,19 @@ def main() -> int:
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         return ML16.run(R2(), sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("TK") for s in a.ids.split(",")):   # 새 기준 트랙 테스트(규칙 8): 켄 프렌치·실러(R2) + 원/달러·ETF 가격·잠금·장부(DB). dev=탐색, valid=확인
+        from quant.lab.track import codekey as CK
         from quant.lab.track import run as TK
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(트랙 테스트는 잠금·장부가 DB에 있다)")
             return 1
+        try:                                                             # DB에 접속하기 전에: 지문을 모르면 관문·예측 저장이 같은 코드 것인지 가릴 수 없다
+            code = CK.code_key()
+        except Exception as e:  # noqa: BLE001 — 종류만 남긴다
+            print(f"코드 지문 계산 실패({type(e).__name__}) → 실행 안 함")
+            return 1
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         idsk = [s.strip() for s in a.ids.split(",") if s.strip()]
-        return TK.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), idsk, "oos" if a.period == "valid" else "disc", sha, out, lambda s: print(s, flush=True))
+        return TK.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), idsk, "oos" if a.period == "valid" else "disc", sha, out, lambda s: print(s, flush=True), code)
     if a.mode == "run" and any(s.strip().startswith("R21") for s in a.ids.split(",")):   # 21차(설계 #556): 켄 프렌치 그릇·BE/ME(R2)·KRX ETF 전체(S2) + 원/달러·잠금·장부(DB)
         from quant.forecast import round21 as R21
         if not os.environ.get("DATABASE_URL"):
