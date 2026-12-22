@@ -37,6 +37,7 @@
   대상은 XBRL 대상 회사 ∪ 2020~2025 후보 크기였던 비금융 회사(`kr/disclosures/corps.json`). 결과 `kr/disclosures/prelim-<접수 연도>.json`({고유번호: [접수일]}), 진행 `prelim-progress.json`.
 
 재무 갱신 표시: 새 공시를 다시 받는 주간 실행(`kr-fund-backfill`)이 남김없이 끝나면 `kr/fund/refreshed-<연도>.json`에 날짜를 남긴다. 주문 없는 장부(`docs/LEDGER_EVAL.md`)는 신호일 뒤에 이 표시가 생겨야 그 달을 적는다. **`kr-fund-backfill.yml`의 연도 목록은 2030까지 적혀 있다 — 2031년 전에 사람이 연도를 더해야 한다.**
+장부는 시세 확정도 기다린다: 신호 달의 월말 시세와 다음 달 첫 거래일(체결일) 시세가 확정되기 전에는 그 달을 적지 않는다(`quant/kr/ledger.py`의 `px_ready` — manifest의 `asked_through`와 휴장일 달력으로 판단하고, 기록이 없거나 못 읽으면 기다린다).
 
 `OPENDART_KEY`는 재무 수집(`quant/kr/fund_backfill.py`)과 정정공시 대조(`quant/kr/revisions.py`)가 같이 쓴다.
 

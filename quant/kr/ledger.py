@@ -21,8 +21,11 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 
+from quant.kr_calendar import kr_sessions
+
 from . import lab as L
 from . import panel as P
+from .backfill import SETTLE_DAYS, asked_through, month_end   # backfill은 이 모듈을 함수 안에서만 import한다(순환 없음)
 from .experiments import FAM, UNIV
 
 PLAN_ISSUE: int | None = 172
@@ -426,6 +429,35 @@ def fund_refreshed(store, t: pd.Timestamp) -> tuple[bool, str]:
     return True, ""
 
 
+def _sessions_of(month: str) -> list[date]:
+    """그 달의 예정 거래일(휴장일 달력). 달력 지원 범위 밖이면 빈 목록 — 모르는 것으로 본다."""
+    try:
+        return kr_sessions(date(int(month[:4]), int(month[5:]), 1), month_end(month))
+    except ValueError:
+        return []
+
+
+def px_ready(man, days: pd.DatetimeIndex, month: str) -> tuple[bool, str]:
+    """신호 달 month의 월말 시세와 다음 달 첫 거래일(체결일) 시세가 둘 다 확정됐나 → (확정, 기다리는 이유).
+    man: kr/px/manifest.json · days: 읽은 시세의 날짜. 기록이 없거나 못 읽으면 확정으로 치지 않는다. 이유에 종목 코드를 넣지 않는다."""
+    asked = lambda m: asked_through(man.get(m)) if isinstance(man, dict) else None  # noqa: E731
+    settle = timedelta(days=SETTLE_DAYS)
+    a, end = asked(month), month_end(month)
+    if a is None or a < end:
+        return False, "월말 시세 확정 전"
+    if a < end + settle:                                                 # 확정 기간이 차면 달력과 달라도 포털이 준 날짜를 믿는다
+        plan = _sessions_of(month)
+        if not plan or pd.Timestamp(plan[-1]) not in days:
+            return False, "월말 시세 확정 전"
+    nxt = shift_ym(month, 1)
+    plan = _sessions_of(nxt)
+    if not plan or pd.Timestamp(plan[0]) not in days:
+        b = asked(nxt)
+        if b is None or b < end + timedelta(days=1) + settle:            # 다음 달 1일 + SETTLE_DAYS
+            return False, f"{nxt} 체결일 시세 확정 전"
+    return True, ""
+
+
 def record_due(store, today: date | None = None, log=print, limit: int = 2, commit: str = "") -> list[dict]:
     """적을 차례인 달이 있으면 적는다(달 순서대로, 건너뛰지 않는다). 매일 불러도 된다 — 조건이 안 되면 아무것도 읽지 않고 돌아간다."""
     start = store.get_json(f"{ROOT}/start.json", None)
@@ -447,6 +479,10 @@ def record_due(store, today: date | None = None, log=print, limit: int = 2, comm
         in_m = days[(days.year == int(month[:4])) & (days.month == int(month[5:]))]
         if not len(in_m) or not len(days[days > in_m[-1]]):
             log(f"장부: {month} — 다음 달 첫 거래일 시세가 아직 없다")
+            break
+        ok, why = px_ready(man, days, month)                             # 장부는 덮어쓰지 않는다 — 월말 거래일이 빠진 시세로 적으면 신호일이 영구히 틀린다
+        if not ok:
+            log(f"장부: {month} - {why}(기다림)")
             break
         ok, why = fund_refreshed(store, in_m[-1])
         if not ok:
