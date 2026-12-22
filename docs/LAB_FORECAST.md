@@ -334,6 +334,8 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 
 공통 틀(`docs/LAB.md` 규칙 8, `quant/lab/track/`)에 올릴 14개 테스트 설계다. **이 절은 수익을 보기 전에 고정**했고 결과를 본 뒤 바꾸지 않는다. 이번 단계는 읽기 도구(`quant/lab/track/feats.py`·`kr.py`)와 설계 고정뿐이며 실행하지 않는다(잰 칸 0, 시도 0, 누적 시도 678 그대로). 계좌는 일반 위탁계좌 하나. 판정·세금·손절·완충은 규칙 8 그대로다.
 
+> 등록(4/5, 시도 0): 룰 4개·머신러닝 4개는 `quant/lab/track/tests14.py`가 등록한다(점수 `scores_rule.py`·`scores_ml.py`, 줄 수 룰 48 + ML 96). 딥러닝 5개·ETC_5는 다음 단계.
+
 - **가설(모두 같은 꼴)**: 'SPX 보유보다 탐색 3년 구간 평균 세후 연율이 높다.' 짝 비교 가설은 보고만 한다(아래 딱지).
 - **줄 수** = 판 수 × (1 + 2 × 조절값 수). 룰 판 = M·Q, ML·DL·ETC 판 = M·Q × all·y10·y5. 조절값은 (기본, 한 칸 아래, 한 칸 위).
 - **그릇**: B6 = HITEC(12산업 BusEq)·ENRGY(Enrgy)·MONEY(Money)·MANUF(Manuf)·BIGVAL(6_Portfolios_2x3 'BIG HiBM') + SPX, 칸 2(ETF 대응 QQQ·XLE·XLF·XLI·SCHD, SPX→SPY). 업종 10개 = NoDur·Manuf·Enrgy·Chems·BusEq·Telcm·Utils·Shops·Hlth·Money + SPX, 칸 3(XLP·XLI·XLE·XLB·XLK·XLC·XLU·XLY·XLV·XLF). QUAL(OP 'Hi 30')·LVOL(VAR 'Lo 20') + SPX, 칸 2(QUAL·USMV). 한국 확인 때만 코스피200(K)을 11번째 후보로(RULE_4).
@@ -362,6 +364,7 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 - **한국 K**(`kr.py`): 2010~ R2 kr/etf KODEX 200 NAV + 분배금 다시 넣기(10차 방식), 2001-06~2009 EWY 수정 종가 × 원/달러. 겹치는 2010~ 월 수익 상관 ≥ 0.95일 때만 이음, 미달이면 못 읽음(한국 확인만 자료 대기). 배당률은 2010~ 분배락 날 (기준 수익 − NAV 수익), 2010 전 EWY 수정계수 변화로 어림. 못 만들면 못 읽음.
 - **검증으로 올리는 규칙**: 테스트당 탐색에서 유망한 판은 전부 확인으로 올린다(판마다 판정). 모의매매 후보는 테스트당 1판·최대 3줄. 순서 규칙: 룰 4 → ML 4 → DL 5(테스트 하나씩, 필요하면 판 단위 `@`) → ETC_5. 한 판이 150분을 넘으면 그 테스트는 이번 라운드에서 빼고 시도 0.
 - **딱지(보고만, 판정에 안 씀)**: 이미 본 구간(RULE_1·3) · 그릇 덕(HITEC 뺀 판 ≤ 0 또는 B6 고루 들기 대비 ≤ 0) · 짧은 탐색(RULE_2) · 덧붙임 효과 없음(짝 비교 ≤ 0) · 국내 실행 확인 필요(RULE_2).
+- **짝 비교(보고만, 같은 판·같은 시작 해끼리)**: RULE_3 − RULE_1 · ML_3 − ML_2 · ML_5 − ML_2 · ETC_5 − 세 재료 중 최고. 스펙의 `pair_with`로 등록한다(`tests14.py`). 상대 disc.json이 없거나 겹치는 해가 없으면 미확정(None)이고 딱지를 붙이지 않는다(0으로 대체하지 않음). 수치는 disc json의 `report_only.pairs`에만 적고 md 줄에는 딱지만 나온다.
 - **누수 대책**: ① 특성·BE/ME(t년 값은 t년 7월 1일부터)·거시(금리 전달·물가 전전달)는 결정 날까지의 값만 쓴다. ② 흔들기 검사(관문 `ids=TK_GATES`): 결정 날 t 뒤 수익·BE/ME·거시를 바꿔도 t까지 점수가 같고 하루 당긴 판은 달라야 한다 — 실패한 테스트는 실행 금지. ③ 라벨이 학습 끝 날을 넘는 표본은 버리고 학습 창과 예측 해 사이에 틈 h달. ④ ETF 판 BE/ME는 6개월 늦춘다. ⑤ 2025-06-30 뒤 줄은 읽자마자 버린다.
 - **첫 해**: '특성이 다 있는 첫 해의 다음 해'를 코드(`feats.feature_start`·`first_year_after`)로 계산해 `spec.first_year`에 넣는다. 설계 어림은 B6 룰 1937, RULE_2 1965, RULE_4 1928, ML·DL all 1953·y10 1948·y5 1943이며 관문이 실제 값과 구간 수를 기록한다.
 
