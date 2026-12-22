@@ -1,7 +1,7 @@
 """새 기준 트랙 테스트 실행기(규칙 8 (14)·(16)): lab-kr ids=TK_… period=dev(탐색)/valid(확인).
 
 stage 'disc'(탐색): 판 + 판마다의 이웃을 모두 돌려 실행마다 장부에 한 줄(period 'disc') → R2 lab/track/<id>/disc.json.
-stage 'oos'(확인): disc.json에서 유망 판만 → 자료 전부 있는지 확인 → '<id>_OOS' 잠금 → 미국(그릇·ETF)·한국 확인 → R2 lab/track/<id>/oos.json.
+stage 'oos'(확인): disc.json에서 유망 판만 → 자료가 다 있고 빈 날·잘린 달력·한국 원본 구멍이 없는지 확인(규칙 8 (24)) → '<id>_OOS' 잠금 → 미국(그릇·ETF)·한국 확인 → R2 lab/track/<id>/oos.json.
 모름(파일 없음·읽기 예외·형식 오류·자료 대기)은 늘 실패 쪽 — 잠그지도 돌리지도 않는다. 공개 로그·md에는 수익률·비율·건수·날짜·지수 이름만.
 판 하나가 수십 분이라 그사이 DB가 놀던 연결을 끊는다: 자료 읽기 전·잠금 직전·장부 쓰기 직전마다 연결을 다시 열고, 탐색은 판이 끝날 때마다 disc.json을 저장한다(규칙 8 (21)).
 관문·판 합치기·예측 저장은 코드 지문(code, codekey.py)이 같을 때만 이어 쓰고, 장부·잠금 줄에는 커밋 sha를 적는다(규칙 8 (22)).
@@ -643,9 +643,96 @@ def align_kr_dividends(kd: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFram
     return out.fillna(0.0)
 
 
+def _period(stage, first_year):
+    """이 단계의 구간들이 쓰는 기간 (첫 시작 해 1월 1일, 마지막 구간 끝 해 12월 31일). 시작 해가 없으면 None."""
+    ys = W3.start_years(stage, first_year)
+    return (pd.Timestamp(ys[0], 1, 1), pd.Timestamp(ys[-1] + R.WINDOW_YEARS - 1, 12, 31)) if ys else None
+
+
+def _finite_mask(s: pd.Series) -> np.ndarray:
+    return np.isfinite(pd.to_numeric(s, errors="coerce").to_numpy(dtype=float))
+
+
+def data_gaps(book, cols, first_year, stage) -> list[str]:
+    """장부 수익표에서 확인 구간 안의 빈 날(NaN·inf) → ['이름(빈 날 N일)', …](없으면 []). cols = {열 이름: 보여 줄 이름}.
+    SPX는 기간 안 모든 날, 다른 열은 표에서 처음 유한한 날(상장)부터 기간 끝까지 본다. 유한 값이 없거나 표에 없는 열은 '이름(값 없음)'.
+    수익률 값은 돌려주지 않는다."""
+    per = _period(stage, first_year)
+    if per is None:
+        return []
+    inside = np.asarray((book.index >= per[0]) & (book.index <= per[1]))
+    if not inside.any():
+        return ["구간 날짜 없음"]
+    out = []
+    for c, label in cols.items():
+        ok = _finite_mask(book[c]) if c in book.columns else np.zeros(len(book), dtype=bool)
+        if not ok.any():
+            out.append(f"{label}(값 없음)")
+            continue
+        look = inside if c == R.SPX else inside & (np.arange(len(ok)) >= int(ok.argmax()))
+        n = int((look & ~ok).sum())
+        if n:
+            out.append(f"{label}(빈 날 {n}일)")
+    return out
+
+
+def window_gaps(index, first_year, stage) -> list[str]:
+    """필요한 시작 해 가운데 장부(book.window_bounds)가 조용히 빼는 해의 수 → ['구간 k개 잘림(날짜 모자람)'](없으면 []).
+    빈 값이 아니라 없는 줄을 잡는다. 인자는 _table이 구간표를 만들 때와 같다."""
+    k = sum(1 for y in W3.start_years(stage, first_year) if not B.window_bounds(index, [y], us_calendar=(stage == "oos_us")))
+    return [f"구간 {k}개 잘림(날짜 모자람)"] if k else []
+
+
+KR_MAX_GAP = pd.Timedelta(days=14)      # 한국 원본 표에서 이웃한 유한 날의 간격이 이보다 길면 휴장이 아니라 구멍
+
+
+def kr_raw_gaps(kr, first_year) -> list[str]:
+    """align_kr_returns로 맞추기 전 한국 원본 표의 늦은 시작·중간 구멍·끝 잘림 → 걸린 열마다 한 항목(이름이 있으므로 공개하지 않는 목록용).
+    맞춘 뒤에는 중간 구멍이 수익 0으로 채워져 보이지 않는다. 구멍은 구간으로 자르지 않고 열 전체에서 찾는다(한쪽 끝이 구간 밖이어도 걸림)."""
+    per = _period("oos_kr", first_year)
+    if per is None:
+        return []
+    if not isinstance(kr.index, pd.DatetimeIndex) or kr.index.hasnans:
+        raise ValueError("날짜 색인 아님")
+    start, end = per
+    kr = kr.sort_index()
+    kr = kr[~kr.index.duplicated(keep="last")]                # align_kr_returns와 같은 줄을 본다
+    out = []
+    for c in kr.columns:
+        d = kr.index[_finite_mask(kr[c])]
+        if not len(d):
+            out.append(f"{c}(한국 자료 값 없음)")
+            continue
+        p, q = d[:-1], d[1:]
+        hole = bool(((q - p > KR_MAX_GAP) & (p < end) & (q > start)).any())
+        why = [w for w, hit in (("시작 늦음", d[0] > start), ("중간 구멍", hole), ("끝 잘림", d[-1] < pd.Timestamp(end.year, 12, 24))) if hit]
+        if why:
+            out.append(f"{c}(한국 자료 {'·'.join(why)})")
+    return out
+
+
+def oos_gaps(spec, rets, etf_book, book_kr, kr_missing) -> tuple[list[str], list[str]]:
+    """확인이 쓰는 장부 표 세 가지(그릇·ETF·한국)의 빈 날·잘린 구간 → (미국 쪽 목록, 한국 쪽 목록). 확인(잠그기 전)과 관문(미리 보고)이 함께 쓴다.
+    book_kr = 한국 확인의 장부 표, kr_missing = _join_korea가 못 읽은 것·원본 구멍(있으면 한국 열이 붙지 않았으므로 그 목록 그대로)."""
+    y, etf = spec.first_year, spec.etf_map or {}
+    us = data_gaps(rets, {c: c for c in (R.SPX, *etf)}, y, "oos_us") + window_gaps(rets.index, y, "oos_us")
+    if etf:
+        us += ["ETF 표(값 없음)"] if etf_book is None else data_gaps(etf_book, {R.SPX: "SPY", **etf}, y, "oos_us")
+    kr = list(kr_missing)
+    if spec.korea and not kr:
+        kr = data_gaps(book_kr, {c: c for c in book_kr.columns if c not in rets.columns}, y, "oos_kr") + window_gaps(book_kr.index, y, "oos_kr")
+    return list(dict.fromkeys(us)), list(dict.fromkeys(kr))
+
+
+def public_gaps(us, n_kr) -> list[str]:
+    """공개 산출물에 쓸 목록: 미국 쪽은 이름, 한국 쪽은 건수만."""
+    return [*us, *([f"한국 자료 {n_kr}개"] if n_kr else [])]
+
+
 def _join_korea(spec, conn, store, rets, div):
     """한국 자산 일 수익·배당표를 미국 표에 붙인다 → (rets, div, 못 읽은 것 목록). 목록이 비어 있지 않으면 자료 대기.
-    kr_load(conn, store) → (수익표, 배당률표, 못 읽은 이름 목록). 표가 없음·빈 표·정렬 뒤 값 없는 열·열 겹침·배당 열 없음은 모두 못 읽음."""
+    kr_load(conn, store) → (수익표, 배당률표, 못 읽은 이름 목록). 표가 없음·빈 표·원본의 늦은 시작·중간 구멍·끝 잘림(kr_raw_gaps)·
+    정렬 뒤 값 없는 열·열 겹침·배당 열 없음은 모두 못 읽음."""
     if spec.kr_load is None:
         return rets, div, ["한국 자료 읽기 없음"]
     try:
@@ -660,6 +747,12 @@ def _join_korea(spec, conn, store, rets, div):
         return rets, div, ["한국 자료 없음"]
     if any(c in rets.columns for c in kr.columns):
         return rets, div, ["한국 자료 열 겹침"]
+    try:
+        holes = kr_raw_gaps(kr, spec.first_year)
+    except Exception as e:  # noqa: BLE001 — 점검하지 못하면 모름 → 자료 대기
+        holes = [f"한국 자료 점검 실패({type(e).__name__})"]
+    if holes:
+        return rets, div, holes
     al = align_kr_returns(kr, rets.index)
     dead =[c for c in al.columns if not np.isfinite(al[c].to_numpy(dtype=float)).any()]
     if dead:
@@ -668,6 +761,20 @@ def _join_korea(spec, conn, store, rets, div):
         return rets, div, ["한국 배당 자료 없음"]
     kd = align_kr_dividends(kdiv[list(kr.columns)], rets.index)
     return rets.join(al), (div.join(kd) if len(div.columns) else kd), []
+
+
+def _oos_wait(store, spec, out, log, us, kr) -> int:
+    """확인의 자료 대기: 잠그지 않고 기록 없이 끝낸다. 한국 쪽은 공개 산출물에 건수만, 이름은 R2 oos_wait.json에만."""
+    us, kr = sorted(dict.fromkeys(us)), sorted(dict.fromkeys(kr))
+    pub = public_gaps(us, len(kr))
+    log(f"{spec.id}: {WAIT} — 없거나 모자란 자료 {len(pub)}개({', '.join(pub)}) → 잠그지 않음")
+    if kr:
+        try:
+            store.put_json(f"lab/track/{spec.id}/oos_wait.json", {"id": spec.id, "kr_missing": kr})
+        except Exception:  # noqa: BLE001
+            pass
+    _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: {', '.join(pub)}\n", {"id": spec.id, "status": WAIT, "missing": pub, "pass": False})
+    return 0
 
 
 def _oos(conn, store, spec, sha, code, out, log) -> int:
@@ -686,33 +793,27 @@ def _oos(conn, store, spec, sha, code, out, log) -> int:
     if spec.korea:                                    # 한국 열은 한국 확인(oos_kr) 표에만 — 미국 그릇·ETF 판 표에는 섞지 않는다
         rets_kr, div_kr, kr_missing = _join_korea(spec, conn, store, rets, div)
     if missing or kr_missing:
-        missing = sorted(dict.fromkeys(missing))
-        kr_missing = sorted(dict.fromkeys(kr_missing))
-        pub = missing + ([f"한국 자료 {len(kr_missing)}개"] if kr_missing else [])   # 한국 쪽 이름은 공개 산출물에 쓰지 않는다
-        log(f"{spec.id}: {WAIT} — 없는 자료 {len(pub)}개 → 잠그지 않음")
-        if kr_missing:
-            try:
-                store.put_json(f"lab/track/{spec.id}/oos_wait.json", {"id": spec.id, "kr_missing": kr_missing})   # 이름은 R2에만
-            except Exception:  # noqa: BLE001
-                pass
-        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: {', '.join(pub)}\n", {"id": spec.id, "status": WAIT, "missing": pub, "pass": False})
-        return 0
+        return _oos_wait(store, spec, out, log, missing, kr_missing)
     ewait = _etc_wait_cells(store, spec, cells, "oos_us", _etc_tags(spec))           # 재료 확인 결과(예측 저장 키)가 없으면 잠그기 전에 자료 대기
     if ewait:
         names = [V.cell_name(spec.id, *c) for c in ewait]
         log(f"{spec.id}: {WAIT} — 재료 예측 없는 판 {len(ewait)}개 → 잠그지 않음")
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names, "pass": False})
         return 0
+    etf_book, etf_cols = _etf_rets(spec, rets) if spec.etf_map else (None, set())
+    etf_book_kr = _etf_rets(spec, rets_kr)[0] if spec.korea and spec.etf_map else None
+    book_kr = etf_book_kr if etf_book_kr is not None else rets_kr
+    us_gaps, kr_gaps = oos_gaps(spec, rets, etf_book, book_kr, kr_missing)      # 잠금은 되돌릴 수 없으므로 TK_RERUN이 있어도 건너뛰지 않는다
+    if us_gaps or kr_gaps:
+        return _oos_wait(store, spec, out, log, us_gaps, kr_gaps)
     reason = os.environ.get("TK_RERUN") or None
     dv = _data_version(meta)
     conn = _reopen(conn, log)                         # 자료 읽기가 길었을 수 있다. conn이 None이면 그대로 None → acquire가 멈춘다
     oneshot.acquire(conn, f"{spec.id}_OOS", plan=None, period="oos_us", sha=sha, data_version=dv, reason=reason)   # 계산 전에 잠근다
     score_data = {"rets": rets, "fx": fx, "div": div, **extra}
     score_kr = {**score_data, "rets": rets_kr, "div": div_kr} if spec.korea else None
-    etf_book, etf_cols = _etf_rets(spec, rets) if spec.etf_map else (None, set())
     score_etf = _etf_score_data(spec, rets, score_data) if spec.etf_map else None      # 점수 자료: ETF 수익(상장 전은 그릇 수익)·6개월 늦춘 BE/ME
     first_valid = {c: rets[t].first_valid_index() for c, t in ({"SPX": "SPY", **spec.etf_map}.items() if spec.etf_map and "SPY" in rets.columns else {})} if etf_book is not None else {}
-    etf_book_kr = _etf_rets(spec, rets_kr)[0] if spec.korea and spec.etf_map else None
     base = {k: v[0] for k, v in spec.knobs.items()}
     res, lines, fps = {}, [], {}
     for cell in cells:
@@ -740,7 +841,7 @@ def _oos(conn, store, spec, sha, code, out, log) -> int:
         us_etf, t_etf, e_etf = (run_one("US_ETF", "oos_us", etf_book, "oos_us", etf_cols, score_etf) if spec.etf_map else (float("nan"), None, None))
         kr_m = float("nan")
         if spec.korea:
-            kr_m, _, _ = run_one("KR", "oos_kr", etf_book_kr if etf_book_kr is not None else rets_kr, "oos_kr", etf_cols, score_kr, div_kr)
+            kr_m, _, _ = run_one("KR", "oos_kr", book_kr, "oos_kr", etf_cols, score_kr, div_kr)
         ok = V.judge_pass({"knobs": len(spec.knobs), "etf": bool(spec.etf_map), "korea": spec.korea}, True, us_bowl, us_etf, kr_m)
         ro_etf = _clean(RP.extras(t_etf, common=RP.common_window_mean(t_etf, first_valid))) if t_etf is not None else None   # 보고만
         res[name] = {"us_bowl": _n(us_bowl), "us_etf": _n(us_etf), "kr": _n(kr_m), "pass": ok, "cache_keys": dict(keys), "model_years": _model_years(spec, score_data, cell, base),
