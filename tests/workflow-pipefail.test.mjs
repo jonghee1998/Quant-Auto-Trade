@@ -25,10 +25,11 @@ function newFrame(type) {
 }
 
 // lines: 본문 줄들(공백 제거 후), lineNos: 각 줄의 파일 줄 번호. 위반 줄 번호 배열을 돌려준다.
-function shellProblems(lines, lineNos) {
+// initialPf: 단계의 shell이 bash(-eo pipefail)면 true로 시작해 이후 set +o pipefail도 따라간다.
+function shellProblems(lines, lineNos, initialPf = false) {
   const src = lines.join('\n');
   const out = [];
-  let pf = false;
+  let pf = initialPf;
   let i = 0;
   let phys = 0; // 물리 줄 위치
   let rep = 0; // 보고 줄 위치(백슬래시로 합친 줄은 시작 줄)
@@ -285,7 +286,7 @@ export function pipefailProblems(workflows) {
         if (km[1] === 'run' && !run) run = { line: k, value: km[2] ?? '' };
         else if (km[1] === 'shell') shell = scalar(km[2] ?? '');
       }
-      if (!run || shell === 'bash') continue;
+      if (!run) continue;
       const b = byHeader.get(run.line);
       let body;
       let nos;
@@ -304,7 +305,7 @@ export function pipefailProblems(workflows) {
         body = [scalar(run.value)];
         nos = [run.line + 1];
       }
-      for (const n of shellProblems(body, nos)) found.add(n);
+      for (const n of shellProblems(body, nos, shell === 'bash')) found.add(n);
     }
     for (const n of [...found].sort((a, b) => a - b)) result.push(`${name}:${n}`);
   }
@@ -419,6 +420,23 @@ test('정상 set 표기는 0건', () => {
   assert.deepEqual(B('set -o pipefail; python -m x | tee a'), []);
   // 꺼진 뒤 다시 켬
   assert.deepEqual(B('set +o pipefail', 'set -o pipefail', 'python -m x | tee a'), []);
+});
+
+test('shell: bash 단계도 set +o pipefail 뒤는 위반', () => {
+  const S = (...body) => P(['- shell: bash', '  run: |', ...body.map((l) => `    ${l}`)].join('\n'));
+  const R = (...body) => P(['- run: |', ...body.map((l) => `    ${l}`), '  shell: bash'].join('\n'));
+  assert.deepEqual(S('python -m x | tee a'), []);
+  assert.deepEqual(S('set +o pipefail', 'python -m x | tee a'), X(4));
+  assert.deepEqual(R('set +o pipefail', 'python -m x | tee a'), X(3));
+  assert.deepEqual(S('set +eo pipefail', 'python -m x | tee a'), X(4));
+  assert.deepEqual(S('set +o pipefail', 'set -o pipefail', 'python -m x | tee a'), []);
+  assert.deepEqual(S('set -o pipefail', 'set +o pipefail', 'python -m x | tee a'), X(5));
+  assert.deepEqual(S('python -m x | tee a', 'set +o pipefail', 'python -m y | tee b'), X(5));
+  assert.deepEqual(S('v=$(set +o pipefail)', 'python -m x | tee a'), []);
+  assert.deepEqual(S('(set +o pipefail)', 'python -m x | tee a'), []);
+  assert.deepEqual(S('v=$(set +o pipefail; python -m x | tail -1)'), X(3));
+  assert.deepEqual(P('- shell: bash\n  run: set +o pipefail; python -m x | tee a'), X(2));
+  assert.deepEqual(P('- shell: bash {0}\n  run: python -m x | tee a'), X(2));
 });
 
 test('정상 그 밖의 모양은 0건', () => {
