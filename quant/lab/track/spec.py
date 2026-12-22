@@ -1,4 +1,4 @@
-"""새 기준 테스트 등록 틀(규칙 8). 테스트 하나 = TestSpec 하나. REGISTRY는 이번 계획에서는 비어 있다(실제 20개는 다음 계획).
+"""새 기준 테스트 등록 틀(규칙 8). 테스트 하나 = TestSpec 하나. REGISTRY에는 tests14가 1차 테스트(룰 4·ML 4, 이어서 DL·ETC)를 등록한다.
 
 '판' = rebal × train 한 조합(룰은 train 없음 → rebal만). '이웃' = 같은 판에서 조절값 하나만 한 칸 위·아래로 바꾼 것.
 """
@@ -67,7 +67,7 @@ class TestSpec:
             raise ValueError("ML·DL은 train과 fit이 필요")
 
 
-REGISTRY: dict = {}                                   # 이번 계획에서는 비워 둔다
+REGISTRY: dict = {}                                   # 등록은 파일 끝의 tests14가 한다
 
 
 def variants(spec: TestSpec) -> list[tuple]:
@@ -87,3 +87,6 @@ def neighbors(spec: TestSpec, cell: tuple) -> list[dict]:
         for side, val in (("lo", v[1]), ("hi", v[2])):
             out.append({"knob": k, "side": side, "values": {**base, k: val}})
     return out
+
+
+from quant.lab.track import tests14  # noqa: E402,F401  (Fable 설계 #626 1차 테스트 등록 — REGISTRY가 만들어진 뒤에 불러온다)

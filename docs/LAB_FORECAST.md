@@ -334,6 +334,8 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 
 공통 틀(`docs/LAB.md` 규칙 8, `quant/lab/track/`)에 올릴 14개 테스트 설계다. **이 절은 수익을 보기 전에 고정**했고 결과를 본 뒤 바꾸지 않는다. 이번 단계는 읽기 도구(`quant/lab/track/feats.py`·`kr.py`)와 설계 고정뿐이며 실행하지 않는다(잰 칸 0, 시도 0, 누적 시도 678 그대로). 계좌는 일반 위탁계좌 하나. 판정·세금·손절·완충은 규칙 8 그대로다.
 
+> 등록(4/5, 시도 0): 룰 4개·머신러닝 4개는 `quant/lab/track/tests14.py`가 등록한다(점수 `scores_rule.py`·`scores_ml.py`, 줄 수 룰 48 + ML 96). 딥러닝 5개·ETC_5는 다음 단계.
+
 - **가설(모두 같은 꼴)**: 'SPX 보유보다 탐색 3년 구간 평균 세후 연율이 높다.' 짝 비교 가설은 보고만 한다(아래 딱지).
 - **줄 수** = 판 수 × (1 + 2 × 조절값 수). 룰 판 = M·Q, ML·DL·ETC 판 = M·Q × all·y10·y5. 조절값은 (기본, 한 칸 아래, 한 칸 위).
 - **그릇**: B6 = HITEC(12산업 BusEq)·ENRGY(Enrgy)·MONEY(Money)·MANUF(Manuf)·BIGVAL(6_Portfolios_2x3 'BIG HiBM') + SPX, 칸 2(ETF 대응 QQQ·XLE·XLF·XLI·SCHD, SPX→SPY). 업종 10개 = NoDur·Manuf·Enrgy·Chems·BusEq·Telcm·Utils·Shops·Hlth·Money + SPX, 칸 3(XLP·XLI·XLE·XLB·XLK·XLC·XLU·XLY·XLV·XLF). QUAL(OP 'Hi 30')·LVOL(VAR 'Lo 20') + SPX, 칸 2(QUAL·USMV). 한국 확인 때만 코스피200(K)을 11번째 후보로(RULE_4).
