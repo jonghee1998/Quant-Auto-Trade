@@ -46,7 +46,7 @@ test('전체 파이썬 테스트는 pytest 작업 3개로 나눠 돌고, 셋 다
   assert.match(job, /fail-fast: false/, '하나가 실패해도 나머지 결과를 본다');
   const step = shardJob().find((s) => /run: python3 -m pytest/.test(s));
   assert.ok(step, '전체 파이썬 테스트 단계가 있어야 한다');
-  assert.match(step, /run: python3 -m pytest -q -n auto tests\s*$/m);   // 폴더·키워드로 좁히지 않는다
+  assert.match(step, /run: python3 -m pytest -q -n auto tests( --durations=\d+)?\s*$/m);   // 폴더·키워드로 좁히지 않는다(오래 걸린 테스트 목록만 더함, 2026-12-23)
   const args = /run: python3 -m pytest(.*)$/m.exec(step)[1];   // 'python3 -m pytest' 뒤의 인자만
   assert.doesNotMatch(args, /\s(-k|-m|-x|--deselect|--ignore|--lf|--sw)\b/);
   assert.match(step, /PYTEST_SHARD: \$\{\{ matrix\.shard \}\}\/3/);
@@ -60,11 +60,31 @@ test('CI의 전체 파이썬 테스트는 수학 라이브러리 스레드를 1�
 
 test('전체 테스트 길: requirements 전체 설치가 전체 파이썬 테스트보다 먼저, 같은 조건(full)으로 돈다', () => {
   const steps = shardJob();
-  const iInstall = steps.findIndex((s) => /run: python -m pip install -r requirements\.txt\s*$/m.test(s));
+  const iInstall = steps.findIndex((s) => /pip install (-q )?-r requirements\.txt\s*$/m.test(s));
   const iTest = steps.findIndex((s) => /run: python3 -m pytest/.test(s));
   assert.ok(iInstall >= 0 && iTest > iInstall, '전체 설치가 테스트보다 앞서야 한다');
   assert.equal(cond(steps[iInstall]), "steps.need.outputs.full != 'false'");
   assert.equal(cond(steps.find((s) => /uses: actions\/setup-python/.test(s))), "steps.need.outputs.full != 'false'");
+});
+
+test('2026-12-23 전체 테스트 길: 엔진이 보관한 가상 환경(~/.orch-venv)을 설치 앞에서 꺼내 쓰고(같은 열쇠), 없거나 못 꺼내도 설치로 계속, 여기서는 보관하지 않음', () => {
+  const steps = shardJob();
+  const iRestore = steps.findIndex((s) => /uses: actions\/cache\/restore@v4/.test(s));
+  const iInstall = steps.findIndex((s) => /pip install (-q )?-r requirements\.txt\s*$/m.test(s));
+  const iTest = steps.findIndex((s) => /run: python3 -m pytest/.test(s));
+  assert.ok(iRestore >= 0 && iRestore < iInstall && iInstall < iTest, '꺼내기 → 설치 → 테스트 순서');
+  const restore = steps[iRestore];
+  assert.match(restore, /continue-on-error: true/, '못 꺼내도 설치로 계속');
+  assert.equal(cond(restore), "steps.need.outputs.full != 'false'");
+  assert.match(restore, /path: ~\/\.orch-venv/);
+  // 허브 엔진 engine-claude-work.yml(2.109.0)이 보관하는 열쇠와 글자까지 같아야 꺼내진다
+  assert.match(restore, /key: orch-venv-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-py\$\{\{ steps\.py\.outputs\.python-version \}\}-\$\{\{ hashFiles\('requirements\.txt'\) \}\}/);
+  assert.ok(steps.some((s) => /uses: actions\/setup-python/.test(s) && /\n\s+id: py\b/.test(s)), 'setup-python에 id: py(열쇠의 파이썬 판)');
+  const install = steps[iInstall];
+  assert.match(install, /\[ -x ~\/\.orch-venv\/bin\/python \] \|\| python -m venv ~\/\.orch-venv/, '없으면 새로 만듦');
+  assert.match(install, /~\/\.orch-venv\/bin\/python -m pip install -q -r requirements\.txt/, '있어도 requirements를 다시 맞춤');
+  assert.match(install, /"\$HOME\/\.orch-venv\/bin" >> "\$GITHUB_PATH"/, '테스트가 그 가상 환경의 python3을 씀');
+  assert.ok(!steps.some((s) => /actions\/cache\/save@|uses: actions\/cache@/.test(s) && /orch-venv/.test(s)), 'CI는 보관하지 않음(엔진 구현 잡만 보관)');
 });
 
 test("필수 검사 'test'는 checks와 pytest가 모두 통과해야 통과(실패·취소·건너뜀이면 실패)", () => {
