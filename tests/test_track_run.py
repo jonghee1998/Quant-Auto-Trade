@@ -358,7 +358,8 @@ def test_oos_korea_dividends_merged_into_div(monkeypatch, tmp_path):
     inner = score_bowl
 
     def score(d, data, knobs, model):
-        seen.append("KRX" in data["div"].columns)
+        if "KRX" in data["rets"].columns:                 # 한국 열은 한국 확인 표에만 있다(미국 판에는 없음)
+            seen.append("KRX" in data["div"].columns)
         return inner(d, data, knobs, model)
     register(monkeypatch, oos_spec(korea=True, kr_load=lambda c, st: (kr, kd, []), score=score))
     patch_load(monkeypatch, oos_frame())
