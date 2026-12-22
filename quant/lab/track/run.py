@@ -6,6 +6,7 @@ stage 'oos'(확인): disc.json에서 유망 판만 → 자료 전부 있는지 �
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import math
 import os
@@ -15,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from quant.lab.registry import DbRegistry, Experiment
+from quant.lab.track import book as B
 from quant.lab.track import data as TD
 from quant.lab.track import rules as R
 from quant.lab.track import schedule as SC
@@ -53,25 +55,40 @@ def _prior_trials(conn) -> int:
         return max(DOC_TRIALS, int(cur.fetchone()[0]))
 
 
-def _models(spec, rets, rebal, train, knobs):
-    """해마다 재학습한 모델 {예측 해: model}. 재학습이 없는 룰(또는 fit 없음)은 None."""
+def _cut_at(x, end):
+    """표(날짜 인덱스 DataFrame·Series)를 end까지만. 날짜 인덱스가 없는 값은 그대로."""
+    if isinstance(x, (pd.DataFrame, pd.Series)) and isinstance(x.index, pd.DatetimeIndex):
+        return x.loc[:end]
+    return x
+
+
+def _models(spec, score_data, rebal, train, knobs):
+    """해마다 재학습한 모델 {예측 해: model}. 재학습이 없는 룰(또는 fit 없음)은 None.
+    fit(train_data, knobs, ctx): train_data는 score_data의 모든 표를 학습 끝 날(tr_e)에서 자른 사전(모델이 스스로 자르지 않음)."""
     if train is None or spec.fit is None:
         return None
+    rets = score_data["rets"]
+    fs = spec.feature_start(score_data) if spec.feature_start is not None else None
+    h = 1 if rebal == "M" else 3
     out = {}
-    for tr_s, tr_e, pr_s, _ in SC.train_slices(rets.index, train, 1 if rebal == "M" else 3):
-        out[int(pr_s.year)] = spec.fit(rets.loc[tr_s:tr_e], knobs)
+    for tr_s, tr_e, pr_s, _ in SC.train_slices(rets.index, train, h, fs):
+        ctx = {"rebal": rebal, "h": h, "train": train, "feature_start": fs, "tr_s": tr_s, "tr_e": tr_e}
+        out[int(pr_s.year)] = spec.fit({k: _cut_at(v, tr_e) for k, v in score_data.items()}, knobs, ctx)
     return out
 
 
 def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset()):
     rebal, train = cell
-    models = _models(spec, score_data["rets"], rebal, train, values)
+    models = _models(spec, score_data, rebal, train, values)
     years = W3.start_years(stage, spec.first_year)
     if models is not None:                            # 첫날 점수(앞 해 12월)부터 끝까지 모델이 있는 구간만
         years = [y for y in years if all(k in models for k in range(y - 1, y + R.WINDOW_YEARS))]
 
-    def decide(d):
-        return spec.score(d, score_data, values, None if models is None else models[int(d.year)])
+    with_held = B.accepts_held(spec.score, 5, varargs=False)
+
+    def decide(d, held=()):
+        m = None if models is None else models[int(d.year)]
+        return spec.score(d, score_data, values, m, list(held)) if with_held else spec.score(d, score_data, values, m)
     return W3.table(book_rets, fx, div, years, decide, spec.n_e, spec.n_s, rebal, _kind_fn(spec, etf_cols),
                     us_calendar=(stage == "oos_us"))
 
@@ -100,10 +117,49 @@ def _data_version(meta):
     return "|".join(f"{k}:{(v or 'none')[:8]}" for k, v in sorted((meta.get("sha") or {}).items())) or "none"
 
 
+def _load_extra(conn, store, spec):
+    """spec.extra_load → ({이름: 표}, 못 읽은 이름 목록). 2025-06-30 뒤 줄은 버리고, 표가 아니거나 유한 값이 하나도 없는 표는 못 읽음."""
+    if spec.extra_load is None:
+        return {}, []
+    try:
+        got = spec.extra_load(conn, store)
+        tabs, bad = got
+        bad = [str(b) for b in (bad or [])]
+        if not isinstance(tabs, dict):
+            return {}, bad + ["추가 자료 형식 오류"]
+    except Exception as e:  # noqa: BLE001
+        return {}, [f"추가 자료 읽기 실패({type(e).__name__})"]
+    out = {}
+    for name, t in tabs.items():
+        try:
+            if not isinstance(t, (pd.DataFrame, pd.Series)):
+                raise TypeError
+            t = t.copy()
+            if not isinstance(t.index, pd.DatetimeIndex):
+                # 숫자·불리언 색인은 1970년 나노초로 읽히므로 날짜가 아님 → 못 읽음. 글자(날짜 문자열) 색인만 변환
+                if not (pd.api.types.is_object_dtype(t.index) or pd.api.types.is_string_dtype(t.index)):
+                    raise TypeError("날짜 색인 아님")
+                if not all(isinstance(x, (str, pd.Timestamp, _dt.date)) for x in t.index):
+                    raise TypeError("날짜 색인 아님")
+                t.index = pd.DatetimeIndex(pd.to_datetime(t.index))
+            if t.index.hasnans or len(t.index) == 0:
+                raise ValueError("날짜 비었음")
+            t = t.loc[t.index <= R.LAST].sort_index()
+            ok = np.isfinite(pd.DataFrame(t).apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)).any()
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            out[str(name)] = t
+        else:
+            bad.append(str(name))
+    return out, bad
+
+
 def _load(conn, store, spec):
     rets, fx, div, meta = TD.load(conn, store, spec.ff_names, _tickers(spec))
-    missing = list(meta.get("missing") or [])
-    return rets, fx, div, meta, missing
+    extra, extra_bad = _load_extra(conn, store, spec)
+    missing = list(meta.get("missing") or []) + extra_bad
+    return rets, fx, div, meta, missing, extra
 
 
 def _write(out, name, md, js):
@@ -121,7 +177,7 @@ def _disc(conn, store, spec, sha, out, log) -> int:
     if conn is None:
         log(f"{spec.id}: DB 연결 없음 → 실행 안 함(모든 시도는 장부에 기록돼야 한다)")
         return 1
-    rets, fx, div, meta, missing = _load(conn, store, spec)
+    rets, fx, div, meta, missing, extra = _load(conn, store, spec)
     if missing:
         log(f"{spec.id}: {WAIT} — 없는 자료 {len(missing)}개({', '.join(missing)}) → 기록 없음")
         _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: {', '.join(missing)}\n", {"id": spec.id, "status": WAIT, "missing": missing})
@@ -131,7 +187,7 @@ def _disc(conn, store, spec, sha, out, log) -> int:
     n_trials = V.trial_count(len(cells), sum(len(SP.neighbors(spec, c)) for c in cells), prior)
     reg = DbRegistry(conn)
     dv = _data_version(meta)
-    score_data = {"rets": rets, "fx": fx, "div": div}
+    score_data = {"rets": rets, "fx": fx, "div": div, **extra}
     base = {k: v[0] for k, v in spec.knobs.items()}
     res, lines = {}, []
     for cell in cells:
@@ -250,10 +306,10 @@ def _oos(conn, store, spec, sha, out, log) -> int:
         log(f"{spec.id}: 유망 판 없음(탐색 기록 없음·읽기 실패·형식 오류 포함) → 잠그지 않고 돌리지 않음")
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n유망 아님 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "유망 아님", "pass": False})
         return 0
-    rets, fx, div, meta, missing = _load(conn, store, spec)
-    kr_missing = []
-    if spec.korea:
-        rets, div, kr_missing = _join_korea(spec, conn, store, rets, div)
+    rets, fx, div, meta, missing, extra = _load(conn, store, spec)
+    kr_missing, rets_kr, div_kr = [], None, None
+    if spec.korea:                                    # 한국 열은 한국 확인(oos_kr) 표에만 — 미국 그릇·ETF 판 표에는 섞지 않는다
+        rets_kr, div_kr, kr_missing = _join_korea(spec, conn, store, rets, div)
     if missing or kr_missing:
         missing = sorted(dict.fromkeys(missing))
         kr_missing = sorted(dict.fromkeys(kr_missing))
@@ -270,18 +326,20 @@ def _oos(conn, store, spec, sha, out, log) -> int:
     dv = _data_version(meta)
     oneshot.acquire(conn, f"{spec.id}_OOS", plan=None, period="oos_us", sha=sha, data_version=dv, reason=reason)   # 계산 전에 잠근다
     reg = DbRegistry(conn)
-    score_data = {"rets": rets, "fx": fx, "div": div}
+    score_data = {"rets": rets, "fx": fx, "div": div, **extra}
+    score_kr = {**score_data, "rets": rets_kr, "div": div_kr} if spec.korea else None
     etf_book, etf_cols = _etf_rets(spec, rets) if spec.etf_map else (None, set())
+    etf_book_kr = _etf_rets(spec, rets_kr)[0] if spec.korea and spec.etf_map else None
     base = {k: v[0] for k, v in spec.knobs.items()}
     res, lines = {}, []
     for cell in cells:
         name = V.cell_name(spec.id, *cell)
         row = {}
 
-        def run_one(tag, period, book, stage, cols):
+        def run_one(tag, period, book, stage, cols, sd=score_data, dv_=div):
             if book is None:
                 return float("nan"), None, WAIT
-            table, err = _safe_table(spec, book, fx, div, score_data, stage, cell, base, etf_cols=cols)
+            table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols)
             mean = V.train_mean(table)
             reg.add(Experiment(f"{spec.id}_OOS_{tag}_{cell[0]}_{cell[1] or 'rule'}", spec.hypothesis, {"id": spec.id, "knobs": base, "rerun_reason": reason},
                                period, dv, sha, {"mean": _n(mean), "n_windows": len(table), "error": err}, False))
@@ -290,7 +348,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
         us_etf, t_etf, e_etf = (run_one("US_ETF", "oos_us", etf_book, "oos_us", etf_cols) if spec.etf_map else (float("nan"), None, None))
         kr_m = float("nan")
         if spec.korea:
-            kr_m, _, _ = run_one("KR", "oos_kr", etf_book if etf_book is not None else rets, "oos_kr", etf_cols)
+            kr_m, _, _ = run_one("KR", "oos_kr", etf_book_kr if etf_book_kr is not None else rets_kr, "oos_kr", etf_cols, score_kr, div_kr)
         ok = V.judge_pass({"knobs": len(spec.knobs), "etf": bool(spec.etf_map), "korea": spec.korea}, True, us_bowl, us_etf, kr_m)
         res[name] = {"us_bowl": _n(us_bowl), "us_etf": _n(us_etf), "kr": _n(kr_m), "pass": ok,
                      "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in V.report(t_bowl).items()}}

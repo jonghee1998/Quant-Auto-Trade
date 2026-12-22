@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import math
 from collections import defaultdict
 
@@ -71,6 +72,18 @@ def annualized(liq: float) -> float:
     if not _num(liq):
         return float("nan")                           # 모름은 -100%가 아니라 NaN
     return (liq / R.CAPITAL) ** (1.0 / R.WINDOW_YEARS) - 1.0 if liq > 0 else -1.0
+
+
+def accepts_held(fn, n: int = 2, varargs: bool = True) -> bool:
+    """fn이 위치 인자를 n개 이상 받을 수 있나(decide는 2 = (d, held), spec.score는 5 = (d, data, knobs, model, held)).
+    varargs=True면 *args도 받는 것으로 본다. 못 알아보면 False(예전 호출)."""
+    try:
+        ps = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    if varargs and any(p.kind is p.VAR_POSITIONAL for p in ps):
+        return True
+    return sum(1 for p in ps if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)) >= n
 
 
 def _us_ends(y_first: int, y_last: int, closes_year_end: bool):
@@ -321,7 +334,8 @@ def bench_window(rets, fx, div_yield, start, end, *, costs: Costs5 | None = None
 
 def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of, *,
                costs: Costs5 | None = None, fee_gap: float = R.FEE_GAP) -> dict:
-    """구간 하나. decide(d) → {자산: 점수}(SPX 포함). 돌려주는 값: liq·nav·trades·stops·taxes_by_class·swaps."""
+    """구간 하나. decide(d) 또는 decide(d, held) → {자산: 점수}(SPX 포함). held = 결정 날 지금 들고 있는 자산 목록
+    (칸 순서, 중복 없음, 빈 칸 제외; 구간 첫날 결정은 []). 둘째 인자를 받지 않는 decide는 예전처럼 부른다. 돌려주는 값: liq·nav·trades·stops·taxes_by_class·swaps."""
     w_e, w_s = sleeve_weights(n_e, n_s)
     W, px, rate, kinds, costs, prior = _setup(rets, fx, start, end, kind_of, costs, fee_gap)
     acct = _Acct(kinds, costs)
@@ -343,8 +357,10 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
                 out[a] = s
         return out
 
+    with_held = accepts_held(decide)
+
     def read(d):
-        scores = decide(d)
+        scores = decide(d, held_list()) if with_held else decide(d)
         if SPX not in scores or not _num(scores[SPX]):
             raise ValueError("decide가 SPX 점수를 주지 않았다 — 모름은 실패")
         last["spx"] = float(scores[SPX])
@@ -358,6 +374,9 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
         sl["q"] = b.q.get(t, 0.0) - q0 if sl["asset"] else 0.0
         if sl["asset"]:
             sl["buy"], sl["spx"] = acct.val(t, row, rt), acct.val(SPX, row, rt)
+
+    def held_list():
+        return list(dict.fromkeys(sl["asset"] for ss in slots.values() for sl in ss if sl["asset"] is not None))
 
     def held_all():
         return {sl["asset"] for ss in slots.values() for sl in ss if sl["asset"] not in (None, SPX)}

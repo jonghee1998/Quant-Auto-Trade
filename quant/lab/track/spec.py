@@ -32,7 +32,7 @@ class TestSpec:
     score: Callable                                   # score(d, data, knobs, model) → {자산: 점수}(SPX 포함)
     rebal: tuple = R.REBAL                            # ('M', 'Q')
     train: tuple | None = None                        # ('all','y10','y5') 또는 None(룰)
-    fit: Callable | None = None                       # fit(train_data, knobs) → model|None
+    fit: Callable | None = None                       # fit(train_data, knobs, ctx) → model|None. train_data = score_data의 모든 표를 학습 끝 날에서 자른 사전, ctx = {rebal, h, train, feature_start, tr_s, tr_e}
     korea: bool = False                               # 한국 자산을 고르는 테스트(한국 확인 필요)
     etf_map: dict | None = None                       # {그릇 열: 미국 ETF 티커} — ETF 대응(확인의 실제 ETF 판)
     ff_names: list = field(default_factory=list)
@@ -40,6 +40,8 @@ class TestSpec:
     needs_data: list = field(default_factory=list)
     first_year: int = 1927                            # 준비 기간이 끝나 첫 구간이 시작할 수 있는 해
     kind_of: Callable | None = None                   # 자산 → 종류(rules.KINDS). 없으면 기본 규칙
+    extra_load: Callable | None = None                # extra_load(conn, store) → ({이름: 날짜 인덱스 표}, 못 읽은 이름 목록). score_data에 이름 그대로 들어간다
+    feature_start: Callable | None = None             # feature_start(score_data) → 특성이 다 있는 첫 날(학습 길이를 그날부터 셈). 없으면 수익표 첫 날
     kr_load: Callable | None = None                   # kr_load(conn, store) → (한국 자산 일 수익표, 같은 열의 일 배당률표, 못 읽은 이름 목록)
 
     def __post_init__(self):
