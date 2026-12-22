@@ -4,6 +4,7 @@ stage 'disc'(탐색): 판 + 판마다의 이웃을 모두 돌려 실행마다 �
 stage 'oos'(확인): disc.json에서 유망 판만 → 자료 전부 있는지 확인 → '<id>_OOS' 잠금 → 미국(그릇·ETF)·한국 확인 → R2 lab/track/<id>/oos.json.
 모름(파일 없음·읽기 예외·형식 오류·자료 대기)은 늘 실패 쪽 — 잠그지도 돌리지도 않는다. 공개 로그·md에는 수익률·비율·건수·날짜·지수 이름만.
 판 하나가 수십 분이라 그사이 DB가 놀던 연결을 끊는다: 자료 읽기 전·잠금 직전·장부 쓰기 직전마다 연결을 다시 열고, 탐색은 판이 끝날 때마다 disc.json을 저장한다(규칙 8 (21)).
+관문·판 합치기·예측 저장은 코드 지문(code, codekey.py)이 같을 때만 이어 쓰고, 장부·잠금 줄에는 커밋 sha를 적는다(규칙 8 (22)).
 """
 from __future__ import annotations
 
@@ -173,7 +174,7 @@ def _etc_tags(spec):
 
 
 def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset(), cache_ctx=None):
-    """cache_ctx = (저장소, 코드 sha, 자료 꼬리표) — 있으면 해마다 결정일 점수를 저장·재사용한다(보유 목록을 받는 점수는 제외)."""
+    """cache_ctx = (저장소, 코드 지문|자료 지문, 자료 꼬리표) — 있으면 해마다 결정일 점수를 저장·재사용한다(보유 목록을 받는 점수는 제외)."""
     rebal, train = cell
     models = _models(spec, score_data, rebal, train, values)
     years = W3.start_years(stage, spec.first_year)
@@ -314,18 +315,18 @@ def _pct(x):
     return "—" if _n(x) is None else f"{x * 100:+.2f}%p"
 
 
-def _gate_ok(store, spec, log, sha) -> bool:
+def _gate_ok(store, spec, log, code) -> bool:
     """gated 스펙은 관문(TK_GATES)이 gates.json에 '통과'를 적은 경우에만 돈다. 없음·읽기 실패·형식 오류는 모름 → 돌지 않음."""
     if not spec.gated:
         return True
     try:
         js = store.get_json("lab/track/gates.json", None)
         t = ((js or {}).get("tests") or {}).get(spec.id) if isinstance(js, dict) else None
-        ok = isinstance(t, dict) and t.get("pass") is True and isinstance(sha, str) and bool(sha) and js.get("sha") == sha  # 관문이 잰 코드(sha)와 지금 돌릴 코드가 같을 때만
+        ok = isinstance(t, dict) and t.get("pass") is True and isinstance(code, str) and bool(code) and js.get("sha") == code  # 관문이 잰 코드 지문(gates.json의 sha 자리)과 지금 돌릴 코드가 같을 때만
     except Exception:  # noqa: BLE001
         ok = False
     if not ok:
-        log(f"{spec.id}: 관문 미통과(gates.json 없음·코드 sha 다름 포함) → 실행 안 함, 기록 없음")
+        log(f"{spec.id}: 관문 미통과(gates.json 없음·코드 지문 다름 포함) → 실행 안 함, 기록 없음")
     return ok
 
 
@@ -432,12 +433,12 @@ def _at(sid, cell) -> str:
     return f"{sid}@{cell[0]}_{cell[1] or 'rule'}"
 
 
-def _disc(conn, store, spec, sha, out, log, only, todo) -> int:
+def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
     """only = 이번에 돌릴 판 집합(None이면 전부). todo = 이 실행 전체(여러 id)가 요청한 판 표기 목록 — 저장에 성공한 판만 여기서 뺀다."""
     if conn is None:
         log(f"{spec.id}: DB 연결 없음 → 실행 안 함(모든 시도는 장부에 기록돼야 한다)")
         return 1
-    if not _gate_ok(store, spec, log, sha):
+    if not _gate_ok(store, spec, log, code):
         _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n관문 미통과 — 실행 안 함\n", {"id": spec.id, "status": "관문 미통과"})
         return 0
     try:                                              # 판마다 저장하므로 '@' 없는 실행도 옛 판을 읽어 둔다 — 안 그러면 첫 판 저장이 옛 판을 모두 덮는다
@@ -466,7 +467,7 @@ def _disc(conn, store, spec, sha, out, log, only, todo) -> int:
     dv = _data_version(meta)
     score_data = {"rets": rets, "fx": fx, "div": div, **extra}
     fp = _fingerprint(score_data)
-    ident = {"sha": sha, "knobs": CA.knob_hash(spec.knobs), "data": f"{dv}|{fp}"}
+    ident = {"sha": code, "knobs": CA.knob_hash(spec.knobs), "data": f"{dv}|{fp}"}
     old = {k: v for k, v in old.items() if v.get("ident") == ident}      # 코드·조절값·자료가 다른 옛 판은 이어 쓰지 않는다(다시 돌려야 함)
     log(f"{spec.id}: 이번 실행 ident {json.dumps(ident)}")       # 저장 log 전에 끊기면 disc.json의 판이 이번 실행 것인지 이 값과 대조한다(docs/LAB_RUN.md)
     base = {k: v[0] for k, v in spec.knobs.items()}
@@ -478,7 +479,7 @@ def _disc(conn, store, spec, sha, out, log, only, todo) -> int:
         complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells)
         prom = [V.cell_name(spec.id, *c) for c in all_cells if V.cell_name(spec.id, *c) in merged and merged[V.cell_name(spec.id, *c)].get("promising") is True]
         # 테스트 전체 'promising'은 모든 판이 모였을 때만 확정 — 모자라면 False(확인 단계는 잠그지 않음)
-        js = {"id": spec.id, "sha": sha, "prior_trials": prior, "n_trials": n_trials, "cells": merged, "promising_cells": prom,
+        js = {"id": spec.id, "sha": sha, "code": code, "prior_trials": prior, "n_trials": n_trials, "cells": merged, "promising_cells": prom,
               "complete": complete, "promising": bool(prom) and complete}
         _save(store, f"lab/track/{spec.id}/disc.json", js, log, f"{name}: 장부는 썼으나 저장 실패, 다시 돌리면 줄이 또 쌓임")
         todo.remove(_at(spec.id, cell))                    # 자료 대기로 못 잰 판(앞 id 포함)과 아직 시작하지 않은 뒤 id의 판은 그대로 남는다
@@ -491,7 +492,7 @@ def _disc(conn, store, spec, sha, out, log, only, todo) -> int:
         pending, waited = [], []
 
         def run_one(rec_name, values, extra):
-            table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, f"{sha}|{ident['data']}", ""))
+            table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, f"{code}|{ident['data']}", ""))
             if err == "IngredientWait":                    # 재료 예측이 중간에 모자람 → 이 판은 기록하지 않는다(자료 대기)
                 waited.append(rec_name)
             mean = V.train_mean(table)
@@ -622,9 +623,9 @@ def _join_korea(spec, conn, store, rets, div):
     return rets.join(al), (div.join(kd) if len(div.columns) else kd), []
 
 
-def _oos(conn, store, spec, sha, out, log) -> int:
+def _oos(conn, store, spec, sha, code, out, log) -> int:
     from quant.kr import oneshot
-    if not _gate_ok(store, spec, log, sha):
+    if not _gate_ok(store, spec, log, code):
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n관문 미통과 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "관문 미통과", "pass": False})
         return 0
     cells = _promising_cells(store, spec)
@@ -679,7 +680,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
             fkey = id(sd)
             if fkey not in fps:
                 fps[fkey] = _fingerprint(sd)
-            ckey = f"{sha}|{dv}|{fps[fkey]}"
+            ckey = f"{code}|{dv}|{fps[fkey]}"
             keys[ctag] = ckey
             table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, ckey, ctag))
             mean = V.train_mean(table)
@@ -701,7 +702,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
                      "badges": list(spec.badges)}
         lines.append(f"- {name}: 미국 그릇 판 {_pct(us_bowl)} · 미국 ETF 판 {_pct(us_etf)} · 한국 {_pct(kr_m)} · 통과 {'예' if ok else '아니오'}")
     passed = any(r["pass"] for r in res.values())
-    js = {"id": spec.id, "sha": sha, "cells": res, "pass": passed, "rerun": bool(reason)}
+    js = {"id": spec.id, "sha": sha, "code": code, "cells": res, "pass": passed, "rerun": bool(reason)}
     _save(store, f"lab/track/{spec.id}/oos.json", js, log, f"{spec.id}: 확인 결과 줄은 썼으나 oos.json 저장 실패, 잠금이 있어 TK_RERUN 없이는 다시 못 돌림")
     _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인(한 번만 잼)\n\n" + "\n".join(lines) + f"\n\n통과 {'예' if passed else '아니오'}\n", js)
     log(f"{spec.id} 확인: 통과 {'예' if passed else '아니오'}")
@@ -731,16 +732,18 @@ def _parse_ids(wanted):
     return jobs
 
 
-def run(conn, store, ids, stage, sha, out, log=print) -> int:
+def run(conn, store, ids, stage, sha, out, log=print, code=None) -> int:
     """종료 코드: 0 정상(자료 대기·유망 아님 포함), 1 DB 없음(탐색), 2 모르는 TK id. 확인에서 DB 없음·잠김은 SystemExit(oneshot.acquire).
-    ids에 'TK_GATES'(혼자)면 관문 모드(시도 0, 장부 기록 없음). 'TK_X@M_all'은 탐색에서 그 판만(확인 단계에서는 id의 전체 판을 쓴다)."""
+    ids에 'TK_GATES'(혼자)면 관문 모드(시도 0, 장부 기록 없음). 'TK_X@M_all'은 탐색에서 그 판만(확인 단계에서는 id의 전체 판을 쓴다).
+    sha = 커밋 번호(장부·잠금 줄에 적음), code = 코드 지문(관문·판 합치기·예측 저장을 이어 쓸지 가림, None이면 sha)."""
+    code = sha if code is None else code
     wanted = sorted({str(i).strip() for i in (ids or []) if str(i).strip()})
     if "TK_GATES" in wanted:
         if wanted != ["TK_GATES"]:
             log("TK_GATES는 다른 id와 함께 쓰지 않는다")
             return 2
         from quant.lab.track import gates as G
-        return G.run(conn, store, sha, out, log)
+        return G.run(conn, store, sha, out, log, code=code)
     jobs = _parse_ids(wanted) if wanted else None
     if not wanted or jobs is None:
         log("모르는 TK id: " + ", ".join(wanted or ["(없음)"]))
@@ -748,9 +751,9 @@ def run(conn, store, ids, stage, sha, out, log=print) -> int:
     if stage not in ("disc", "oos"):
         log(f"stage는 disc·oos: {stage!r}")
         return 2
-    code = 0
+    rc = 0
     todo = [_at(i, c) for i, cells in jobs.items() for c in SP.variants(SP.REGISTRY[i]) if cells is None or c in cells]      # 도는 순서 그대로
     for i, cells in jobs.items():
         spec = SP.REGISTRY[i]
-        code = max(code, _disc(conn, store, spec, sha, out, log, cells, todo) if stage == "disc" else _oos(conn, store, spec, sha, out, log))
-    return code
+        rc = max(rc, _disc(conn, store, spec, sha, code, out, log, cells, todo) if stage == "disc" else _oos(conn, store, spec, sha, code, out, log))
+    return rc

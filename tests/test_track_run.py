@@ -44,7 +44,7 @@ class FakeCur:
     def execute(self, sql, params=None):
         s = " ".join(sql.split())
         if s.startswith("insert into experiments"):
-            self.db.rows.append({"strategy": params[0], "params": json.loads(params[2]), "period": params[3], "metrics": json.loads(params[6]), "final": params[7]})
+            self.db.rows.append({"strategy": params[0], "params": json.loads(params[2]), "period": params[3], "code_version": params[5], "metrics": json.loads(params[6]), "final": params[7]})
         elif s.startswith("select distinct strategy"):
             pre = params[0][:-1].replace("!_", "_")
             self.rows = [(x,) for x in sorted({r["strategy"] for r in self.db.rows if r["strategy"].startswith(pre)})]
@@ -485,10 +485,11 @@ def test_kr_run_dispatches_tk_ids(monkeypatch, tmp_path):
     monkeypatch.setattr(KR, "configured", lambda: True)
     monkeypatch.setattr(KR, "R2", lambda: "store")
     monkeypatch.setattr(psycopg, "connect", lambda url: "conn")
-    monkeypatch.setattr(TR, "run", lambda conn, store, ids, stage, sha, out, log: got.update(a=(conn, store, ids, stage)) or 7)
+    monkeypatch.setattr(TR, "run", lambda conn, store, ids, stage, sha, out, log, code: got.update(a=(conn, store, ids, stage), code=code) or 7)
     monkeypatch.setenv("DATABASE_URL", "postgres://fake")
     monkeypatch.setattr(sys, "argv", ["x", "--mode", "run", "--period", "valid", "--ids", "TK_RULE_1,TK_RULE_2", "--out", str(tmp_path)])
     assert KR.main() == 7 and got["a"] == ("conn", "store", ["TK_RULE_1", "TK_RULE_2"], "oos")
+    assert got["code"].startswith("src-")
     monkeypatch.setattr(sys, "argv", ["x", "--mode", "run", "--period", "dev", "--ids", "TK_RULE_1", "--out", str(tmp_path)])
     KR.main()
     assert got["a"][3] == "disc"
