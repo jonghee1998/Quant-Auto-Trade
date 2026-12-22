@@ -186,6 +186,7 @@ def run(conn, store, sha, out, log=print, clock=time.monotonic) -> int:
     tests = {}
     for sid in sorted(SP.REGISTRY):
         try:
+            conn = TR._reopen(conn, log)                 # 앞 테스트를 재는 동안 끊겼으면 자료 읽기가 거짓 '자료 대기'가 된다
             tests[sid] = _one(conn, store, SP.REGISTRY[sid], clock)
         except Exception as e:  # noqa: BLE001 — 모르면 실패
             tests[sid] = {"pass": False, "reasons": [f"관문 오류({type(e).__name__})"]}

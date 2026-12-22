@@ -230,7 +230,12 @@ def test_pair_lookup_missing_counterpart_is_none(monkeypatch, tmp_path):
     assert run(FakeConn(), store, ["TK_RULE_1"], "disc", tmp_path) == 0
     ro = store.puts["lab/track/TK_RULE_1/disc.json"]["cells"]["TK_RULE_1_M_rule"]["report_only"]
     assert ro["pairs"] == {"TK_RULE_2": None, "TK_RULE_9": None} and "덧붙임 효과 없음" not in ro["badges"]
-    store2 = Store2(raise_get=True)                                                                                  # 읽기 실패도 모름
+    class PairBoom(Store2):                                                                                          # 읽기 실패도 모름(상대의 disc.json만 못 읽음)
+        def get_json(self, key, default=None):
+            if key == "lab/track/TK_RULE_2/disc.json":
+                raise RuntimeError("읽기 실패(가짜)")
+            return super().get_json(key, default)
+    store2 = PairBoom()
     assert run(FakeConn(), store2, ["TK_RULE_1"], "disc", tmp_path) == 0
     assert store2.puts["lab/track/TK_RULE_1/disc.json"]["cells"]["TK_RULE_1_M_rule"]["report_only"]["pairs"]["TK_RULE_2"] is None
 
