@@ -32,11 +32,48 @@ from quant.lab.track import windows3 as W3
 
 DOC_TRIALS = 678            # 문서(LAB_RESULTS) 기준 누적 시도 — DB가 이보다 적게 세어도 이 밑으로는 내리지 않는다
 WAIT = "자료 대기"
+RETRY_WAITS = (5, 15)       # DB 다시 열기·결과 저장 실패 때 쉬는 초 — 처음까지 모두 3번 시도
 
 
 def _n(x):
     """JSON용: 유한한 수만 그대로, 나머지(NaN·inf·None)는 None."""
     return float(x) if isinstance(x, (int, float, np.integer, np.floating)) and not isinstance(x, bool) and math.isfinite(x) else None
+
+
+def _retry(f, what, log):
+    """f()를 5초·15초 쉬며 모두 3번까지 시도하고, 끝내 안 되면 그 예외를 그대로 올린다. 로그에는 예외 종류만(원문에는 호스트가 있을 수 있다)."""
+    for wait in (*RETRY_WAITS, None):
+        try:
+            return f()
+        except Exception as e:  # noqa: BLE001
+            log(f"{what} 실패({type(e).__name__})" + (f" → {wait}초 뒤 다시 시도" if wait else " → 멈춤"))
+            if wait is None:
+                raise
+        time.sleep(wait)
+
+
+def _reopen(conn, log):
+    """긴 계산 앞뒤에 DB 연결을 새로 연다 — Neon은 5분쯤 요청이 없으면 열어 둔 연결을 끊는다(quant/dbconn.py is_lost).
+    conn이 None이면(DB 없음) 접속하지 않고 None."""
+    if conn is None:
+        return None
+    from quant.kr import run as KR
+    return _retry(lambda: KR.fresh_conn(conn), "DB 연결 다시 열기", log)
+
+
+def _save(store, key, js, lost, log):
+    """장부에 이미 쓴 결과의 json 저장. 끝내 실패하면 lost(무엇을 잃었는지)를 로그에 남기고 예외 — 저장소 예외 원문(주소)은 트레이스백에도 남기지 않는다."""
+    try:
+        return _retry(lambda: store.put_json(key, js), "결과 저장", log)
+    except Exception as e:  # noqa: BLE001
+        kind = type(e).__name__
+        log(f"{lost} ({kind})")
+    raise RuntimeError(f"결과 저장 실패({kind})") from None
+
+
+def _at(spec, cell) -> str:
+    """판 하나를 다시 돌릴 때 ids에 적는 이름: TK_X@M_all."""
+    return f"{spec.id}@{cell[0]}_{cell[1] or 'rule'}"
 
 
 def _kind_fn(spec: SP.TestSpec, etf_cols=frozenset()):
@@ -380,7 +417,7 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
 
 
 def _read_disc(store, spec):
-    """'@' 합치기용 기존 disc.json의 cells. 없으면 {}, 읽기 예외는 그대로 올린다(모르면 돌지 않음)."""
+    """합치기·옛 판 보존용 기존 disc.json의 cells. 없으면 {}, 읽기 예외는 그대로 올린다(모르면 돌지 않음)."""
     js = store.get_json(f"lab/track/{spec.id}/disc.json", None)
     if isinstance(js, dict) and js.get("id") == spec.id and isinstance(js.get("cells"), dict):
         by = {V.cell_name(spec.id, *c) for c in SP.variants(spec)}
@@ -388,20 +425,20 @@ def _read_disc(store, spec):
     return {}
 
 
-def _disc(conn, store, spec, sha, out, log, only=None) -> int:
+def _disc(conn, store, spec, sha, out, log, left, only=None) -> int:
+    """left: 이번 실행이 요청받은 판 목록('TK_X@M_all', 뒤 id 포함) — 저장에 성공한 판을 여기서 빼고 남은 것을 로그에 남긴다."""
     if conn is None:
         log(f"{spec.id}: DB 연결 없음 → 실행 안 함(모든 시도는 장부에 기록돼야 한다)")
         return 1
     if not _gate_ok(store, spec, log, sha):
         _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n관문 미통과 — 실행 안 함\n", {"id": spec.id, "status": "관문 미통과"})
         return 0
-    old = {}
-    if only is not None:
-        try:
-            old = _read_disc(store, spec)
-        except Exception as e:  # noqa: BLE001
-            log(f"{spec.id}: 기존 disc.json 읽기 실패({type(e).__name__}) → 실행 안 함, 기록 없음")
-            return 0
+    try:                                              # '@'가 없어도 읽는다 — 판마다 저장하므로 옛 판을 모르면 첫 판이 끝날 때 잃는다
+        old = _read_disc(store, spec)
+    except Exception as e:  # noqa: BLE001
+        log(f"{spec.id}: 기존 disc.json 읽기 실패({type(e).__name__}) → 실행 안 함, 기록 없음")
+        return 0
+    conn = _reopen(conn, log)
     rets, fx, div, meta, missing, extra = _load(conn, store, spec)
     if missing:
         log(f"{spec.id}: {WAIT} — 없는 자료 {len(missing)}개({', '.join(missing)}) → 기록 없음")
@@ -419,12 +456,12 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
             _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names})
             return 0
     n_trials = V.trial_count(len(cells), sum(len(SP.neighbors(spec, c)) for c in cells), prior)
-    reg = DbRegistry(conn)
     dv = _data_version(meta)
     score_data = {"rets": rets, "fx": fx, "div": div, **extra}
     fp = _fingerprint(score_data)
     ident = {"sha": sha, "knobs": CA.knob_hash(spec.knobs), "data": f"{dv}|{fp}"}
     old = {k: v for k, v in old.items() if v.get("ident") == ident}      # 코드·조절값·자료가 다른 옛 판은 이어 쓰지 않는다(다시 돌려야 함)
+    log(f"{spec.id}: ident {json.dumps(ident)}")                          # 끊긴 뒤 disc.json의 판과 대조하는 용도(docs/LAB_RUN.md)
     base = {k: v[0] for k, v in spec.knobs.items()}
     res, lines = {}, []
     for cell in cells:
@@ -453,8 +490,6 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
             waiting.append(cell)
             log(f"{name}: {WAIT} — 재료 예측 모자람 → 기록 없음")
             continue
-        for e in pending:                                  # 판이 끝까지 돌았을 때만 장부에 쓴다
-            reg.add(e)
         promising = V.is_promising(mean, list(nb.values()))
         ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name)
         res[name] = {"ident": ident, "mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err,
@@ -464,17 +499,25 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
                      "elapsed_sec": round(time.monotonic() - t_cell, 1)}          # 판 하나(기본 + 이웃 + 보고만) 걸린 시간 — 150분 관문의 실제 값과 견주는 용도
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
                      + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else ""))
+        # 여기까지 계산을 모두 끝낸 뒤 새 연결 → 장부 → 곧바로 저장. 사이에 긴 계산을 두지 않는다(끊기면 줄만 남고 다시 돌릴 때 또 쌓임).
+        # 장부 몇 줄을 쓴 뒤 실패하면 일부 줄만 남는다 — 시도 수가 많아지는 쪽(보수적)이라 그대로 둔다.
+        conn = _reopen(conn, log)
+        reg = DbRegistry(conn)
+        for e in pending:                                  # 판이 끝까지 돌았을 때만 장부에 쓴다
+            reg.add(e)
+        merged = {**old, **res}                            # 이번에 아직 다시 재지 않은(또는 자료 대기로 못 잰) 같은 ident의 옛 판 + 이번에 끝낸 판
+        complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells)
+        prom = [V.cell_name(spec.id, *c) for c in all_cells if V.cell_name(spec.id, *c) in merged and merged[V.cell_name(spec.id, *c)].get("promising") is True]
+        # 테스트 전체 'promising'은 모든 판이 모였을 때만 확정 — 모자라면 False(확인 단계는 잠그지 않음)
+        js = {"id": spec.id, "sha": sha, "prior_trials": prior, "n_trials": n_trials, "cells": merged, "promising_cells": prom,
+              "complete": complete, "promising": bool(prom) and complete}
+        _save(store, f"lab/track/{spec.id}/disc.json", js, f"{name}: 장부는 썼으나 저장 실패, 다시 돌리면 줄이 또 쌓임", log)
+        left.remove(_at(spec, cell))
+        log(f"{name}: 장부·disc.json 저장 완료 · " + (f"끊기면 남은 판만 ids={','.join(left)}" if left else "남은 판 없음"))
     if not res:                                        # 모든 판이 자료 대기 — disc.json을 건드리지 않는다
         names = [V.cell_name(spec.id, *c) for c in waiting]
         _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n{WAIT}: 재료 예측 없음 — {', '.join(names)}\n", {"id": spec.id, "status": WAIT, "waiting_cells": names})
         return 0
-    merged = {**old, **res}
-    complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells)
-    prom = [V.cell_name(spec.id, *c) for c in all_cells if V.cell_name(spec.id, *c) in merged and merged[V.cell_name(spec.id, *c)].get("promising") is True]
-    # 테스트 전체 'promising'은 모든 판이 모였을 때만 확정 — 모자라면 False(확인 단계는 잠그지 않음)
-    js = {"id": spec.id, "sha": sha, "prior_trials": prior, "n_trials": n_trials, "cells": merged, "promising_cells": prom,
-          "complete": complete, "promising": bool(prom) and complete}
-    store.put_json(f"lab/track/{spec.id}/disc.json", js)
     md = (f"# {spec.id} 탐색(1999-12-31 안에 끝나는 구간)\n\n기록 {n_trials - prior}줄(판 {len(cells)} + 이웃 {n_trials - prior - len(cells)}) · 시도 수 n = {n_trials}(누적 {prior} 포함)\n\n"
           + "\n".join(lines) + f"\n\n유망 판 {len(prom)}개 · 판 {len(merged)}/{len(all_cells)}개 모임\n"
           + (f"\n{WAIT}(재료 예측 없음, 기록 없음): {', '.join(V.cell_name(spec.id, *c) for c in waiting)}\n" if waiting else ""))
@@ -575,6 +618,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
         log(f"{spec.id}: 유망 판 없음(탐색 기록 없음·읽기 실패·형식 오류 포함) → 잠그지 않고 돌리지 않음")
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n유망 아님 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "유망 아님", "pass": False})
         return 0
+    conn = _reopen(conn, log)
     rets, fx, div, meta, missing, extra = _load(conn, store, spec)
     kr_missing, rets_kr, div_kr = [], None, None
     if spec.korea:                                    # 한국 열은 한국 확인(oos_kr) 표에만 — 미국 그릇·ETF 판 표에는 섞지 않는다
@@ -599,8 +643,8 @@ def _oos(conn, store, spec, sha, out, log) -> int:
         return 0
     reason = os.environ.get("TK_RERUN") or None
     dv = _data_version(meta)
+    conn = _reopen(conn, log)
     oneshot.acquire(conn, f"{spec.id}_OOS", plan=None, period="oos_us", sha=sha, data_version=dv, reason=reason)   # 계산 전에 잠근다
-    reg = DbRegistry(conn)
     score_data = {"rets": rets, "fx": fx, "div": div, **extra}
     score_kr = {**score_data, "rets": rets_kr, "div": div_kr} if spec.korea else None
     etf_book, etf_cols = _etf_rets(spec, rets) if spec.etf_map else (None, set())
@@ -614,6 +658,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
         keys = {}                                           # 이 판의 예측 저장 키(꼬리표별) — ETC_5가 재료로 읽는다
 
         def run_one(tag, period, book, stage, cols, sd=score_data, dv_=div):
+            nonlocal conn
             if book is None or sd is None:
                 return float("nan"), None, WAIT
             ctag = {"US_BOWL": "", "US_ETF": "etf", "KR": "kr"}[tag]
@@ -624,8 +669,9 @@ def _oos(conn, store, spec, sha, out, log) -> int:
             keys[ctag] = ckey
             table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, ckey, ctag))
             mean = V.train_mean(table)
-            reg.add(Experiment(f"{spec.id}_OOS_{tag}_{cell[0]}_{cell[1] or 'rule'}", spec.hypothesis, {"id": spec.id, "knobs": base, "rerun_reason": reason},
-                               period, dv, sha, {"mean": _n(mean), "n_windows": len(table), "error": err}, False))
+            conn = _reopen(conn, log)                       # 계산이 길어 연결이 끊겼을 수 있다. 못 열면 예외 — 잠금은 남고 결과는 어디에도 남기지 않는다
+            DbRegistry(conn).add(Experiment(f"{spec.id}_OOS_{tag}_{cell[0]}_{cell[1] or 'rule'}", spec.hypothesis, {"id": spec.id, "knobs": base, "rerun_reason": reason},
+                                            period, dv, sha, {"mean": _n(mean), "n_windows": len(table), "error": err}, False))
             return mean, table, err
         us_bowl, t_bowl, _ = run_one("US_BOWL", "oos_us", rets, "oos_us", set())
         us_etf, t_etf, e_etf = (run_one("US_ETF", "oos_us", etf_book, "oos_us", etf_cols, score_etf) if spec.etf_map else (float("nan"), None, None))
@@ -641,7 +687,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
         lines.append(f"- {name}: 미국 그릇 판 {_pct(us_bowl)} · 미국 ETF 판 {_pct(us_etf)} · 한국 {_pct(kr_m)} · 통과 {'예' if ok else '아니오'}")
     passed = any(r["pass"] for r in res.values())
     js = {"id": spec.id, "sha": sha, "cells": res, "pass": passed, "rerun": bool(reason)}
-    store.put_json(f"lab/track/{spec.id}/oos.json", js)
+    _save(store, f"lab/track/{spec.id}/oos.json", js, f"{spec.id}: 확인 결과 줄은 썼으나 oos.json 저장 실패, 잠금이 있어 TK_RERUN 없이는 다시 못 돌림", log)
     _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인(한 번만 잼)\n\n" + "\n".join(lines) + f"\n\n통과 {'예' if passed else '아니오'}\n", js)
     log(f"{spec.id} 확인: 통과 {'예' if passed else '아니오'}")
     return 0
@@ -688,7 +734,8 @@ def run(conn, store, ids, stage, sha, out, log=print) -> int:
         log(f"stage는 disc·oos: {stage!r}")
         return 2
     code = 0
+    left = [_at(SP.REGISTRY[i], c) for i, cells in jobs.items() for c in SP.variants(SP.REGISTRY[i]) if cells is None or c in cells]
     for i, cells in jobs.items():
         spec = SP.REGISTRY[i]
-        code = max(code, _disc(conn, store, spec, sha, out, log, only=cells) if stage == "disc" else _oos(conn, store, spec, sha, out, log))
+        code = max(code, _disc(conn, store, spec, sha, out, log, left, only=cells) if stage == "disc" else _oos(conn, store, spec, sha, out, log))
     return code

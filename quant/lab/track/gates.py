@@ -186,6 +186,7 @@ def run(conn, store, sha, out, log=print, clock=time.monotonic) -> int:
     tests = {}
     for sid in sorted(SP.REGISTRY):
         try:
+            conn = TR._reopen(conn, log)                 # 앞 테스트의 흔들기·시간 검사가 길어 연결이 끊겼으면 원/달러가 거짓 '자료 대기'가 된다
             tests[sid] = _one(conn, store, SP.REGISTRY[sid], clock)
         except Exception as e:  # noqa: BLE001 — 모르면 실패
             tests[sid] = {"pass": False, "reasons": [f"관문 오류({type(e).__name__})"]}
