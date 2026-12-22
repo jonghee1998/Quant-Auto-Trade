@@ -427,7 +427,13 @@ def _read_disc(store, spec):
     return {}
 
 
-def _disc(conn, store, spec, sha, out, log, only=None) -> int:
+def _at(sid, cell) -> str:
+    """판 하나만 돌리는 ids 표기 '<id>@<rebal>_<train|rule>'."""
+    return f"{sid}@{cell[0]}_{cell[1] or 'rule'}"
+
+
+def _disc(conn, store, spec, sha, out, log, only, todo) -> int:
+    """only = 이번에 돌릴 판 집합(None이면 전부). todo = 이 실행 전체(여러 id)가 요청한 판 표기 목록 — 저장에 성공한 판만 여기서 뺀다."""
     if conn is None:
         log(f"{spec.id}: DB 연결 없음 → 실행 안 함(모든 시도는 장부에 기록돼야 한다)")
         return 1
@@ -447,7 +453,7 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
         return 0
     prior = _prior_trials(conn)                       # 실행 전에 한 번만 읽는다 — 기록 뒤 다시 세지 않음
     all_cells = SP.variants(spec)
-    cells = asked = [c for c in all_cells if only is None or c in only]
+    cells = [c for c in all_cells if only is None or c in only]
     waiting = _etc_wait_cells(store, spec, cells, "disc")        # 재료 예측이 없는 판 = 자료 대기: 기록 0·합치지 않음(다음에 다시 돌 수 있게)
     if waiting:
         names = [V.cell_name(spec.id, *c) for c in waiting]
@@ -462,10 +468,11 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
     fp = _fingerprint(score_data)
     ident = {"sha": sha, "knobs": CA.knob_hash(spec.knobs), "data": f"{dv}|{fp}"}
     old = {k: v for k, v in old.items() if v.get("ident") == ident}      # 코드·조절값·자료가 다른 옛 판은 이어 쓰지 않는다(다시 돌려야 함)
+    log(f"{spec.id}: 이번 실행 ident {json.dumps(ident)}")       # 저장 log 전에 끊기면 disc.json의 판이 이번 실행 것인지 이 값과 대조한다(docs/LAB_RUN.md)
     base = {k: v[0] for k, v in spec.knobs.items()}
     res, lines = {}, []
 
-    def save(name):
+    def save(cell, name):
         """지금까지 모인 판(이번에 아직 다시 재지 않은 같은 ident의 옛 판 + 이번에 끝낸 판)을 disc.json에 저장하고 그 내용을 돌려준다."""
         merged = {**old, **res}
         complete = all(V.cell_name(spec.id, *c) in merged for c in all_cells)
@@ -474,8 +481,8 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
         js = {"id": spec.id, "sha": sha, "prior_trials": prior, "n_trials": n_trials, "cells": merged, "promising_cells": prom,
               "complete": complete, "promising": bool(prom) and complete}
         _save(store, f"lab/track/{spec.id}/disc.json", js, log, f"{name}: 장부는 썼으나 저장 실패, 다시 돌리면 줄이 또 쌓임")
-        left = [f"{spec.id}@{c[0]}_{c[1] or 'rule'}" for c in asked if V.cell_name(spec.id, *c) not in res]      # 자료 대기로 못 잰 판도 남은 판
-        log(f"{name}: 저장 완료 · " + (f"남은 판 {len(left)}개(끊기면 ids에 이 목록만): {','.join(left)}" if left else "남은 판 없음"))
+        todo.remove(_at(spec.id, cell))                    # 자료 대기로 못 잰 판(앞 id 포함)과 아직 시작하지 않은 뒤 id의 판은 그대로 남는다
+        log(f"{name}: 저장 완료 · " + (f"남은 판 {len(todo)}개(끊기면 ids에 이 목록만): {','.join(todo)}" if todo else "남은 판 없음"))
         return js
     for cell in cells:
         name = V.cell_name(spec.id, *cell)
@@ -517,7 +524,7 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
         for e in pending:                                  # 판이 끝까지 돌았을 때만 장부에 쓴다
             reg.add(e)
         res[name] = done
-        js = save(name)
+        js = save(cell, name)
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
                      + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else ""))
     if not res:                                        # 모든 판이 자료 대기 — disc.json을 건드리지 않는다
@@ -742,7 +749,8 @@ def run(conn, store, ids, stage, sha, out, log=print) -> int:
         log(f"stage는 disc·oos: {stage!r}")
         return 2
     code = 0
+    todo = [_at(i, c) for i, cells in jobs.items() for c in SP.variants(SP.REGISTRY[i]) if cells is None or c in cells]      # 도는 순서 그대로
     for i, cells in jobs.items():
         spec = SP.REGISTRY[i]
-        code = max(code, _disc(conn, store, spec, sha, out, log, only=cells) if stage == "disc" else _oos(conn, store, spec, sha, out, log))
+        code = max(code, _disc(conn, store, spec, sha, out, log, cells, todo) if stage == "disc" else _oos(conn, store, spec, sha, out, log))
     return code

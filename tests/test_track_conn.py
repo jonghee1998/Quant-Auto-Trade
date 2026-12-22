@@ -2,6 +2,7 @@
 
 가짜 연결은 점수 계산이 불릴 때마다 죽는다(긴 계산 동안 DB가 연결을 끊는 상황). 가짜 fresh_conn은 같은 장부 줄 목록을 이어받은 산 연결을 준다.
 """
+import json
 import re
 
 import pytest
@@ -16,7 +17,8 @@ from tests import test_track_run2 as TR2
 
 HOST = "fake-db-host.invalid"
 DIFF = 0.0123                                         # 가짜 구간표의 차이 — log에 나오면 안 되는 수익률
-RULE, ETC1 = "TK_RULE_1", "TK_ETC_1"
+RULE, RULE2, ETC1 = "TK_RULE_1", "TK_RULE_2", "TK_ETC_1"
+RULE_CELLS = [f"{i}@{c}" for i in (RULE, RULE2) for c in ("M_rule", "Q_rule")]      # 두 id의 모든 판(도는 순서)
 CELLS6 = TR2.CELLS6
 
 
@@ -76,11 +78,12 @@ class Net:
 
 
 class Store(TR2.Store2):
-    """key_fail = {키 끝: 실패할 저장 횟수}. raise_key = 읽으면 예외인 키."""
+    """key_fail = {키 끝: 실패할 저장 횟수}. raise_key = 읽으면 예외인 키.
+    cut = (n, 예외): n번째부터 disc.json 저장은 반영된 직후(돌려주기 전)에 예외를 낸다."""
 
     def __init__(self, raise_key=None, **kw):
         super().__init__(**kw)
-        self.key_fail, self.raise_key, self.tries = {}, raise_key, []
+        self.key_fail, self.raise_key, self.tries, self.cut = {}, raise_key, [], None
 
     def get_json(self, key, default=None):
         if key == self.raise_key:
@@ -94,6 +97,8 @@ class Store(TR2.Store2):
                 self.key_fail[end] = n - 1
                 raise FakeLost(f"저장 실패 {HOST}")
         super().put_json(key, obj)
+        if self.cut and sum(k.endswith("disc.json") for k in self.tries) >= self.cut[0]:
+            raise self.cut[1]
 
 
 @pytest.fixture(autouse=True)
@@ -173,7 +178,32 @@ def at(*names):
 
 def saves(logs):
     """저장 성공 log의 남은 판 목록들(마지막이 가장 새것)."""
-    return [re.findall(rf"{ETC1}@[A-Za-z0-9_]+", s) for s in logs if "남은 판" in s]
+    return [re.findall(r"TK_\w+@\w+", s) for s in logs if "남은 판" in s]
+
+
+def remaining(store, logs, asked):
+    """docs/LAB_RUN.md의 대조 절차: 마지막 남은 목록(없으면 입력 목록)에서, disc.json에 이번 실행과 같은 ident로 이미 있는 판을 뺀다."""
+    idents = {sid: json.loads(js) for sid, js in (re.match(r"(TK_\w+): 이번 실행 ident (.+)", s).groups() for s in logs if "이번 실행 ident" in s)}
+
+    def stored(w):
+        sid, c = w.split("@")
+        cell = store.puts.get(f"lab/track/{sid}/disc.json", {}).get("cells", {}).get(f"{sid}_{c}")
+        return cell is not None and sid in idents and cell["ident"] == idents[sid]
+    return [w for w in (saves(logs) or [asked])[-1] if not stored(w)]
+
+
+def setup_rules(monkeypatch, net):
+    """룰 테스트 두 개(판 2개씩·판당 7줄)."""
+    sc = Score(net)
+    for sid in (RULE, RULE2):
+        TRN.register(monkeypatch, TRN.mk(sid, score=sc.spec_fn()))
+    patch_load(monkeypatch, net, TRN.disc_frame())
+    return sc
+
+
+def assert_unique_rows(net, n):
+    names = [r["strategy"] for r in net.results()]
+    assert len(names) == n and len(set(names)) == n
 
 
 def assert_clean(logs):
@@ -389,6 +419,108 @@ def test_resume_interrupted_again_uses_same_list(monkeypatch, tmp_path, net, fas
     assert disc(store)["complete"] is True and len(net.results()) == 42
     assert sorted({r["strategy"] for r in net.results()}) == sorted(r["strategy"] for r in net.results())   # 같은 줄이 두 번 없음
     assert saves(logs3)[-1] == [] and any("남은 판 없음" in s for s in logs3)
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["한 번 끊김", "재개도 끊김"])
+@pytest.mark.parametrize("done", [1, 2, 3])
+def test_two_ids_interrupted_resume_from_logged_list(monkeypatch, tmp_path, net, fast, done, again):
+    """두 id 동시 탐색을 7·14·21줄 직후 중단 → log의 목록 그대로 재개하면 뒤 id까지 빠짐·중복 없이 28줄."""
+    sc = setup_rules(monkeypatch, net)
+    store, logs = Store(), []
+    sc.again(stop=done * 7 + 1)
+    with pytest.raises(KeyboardInterrupt):
+        go(net, store, [RULE, RULE2], tmp_path, logs=logs)
+    left = saves(logs)[-1]
+    assert_unique_rows(net, 7 * done)
+    assert left == RULE_CELLS[done:] and not any("남은 판 없음" in s for s in logs)
+    if again:                                                        # 재개한 첫 판의 장부 앞에서 또 끊김 → 새 저장 log 없음 → 같은 목록
+        sc.again(stop=2)
+        logs2 = []
+        with pytest.raises(KeyboardInterrupt):
+            go(net, store, left, tmp_path, logs=logs2)
+        assert saves(logs2) == []
+    sc.again()
+    logs3 = []
+    assert go(net, store, left, tmp_path, logs=logs3) == 0
+    assert_unique_rows(net, 28)
+    assert disc(store, RULE)["complete"] is True and disc(store, RULE2)["complete"] is True
+    assert ["남은 판 없음" in s for s in logs3 if "남은 판" in s] == [False] * (3 - done) + [True]      # 전체 요청이 모두 저장된 마지막 줄만
+    assert_clean(logs + logs3)
+
+
+@pytest.mark.parametrize("wait", ["한 판", "모든 판", "자료 없음"])
+def test_unmeasured_cells_of_earlier_id_stay_in_later_list(monkeypatch, tmp_path, net, fast, wait):
+    setup_rules(monkeypatch, net)
+    if wait == "자료 없음":
+        load, n = TR.TD.load, []
+
+        def first_missing(*a):
+            n.append(1)
+            got = load(*a)
+            return (*got[:3], {**got[3], "missing": ["가짜환율"]}) if len(n) == 1 else got
+        monkeypatch.setattr(TR.TD, "load", first_missing)
+    else:
+        monkeypatch.setattr(TR, "_etc_wait_cells", lambda store, spec, cs, stage, tags=("",): [] if spec.id != RULE else cs[:1] if wait == "한 판" else list(cs))
+    store, logs = Store(), []
+    assert go(net, store, [RULE, RULE2], tmp_path, logs=logs) == 0
+    kept = RULE_CELLS[:1] if wait == "한 판" else RULE_CELLS[:2]
+    assert saves(logs)[-1] == kept and not any("남은 판 없음" in s for s in logs)
+    assert disc(store, RULE2)["complete"] is True
+
+
+def test_left_list_has_only_requested_cells(monkeypatch, tmp_path, net, fast):
+    setup_rules(monkeypatch, net)
+    store, logs = Store(), []
+    assert go(net, store, [f"{RULE}@Q_rule", RULE2], tmp_path, logs=logs) == 0
+    assert saves(logs) == [RULE_CELLS[2:], RULE_CELLS[3:], []] and len(net.results()) == 21
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt(), FakeLost(f"응답 없음 {HOST}")], ids=["중단", "응답 실패"])
+@pytest.mark.parametrize("ids, n", [([RULE], 1), ([RULE], 2), (RULE_CELLS[:2], 1), ([RULE, RULE2], 2), ([RULE, RULE2], 3), ([RULE, RULE2], 4)])
+def test_save_applied_but_not_logged_reconcile(monkeypatch, tmp_path, net, fast, ids, n, exc):
+    """n번째 판이 disc.json에 반영된 직후(저장 완료 log 전)에 끊김 → 대조 절차로 남은 '@'만 재개하면 중복 줄이 없다."""
+    setup_rules(monkeypatch, net)
+    asked = [w for w in RULE_CELLS if w in ids or w.split("@")[0] in ids]
+    store, logs = Store(), []
+    store.cut = (n, exc)
+    with pytest.raises((KeyboardInterrupt, TR.SaveError)):
+        go(net, store, ids, tmp_path, logs=logs)
+    assert_unique_rows(net, 7 * n)
+    assert len(saves(logs)) == n - 1 and any("장부는 썼으나 저장 실패" in s for s in logs) is isinstance(exc, FakeLost)
+    left = remaining(store, logs, asked)
+    assert left == asked[n:]
+    store.cut = None
+    if left:                                                         # 남은 것이 없으면 다시 돌리지 않는다
+        assert go(net, store, left, tmp_path) == 0
+    assert_unique_rows(net, 7 * len(asked))
+    assert all(disc(store, sid)["complete"] is True for sid in {w.split("@")[0] for w in asked})
+    assert_clean(logs)
+
+
+def test_reconcile_ignores_other_ident(monkeypatch, tmp_path, net, fast):
+    """코드가 다른 옛 판이 disc.json에 있어도 저장된 판으로 치지 않는다."""
+    sc = setup_rules(monkeypatch, net)
+    store, logs = Store(), []
+    assert go(net, store, [RULE], tmp_path, sha="a") == 0
+    net.rows.clear()
+    sc.again(stop=1)
+    with pytest.raises(KeyboardInterrupt):
+        go(net, store, [RULE], tmp_path, sha="b", logs=logs)
+    left = remaining(store, logs, RULE_CELLS[:2])
+    assert left == RULE_CELLS[:2]
+    sc.again()
+    assert go(net, store, left, tmp_path, sha="b") == 0
+    assert_unique_rows(net, 14)
+    assert disc(store, RULE)["complete"] is True
+
+
+def test_explicit_remeasure_is_not_skipped(monkeypatch, tmp_path, net, fast):
+    setup_rules(monkeypatch, net)
+    store = Store()
+    assert go(net, store, [RULE], tmp_path) == 0
+    disc(store, RULE)["cells"][f"{RULE}_Q_rule"]["mark"] = "옛 결과"
+    assert go(net, store, [f"{RULE}@Q_rule"], tmp_path) == 0
+    assert len(net.results()) == 21 and "mark" not in disc(store, RULE)["cells"][f"{RULE}_Q_rule"]
 
 
 def test_old_cells_kept_when_rerun_interrupted(monkeypatch, tmp_path, net, fast):
