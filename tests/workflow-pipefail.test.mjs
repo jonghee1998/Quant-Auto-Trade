@@ -23,11 +23,11 @@ const CASE_LABEL = /^[^\s()]*\)$/;
 
 // run 본문 하나를 읽어 위반 줄(1부터 센 파일 줄 번호)을 out 에 모은다.
 function scanBody(text, baseLine, shellBash, out) {
-  let pipefail = false;
+  let pipefail = shellBash; // shell: bash 는 시작 상태일 뿐, 뒤의 set 이 바꾼다
   let line = baseLine;
   let lineStart = baseLine;
   const heredocs = [];
-  const newCmd = (kind) => ({ t: 'cmd', kind, depth: 0, words: [], cur: null });
+  const newCmd = (kind) => ({ t: 'cmd', kind, depth: 0, words: [], cur: null, saved: pipefail });
   const stack = [newCmd('top')];
   const top = () => stack[stack.length - 1];
   const ensure = (f) => {
@@ -62,7 +62,7 @@ function scanBody(text, baseLine, shellBash, out) {
     if (k >= words.length) return;
     const cmd = words[k];
     if (cmd.text === 'set') applySet(words.slice(k + 1).map((w) => w.text));
-    if (isPipeLeft && CHECKED.test(cmd.text) && !pipefail && !shellBash) out.add(cmd.line);
+    if (isPipeLeft && CHECKED.test(cmd.text) && !pipefail) out.add(cmd.line);
   };
   const newline = () => {
     line++;
@@ -78,7 +78,7 @@ function scanBody(text, baseLine, shellBash, out) {
         i = end < text.length ? end + 1 : end;
         if (end < text.length) newline();
         if (h.strip) ln = ln.replace(/^\t+/, '');
-        if (ln.trimEnd() === h.marker) break;
+        if (ln === h.marker) break;
       }
     }
     return i;
@@ -161,6 +161,7 @@ function scanBody(text, baseLine, shellBash, out) {
       case '`':
         if (f.kind === 'bt') {
           endSegment(f, false);
+          pipefail = f.saved;
           stack.pop();
         } else {
           ensure(f);
@@ -188,6 +189,7 @@ function scanBody(text, baseLine, shellBash, out) {
           if (f.depth > 0) f.depth--;
           else {
             endSegment(f, false);
+            pipefail = f.saved; // 치환은 부분 셸: set 이 부모에 번지지 않는다
             stack.pop();
           }
         } else addChar(f, c);
@@ -269,9 +271,40 @@ function scanBody(text, baseLine, shellBash, out) {
 }
 
 const indentOf = (s) => s.length - s.trimStart().length;
+// 값 전체를 감싼 YAML 따옴표를 벗기며 안쪽 이스케이프(큰따옴표 \" \\, 작은따옴표 '')를 푼다
 const unquote = (v) => {
-  const m = /^(["'])(.*)\1(\s+#.*)?$/.exec(v.trim());
-  return m ? m[2] : v.trim().replace(/\s+#.*$/, '');
+  const t = v.trim();
+  const q = t[0];
+  if (q === '"' || q === "'") {
+    let out = '';
+    for (let k = 1; k < t.length; k++) {
+      const ch = t[k];
+      if (q === '"' && ch === '\\' && (t[k + 1] === '"' || t[k + 1] === '\\')) {
+        out += t[++k];
+      } else if (q === "'" && ch === "'" && t[k + 1] === "'") {
+        out += "'";
+        k++;
+      } else if (ch === q) {
+        if (/^(\s+#.*)?\s*$/.test(t.slice(k + 1))) return out;
+        break;
+      } else out += ch;
+    }
+  }
+  return t.replace(/\s+#.*$/, '');
+};
+// 블록 스칼라(|, >) 본문 줄 표시: 키 종류와 상관없이 단계 찾기에서 뺀다
+const blockBodyLines = (lines) => {
+  const skip = new Array(lines.length).fill(false);
+  for (let s = 0; s < lines.length; s++) {
+    const m = /^(\s*(?:-\s+)*)(?:[^\s#][^:]*:\s+)?[|>][-+0-9]*(\s+#.*)?$/.exec(lines[s]);
+    if (!m || (!/:\s+[|>]/.test(lines[s]) && !/^\s*-\s+[|>]/.test(lines[s]))) continue;
+    const keyIndent = m[1].length;
+    for (let k = s + 1; k < lines.length; k++) {
+      if (lines[k].trim() !== '' && indentOf(lines[k]) <= keyIndent) break;
+      skip[k] = true;
+    }
+  }
+  return skip;
 };
 
 export function pipefailProblems(workflows) {
@@ -279,7 +312,9 @@ export function pipefailProblems(workflows) {
   for (const file of Object.keys(workflows).sort()) {
     const lines = workflows[file].split('\n').map((l) => l.replace(/\r$/, ''));
     const found = new Set();
+    const skip = blockBodyLines(lines);
     for (let s = 0; s < lines.length; s++) {
+      if (skip[s]) continue;
       const m = /^(\s*)-(\s+)\S/.exec(lines[s]);
       if (!m) continue;
       const dash = m[1].length;
@@ -312,8 +347,11 @@ export function pipefailProblems(workflows) {
             body.push(lines[k]);
           }
           const first = body.find((l) => l.trim() !== '');
-          const strip = first ? indentOf(first) : 0;
-          scanBody(body.map((l) => l.slice(strip)).join('\n'), r.k + 2, shellBash, found);
+          const digit = /[0-9]/.exec(r.value);
+          const strip = digit ? col + Number(digit[0]) : first ? indentOf(first) : 0;
+          // 공백이 아닌 글자는 자르지 않는다
+          const cut = (l) => l.slice(Math.min(strip, indentOf(l)));
+          scanBody(body.map(cut).join('\n'), r.k + 2, shellBash, found);
         } else {
           scanBody(unquote(r.value), r.k + 1, shellBash, found);
         }
@@ -511,6 +549,67 @@ test('지원하지 않음 고정: 그룹·for done·실행 보조·bash -c 는 0
   check(blk(['for i in 1; do python -m x; done | tee a']), []);
   check(blk(['timeout 5 python -m x | tee a']), []);
   check(blk(["bash -c 'python -m x | tee a'"]), []);
+});
+
+test('지적1 shell: bash 는 초기 상태, 뒤의 set +o pipefail 이 끈다', () => {
+  check(wf('      - shell: bash', '        run: |', '          set +o pipefail', '          python -m x | tee a'), [7]);
+  check(wf('      - run: |', '          set +eo pipefail', '          python -m x | tee a', '        shell: bash'), [6]);
+  check(wf('      - shell: bash', '        run: |', '          python -m x | tee a', '          set +o pipefail'), []);
+  check(
+    wf('      - shell: bash', '        run: |', '          set +o pipefail', '          set -o pipefail', '          python -m x | tee a'),
+    [],
+  );
+});
+
+test('지적2 명령 치환 안의 set 은 부모에 번지지 않는다', () => {
+  check(blk(['v=$(set -o pipefail)', 'python -m x | tee a']), [6]);
+  check(blk(['v=`set -o pipefail`', 'python -m x | tee a']), [6]);
+  check(blk(['v="$(set -o pipefail)"', 'python -m x | tee a']), [6]);
+  check(blk(['v=$(echo a; set -o pipefail; python -m x | tee b)', 'python -m y | tee a']), [6]);
+  check(blk(['set -o pipefail', 'v=$(set +o pipefail)', 'python -m x | tee a']), []);
+  check(wf('      - shell: bash', '        run: |', '          v=$(set +o pipefail)', '          python -m x | tee a'), []);
+  check(blk(['v=$(set -o pipefail; python -m x | tee b)']), []);
+});
+
+test('지적3 들여쓰기 숫자 블록은 글자를 자르지 않는다', () => {
+  check(wf('      - run: |2-', '            echo hi', '          python -m x | tee a'), [6]);
+  check(wf('      - run: |2', "            cat <<'EOF'", '            body', '          EOF', '          python -m x | tee a'), [8]);
+  check(wf('      - run: |', '            echo hi', '          python -m x | tee a'), [6]);
+  check(wf('      - run: |', "            cat <<'EOF'", '            body', '          EOF', '          python -m x | tee a'), [8]);
+});
+
+test("지적4 블록 스칼라 본문 안의 '- run:' 은 단계가 아니다", () => {
+  check(wf('      - run: |', "          cat > a.yml <<'EOF'", '          - run: python x | tee a', '          EOF'), []);
+  check(
+    wf('      - run: |', '          set -o pipefail', "          cat > a.yml <<'EOF'", '          - run: python x | tee a', '          EOF'),
+    [],
+  );
+  check(wf('      - uses: x', '        with:', '          prompt: |', '            - run: python x | tee a'), []);
+  check(wf('      - uses: x', '        env:', '          D: |', '            - run: node x | tee a'), []);
+  check(wf('      - uses: x', '        with:', '          prompt: |', '            - run: python x | tee a', '      - run: node y | tee a'), [8]);
+});
+
+test('지적5 값 전체를 감싼 YAML 따옴표의 이스케이프를 푼다', () => {
+  check(wf('      - run: "python3 -c \\"a|b\\""'), []);
+  check(wf("      - run: 'python3 -c ''a|b'''"), []);
+  check(wf("      - run: 'echo ''a # b''; python -m x | tee a'"), [4]);
+  check(wf('      - run: "echo \\"a # b\\"; python -m x | tee a"'), [4]);
+  check(wf('      - run: "python -m x \\\\ | tee a"'), [4]);
+  check(wf("      - run: 'python -m x | tee a' # 주석"), [4]);
+});
+
+test('지적6 지원하지 않음 고정: 조건 안 pipefail·( ) 그룹·env/sudo·gh/psql', () => {
+  check(blk(['if true; then set -o pipefail; fi', 'python -m x | tee a']), []);
+  check(blk(['( python -m x ) | tee a']), []);
+  check(blk(['env X=1 python -m x | tee a']), []);
+  check(blk(['sudo python -m x | tee a']), []);
+  check(blk(['gh run list | tee a', 'psql -c x | tee a']), []);
+});
+
+test('지적7 here-doc 끝 표식은 정확히 같은 줄만', () => {
+  check(blk(["cat <<'EOF'", 'EOF ', 'python -m x | tee a', 'EOF']), []);
+  check(blk(["cat <<'EOF'", 'EOF ', 'EOF', 'python -m x | tee a']), [8]);
+  check(blk(['cat <<-EOF', '  EOF', 'python -m x | tee a', '\tEOF', 'python -m x | tee a']), [9]);
 });
 
 test('파일 이름 순·줄 번호 순으로 낸다', () => {
