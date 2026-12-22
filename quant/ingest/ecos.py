@@ -2,7 +2,8 @@
 
 출처: ECOS `StatisticSearch` — https://ecos.bok.or.kr/api/StatisticSearch/{키}/json/kr/{시작}/{끝}/{통계표}/{주기}/{시작일}/{종료일}/{항목}
 키는 `ECOS_API_KEY`(독립 명령이 환경변수에서 읽어 넘긴다). 키가 URL 경로에 들어가므로 URL·HttpError 메시지·응답 본문은 로그에 쓰지 않는다.
-EcosError에는 응답 코드 문자열만 담는다(MESSAGE·키·URL 없음).
+EcosError에는 응답 코드(모양이 맞을 때만) 또는 고정 문구만 담는다(MESSAGE·키·URL 없음).
+읽기 규칙: 총 건수를 못 읽거나, 둘째 묶음부터 INFO-200·총 건수 0·줄어든 총 건수·모자란 줄 수면 '목록이 잘림'·'응답 형식'으로 실패한다(호출 상한 잘림은 partial).
 
 통계표·항목 코드는 틀릴 수 있다 — 첫 실행에서 계열별 건수로 확인한다(0건이면 코드를 의심).
 
@@ -21,6 +22,7 @@ import argparse
 import functools
 import math
 import os
+import re
 import time
 from datetime import date, datetime, timedelta
 from typing import Callable, Iterable
@@ -44,7 +46,25 @@ SERIES: dict[str, tuple[str, str, str, str]] = {
 
 
 class EcosError(RuntimeError):
-    """메시지에는 응답 코드 문자열만 담는다."""
+    """메시지에는 응답 코드 또는 고정 문구만 담는다."""
+
+
+_CODE_RE = re.compile(r"[A-Z]{2,10}-[0-9]{1,4}")
+
+
+def _parse_total(v) -> int:
+    """list_total_count: 0 이상의 정수 또는 숫자 문자열만. 그 밖은 응답 형식 오류."""
+    if isinstance(v, bool):
+        raise EcosError("응답 형식")
+    if isinstance(v, int):
+        n = v
+    elif isinstance(v, str) and v.isascii() and v.isdigit():
+        n = int(v)
+    else:
+        raise EcosError("응답 형식")
+    if n < 0:
+        raise EcosError("응답 형식")
+    return n
 
 
 def _add_months(d: date, n: int) -> date:
@@ -105,6 +125,7 @@ def fetch_series(fetch: Fetch, key: str, name: str, start: date, end: date, *, p
     seen: set[date] = set()
     safe_key = quote(key, safe="")
     first, total = 1, 1
+    prev_total, raw = 0, 0  # 앞 응답의 총 건수, 받은 원본 줄 수(버린 줄·중복 포함)
     while first <= total:
         if meta["calls"] >= max_calls:
             meta["truncated"] = True
@@ -117,21 +138,32 @@ def fetch_series(fetch: Fetch, key: str, name: str, start: date, end: date, *, p
             raise EcosError("응답 형식")
         result = data.get("RESULT")
         body = data.get("StatisticSearch")
+        is_first = first == 1
         if isinstance(result, dict) and not isinstance(body, dict):
-            code = str(result.get("CODE"))
+            code = result.get("CODE")
             if code == "INFO-200":
-                break
-            raise EcosError(f"ecos {code}")
+                if is_first:
+                    break
+                raise EcosError("목록이 잘림")
+            if isinstance(code, str) and _CODE_RE.fullmatch(code):
+                raise EcosError(f"ecos {code}")
+            raise EcosError("ecos 코드 형식 밖")
         if not isinstance(body, dict):
             raise EcosError("응답 형식")
-        try:
-            total = int(body.get("list_total_count") or 0)
-        except (TypeError, ValueError):
-            total = 0
+        total = _parse_total(body.get("list_total_count"))
+        if not is_first and total < prev_total:  # 둘째 묶음부터 총 건수가 줄거나 0이면 잘린 목록
+            raise EcosError("목록이 잘림")
+        prev_total = total
         items = body.get("row")
-        for it in items if isinstance(items, list) else []:
-            if not isinstance(it, dict):
-                continue
+        if total >= 1:
+            if not isinstance(items, list) or not items or not all(isinstance(x, dict) for x in items):
+                raise EcosError("응답 형식")
+        elif not is_first:
+            raise EcosError("목록이 잘림")
+        elif items not in (None, []):
+            raise EcosError("응답 형식")
+        raw += len(items or [])
+        for it in items or []:
             ref = _parse_time(cycle, it.get("TIME"))
             if ref is None:
                 meta["dropped_bad_date"] += 1
@@ -151,6 +183,8 @@ def fetch_series(fetch: Fetch, key: str, name: str, start: date, end: date, *, p
             rows.append({"series": name, "ref_date": ref.isoformat(), "release_date": rel.isoformat(),
                          "value": value, "source": SOURCE})
         first = last + 1
+    if not meta["truncated"] and raw < prev_total:
+        raise EcosError("목록이 잘림")
     meta["rows"] = len(rows)
     return rows, meta
 
