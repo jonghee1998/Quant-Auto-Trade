@@ -723,11 +723,28 @@ def test_kr_page_rejects_bad_shapes_and_total_count():
 
 
 def test_kr_page_empty_items_and_total_zero_is_empty_list():
-    for raw in ("", None, {}, {"item": None}, {"item": []}):
+    for raw in ("", None, {"item": []}):
         assert S.kr_page(_env(body={"totalCount": 0, "items": raw}), "s", 1, 10) == ([], 0)
     assert S.kr_page(_env(body={"totalCount": 0}), "s", 1, 10) == ([], 0)
     with pytest.raises(HttpError):  # totalCount 0은 1쪽일 때만 휴장일
         S.kr_page(_env(body={"totalCount": 0, "items": ""}), "s", 2, 10)
+
+
+def test_kr_page_items_object_without_item_list_fails():
+    # 모르는 모양을 자료 없음(휴장일)으로 치지 않는다: totalCount 0이어도, 쪽 번호와 상관없이
+    for raw in ({}, {"item": None}, {"item": ""}, {"error": "x"}, {"item": "x"}, {"item": [1]}, {"item": [None]}, []):
+        for tc in (0, 1):
+            for pg in (1, 2):
+                with pytest.raises(HttpError):
+                    S.kr_page(_env(body={"totalCount": tc, "items": raw}), "s", pg, 10, None if pg == 1 else tc)
+
+
+def test_kr_page_result_code_whitespace_is_not_normalized():
+    for bad in (" 00 ", " 03", "00 ", "03\n", "  ", "\t00"):
+        with pytest.raises(HttpError, match="형식 밖"):
+            S.kr_page(_env(header={"resultCode": bad}, items=[_ROW]), "s", 1, 10)
+    with pytest.raises(HttpError, match="결과 코드 22"):
+        S.kr_page(_env(header={"resultCode": "22"}, items=[_ROW]), "s", 1, 10)
 
 
 def test_kr_page_items_shapes():

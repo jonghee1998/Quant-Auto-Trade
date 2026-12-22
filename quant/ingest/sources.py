@@ -150,7 +150,7 @@ def kr_page(data: Any, source: str, page: int, page_size: int,
             raise HttpError(f"{source}: 응답 header 모양 이상")
         if "resultCode" in header:
             raw = header["resultCode"]
-            code = raw.strip() if isinstance(raw, str) else None
+            code = raw if isinstance(raw, str) else None  # 공백을 지우지 않는다: ' 00 '은 형식 밖
             if code == "03" and page < 2:
                 return [], 0
             if code != "00":
@@ -172,10 +172,8 @@ def kr_page(data: Any, source: str, page: int, page_size: int,
     if raw_items is None or raw_items == "":
         items: Any = []
     elif isinstance(raw_items, dict):
-        items = raw_items.get("item")
-        if items is None:
-            items = []
-        elif isinstance(items, dict):
+        items = raw_items.get("item")  # 키 없음·null은 모르는 모양 → 아래에서 실패
+        if isinstance(items, dict):
             items = [items]
     else:
         raise HttpError(f"{source}: items 모양 이상")
@@ -270,7 +268,7 @@ def kr_etf_history(fetch: Fetch, start: date, end: date, service_key: str, like:
         items, page_total = kr_page(data, "data.go.kr/etf_hist", page, page_size, total)
         total = page_total if page == 1 else total
         for it in items:
-            name =(it.get("itmsNm") or "").strip()
+            name = (it.get("itmsNm") or "").strip()
             close = _num(it.get("clpr"))
             if not KR_TRACK_NAME.match(name) or close is None or close <= 0:
                 continue
