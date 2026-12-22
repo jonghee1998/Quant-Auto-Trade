@@ -4,6 +4,7 @@
   줄은 있어도 최종(SPX 달력 정렬 뒤) 열에 유한한 수익이 하나도 없으면 그 이름도 missing이다(수정 종가 모두 null·0 이하·inf,
   줄 하나뿐, 날짜가 모두 달력 밖). 시장 파일은 달력에 SPX 모름이 하루라도 있으면 missing(장부가 거부하는 자료).
   NaN을 0 수익으로 채우거나 열을 조용히 지우지 않는다. 부르는 쪽은 meta['missing']이 비어 있지 않으면 '자료 대기'로 처리한다.
+- ETF 가격은 DB prices_daily를 먼저 읽고, 없거나 쓸 수 있는 수익이 없으면 R2 us/etf_shares/px/<티커>.parquet(adj_close)를 읽는다(같은 fail-closed).
 - 2025-07-01 뒤 줄은 읽자마자 버린다(rules.LAST, round21.load_raw와 같은 방식).
 - 인터넷·DB 없는 테스트를 위해 store(get_frame·get_json)·conn(cursor)을 주입받는다.
 - 열 이름: 시장 파일(rules.MKT_FILE)은 'SPX'(= Mkt-RF + RF, 총수익), 그 밖의 켄 프렌치 파일은 '<파일>/<계열>', ETF는 티커.
@@ -69,6 +70,20 @@ def _ff_daily(store, name: str) -> pd.DataFrame | None:
         w = w.reindex(columns=expected)                   # 피벗이 지운 전부-NaN 계열도 열로 남겨 missing 판정을 받게 함
         return w if len(w) and w.shape[1] else None
     except Exception:  # noqa: BLE001 — 읽기 실패는 '모름'(missing)
+        return None
+
+
+ETF_PX_ROOT = "us/etf_shares/px"
+
+
+def _r2_etf_group(store, t: str) -> pd.DataFrame | None:
+    """R2 us/etf_shares/px/<티커>.parquet(date·adj_close) → _etf_returns가 읽는 (date, adj) 표. 못 읽거나 비면 None."""
+    try:
+        df = store.get_frame(f"{ETF_PX_ROOT}/{t}.parquet")
+        if df is None or df.empty or "date" not in df.columns or "adj_close" not in df.columns:
+            return None
+        return pd.DataFrame({"date": pd.to_datetime(df["date"]), "adj": df["adj_close"]})
+    except Exception:  # noqa: BLE001 — 읽기 실패는 '모름'
         return None
 
 
@@ -159,18 +174,20 @@ def load(conn, store, ff_names, etf_tickers):
             missing.append(c)
 
     px = _rows(conn, _PX_SQL, (sorted(set(etf_tickers)), R.LAST.date())) if etf_tickers else []
-    if etf_tickers and px is None:
-        missing += sorted(set(etf_tickers))
-    elif etf_tickers:
-        df = pd.DataFrame(px, columns=["code", "date", "adj"])
-        for t in sorted(set(etf_tickers)):
-            g = df[df["code"] == t]
-            g = _cut(g.assign(date=pd.to_datetime(g["date"])))
-            s = _align(_etf_returns(g)) if len(g) else None
-            if s is None or not _usable(s):                   # 줄이 없거나, 줄은 있어도 쓸 수 있는 수익이 하나도 없음
-                missing.append(t)
-            else:
-                cols[t] = s
+    df = pd.DataFrame(px or [], columns=["code", "date", "adj"])
+    for t in sorted(set(etf_tickers)):
+        s = None
+        g = df[df["code"] == t]
+        g = _cut(g.assign(date=pd.to_datetime(g["date"])))
+        if len(g):
+            s = _align(_etf_returns(g))
+        if s is None or not _usable(s):                       # DB에 없거나 쓸 수 있는 수익이 없으면 R2 가격 파일(같은 fail-closed)
+            g2 = _r2_etf_group(store, t)
+            s = _align(_etf_returns(_cut(g2))) if g2 is not None and len(_cut(g2)) else None
+        if s is None or not _usable(s):
+            missing.append(t)
+        else:
+            cols[t] = s
     rets = pd.DataFrame(cols).sort_index() if cols else pd.DataFrame()
     if days is not None:
         rets = rets.reindex(days)

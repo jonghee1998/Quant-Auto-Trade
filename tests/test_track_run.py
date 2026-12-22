@@ -146,10 +146,10 @@ def run(conn, store, ids, stage, tmp_path, logs=None):
 
 # ---------------------------------------------------------------- 틀
 
-def test_registry_empty_and_modules():
+def test_registry_modules_import_cleanly():
     import importlib
-    real = importlib.reload(SP)               # 실제 모듈 기본값
-    assert real.REGISTRY == {}
+    real = importlib.reload(SP)               # 다시 불러와도 순환 import 없이 끝난다(등록은 tests14가 처음 불러올 때 한 번)
+    assert isinstance(real.REGISTRY, dict)
     assert callable(TR.run)
 
 
@@ -358,7 +358,8 @@ def test_oos_korea_dividends_merged_into_div(monkeypatch, tmp_path):
     inner = score_bowl
 
     def score(d, data, knobs, model):
-        seen.append("KRX" in data["div"].columns)
+        if "KRX" in data["rets"].columns:                 # 한국 열은 한국 확인 표에만 있다(미국 판에는 없음)
+            seen.append("KRX" in data["div"].columns)
         return inner(d, data, knobs, model)
     register(monkeypatch, oos_spec(korea=True, kr_load=lambda c, st: (kr, kd, []), score=score))
     patch_load(monkeypatch, oos_frame())
