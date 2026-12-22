@@ -673,3 +673,155 @@ def test_dbconn_is_lost_reads_closed_and_broken():
     c.broken, c.closed = False, True
     assert dbconn.is_lost(c)
     assert not dbconn.is_lost(object())
+
+
+# ---------------------------------------------------------------- kr_page: 포털 응답 해석(Step 1)
+def _env(body=None, header="__absent__", total=1, items=None):
+    b = {"totalCount": total, "items": {"item": items if items is not None else []}} if body is None else body
+    resp = {"body": b}
+    if header != "__absent__":
+        resp["header"] = header
+    return {"response": resp}
+
+
+_ROW = {"basDt": "20240102", "srtnCd": "TEST01", "itmsNm": "가짜종목A", "clpr": "100"}
+_IDX = {"basDt": "20240102", "idxNm": "코스피", "clpr": "2600"}
+
+
+def test_kr_page_header_and_result_code_rules():
+    ok = lambda h: S.kr_page(_env(header=h, items=[_ROW]), "s", 1, 10)
+    assert ok("__absent__")[1] == 1
+    assert ok({"resultMsg": "합성"})[1] == 1  # resultCode 키 없음 = 정상
+    assert ok({"resultCode": "00"})[1] == 1
+    assert S.kr_page(_env(header={"resultCode": "03"}, body={}), "s", 1, 10) == ([], 0)
+    for bad in ("22", "abc", None, "", "1234", 0, ["00"]):
+        with pytest.raises(HttpError):
+            ok({"resultCode": bad})
+    for bad in ("x", None, [], "00"):  # header가 객체가 아니면 실패(null 포함)
+        with pytest.raises(HttpError):
+            ok(bad)
+    with pytest.raises(HttpError):  # 2쪽의 03은 실패
+        S.kr_page(_env(header={"resultCode": "03"}, body={}), "s", 2, 10, 1)
+    with pytest.raises(HttpError, match="형식 밖"):
+        ok({"resultCode": "abc"})
+
+
+def test_kr_page_rejects_bad_shapes_and_total_count():
+    for data in ({}, {"response": {}}, {"response": []}, [], None, "x", {"response": {"body": "x"}},
+                 {"response": {"body": []}}):
+        with pytest.raises(HttpError):
+            S.kr_page(data, "s", 1, 10)
+    for tc in (None, "abc", -1, "-1", True, 1.5, "", [1]):
+        with pytest.raises(HttpError):
+            S.kr_page(_env(body={"totalCount": tc, "items": ""}), "s", 1, 10)
+    with pytest.raises(HttpError):
+        S.kr_page(_env(body={"items": ""}), "s", 1, 10)  # totalCount 키 없음
+    items, tc = S.kr_page(_env(total="1", items=[_ROW]), "s", 1, 10)
+    assert tc == 1 and len(items) == 1  # 숫자 문자열 정상
+    with pytest.raises(HttpError):  # 아주 큰 totalCount는 줄이 모자라 실패
+        S.kr_page(_env(total="1" + "0" * 18, items=[_ROW]), "s", 1, 10)
+
+
+def test_kr_page_empty_items_and_total_zero_is_empty_list():
+    for raw in ("", None, {}, {"item": None}, {"item": []}):
+        assert S.kr_page(_env(body={"totalCount": 0, "items": raw}), "s", 1, 10) == ([], 0)
+    assert S.kr_page(_env(body={"totalCount": 0}), "s", 1, 10) == ([], 0)
+    with pytest.raises(HttpError):  # totalCount 0은 1쪽일 때만 휴장일
+        S.kr_page(_env(body={"totalCount": 0, "items": ""}), "s", 2, 10)
+
+
+def test_kr_page_items_shapes():
+    assert S.kr_page(_env(total=1, items=_ROW), "s", 1, 10)[0] == [_ROW]  # 객체 하나
+    assert S.kr_page(_env(total=2, items=[_ROW, _ROW]), "s", 1, 10)[0] == [_ROW, _ROW]
+    for bad in ("text", [_ROW, "x"], [1], [None]):
+        with pytest.raises(HttpError):
+            S.kr_page(_env(total=1, items=bad), "s", 1, 10)
+    for bad in ([_ROW], "text", 5):  # items 자체가 객체가 아님
+        with pytest.raises(HttpError):
+            S.kr_page(_env(body={"totalCount": 1, "items": bad}), "s", 1, 10)
+
+
+def test_kr_page_truncated_list_fails():
+    with pytest.raises(HttpError, match="목록이 잘림"):
+        S.kr_page(_env(total=5, items=[_ROW] * 4), "s", 1, 10)
+    assert len(S.kr_page(_env(total=5, items=[_ROW] * 5), "s", 1, 10)[0]) == 5
+    assert len(S.kr_page(_env(total=12, items=[_ROW] * 2), "s", 2, 10, 12)[0]) == 2  # 마지막 쪽은 나머지만
+    with pytest.raises(HttpError):
+        S.kr_page(_env(total=12, items=[_ROW]), "s", 2, 10, 12)
+
+
+def test_kr_page_total_changed_between_pages_fails():
+    with pytest.raises(HttpError, match="쪽 사이"):
+        S.kr_page(_env(total=1500, items=[_ROW] * 10), "s", 2, 10, 2500)
+    assert S.kr_page(_env(total=15, items=[_ROW] * 5), "s", 2, 10, 15)[1] == 15
+
+
+def test_kr_page_error_messages_hide_result_msg_and_key():
+    key = "FAKEKEY-SECRET-123"
+    secret_msg = "합성 비밀 메시지"
+    data = _env(header={"resultCode": "22", "resultMsg": secret_msg + key}, body={"leak": key})
+    with pytest.raises(HttpError) as e:
+        S.kr_page(data, "data.go.kr/x", 1, 10)
+    assert "22" in str(e.value) and secret_msg not in str(e.value) and key not in str(e.value)
+    data = _env(header={"resultCode": secret_msg + key})
+    with pytest.raises(HttpError) as e:
+        S.kr_page(data, "data.go.kr/x", 1, 10)
+    assert secret_msg not in str(e.value) and key not in str(e.value) and "형식 밖" in str(e.value)
+
+
+def _kr_calls():
+    d = date(2024, 1, 2)
+    return {
+        "index": (lambda f: S.kr_index(f, "KOSPI", d, d, "FAKE", page_size=2), _IDX),
+        "daily": (lambda f: S.kr_daily(f, "stock", d, "FAKE", page_size=2), _ROW),
+        "etf_hist": (lambda f: S.kr_etf_history(f, d, d, "FAKE", page_size=2),
+                     {**_ROW, "itmsNm": "TIGER 미국S&P500"}),
+    }
+
+
+@pytest.mark.parametrize("name", ["index", "daily", "etf_hist"])
+def test_kr_jobs_fail_on_result_code_22(name):
+    call, _ = _kr_calls()[name]
+    err = {"response": {"header": {"resultCode": "22", "resultMsg": "합성 오류 문구"}, "body": {}}}
+    with pytest.raises(HttpError) as e:
+        call(FakeFetch((200, err)))
+    assert "합성 오류 문구" not in str(e.value)
+
+
+@pytest.mark.parametrize("name", ["index", "daily", "etf_hist"])
+@pytest.mark.parametrize("second", [
+    _env(total=3, items=[]),  # totalCount는 같고 items만 비어 있음
+    _env(header={"resultCode": "03"}, body={}),  # 2쪽 03
+    _env(total=0, items=[]),  # 2쪽 totalCount 0
+    _env(total=1, items=[]),  # 줄어든 totalCount
+], ids=["empty_items", "code03", "total0", "total_changed"])
+def test_kr_jobs_fail_on_second_page(name, second):
+    call, row = _kr_calls()[name]
+    with pytest.raises(HttpError):
+        call(FakeFetch((200, _env(total=3, items=[row, row])), (200, second)))
+
+
+@pytest.mark.parametrize("name", ["index", "daily", "etf_hist"])
+def test_kr_jobs_fail_when_total_changes_between_pages(name):
+    call, row = _kr_calls()[name]
+    f = FakeFetch((200, _env(total=2500, items=[row, row])), (200, _env(total=1500, items=[row, row])))
+    with pytest.raises(HttpError, match="쪽 사이"):
+        call(f)
+
+
+@pytest.mark.parametrize("name", ["index", "daily", "etf_hist"])
+def test_kr_jobs_read_all_pages_when_consistent(name):
+    call, row = _kr_calls()[name]
+    f = FakeFetch((200, _env(total=3, items=[row, row])), (200, _env(total=3, items=[row])))
+    assert len(call(f)) == 3 and [c[1]["pageNo"] for c in f.calls] == [1, 2]
+
+
+def test_run_counts_result_code_22_as_failed():
+    from quant.ingest.run import run
+
+    def fetch(url, params=None, headers=None):
+        return Response(200, json.dumps({"response": {"header": {"resultCode": "22", "resultMsg": "합성"}, "body": {}}}))
+    out = []
+    s = run({"DATA_GO_KR_KEY": "FAKEKEY1"}, fetch, None, today=date(2024, 1, 5), days=2, out=out.append,
+            sources={"data.go.kr"})
+    assert s["failed"] >= 1 and s["ok"] == 0

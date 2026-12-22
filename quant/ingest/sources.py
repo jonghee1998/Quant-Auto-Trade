@@ -8,7 +8,7 @@ import html
 import re
 from typing import Any
 
-from .http import Fetch, get_json, get_text
+from .http import Fetch, HttpError, get_json, get_text
 
 _TAG = re.compile(r"<[^>]+>")
 
@@ -133,22 +133,76 @@ KR_INDEXES = {  # code: (오퍼레이션, 검색어, 허용 이름들)
 }
 
 
+_RESULT_CODE = re.compile(r"[0-9]{1,3}")
+_TOTAL = re.compile(r"[0-9]+")
+
+
+def kr_page(data: Any, source: str, page: int, page_size: int,
+            expected_total: int | None = None) -> tuple[list[dict], int]:
+    """공공데이터포털 응답 한 쪽 → (원본 줄 목록, totalCount). 모르는 모양·오류·잘린 목록은 HttpError.
+    메시지에는 소스 이름과 결과 코드(숫자 1~3자리일 때만)만 넣는다. resultMsg·본문·키는 넣지 않는다."""
+    if not isinstance(data, dict) or not isinstance(data.get("response"), dict):
+        raise HttpError(f"{source}: 응답 모양 이상(response 없음)")
+    response = data["response"]
+    if "header" in response:
+        header = response["header"]
+        if not isinstance(header, dict):
+            raise HttpError(f"{source}: 응답 header 모양 이상")
+        if "resultCode" in header:
+            raw = header["resultCode"]
+            code = raw.strip() if isinstance(raw, str) else None
+            if code == "03" and page < 2:
+                return [], 0
+            if code != "00":
+                shown = code if code is not None and _RESULT_CODE.fullmatch(code) else "형식 밖"
+                raise HttpError(f"{source}: 결과 코드 {shown}")
+    body = response.get("body")
+    if not isinstance(body, dict):
+        raise HttpError(f"{source}: 응답 모양 이상(body 없음)")
+    tc = body.get("totalCount")
+    if isinstance(tc, float) and tc.is_integer():
+        tc = int(tc)
+    if isinstance(tc, str) and _TOTAL.fullmatch(tc.strip()):
+        tc = int(tc.strip())
+    if isinstance(tc, bool) or not isinstance(tc, int) or tc < 0:
+        raise HttpError(f"{source}: totalCount 이상")
+    if expected_total is not None and tc != expected_total:
+        raise HttpError(f"{source}: 쪽 사이 totalCount 달라짐")
+    raw_items = body.get("items")
+    if raw_items is None or raw_items == "":
+        items: Any = []
+    elif isinstance(raw_items, dict):
+        items = raw_items.get("item")
+        if items is None:
+            items = []
+        elif isinstance(items, dict):
+            items = [items]
+    else:
+        raise HttpError(f"{source}: items 모양 이상")
+    if not isinstance(items, list) or not all(isinstance(it, dict) for it in items):
+        raise HttpError(f"{source}: items 모양 이상")
+    if tc == 0 and page >= 2:
+        raise HttpError(f"{source}: 목록이 잘림")  # 0건은 1쪽(휴장일)일 때만 정상
+    need = max(0, min(page_size, tc - (page - 1) * page_size))
+    if len(items) < need:
+        raise HttpError(f"{source}: 목록이 잘림")
+    return items, tc
+
+
 def kr_index(fetch: Fetch, code: str, start: date, end: date, service_key: str, page_size: int = 1000) -> list[dict]:
     """한 지수의 기간 일별 종가. 이름이 안 맞으면 응답에 있던 이름을 오류에 담아 고칠 수 있게 한다."""
     op, like, names = KR_INDEXES[code]
     service_key = kr_service_key(service_key)
     seen: set[str] = set()
-    rows, page = [], 1
+    rows, page, total = [], 1, None
     while True:
         data = get_json(fetch, f"{KR_INDEX_URL}/{op}",
                         {"serviceKey": service_key, "resultType": "json", "numOfRows": page_size, "pageNo": page,
                          "likeIdxNm": like, "beginBasDt": start.strftime("%Y%m%d"),
                          "endBasDt": (end + timedelta(days=1)).strftime("%Y%m%d")},  # endBasDt는 끝 날짜 미포함
                         source=f"data.go.kr/index")
-        body = (data.get("response") or {}).get("body") or {}
-        items = (body.get("items") or {}).get("item") or []
-        if isinstance(items, dict):
-            items = [items]
+        items, page_total = kr_page(data, "data.go.kr/index", page, page_size, total)
+        total = page_total if page == 1 else total
         for it in items:
             nm = str(it.get("idxNm", "")).strip()
             seen.add(nm)
@@ -159,8 +213,7 @@ def kr_index(fetch: Fetch, code: str, start: date, end: date, service_key: str, 
             rows.append({"market": "KR", "code": code, "name": nm, "kind": "index", "date": f"{d[:4]}-{d[4:6]}-{d[6:]}",
                          "open": _num(it.get("mkp")), "high": _num(it.get("hipr")), "low": _num(it.get("lopr")),
                          "close": close, "adj_factor": 1.0, "volume": None, "source": "data.go.kr"})
-        total = int(body.get("totalCount") or 0)
-        if page * page_size >= total or not items:
+        if page * page_size >= total:
             break
         page += 1
     if not rows and seen:
@@ -179,15 +232,13 @@ def kr_daily(fetch: Fetch, kind: str, bas_dt: date, service_key: str, page_size:
              with_shares: bool = False) -> list[dict]:
     """하루치 전 종목(페이지 반복). T+1 13시 이후 반영. with_shares: 상장주식수(lstgStCnt)도 담는다(PER·PBR용)."""
     service_key = kr_service_key(service_key)
-    rows, page = [], 1
+    rows, page, total = [], 1, None
     while True:
         data = get_json(fetch, KR_ENDPOINTS[kind],
                         {"serviceKey": service_key, "resultType": "json", "numOfRows": page_size,
                          "pageNo": page, "basDt": bas_dt.strftime("%Y%m%d")}, source=f"data.go.kr/{kind}")
-        body = (data.get("response") or {}).get("body") or {}
-        items = (body.get("items") or {}).get("item") or []
-        if isinstance(items, dict):
-            items = [items]
+        items, page_total = kr_page(data, f"data.go.kr/{kind}", page, page_size, total)
+        total = page_total if page == 1 else total
         for it in items:
             close = _num(it.get("clpr"))
             if close is None or close <= 0:
@@ -198,8 +249,7 @@ def kr_daily(fetch: Fetch, kind: str, bas_dt: date, service_key: str, page_size:
                          "high": _num(it.get("hipr")), "low": _num(it.get("lopr")), "close": close,
                          "adj_factor": 1.0, "volume": _num(it.get("trqu")), "source": "data.go.kr",
                          **({"shares": _num(it.get("lstgStCnt"))} if with_shares and kind == "stock" else {})})
-        total = int(body.get("totalCount") or 0)
-        if page * page_size >= total or not items:
+        if page * page_size >= total:
             return rows
         page += 1
 
@@ -211,18 +261,16 @@ KR_TRACK_NAME = re.compile(r"^(TIGER|KODEX|ACE|RISE|KBSTAR|SOL|KIWOOM|KOSEF|HANA
 def kr_etf_history(fetch: Fetch, start: date, end: date, service_key: str, like: str = "S&P500", page_size: int = 1000) -> list[dict]:
     """이름에 like가 든 ETF의 기간 일별 종가(공공데이터포털 증권상품시세, 기간 조회). 검산용 종목 이름 규칙만 남긴다."""
     service_key = kr_service_key(service_key)
-    rows, page = [], 1
+    rows, page, total = [], 1, None
     while True:
         data = get_json(fetch, KR_ENDPOINTS["etf"],
                         {"serviceKey": service_key, "resultType": "json", "numOfRows": page_size, "pageNo": page,
                          "likeItmsNm": like, "beginBasDt": start.strftime("%Y%m%d"),
                          "endBasDt": (end + timedelta(days=1)).strftime("%Y%m%d")}, source="data.go.kr/etf_hist")
-        body = (data.get("response") or {}).get("body") or {}
-        items = (body.get("items") or {}).get("item") or []
-        if isinstance(items, dict):
-            items = [items]
+        items, page_total = kr_page(data, "data.go.kr/etf_hist", page, page_size, total)
+        total = page_total if page == 1 else total
         for it in items:
-            name = (it.get("itmsNm") or "").strip()
+            name =(it.get("itmsNm") or "").strip()
             close = _num(it.get("clpr"))
             if not KR_TRACK_NAME.match(name) or close is None or close <= 0:
                 continue
@@ -230,8 +278,7 @@ def kr_etf_history(fetch: Fetch, start: date, end: date, service_key: str, like:
             rows.append({"market": "KR", "code": it["srtnCd"], "name": name, "kind": "etf", "date": f"{d[:4]}-{d[4:6]}-{d[6:]}",
                          "open": _num(it.get("mkp")), "high": _num(it.get("hipr")), "low": _num(it.get("lopr")), "close": close,
                          "adj_factor": 1.0, "volume": _num(it.get("trqu")), "source": "data.go.kr"})
-        total = int(body.get("totalCount") or 0)
-        if page * page_size >= total or not items:
+        if page * page_size >= total:
             return rows
         page += 1
 
