@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from .http import Fetch, get_json
+from .http import Fetch, HttpError, get_json
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
@@ -21,15 +21,46 @@ CONCEPTS = {
 FORMS = {"10-Q", "10-K", "10-Q/A", "10-K/A"}
 
 
+def _cik(v) -> int | None:
+    """cik_str → 양의 정수. 못 바꾸면 None."""
+    if isinstance(v, bool):
+        return None
+    try:
+        if isinstance(v, float) and not v.is_integer():
+            return None
+        n = int(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if n > 0 else None
+
+
+def parse_tickers(data) -> dict[str, int]:
+    """회사 목록 응답 → {티커: CIK}. 깨진 항목은 건너뛰고, 목록 모양이 아니거나 담은 항목이 0개면 실패."""
+    if not isinstance(data, dict):
+        raise HttpError("sec: 회사 목록 모양 이상")
+    out: dict[str, int] = {}
+    for v in data.values():
+        if not isinstance(v, dict):
+            continue
+        t, cik = v.get("ticker"), _cik(v.get("cik_str"))
+        if not isinstance(t, str) or not t.strip() or cik is None:
+            continue
+        out[t.strip().upper()] = cik
+    if not out:
+        raise HttpError("sec: 회사 목록 모양 이상")
+    return out
+
+
 def ticker_map(fetch: Fetch, user_agent: str) -> dict[str, int]:
-    data = get_json(fetch, TICKERS_URL, None, {"User-Agent": user_agent}, source="sec")
-    return {v["ticker"].upper(): int(v["cik_str"]) for v in data.values()}
+    return parse_tickers(get_json(fetch, TICKERS_URL, None, {"User-Agent": user_agent}, source="sec"))
 
 
 def company_facts(fetch: Fetch, cik: int, ticker: str, user_agent: str) -> list[dict]:
     data = get_json(fetch, FACTS_URL.format(cik=cik), None, {"User-Agent": user_agent}, source="sec")
-    gaap = (data.get("facts") or {}).get("us-gaap") or {}
-    dei = (data.get("facts") or {}).get("dei") or {}
+    if not isinstance(data, dict) or not isinstance(data.get("facts"), dict):
+        raise HttpError("sec: 응답 모양 이상")
+    gaap = data["facts"].get("us-gaap") or {}
+    dei = data["facts"].get("dei") or {}
     rows: list[dict] = []
     for concept, tags in CONCEPTS.items():
         for tag in tags:
