@@ -7,6 +7,7 @@ import pytest
 from quant.ingest.http import HttpError, Response
 from quant.ingest.krx import FIELDS, MARKETS, day_rows, num, probe, raw_day
 from quant.kr import krx_backfill as KB
+from quant.kr import krx_index as KI
 from quant.kr import revisions as R
 
 QUIET = lambda s: None  # noqa: E731
@@ -796,3 +797,64 @@ def test_krx_run_stopped_flags_and_main(monkeypatch):
     assert main_with({"stopped": True}) == 1 and main_with({"stopped": False}) == 0
     monkeypatch.delenv("KRX_API_KEY", raising=False)
     assert KB.main() == 0                                                  # 키 없음 건너뜀
+
+
+# ------------------------------------------------------------------ out_block: 모르는 응답을 휴장일로 치지 않기 (Step 3)
+def _both(body, d):
+    """같은 가짜 본문을 raw(지수·ETF)와 raw_day(주식)로 읽는다."""
+    def fetch(url, params=None, headers=None, timeout=None):
+        return Response(200, json.dumps(body).encode(), {})
+    return [lambda: KI.raw(fetch, "idx", d, "K"), lambda: raw_day(fetch, "KOSPI", d, "K")]
+
+
+ROW = {"BAS_DD": "20261222", "ISU_CD": "TEST01"}
+
+
+@pytest.mark.parametrize("body,expect", [
+    ({"OutBlock_1": [ROW]}, [ROW]), ({"outBlock_1": ROW}, [ROW]), ({"output": [ROW]}, [ROW]),
+    ({"OutBlock_1": []}, []), ({"OutBlock_1": None}, []), ({"OutBlock_1": ""}, []),
+    ({"OutBlock_1": None, "output": [ROW]}, []),                    # 있는 첫 키의 값을 쓴다
+])
+def test_out_block_table_raw_and_raw_day(body, expect):
+    for call in _both(body, date(2026, 12, 22)):
+        assert call() == expect
+
+
+@pytest.mark.parametrize("body", [
+    [ROW], "text", {"respCode": "가짜코드", "msg": "가짜본문"}, {"OutBlock_1": 5}, {"OutBlock_1": ["글자"]}, {"OutBlock_1": "  "},
+    {"OutBlock_1": [ROW, 3]}, {"OutBlock_1": True},
+])
+def test_out_block_table_unknown_shapes_are_errors(body):
+    for call in _both(body, date(2026, 12, 22)):
+        with pytest.raises(HttpError, match="응답 모양 이상"):
+            call()
+
+
+def test_out_block_empty_dict_depends_on_calendar():
+    for d in (date(2026, 12, 25), date(2026, 12, 26)):               # 성탄절 휴장·토요일
+        for call in _both({}, d):
+            assert call() == []
+    for call in _both({"respCode": "가짜"}, date(2026, 12, 25)):      # 휴장일이어도 다른 키가 있으면 모르는 응답
+        with pytest.raises(HttpError):
+            call()
+    for d in (date(2026, 12, 22), date(2015, 6, 15)):                # 거래일·달력 밖 연도
+        for call in _both({}, d):
+            with pytest.raises(HttpError):
+                call()
+
+
+def test_out_block_message_hides_body_and_keys():
+    body = {"respCode": "가짜코드ABCDEFG", "msg": "가짜본문글자", "OutBlock_1": 7}
+    for b in (body, {k: v for k, v in body.items() if k != "OutBlock_1"}):
+        for call in _both(b, date(2026, 12, 22)):
+            with pytest.raises(HttpError) as e:
+                call()
+            m = str(e.value)
+            assert "가짜" not in m and "respCode" not in m and "OutBlock_1" not in m and "2026-12-22" in m
+    for call in _both({"OutBlock_1": [{"BAS_DD": "2026/12/23"}]}, date(2026, 12, 22)):   # 구분 글자는 지우고 다른 날이면 오류
+        with pytest.raises(HttpError, match="다른 날"):
+            call()
+    for call in _both({"OutBlock_1": [{"BAS_DD": "2026/12/22"}]}, date(2026, 12, 22)):    # 같은 날이면 '/'를 지우고 정상
+        assert call() == [{"BAS_DD": "2026/12/22"}]
+    for call in _both({"OutBlock_1": [{"basDd": "2026-12-22"}]}, date(2026, 12, 22)):
+        assert call() == [{"basDd": "2026-12-22"}]

@@ -1,6 +1,7 @@
 """수집 행 → Postgres upsert. 연결은 주입받는다(psycopg 3 호환 연결)."""
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, timezone
 from typing import Iterable
 
@@ -43,6 +44,71 @@ def upsert_prices(conn, rows: list[dict]) -> int:
     if any(r.get("shares") for r in rows):
         upsert_kr_shares(conn, rows)
     return len(rows)
+
+
+def us_last_dates(conn) -> dict[str, date]:
+    """미국 종목 코드 → DB에 저장된 마지막 날."""
+    with conn.cursor() as cur:
+        cur.execute("""select i.code, max(p.date) from prices_daily p join instruments i on i.id = p.instrument_id
+                       where i.market = 'US' group by i.code""")
+        return dict(cur.fetchall())
+
+
+ADJ_SAME = 1e-6  # 새·옛 계수의 비율이 1에서 이만큼 안이면 배당·분할이 없었던 것으로 본다(소수 계산 오차)
+_NO_OVERLAP = "수정계수를 이어 붙일 겹치는 날이 없음"
+
+
+def _positive(v) -> bool:
+    return isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+
+
+def adj_ratio(stored: dict[str, float], fetched: dict[str, float]) -> tuple[str, float] | None:
+    """{날짜: adj_factor} 둘에서 (겹치는 가장 이른 날 b, 새 계수(b) ÷ 옛 계수(b)). 저장된 줄이 없으면(새 종목) None.
+    배당·분할은 그 전 날들의 계수를 모두 같은 배수로 바꾸므로, b보다 이른 줄에 이 비율을 곱하면 정확히 이어진다."""
+    if not stored:
+        return None
+    common = stored.keys() & fetched.keys()
+    if not common:
+        raise ValueError(_NO_OVERLAP)
+    b = min(common)
+    old, new = stored[b], fetched[b]
+    if not _positive(old) or not _positive(new) or not _positive(new / old):  # 몫이 넘치거나 0으로 꺼져도 실패
+        raise ValueError("겹치는 날의 수정계수가 유한한 양수가 아님")
+    return b, new / old
+
+
+def rescale_us_adj(conn, rows: list[dict]) -> int:
+    """새로 받은 줄(한 종목)보다 이른 저장 줄의 adj_factor를 새 기준으로 고치고, 고친 줄 수를 돌려준다. commit은 부르는 쪽이 한다.
+    새 줄을 저장(upsert_prices)하기 전에 불러야 한다 — 먼저 저장하면 겹치는 날의 옛 계수를 잃는다."""
+    if not rows:
+        return 0
+    keys = {(r["market"], r["code"]) for r in rows}
+    if len(keys) != 1 or next(iter(keys))[0] != "US":
+        raise ValueError("수정계수 이어 고치기는 미국 종목 하나씩만")
+    [(_, code)] = keys
+    fetched = {str(r["date"]): r.get("adj_factor") for r in rows}
+    with conn.cursor() as cur:
+        # for update: 다른 실행이 같은 종목을 고치는 중이면 끝날 때까지 기다렸다가 고쳐진 계수를 읽는다(두 번 곱하지 않음)
+        cur.execute("""select p.date, p.adj_factor from prices_daily p join instruments i on i.id = p.instrument_id
+                       where i.market = 'US' and i.code = %s and p.date >= %s::date order by p.date for update of p""",
+                    (code, min(fetched)))
+        stored = {str(d): f for d, f in cur.fetchall()}
+        if not stored:
+            cur.execute("""select 1 from prices_daily p join instruments i on i.id = p.instrument_id
+                           where i.market = 'US' and i.code = %s limit 1""", (code,))
+            if cur.fetchone():
+                raise ValueError(_NO_OVERLAP)
+            return 0
+        b, ratio = adj_ratio(stored, fetched)
+        if abs(ratio - 1) <= ADJ_SAME:
+            return 0
+        missing = sum(d >= b and d not in fetched for d in stored)
+        if missing:  # 빠진 줄만 옛 계수로 남아 구간 안에 가짜 등락이 다시 생긴다
+            raise ValueError(f"수정계수를 이어 붙일 응답이 잘렸거나 날이 빠짐: {missing}일")
+        cur.execute("""update prices_daily set adj_factor = adj_factor * %s
+                       where instrument_id = (select id from instruments where market = 'US' and code = %s) and date < %s::date""",
+                    (ratio, code, b))
+        return cur.rowcount
 
 
 def upsert_kr_shares(conn, rows: list[dict]) -> int:
