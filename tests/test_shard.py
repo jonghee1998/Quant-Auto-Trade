@@ -45,3 +45,52 @@ def test_bad_shard_value_stops(spec):
 def test_empty_and_duplicate_collection():
     assert shard_keep([], "1/3") == set()
     assert shard_keep(["x::a", "x::a", "x::b"], "1/2") | shard_keep(["x::a", "x::a", "x::b"], "2/2") == {"x::a", "x::b"}
+
+
+# 2026-12-23: 무거운 테스트 기록(tests/shard_weights.json)으로 고르게 나누기 재발 방지.
+# PR #669 기록에서 이름 순 나누기는 갈래 3에 174초·83초·55초·55초짜리를 몰아 4분 54초, 갈래 1·2는 2분 36~38초였다.
+from conftest import heavy_first, load_weights  # noqa: E402
+
+W = {IDS[0]: 170.0, IDS[3]: 80.0, IDS[6]: 55.0, IDS[9]: 55.0, IDS[12]: 45.0, "tests/test_gone.py::test_renamed": 99.0}
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 50])
+def test_weighted_shards_still_cover_everything_once(n):
+    parts = [shard_keep(IDS, f"{i}/{n}", W) for i in range(1, n + 1)]
+    assert set().union(*parts) == set(IDS), "합치면 전체(기록에만 있고 없는 테스트는 끼지 않음)"
+    assert sum(len(p) for p in parts) == len(IDS), "겹침 없음"
+
+
+def test_weighted_heavy_tests_are_balanced():
+    """이름 순으로는 IDS[0]·3·6·9·12가 모두 1번 작업에 간다. 기록이 있으면 무거운 순으로 덜 찬 작업에 준다."""
+    assert all(i in shard_keep(IDS, "1/3") for i in (IDS[0], IDS[3], IDS[6], IDS[9], IDS[12])), "예전 방식의 쏠림(전제)"
+    load = [sum(W.get(x, 0) for x in shard_keep(IDS, f"{k}/3", W)) for k in (1, 2, 3)]
+    assert sorted(load) == [110.0, 125.0, 170.0], load   # 170 | 80+45 | 55+55 — 가장 무거운 하나보다 더 쌓이지 않음
+
+
+def test_weighted_split_same_whatever_the_collection_order():
+    assert shard_keep(IDS, "2/3", W) == shard_keep(list(reversed(IDS)), "2/3", W)
+
+
+def test_heavy_first_order_keeps_the_rest():
+    ids = ["a::1", "a::2", "a::3", "a::4"]
+    assert heavy_first(ids, {"a::3": 9.0, "a::4": 20.0}) == ["a::4", "a::3", "a::1", "a::2"]
+    assert heavy_first(ids, {}) == ids
+
+
+def test_weights_file_reads_and_bad_values_are_dropped(tmp_path):
+    p = tmp_path / "w.json"
+    p.write_text('{"t::a": 5, "t::b": -1, "t::c": "x", "t::d": true, "t::e": 0.5}', encoding="utf-8")
+    assert load_weights(str(p)) == {"t::a": 5.0, "t::e": 0.5}
+    p.write_text("not json", encoding="utf-8")
+    assert load_weights(str(p)) == {}
+    assert load_weights(str(tmp_path / "none.json")) == {}
+    p.write_text("[1, 2]", encoding="utf-8")
+    assert load_weights(str(p)) == {}
+
+
+def test_repo_weights_file_is_valid():
+    """저장소의 기록 파일은 읽히고, 비어 있지 않고, 모두 tests/ 아래 테스트 이름이다."""
+    w = load_weights()
+    assert len(w) >= 10
+    assert all(k.startswith("tests/") and "::" in k for k in w)

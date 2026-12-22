@@ -28,6 +28,7 @@ time.sleep = _no_sleep
 # 나누는 법: 모든 테스트를 이름(nodeid) 순으로 세우고 k번째를 (k % n)+1번 작업에 준다 — 무거운 테스트가 한 파일에 몰려도 고르게 갈린다.
 # 작업마다 같은 목록을 같은 순서로 세우므로 셋을 합치면 빠짐·겹침 없이 전체다(tests/test_shard.py가 지킨다).
 # PYTEST_SHARD가 없으면 전체를 돈다(npm test·로컬). 값이 이상하면 조용히 전체나 0개를 돌지 않고 멈춘다.
+import json
 import os
 import re
 
@@ -49,20 +50,57 @@ def parse_shard(spec):
     return i, n
 
 
-def shard_keep(nodeids, spec):
-    """이 작업이 돌 nodeid 집합. spec이 없으면 전체."""
+# 2026-12-23: 이름 순 나누기만 하면 무거운 테스트가 한 작업에 몰렸다(PR #669 기록: 갈래 3이 4분 54초, 1·2는 2분 36~38초 —
+# 갈래 3에 174초·83초·55초·55초짜리가 다 감). 그래서 오래 걸린다고 기록된 테스트(tests/shard_weights.json, CI의 --durations 결과)를
+# 먼저 무거운 순으로 가장 덜 찬 작업에 하나씩 주고, 나머지는 예전처럼 이름 순 k % n으로 나눈다. 기록에 없는(새·이름 바뀐) 테스트는
+# 가벼운 쪽으로 갈 뿐 빠지지 않는다. 같은 작업 안에서는 무거운 테스트를 먼저 세워 작업자가 처음부터 잡게 한다(늦게 시작해 끝을 끌지 않게).
+WEIGHTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shard_weights.json")
+
+
+def load_weights(path=WEIGHTS_FILE):
+    """{nodeid: 초}. 파일이 없거나 깨졌거나 값이 이상하면 그 항목은 버린다(나누기는 이름 순으로 계속)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: float(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0}
+
+
+def shard_keep(nodeids, spec, weights=None):
+    """이 작업이 돌 nodeid 집합. spec이 없으면 전체. weights가 있으면 기록된 무거운 테스트부터 덜 찬 작업에 준다."""
     parsed = parse_shard(spec)
     if parsed is None:
         return set(nodeids)
     i, n = parsed
     order = sorted(set(nodeids))
-    return {nid for k, nid in enumerate(order) if k % n == i - 1}
+    weights = weights or {}
+    heavy = sorted((nid for nid in order if weights.get(nid, 0) > 0), key=lambda nid: (-weights[nid], nid))
+    load = [0.0] * n
+    owner = {}
+    for nid in heavy:
+        k = min(range(n), key=lambda j: (load[j], j))
+        owner[nid] = k
+        load[k] += weights[nid]
+    rest = [nid for nid in order if nid not in owner]
+    for k, nid in enumerate(rest):
+        owner[nid] = k % n
+    return {nid for nid, k in owner.items() if k == i - 1}
+
+
+def heavy_first(nodeids, weights):
+    """같은 작업 안 순서: 기록된 무거운 테스트를 무거운 순으로 앞에, 나머지는 원래 순서 그대로."""
+    weights = weights or {}
+    return sorted(nodeids, key=lambda nid: -weights.get(nid, 0))
 
 
 def pytest_collection_modifyitems(config, items):
     spec = os.environ.get(SHARD_ENV)
     try:
-        keep = shard_keep([it.nodeid for it in items], spec)
+        weights = load_weights() if parse_shard(spec) else {}
+        keep = shard_keep([it.nodeid for it in items], spec, weights)
     except ValueError as e:
         raise pytest.UsageError(str(e))
     if len(keep) == len(items):
@@ -70,4 +108,5 @@ def pytest_collection_modifyitems(config, items):
     selected = [it for it in items if it.nodeid in keep]
     deselected = [it for it in items if it.nodeid not in keep]
     config.hook.pytest_deselected(items=deselected)
-    items[:] = selected
+    rank = {nid: k for k, nid in enumerate(heavy_first([it.nodeid for it in selected], weights))}
+    items[:] = sorted(selected, key=lambda it: rank[it.nodeid])
