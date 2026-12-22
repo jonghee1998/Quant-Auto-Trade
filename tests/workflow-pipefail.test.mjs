@@ -21,7 +21,7 @@ const SKIP_WORDS = new Set(['if', 'then', 'do', 'else', 'elif', 'while', 'until'
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 function newFrame(type) {
-  return { type, quote: null, depth: 0, words: [], word: '', started: false, wline: 0 };
+  return { type, quote: null, depth: 0, words: [], word: '', started: false, wline: 0, subPf: [], savedPf: false };
 }
 
 // lines: 본문 줄들(공백 제거 후), lineNos: 각 줄의 파일 줄 번호. 위반 줄 번호 배열을 돌려준다.
@@ -65,9 +65,11 @@ function shellProblems(lines, lineNos) {
       applySet(ws.slice(k + 1).map((x) => x.text));
     }
   };
-  const push = (type) => { startWord(cur()); stack.push(newFrame(type)); };
+  // 명령 치환·( ) 서브셸은 자식 셸이라 안쪽 set이 바깥 pipefail 상태를 바꾸지 않는다.
+  const push = (type) => { startWord(cur()); const nf = newFrame(type); nf.savedPf = pf; stack.push(nf); };
   const pop = () => {
     finish(cur(), 'sep');
+    pf = cur().savedPf;
     stack.pop();
     add(cur(), '\u0001');
   };
@@ -176,12 +178,13 @@ function shellProblems(lines, lineNos) {
       case '(':
         finish(f, 'sep');
         f.depth += 1;
+        f.subPf.push(pf);
         i += 1;
         break;
       case ')':
         finish(f, 'sep');
         i += 1;
-        if (f.depth > 0) f.depth -= 1; else if (f.type === 'subst') pop();
+        if (f.depth > 0) { f.depth -= 1; pf = f.subPf.pop(); } else if (f.type === 'subst') pop();
         break;
       case ';':
         finish(f, 'sep');
@@ -466,6 +469,25 @@ test('블록 본문 안의 목록 모양 줄은 단계가 아니다', () => {
   assert.deepEqual(P('- name: |\n    - run: python x | tee a'), []);
   assert.deepEqual(P('- run: >\n    - run: python x | tee a'), []);
   assert.deepEqual(P('- run: |\n    echo\n    - run: python x | tee a'), []);
+});
+
+test('치환·서브셸 안의 set은 바깥 pipefail 상태를 바꾸지 않는다', () => {
+  // 안에서 켠 것은 바깥에 없음
+  assert.deepEqual(B('v=$(set -o pipefail)', 'python -m x | tee a'), X(3));
+  assert.deepEqual(B('v=`set -o pipefail`', 'python -m x | tee a'), X(3));
+  assert.deepEqual(B('v="$(set -o pipefail)"', 'python -m x | tee a'), X(3));
+  assert.deepEqual(B('(set -o pipefail)', 'python -m x | tee a'), X(3));
+  assert.deepEqual(B('v=$(echo $(set -o pipefail))', 'python -m x | tee a'), X(3));
+  // 안에서 끈 것도 바깥은 켜진 채
+  assert.deepEqual(B('set -o pipefail', 'v=$(set +o pipefail)', 'python -m x | tee a'), []);
+  assert.deepEqual(B('set -o pipefail', 'v=`set +o pipefail`', 'python -m x | tee a'), []);
+  assert.deepEqual(B('set -o pipefail', '(set +o pipefail)', 'python -m x | tee a'), []);
+  assert.deepEqual(B('set -o pipefail', 'v=$(set +o pipefail; echo 1)', 'v=$(set +o pipefail)', 'python -m x | tee a'), []);
+  // 안쪽은 바깥 상태를 물려받고, 안에서 켠 뒤의 안쪽 파이프는 켜짐
+  assert.deepEqual(B('set -o pipefail', 'v=$(python -m x | tail -1)'), []);
+  assert.deepEqual(B('v=$(set -o pipefail; python -m x | tail -1)'), []);
+  assert.deepEqual(B('v=$(set -o pipefail; python -m x | tail -1)', 'python -m y | tee a'), X(3));
+  assert.deepEqual(B('set -o pipefail', 'v=$(set +o pipefail; python -m x | tail -1)'), X(3));
 });
 
 test('지원하지 않음은 현재 결과로 고정', () => {
