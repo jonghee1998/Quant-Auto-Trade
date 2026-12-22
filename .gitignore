@@ -16,3 +16,6 @@ __pycache__/
 .open-next
 .wrangler
 brief-io/
+
+# 엔진·PM이 쓰는 작업 파일(경우 표 등) — 커밋하지 않음(허브와 같게)
+.orch/
