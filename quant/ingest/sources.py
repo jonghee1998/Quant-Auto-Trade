@@ -317,19 +317,78 @@ def kr_etf_history(fetch: Fetch, start: date, end: date, service_key: str, like:
 NAVER_NEWS_URL = "https://naverapihub.apigw.ntruss.com/search/v1/news"
 
 
+def _is_text(v: Any) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _rfc_time(v: Any) -> str | None:
+    """RFC 2822 게시 시각 → 시간대 있는 ISO 문자열. 못 읽으면 None(시간대가 없으면 UTC)."""
+    if not _is_text(v):
+        return None
+    try:
+        d = parsedate_to_datetime(v)
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).isoformat()
+    except (TypeError, ValueError, OverflowError, IndexError):
+        return None
+
+
+def _unix_time(v: Any) -> str | None:
+    """Finnhub datetime(정수·숫자 문자열, 0 이하는 무효) → UTC ISO 문자열. 못 읽으면 None."""
+    if isinstance(v, bool) or not isinstance(v, (int, str)):
+        return None
+    try:
+        n = int(v)
+        return datetime.fromtimestamp(n, timezone.utc).isoformat() if n > 0 else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _check_dropped(source: str, kept: int, dropped: int) -> None:
+    if dropped > kept:  # 버린 줄이 더 많으면 필드 이름이 바뀐 것으로 본다
+        raise HttpError(f"{source}: 읽지 못한 기사가 더 많음")
+
+
+def _finnhub_rows(data: Any, tickers: list[str], source: str) -> list[dict]:
+    if not isinstance(data, list):
+        raise HttpError("finnhub: 응답 모양 이상")  # 본문은 넣지 않는다
+    rows, dropped = [], 0
+    for it in data:
+        row = None
+        if isinstance(it, dict):
+            url, head, pub = it.get("url"), it.get("headline"), _unix_time(it.get("datetime"))
+            if _is_text(url) and _is_text(head) and pub:
+                row = {"url_hash": url_hash(url), "url": url, "title": head.strip(), "publisher": it.get("source"),
+                       "published_at": pub, "tickers": list(tickers), "source": source}
+        if row:
+            rows.append(row)
+        else:
+            dropped += 1
+    _check_dropped("finnhub", len(rows), dropped)
+    return rows
+
+
 def naver_news(fetch: Fetch, query: str, client_id: str, client_secret: str, display: int = 100) -> list[dict]:
     # 2026-07-31부터 검색 API는 NAVER API HUB(네이버 클라우드)로 이관: 주소·헤더가 바뀌었고 키도 HUB에서 새로 받는다.
     data = get_json(fetch, NAVER_NEWS_URL,
                     {"query": query, "display": display, "start": 1, "sort": "date"},
                     {"X-NCP-APIGW-API-KEY-ID": client_id.strip(), "X-NCP-APIGW-API-KEY": client_secret.strip()}, source="naver")
-    rows = []
-    for it in data.get("items", []):
-        url = it.get("originallink") or it.get("link")
-        if not url:
-            continue
-        rows.append({"url_hash": url_hash(url), "url": url, "title": _clean(it.get("title", "")),
-                     "publisher": None, "published_at": parsedate_to_datetime(it["pubDate"]).isoformat(),
-                     "tickers": [], "source": "naver"})
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise HttpError("naver: 응답 모양 이상")  # 본문은 넣지 않는다
+    rows, dropped = [], 0
+    for it in data["items"]:
+        row = None
+        if isinstance(it, dict):
+            url = it.get("originallink") or it.get("link")
+            title = it.get("title")
+            pub = _rfc_time(it.get("pubDate"))
+            if _is_text(url) and isinstance(title, str) and _clean(title) and pub:
+                row = {"url_hash": url_hash(url), "url": url, "title": _clean(title),
+                       "publisher": None, "published_at": pub, "tickers": [], "source": "naver"}
+        if row:
+            rows.append(row)
+        else:
+            dropped += 1
+    _check_dropped("naver", len(rows), dropped)
     return rows
 
 
@@ -343,17 +402,25 @@ def google_news(fetch: Fetch, query: str, lang: str = "ko", when: str = "1d") ->
     loc = {"ko": ("ko", "KR", "KR:ko"), "en": ("en-US", "US", "US:en")}[lang]
     text = get_text(fetch, GOOGLE_NEWS_URL, {"q": f"{query} when:{when}", "hl": loc[0], "gl": loc[1], "ceid": loc[2]},
                     {"User-Agent": "Mozilla/5.0 (quant-auto-trade)"}, source="google_news")
-    rows = []
-    for it in ET.fromstring(text).iter("item"):
-        url, title, pub = it.findtext("link"), it.findtext("title") or "", it.findtext("pubDate")
-        if not url or not pub:
-            continue
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        raise HttpError("google_news: 응답 모양 이상") from None  # 본문은 넣지 않는다
+    if root.tag != "rss" or root.find("channel") is None:
+        raise HttpError("google_news: 응답 모양 이상")
+    rows, dropped = [], 0
+    for it in root.iter("item"):
+        url, title, pub = it.findtext("link"), it.findtext("title") or "", _rfc_time(it.findtext("pubDate"))
         publisher = (it.findtext("source") or "").strip() or None
         if publisher and title.endswith(f" - {publisher}"):  # 제목 끝의 " - 언론사"는 따로 둔다
             title = title[: -len(publisher) - 3]
+        if not _is_text(url) or not pub or not _clean(title):
+            dropped += 1
+            continue
         rows.append({"url_hash": url_hash(url), "url": url, "title": _clean(title), "publisher": publisher,
-                     "published_at": parsedate_to_datetime(pub).isoformat(), "tickers": [],
+                     "published_at": pub, "tickers": [],
                      "source": "google_news" if lang == "ko" else "google_news_en"})
+    _check_dropped("google_news", len(rows), dropped)
     return rows
 
 
@@ -361,28 +428,11 @@ def finnhub_market_news(fetch: Fetch, token: str) -> list[dict]:
     """시장 전체 뉴스(Finnhub general). 종목 뉴스와 달리 개별 기업 홍보 기사가 거의 없다 → 홈 미국 뉴스의 기본."""
     data = get_json(fetch, "https://finnhub.io/api/v1/news", {"category": "general"},
                     {"X-Finnhub-Token": token}, source="finnhub")
-    rows = []
-    for it in data or []:
-        url = it.get("url")
-        if not url or not it.get("headline") or not it.get("datetime"):
-            continue
-        rows.append({"url_hash": url_hash(url), "url": url, "title": it["headline"].strip(), "publisher": it.get("source"),
-                     "published_at": datetime.fromtimestamp(int(it["datetime"]), timezone.utc).isoformat(),
-                     "tickers": [], "source": "finnhub_market"})
-    return rows
+    return _finnhub_rows(data, [], "finnhub_market")
 
 
 def finnhub_news(fetch: Fetch, symbol: str, start: date, end: date, token: str) -> list[dict]:
     data = get_json(fetch, "https://finnhub.io/api/v1/company-news",
                     {"symbol": symbol, "from": start.isoformat(), "to": end.isoformat()},
                     {"X-Finnhub-Token": token}, source="finnhub")
-    rows = []
-    for it in data or []:
-        url = it.get("url")
-        if not url or not it.get("headline"):
-            continue
-        rows.append({"url_hash": url_hash(url), "url": url, "title": it["headline"].strip(),
-                     "publisher": it.get("source"),
-                     "published_at": datetime.fromtimestamp(int(it["datetime"]), timezone.utc).isoformat(),
-                     "tickers": [symbol.upper()], "source": "finnhub"})
-    return rows
+    return _finnhub_rows(data, [symbol.upper()], "finnhub")
