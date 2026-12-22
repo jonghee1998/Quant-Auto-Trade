@@ -542,3 +542,190 @@ def test_logs_never_contain_codes_names_or_key():
     assert any("KeyError" in s for s in logs) and any("HttpError" in s for s in logs) and any("덮어쓰지 않음" in s for s in logs)
     assert any("자료 없음" in s for s in logs) and any("거래일" in s for s in logs)
     assert not any(x in s for s in logs for x in SECRETS)
+
+
+# ------------------------------------------------------------------ 한국 재무·개황 오류를 저장하지 않고 종료 코드로 (run #666 Step 4)
+def _company_fetch(status_by_corp):
+    def fetch(url, params=None, headers=None):
+        st = status_by_corp.get(params["corp_code"], "000")
+        body = {"status": st, "message": "가짜 message 문구"}
+        if st == "000":
+            body.update({"induty_code": "26110", "corp_cls": "Y", "acc_mt": "12"})
+        return Response(200, json.dumps(body))
+    return fetch
+
+
+@pytest.mark.parametrize("status", ["020", "010", "800", None])
+def test_company_status_cases(status):
+    from quant.kr import fund_backfill as FB
+    ok = FB.company(_company_fetch({}), "가짜키", "00000001")
+    assert ok["induty_code"] == "26110" and ok["corp_cls"] == "Y"
+    assert FB.company(_company_fetch({"00000001": "013"}), "가짜키", "00000001") is None
+    if status is None:
+        def f(url, params=None, headers=None):
+            return Response(200, json.dumps({"message": "가짜 message 문구"}))
+    else:
+        f = _company_fetch({"00000001": status})
+    with pytest.raises(HttpError) as e:
+        FB.company(f, "가짜키", "00000001")
+    assert "가짜 message 문구" not in str(e.value) and str(e.value).startswith("opendart: status")
+
+
+def test_blank_profile_and_with_sector_ignores_nan():
+    from quant.kr import fund_backfill as FB
+    nan = float("nan")
+    assert FB.blank_profile({"induty_code": None, "corp_cls": nan, "acc_mt": ""})
+    assert FB.blank_profile({"induty_code": nan, "corp_cls": None, "acc_mt": None})
+    assert not FB.blank_profile({"induty_code": None, "corp_cls": "Y", "acc_mt": None})
+    assert not FB.blank_profile({"induty_code": "", "corp_cls": None, "acc_mt": "12"})
+    assert not FB.blank_profile({"induty_code": "26110", "corp_cls": None, "acc_mt": None})
+    st = FakeStore()
+    st.files["kr/corp.parquet"] = pd.DataFrame([{"code": "TEST01", "corp_code": "00000001", "induty_code": nan, "corp_cls": "Y", "acc_mt": "12"}],
+                                               columns=FB.CORP_COLS)
+    r = FB.corp_table(_company_fetch({}), st, "가짜키", {"TEST01": "00000001"}, limit=0, log=lambda s: None, sleep=lambda s: None)
+    assert r["with_sector"] == 0                                         # NaN은 '업종 코드 있음'이 아니다
+
+
+def test_corp_table_all_fail_stops_and_nothing_saved():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    codes = {"TEST01": "00000001", "TEST02": "00000002"}
+    r = FB.corp_table(_company_fetch({"00000001": "020", "00000002": "020"}), st, "가짜키", codes, limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert r["stopped"] is True and r["done"] == 0 and "kr/corp.parquet" not in st.files
+
+
+def test_corp_table_partial_failure_not_stopped():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    codes = {"TEST01": "00000001", "TEST02": "00000002"}
+    r = FB.corp_table(_company_fetch({"00000002": "020"}), st, "가짜키", codes, limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert r["stopped"] is False and r["done"] == 1 and r["left"] == 1
+    assert list(st.files["kr/corp.parquet"]["code"]) == ["TEST01"]       # 실패한 회사는 줄이 없다
+    r2 = FB.corp_table(_company_fetch({}), st, "가짜키", codes, limit=5, log=lambda s: None, sleep=lambda s: None)
+    assert r2["done"] == 1 and r2["left"] == 0 and len(st.files["kr/corp.parquet"]) == 2   # 다음 실행이 다시 묻는다
+
+
+def test_corp_table_ten_failures_stop():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    codes = {f"TEST{i:02d}": f"{i:08d}" for i in range(1, 14)}
+    bad = {v: "020" for v in codes.values() if v != "00000001"}
+    logs = []
+    r = FB.corp_table(_company_fetch(bad), st, "가짜키", codes, limit=20, log=logs.append, sleep=lambda s: None)
+    assert r["stopped"] is True and r["done"] == 1                        # 성공이 있어도 실패 10번이면 멈춤
+    assert sum("멈춤" in s for s in logs) == 1
+
+
+def test_corp_table_requeries_blank_rows_new_first():
+    from quant.kr import fund_backfill as FB
+    nan = float("nan")
+    codes = {"TEST01": "00000001", "TEST02": "00000002", "TEST03": "00000003"}
+    asked = []
+
+    def fetch(url, params=None, headers=None):
+        asked.append(params["corp_code"])
+        return _company_fetch({"00000002": "013"})(url, params, headers)
+    st, logs = FakeStore(), []
+    st.files["kr/corp.parquet"] = pd.DataFrame([
+        {"code": "TEST01", "corp_code": "00000001", "induty_code": None, "corp_cls": None, "acc_mt": None},
+        {"code": "TEST02", "corp_code": "00000002", "induty_code": nan, "corp_cls": nan, "acc_mt": nan}], columns=FB.CORP_COLS)
+    r = FB.corp_table(fetch, st, "가짜키", codes, limit=1, log=logs.append, sleep=lambda s: None)
+    assert asked == ["00000003"] and r["requeried"] == 0                  # limit=1이면 새 회사가 빈 줄보다 먼저
+    asked.clear()
+    r = FB.corp_table(fetch, st, "가짜키", codes, limit=5, log=logs.append, sleep=lambda s: None)
+    assert asked == ["00000001", "00000002"] and r["requeried"] == 2 and r["still_blank"] == 1 and r["stopped"] is False
+    df = st.files["kr/corp.parquet"].set_index("code")
+    assert df.loc["TEST01", "induty_code"] == "26110" and FB.blank_profile(df.loc["TEST02"].to_dict())
+    assert any("빈 줄 다시 물음 2곳 · 채워짐 1곳 · 여전히 빔 1곳" in s for s in logs)
+    assert not any(c in s for s in logs for c in ("TEST01", "TEST02", "TEST03"))      # 종목 코드는 로그에 없다
+
+
+def test_corp_table_requery_http_error_keeps_old_row():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    st.files["kr/corp.parquet"] = pd.DataFrame([
+        {"code": "TEST01", "corp_code": "00000001", "induty_code": None, "corp_cls": None, "acc_mt": None},
+        {"code": "TEST02", "corp_code": "00000002", "induty_code": "26110", "corp_cls": "Y", "acc_mt": "12"}], columns=FB.CORP_COLS)
+    r = FB.corp_table(_company_fetch({"00000001": "020"}), st, "가짜키", {"TEST01": "00000001", "TEST02": "00000002"}, limit=5,
+                      log=lambda s: None, sleep=lambda s: None)
+    assert r["stopped"] is True and r["total"] == 2
+    assert sorted(st.files["kr/corp.parquet"]["code"]) == ["TEST01", "TEST02"]
+
+
+def _fund_fetch(fail_year=None):
+    def fetch(url, params=None, headers=None):
+        if fail_year and params["bsns_year"] == str(fail_year):
+            return Response(200, json.dumps({"status": "020", "message": "가짜 message 문구"}))
+        return Response(200, json.dumps({"status": "000", "list": []}))
+    return fetch
+
+
+def test_fund_files_stopped_on_http_error():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    out = FB.fund_files(_fund_fetch(fail_year=2020), st, "가짜키", ["00000001"], date(2020, 6, 1), limit=100, years=[2019, 2020],
+                        log=lambda s: None, sleep=lambda s: None)
+    assert out["stopped"] is True and "kr/fund/manifest-2020.json" not in st.json
+    assert len(st.json["kr/fund/manifest-2019.json"]) == 4
+    assert FB.mark_refreshed(st, out, date(2020, 6, 1), 0, refresh=True) == [] and not any(k.startswith("kr/fund/refreshed-") for k in st.json)
+
+
+def test_fund_files_limit_left_not_stopped():
+    from quant.kr import fund_backfill as FB
+    out = FB.fund_files(_fund_fetch(), FakeStore(), "가짜키", ["00000001"], date(2020, 6, 1), limit=2, years=[2019],
+                        log=lambda s: None, sleep=lambda s: None)
+    assert out["done"] == 2 and out["left"] == 2 and out["stopped"] is False
+
+
+def _run_main(monkeypatch, argv, *, files=None, corp=None, xbrl=None, prelim=None, probe=None, key=True):
+    from quant.kr import fund_backfill as FB, fund_old, fund_xbrl, events
+    monkeypatch.setattr("sys.argv", ["fund_backfill"] + argv)
+    monkeypatch.setattr(FB, "requests_fetch", lambda: None)
+    monkeypatch.setattr(FB, "R2", lambda: FakeStore())
+    monkeypatch.setattr(FB, "configured", lambda: True)
+    monkeypatch.setattr(FB.D, "corp_codes", lambda fetch, k: {"TEST01": "00000001"})
+    monkeypatch.delenv("GITHUB_WORKFLOW", raising=False)
+    if key:
+        monkeypatch.setenv("OPENDART_KEY", "가짜키")
+    else:
+        monkeypatch.delenv("OPENDART_KEY", raising=False)
+    calls = []
+    monkeypatch.setattr(FB, "fund_files", lambda *a, **k: calls.append("files") or files)
+    monkeypatch.setattr(FB, "corp_table", lambda *a, **k: calls.append("corp") or corp)
+    monkeypatch.setattr(fund_old, "listed_by_month", lambda *a, **k: ({}, {}))
+    monkeypatch.setattr(fund_old, "sectors", lambda s: {})
+    monkeypatch.setattr(fund_old, "alive_codes", lambda s: set())
+    monkeypatch.setattr(fund_old, "alive_corps", lambda *a, **k: set())
+    monkeypatch.setattr(fund_xbrl, "universe", lambda *a, **k: set())
+    monkeypatch.setattr(fund_xbrl, "build_year", lambda *a, **k: xbrl)
+    monkeypatch.setattr(events, "prelim_targets", lambda *a, **k: [])
+    monkeypatch.setattr(events, "fetch_prelim", lambda *a, **k: prelim)
+    monkeypatch.setattr(fund_old, "probe", lambda *a, **k: probe)
+    return FB.main(), calls
+
+
+def test_fund_main_exit_codes(monkeypatch):
+    ok = {"done": 1, "left": 0, "files": 1, "stopped": False}
+    cok = {"done": 1, "stopped": False}
+    api = ["--reports", "3", "--companies", "5"]
+    assert _run_main(monkeypatch, api, files=ok, corp=cok) == (0, ["files", "corp"])
+    assert _run_main(monkeypatch, api, files=dict(ok, stopped=True), corp=cok) == (1, ["files", "corp"])   # 재무가 멈춰도 개황은 시도
+    assert _run_main(monkeypatch, api, files=ok, corp=dict(cok, stopped=True))[0] == 1
+    assert _run_main(monkeypatch, api, files=ok, corp=cok, key=False) == (0, [])                          # 키 없음 건너뜀
+    x = ["--year", "2012", "--reports", "1"]
+    base = {"멈춤": None, "이번에 끝낸 보고서": 3, "남은 보고서(사실 포함)": 5, "호출": 5}
+    assert _run_main(monkeypatch, x, xbrl=dict(base, 멈춤="020"))[0] == 1
+    assert _run_main(monkeypatch, x, xbrl=dict(base, **{"이번에 끝낸 보고서": 0}))[0] == 1                 # 전부 연결 실패
+    assert _run_main(monkeypatch, x, xbrl=dict(base, 멈춤="호출 한도(이번 실행)"))[0] == 0
+    assert _run_main(monkeypatch, x, xbrl=base)[0] == 0
+    assert _run_main(monkeypatch, x, xbrl=dict(base, **{"이번에 끝낸 보고서": 0, "남은 보고서(사실 포함)": 0}))[0] == 0
+    assert _run_main(monkeypatch, x, xbrl=dict(base, **{"이번에 끝낸 보고서": 0, "호출": 0}))[0] == 0
+    p = ["--year", "2017", "--reports", "0", "--companies", "0"]
+    pb = {"멈춤": None, "실패(다음에 다시)": 0}
+    assert _run_main(monkeypatch, p, prelim=dict(pb, 멈춤="020"))[0] == 1
+    assert _run_main(monkeypatch, p, prelim=dict(pb, **{"실패(다음에 다시)": 2}))[0] == 1
+    assert _run_main(monkeypatch, p, prelim=pb)[0] == 0
+    q = ["--year", "2012", "--reports", "0", "--companies", "0"]
+    assert _run_main(monkeypatch, q, probe={"멈춤": "020", "응답 상태": {}})[0] == 1
+    assert _run_main(monkeypatch, q, probe={"멈춤": None, "응답 상태": {"000": 4, "연결 실패": 1}})[0] == 1
+    assert _run_main(monkeypatch, q, probe={"멈춤": None, "응답 상태": {"000": 4, "013": 2}})[0] == 0
