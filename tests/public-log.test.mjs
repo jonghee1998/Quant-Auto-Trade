@@ -144,6 +144,13 @@ function analyze(seg) {
 // 값을 받는 짧은 옵션(o는 따로 처리)
 const CURL_SHORT_ARG = new Set('AbcCdDeEFHKmPQrtTuUwxXyYz');
 
+// 값을 받는 긴 옵션(다음 인자가 값; '--x=값' 표기는 한 인자라 해당 없음)
+const CURL_LONG_ARG = new Set(['--data', '--data-raw', '--data-binary', '--data-ascii', '--data-urlencode',
+  '--header', '--user-agent', '--user', '--request', '--url', '--max-time', '--connect-timeout', '--retry',
+  '--retry-delay', '--retry-max-time', '--cookie', '--cookie-jar', '--referer', '--form', '--form-string',
+  '--write-out', '--proxy', '--proxy-user', '--cacert', '--cert', '--key', '--resolve', '--json', '--range',
+  '--time-cond', '--upload-file', '--oauth2-bearer', '--dump-header', '--output-dir', '--config', '--limit-rate']);
+
 function curlOutputs(args) {
   const files = [];
   let hasOut = false;
@@ -157,6 +164,8 @@ function curlOutputs(args) {
     if (a === '--output') out(args[++i]);
     else if (a.startsWith('--output=')) out(a.slice(9));
     else if (a === '--remote-name') hasOut = true;
+    else if (CURL_LONG_ARG.has(a)) i++; // 값 인자는 옵션으로 읽지 않고 건너뜀
+    else if (a.startsWith('--')) continue;
     else if (a.startsWith('-') && a.length >= 2 && !a.startsWith('--')) {
       for (let j = 1; j < a.length; j++) {
         const c = a[j];
@@ -204,8 +213,10 @@ export function publicLogProblems(workflows) {
       for (const p of l.pipes) {
         for (const a of p) {
           if (a.cmd !== 'curl') continue;
-          curlOutputs(a.args).files.forEach((f) => files.add(f));
-          a.outs.filter((f) => f !== '/dev/null').forEach((f) => files.add(f));
+          const co = curlOutputs(a.args);
+          co.files.forEach((f) => files.add(f));
+          // 본문이 이미 -o/-O로 갔으면 표준 출력 리다이렉션 파일은 -w 상태값 등이라 응답 파일이 아니다
+          if (!co.hasOut) a.outs.filter((f) => f !== '/dev/null').forEach((f) => files.add(f));
         }
       }
     }
@@ -519,6 +530,26 @@ test('curlOutputs 값 받는 옵션은 출력 파일이 아님', () => {
   assert.deepEqual(bad('curl -s "$u" 2> body.html\ncat body.html'), direct);
   assert.deepEqual(bad('curl -H "-obody.html" "$u" -o /dev/null\ncat body.html'), []);
   assert.deepEqual(bad('curl -d "-obody.html" "$u"\ncat body.html'), direct);
+});
+
+test('curlOutputs 긴 옵션의 값 인자는 짧은 옵션 묶음으로 읽지 않음', () => {
+  const direct = ['x.yml:1 응답 본문 출력 (curl 표준 출력)'];
+  assert.deepEqual(bad('curl --data "-o/dev/null" "$u"'), direct);
+  assert.deepEqual(bad('curl --header "-Only-Test: fake" "$u"'), direct);
+  assert.deepEqual(bad('curl --data -o "$u"'), direct);
+  assert.deepEqual(bad('curl --user-agent "-so" "$u"'), direct);
+  assert.deepEqual(bad('curl --data "-obody.html" "$u" -o /dev/null\ncat body.html'), []);
+  assert.deepEqual(bad('curl --data "-O" "$u" -o /dev/null'), []);
+  assert.deepEqual(bad('curl --data "x" "$u" -o body.html\ncat body.html'), ['x.yml:2 응답 본문 출력 (body.html)']);
+});
+
+test('curlOutputs 본문이 -o/-O로 간 curl의 표준 출력 파일은 응답 파일이 아님', () => {
+  assert.deepEqual(bad('curl -s -o /dev/null -w "%{http_code}" "$u" > status.txt\ncat status.txt'), []);
+  assert.deepEqual(bad('curl -sO -w "%{http_code}" "$u" >> status.txt\ncat status.txt'), []);
+  assert.deepEqual(bad('curl -s -o body.html -w "%{http_code}" "$u" > status.txt\ncat status.txt'), []);
+  assert.deepEqual(bad('curl -s -o body.html -w "%{http_code}" "$u" > status.txt\ncat body.html'),
+    ['x.yml:2 응답 본문 출력 (body.html)']);
+  assert.deepEqual(bad('curl -s "$u" > body.html\ncat body.html'), ['x.yml:2 응답 본문 출력 (body.html)']);
 });
 
 test('curlOutputs 범위 밖: 동작 고정', () => {
