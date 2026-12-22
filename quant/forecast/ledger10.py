@@ -18,6 +18,8 @@ import subprocess
 
 import pandas as pd
 
+from quant import dbconn
+
 from . import round10 as R10
 
 VERSION = "v1"                       # 규칙·자료 길이 바뀌면 올린다 → 그날부터 새로 센다
@@ -117,9 +119,8 @@ def main() -> int:
     if not os.environ.get("DATABASE_URL"):
         print("DATABASE_URL 없음 → 건너뜀(SPY·환율·금리가 DB에 있다)")
         return 0
-    import psycopg
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
         inp = R10.load_inputs(conn, R2())
     record(inp, R2(), sha=sha)
     return 0

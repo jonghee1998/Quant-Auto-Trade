@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quant import dbconn
 from quant.lab.backtest import Costs, run_backtest
 from quant.lab.cli import load_div_yield, load_prices
 from quant.lab.metrics import deflated_sharpe_excess, drawdown_in, excess_sharpe, liquidated_cagr, max_drawdown, summary
@@ -935,15 +936,14 @@ def main() -> int:
     if not url:
         print("DATABASE_URL 없음 → 실행 안 함")
         return 0
-    import psycopg
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     if any(i.strip().startswith("GC_") for i in a.ids.split(",")):          # 골든크로스 진단(설계 #247): 시도 0, 수익 계산 없음
-        with psycopg.connect(url) as conn:
+        with dbconn.connect(url) as conn:
             prices, _ = load_prices(conn)
         return _round_gc(a, prices, sha, out)
-    with psycopg.connect(url) as conn:
+    with dbconn.connect(url) as conn:
         prices, fx = load_prices(conn)
         prices = prices.loc[:, [c for c in prices.columns if prices[c].notna().any()]]
         mf = macro_panel(load_macro(conn, MACRO_SERIES), prices.index)
