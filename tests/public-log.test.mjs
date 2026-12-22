@@ -63,6 +63,7 @@ function tokenize(s) {
     const ch = s[i];
     if (q) {
       if (ch === q) q = null;
+      else if (q === '"' && ch === '\\' && i + 1 < s.length) w += s[++i]; // 큰따옴표 안: \" \\ 는 다음 글자를 단어에 넣음
       else w += ch;
     } else if (ch === '"' || ch === "'") {
       q = ch; quoted = true; has = true;
@@ -131,7 +132,10 @@ function segments(text) {
     if (L.q === "'") { L.cur += ch; if (ch === "'") L.q = null; continue; }
     if (ch === '$' && nx === '(') { open(false); i++; continue; }
     if (ch === '`') { if (L.tick) close(); else open(true); continue; }
-    if (L.q === '"') { L.cur += ch; if (ch === '"') L.q = null; continue; }
+    if (L.q === '"') {
+      if (ch === '\\' && nx !== undefined) { L.cur += ch + nx; i++; continue; }
+      L.cur += ch; if (ch === '"') L.q = null; continue;
+    }
     if (ch === '"' || ch === "'") { L.q = ch; L.cur += ch; continue; }
     if (ch === '#' && (L.cur === '' || /\s$/.test(L.cur))) break;
     if (ch === ')' && stack.length) { close(); continue; }
@@ -707,12 +711,17 @@ test('공개 로그: -o - 와 파일 출력 혼합', () => {
 });
 
 test('공개 로그: 따옴표·붙여 쓴 리다이렉션과 읽기', () => {
-  for (const r of ['>"body.html"', ">'body.html'", '>>"body.html"', '1>"body.html"', '&>"body.html"',
-    '> "body.html"', '>body.html']) {
+  for (const r of ['>"body.html"', ">'body.html'", '>>"body.html"', ">>'body.html'", '1>"body.html"',
+    "1>'body.html'", '&>"body.html"', "&>'body.html'", '> "body.html"', "> 'body.html'", '>body.html']) {
     assert.deepEqual(bad(`curl -s "$u" ${r}\nwc -c body.html`), [], r);
     assert.deepEqual(bad(`curl -s "$u" ${r}\ncat body.html`), L2, r);
-    assert.deepEqual(bad(`curl -s "$u">body.html\ncat body.html`), L2);
   }
+  for (const r of ['>body.html', '>"body.html"', ">'body.html'", '>>body.html', '1>body.html', '&>body.html']) {
+    assert.deepEqual(bad(`curl -s "$u"${r}\nwc -c body.html`), [], r);
+    assert.deepEqual(bad(`curl -s "$u"${r}\ncat body.html`), L2, r);
+  }
+  assert.deepEqual(bad('curl -s http://h/p>body.html\nwc -c body.html'), []);
+  assert.deepEqual(bad('curl -s http://h/p>body.html\ncat body.html'), L2);
   assert.deepEqual(bad('x=$(curl -s "$u" >"body.html")\ncat body.html'), L2);
   assert.deepEqual(bad(`${C}cat <"body.html"`), L2);
   assert.deepEqual(bad(`${C}wc -c <"body.html"`), []);
@@ -730,6 +739,43 @@ test('공개 로그: 따옴표 안 > 는 연산자가 아님', () => {
   assert.deepEqual(bad('curl -s "$u" 2>"body.html"\ncat body.html'), DIRECT);
   assert.deepEqual(bad(`${C}cat <<EOF\nEOF`), []);
   assert.deepEqual(bad(`${C}cat <<< body.html`), []);
+});
+
+test('공개 로그: 큰따옴표 안 이스케이프된 따옴표 뒤의 > 는 연산자가 아님', () => {
+  for (const s of [
+    'curl -s -d "{\\"q\\":\\"a>b\\"}" "$u"',
+    'curl -s -d "{\\"text\\":\\"main -> prod\\"}" "$u"',
+    'curl -s -H "x: \\"a>b\\"" "$u"',
+    'curl -s -d "{\\"q\\":\\">5\\"}" "$u" | head -c 800',
+    'curl -s -d "{\\"q\\":\\"a<b\\"}" "$u"',
+    'curl -s -d "{\\"q\\":\\"a>b\\"}" "$u" | head -c 800',
+    'curl -s "$u" -d "\\">\\""',
+  ]) assert.deepEqual(bad(s), DIRECT, s);
+  for (const g of [
+    'grep "\\"a>b\\"" body.html',
+    'grep "href=\\"x>\\"" body.html',
+    'jq "select(.s==\\"x>y\\")" body.html',
+    'awk "{print \\"a>\\" \\$1}" body.html',
+    'grep "\\"a<b\\"" body.html',
+  ]) assert.deepEqual(bad(`${C}${g}`), L2, g);
+  // 이스케이프 따옴표 뒤의 | ; 도 따옴표 안이라 조각을 나누지 않음
+  assert.deepEqual(bad('curl -s -d "{\\"a\\":\\"x|y;z\\"}" "$u"'), DIRECT);
+  assert.deepEqual(bad(`${C}grep "\\"a|b\\"" body.html`), L2);
+  // 이스케이프 따옴표가 있어도 따옴표 밖의 리다이렉션은 여전히 연산자
+  assert.deepEqual(bad('curl -s -d "{\\"q\\":1}" "$u" > body.html\nwc -c body.html'), []);
+  assert.deepEqual(bad('curl -s -d "{\\"q\\":1}" "$u" > body.html\ncat body.html'), L2);
+});
+
+test('공개 로그: 큰따옴표 안 백슬래시 경계', () => {
+  // \\ 뒤의 " 는 닫는 따옴표 → 뒤의 > 는 연산자
+  assert.deepEqual(bad('curl -s -d "a\\\\" "$u" > body.html\nwc -c body.html'), []);
+  // 작은따옴표 안의 \ 는 글자라 바로 닫힘
+  assert.deepEqual(bad("curl -s -d 'a\\' \"$u\" > body.html\nwc -c body.html"), []);
+  // 이스케이프 따옴표 연속
+  assert.deepEqual(bad('curl -s -d "\\"\\">" "$u"'), DIRECT);
+  // 닫히지 않은 따옴표·끝의 백슬래시도 던지지 않음
+  assert.doesNotThrow(() => bad('curl -s -d "a\\'));
+  assert.doesNotThrow(() => bad('curl -s -d "a\\"'));
 });
 
 test('공개 로그: 공개 실행 요약으로 덧붙이면 출력', () => {
