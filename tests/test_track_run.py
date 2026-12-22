@@ -214,9 +214,10 @@ def test_disc_run_error_is_recorded_and_not_promising(monkeypatch, tmp_path):
     register(monkeypatch, mk(score=boom))
     patch_load(monkeypatch, disc_frame())
     conn, store = FakeConn(), FakeStore()
-    assert run(conn, store, ["TK_RULE_1"], "disc", tmp_path) == 0
+    assert run(conn, store, ["TK_RULE_1"], "disc", tmp_path) == 3
     assert len(conn.results()) == 14 and all(r["metrics"]["error"] == "RuntimeError" for r in conn.results())
     assert store.puts["lab/track/TK_RULE_1/disc.json"]["promising"] is False
+    assert store.puts["lab/track/TK_RULE_1/disc.json"]["complete"] is False
 
 
 # ---------------------------------------------------------------- ②~⑥ oos
@@ -468,7 +469,7 @@ def test_align_kr_dividends_summed_over_us_holiday():
 
 def test_oos_korea_confirm_runs_with_korean_holidays(monkeypatch, tmp_path):
     kr, kd = kr_frames()
-    kr, kd = kr.iloc[5::7].copy(), kd.iloc[5::7].copy()      # 한국은 7일마다만 열림(미국 날짜 대부분이 한국 휴장)
+    kr, kd = (pd.concat([x.iloc[5::7], x.iloc[[-1]]]) for x in (kr, kd))      # 한국은 7일마다만 열림(미국 날짜 대부분이 한국 휴장), 끝은 미국 표와 같은 날
     register(monkeypatch, oos_spec(korea=True, kr_load=lambda c, st: (kr, kd, [])))
     patch_load(monkeypatch, oos_frame())
     conn, store = FakeConn(), FakeStore(disc=prom_json())
