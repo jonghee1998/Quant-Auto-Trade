@@ -1,6 +1,6 @@
 # PM 인수인계
 
-_마지막 갱신: 2026-12-19 (21차 R21X 검산 코드 · 21차 A1 설계 #556 코드 · 20차 거시 모멘텀 쌍 — 3칸 탈락·판정 #554 · 실험실 제목 번호 · 내 정보 아이콘 · lib 데이터 목록 좁히기)_
+_마지막 갱신: 2026-12-22 (인수인계·로드맵 표시 정리 · 21차 R21X 검산 코드 · 21차 A1 설계 #556 코드 · 20차 거시 모멘텀 쌍 — 3칸 탈락·판정 #554 · 실험실 제목 번호 · 내 정보 아이콘 · lib 데이터 목록 좁히기)_
 
 ## 다음 세션 시작점(2026-12-19, 21차 진행 중)
 - **21차(설계 #556, A1 가치·모멘텀·추세 점수 합치기 — 새 가족 V)**: V1_VMT가 발견(판정 #559)과 확인 R21C(2000-01~2025-06, 판정 #561)를 모두 넘음 → **주문 없는 장부 후보**(모의투자 아님). 누적 시도 678. 실시간 장부 13번째 줄로 열지는 사람 결정 — 열기 전에 판정 #561대로 실시간으로 구할 수 있는 신호(ETF 종가 모멘텀·추세, BE/ME는 파일이 실제로 올라온 날부터)로 규칙을 고정하고, '실행 가능한 신호 판 검산'(2002~2025-06, 사슬 ≤ 0이면 열지 않음)을 먼저. 근거: `docs/LAB_RESULTS.md` 21차.
@@ -97,11 +97,13 @@ _마지막 갱신: 2026-12-19 (21차 R21X 검산 코드 · 21차 A1 설계 #556 
     - 코드: `quant/kr/`(panel·lab·experiments 1~4·backfill·fund_backfill·run), 워크플로 `kr-backfill`·`kr-fund-backfill`·`lab-kr`(ids에 K2/K3/K4를 넣으면 그 차수, 빈칸은 1차). 자료는 R2 `kr/px`(2020-01~, 일별 전 종목)·`kr/fund`·`kr/corp`. 앞으로의 한국 측정은 V 패널(`Panel.build(px, traded_by="volume")`)이 기준.
     - 사람 결정이 필요한 것(판정 #140): ① 2020년 이전 한국 시세(사라진 종목 포함)를 구할지 — 유일한 새 증거. 후보: KRX OPEN API(인증키 신청 필요), KRX 정보데이터시스템(로그인 필요). 못 구하면 한국 종목 트랙은 쉰다 ② 주문 없는 장부를 쌓을지(되돌리지 않는 전체 보유·시총 가중·100종목 짝·거르기(참고)·S&P 원화를 나란히; 종목 목록은 공개 저장소·로그에 남기지 않고 DB에만) ③ 한국 종목 길을 계속 팔지, S&P 중심으로 돌아갈지 ④ 실적·가치 규칙을 다시 보려면 OpenDART 정정 공시 원본 접수번호 대조가 먼저.
     - PM이 할 수 있는 도구 손질(새 실험 전에): t는 보통 t와 Newey-West 중 작은 값, DSR 분산을 라운드마다 같은 방법으로, 금액 장부(`drift_book`)의 현금을 양쪽 같게, 거래량 0인데 등락률이 있는 4,267줄의 원인, 배당 자료.
+        - 완료(`quant/kr/lab.py`): t값(보통 t와 Newey-West 중 작은 값 — 판정용 t)과 금액 장부(`drift_book`·짝 장부). 나머지(DSR 분산 통일·거래량 0 등락률 원인·배당 자료)는 남음.
 -1. 실험실 8차(설계 #109 → 판정 #114) 끝 — 14개 모두 탈락, 검증 안 엶, 누적 시도 205. 다음은 판정 #114의 후속(P 묶음을 SHY 대비 초과수익 샤프·하루 늦춘 체결로 한 번만 다시 재기, 느린 변동성 규칙 확인)을 Fable 설계로 받은 뒤 진행. 변동성 예측 갈래는 닫음.
 0. 실험실: 7차(설계 #93 → 판정 #96) 끝 — 9개 모두 탈락, 검증 안 엶. 누적 시도 92. 다음은 판정 #96 순서: #74(미국 종목 순위 모델) 백필이 끝나면 0단계 관문 확인 → 국내 갈아타기는 새 자료 출처가 있을 때만(#92) → 목표 재정의는 사용자 결정. 갈아타기류는 '세금 0' 조건에서 정적 보유를 먼저 이겨야 한다.
 1. 사람: 완료 — Cloudflare Workers 배포(0.13)·Neon/R2(0.17)·Tiingo·FRED·공공데이터포털·Finnhub·OpenDART 키 등록(근거: docs/roadmap.json 0.13·0.14·0.17 note, PR #520). 남은 사람 일은 두 가지: (가) NAVER_CLIENT_ID·NAVER_CLIENT_SECRET 등록(선택, 없으면 네이버 뉴스만 건너뜀), (나) SEC_USER_AGENT 등록 확인 대기(docs/roadmap.json 0.14 note에 등록 완료 근거가 없고 docs/ORCH_MANUAL.md·quant/ingest/run.py가 계속 쓰는 설정이라 완료로 적지 않음 — docs/roadmap.json 0.14 note에도 남은 것으로 적음). 참고: 배포 경로는 Actions `deploy-cf` 수동 실행(Run workflow) 또는 화면 관련 경로의 main 푸시.
 2. PM: 키가 들어오면 `ingest` 수동 실행(days=400) → `lab-run trend_filter dev`로 첫 실측 → 결과를 투자 탭에 연결.
 3. 엔진 가동 후 계획: 휴장일 달력, 한국 지수·업종, 화면의 종목 상세(통계·재무) 실데이터, 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
+    - 완료(`quant/market_calendar.py`·`quant/kr_calendar.py`·`quant/ingest/krx.py`·`lib/detail.ts`): 휴장일 달력, 한국 지수·업종, 종목 상세 실데이터. 남은 것: 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
 4. PM PR(보호 경로): `.github/workflows/deploy-cf.yml` 48줄 로그의 옛 빈 데이터 문구를 "데이터 연결 중으로 표시"로 고치기. 같은 PR에서 deploy-cf.yml 58줄의 실패 응답 본문 출력 제거(경로·HTTP 상태만 남김), codex-login.yml의 로그인 승인 코드 공개 출력 문제 정리.
     - 반영됨(run #200): 로드맵 0단계 요약에 0.18 보안 검증·외부 PR 승인 확인 추가, 0.7·0.8·0.9 항목별 완료 근거 형식 검사(note를 ' · '로 나눈 독립 필드 하나가 형식과 통째로 일치해야 함, `tests/roadmap.test.mjs`), `docs/ORCH_MANUAL.md` '공개 로그 규칙' 절과 그 검사(`tests/docs-sync.test.mjs`). 위 PM PR 내용은 그대로 남아 있다.
     - 반영됨(run #489): 로드맵 0.5 note를 `@engine-stable` 호출 구조로 고침(옛 고정 엔진 버전 표기 삭제), 0.4 note에서 필수 test 확인과 pii·screens·db 추가 필수 검사 권장(적용 여부 미확인)을 구분, 0.5 표기 검사 `engineNoteProblems`(`tests/roadmap.test.mjs`).
@@ -112,6 +114,7 @@ _마지막 갱신: 2026-12-19 (21차 R21X 검산 코드 · 21차 A1 설계 #556 
     - 반영됨(이 계획): securityStatusProblems가 codex-login 승인 코드 표시만 남아도 0.18 done/na를 거부(tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
     - 반영됨(이 계획): 공개 로그 검사 OUT_CMDS에 변환 명령 tr·cut·sort·uniq·rev·fold·jq·base64·xxd·od 추가(sort -o/--output은 제외, uniq IN OUT은 과잉 탐지 허용), 지원·비지원 사례 테스트(tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
     - 반영됨(이 계획): 공개 로그 검사 curlOutputs가 짧은 옵션 묶음(-so·-obody.html·-sO, 값 받는 옵션 CURL_SHORT_ARG 뒤는 출력 아님)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>) 파일도 응답 파일로 추적(파이프 뒤 리다이렉션·--output-dir·-D·-o -는 범위 밖, tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
+    - 반영됨(run #634 스텝 2): 위 '-o -는 범위 밖'은 해소 — 공개 로그 검사가 `-o -`·`/dev/stdout`·`$GITHUB_STEP_SUMMARY`로 나가는 curl 출력과 따옴표가 붙은 리다이렉션도 검사한다(tests/public-log.test.mjs).
     - 반영됨(run #634): 브리프·실험실·한국 종목·장부 명령의 DB 접속 24곳을 `quant/dbconn.py`로 바꿔 접속 오류 원문(호스트·사용자 이름)이 공개 로그에 나오지 않음. `quant/` 전체에서 감싸지 않은 psycopg 접속을 막는 검사 추가(`tests/test_dbconn.py`). 시도 0·누적 시도 678 그대로. deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
 
 ## 계획 작성 체크리스트
