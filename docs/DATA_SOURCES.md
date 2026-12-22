@@ -41,6 +41,7 @@
 `OPENDART_KEY`는 재무 수집(`quant/kr/fund_backfill.py`)과 정정공시 대조(`quant/kr/revisions.py`)가 같이 쓴다.
 
 HTTP 실패 기록(로그·`ingest_runs.error`)에는 소스 이름·HTTP 상태·응답 속 대문자 오류 코드(최대 3개)만 남고, 응답 본문과 요청 값(키)은 남지 않는다(`quant/ingest/http.py`: 본문을 먼저 가린 뒤 코드를 뽑고, 키 조각과 겹치는 코드는 버린다).
+공공데이터포털 시세 응답(지수·종목·ETF)은 `quant/ingest/sources.py`의 `kr_page` 한 곳에서 읽는다: header의 결과 코드가 '00'이 아니면 실패(메시지에는 소스 이름과 결과 코드만 — `resultMsg`·본문은 남기지 않음)이고, '03'(자료 없음)은 1쪽일 때만 빈 결과다. totalCount가 없거나 숫자가 아니면 실패이고, 줄 수가 totalCount보다 모자라 목록이 잘린 응답도 실패다. 2쪽부터 1쪽과 totalCount가 달라지면 실패이고, totalCount 0은 1쪽일 때만 휴장일로 본다 — 읽기 오류를 '자료 없음'이나 성공으로 치지 않는다.
 매일 도는 수집(`quant/ingest/run.py`)·요약(`quant/snapshot.py`)과 브리프·실험실·한국 종목·장부 명령은 DB 접속을 `quant/dbconn.py`로 열고, `quant/ingest/`의 점검 명령은 접속을 감싸 종류만 찍는다. 어느 쪽이든 접속이 실패하면 'DB 연결 실패(예외 종류)'만 남기고 접속 오류 원문(호스트·사용자 이름)은 로그에 남기지 않는다(`quant/` 전체를 `tests/test_dbconn.py`가 확인).
 수집 도중 DB 연결이 끊기면(Neon 무료 DB는 5분쯤 요청이 없으면 잠들며 열어 둔 연결을 끊는다 — 공시처럼 한 작업이 5분 넘게 걸릴 때. 2026-12-13·11-30 실패 원인) `run.py`가 새로 연결해 그 작업의 저장부터 다시 한다(로그 'DB 연결이 끊겨 다시 연결함', 끝에 횟수). 한 실행에서 최대 5번까지만 다시 붙고, 연결이 멀쩡한데 저장이 실패한 경우(자료 문제)는 다시 연결하지 않고 그 작업만 실패로 남긴다(`dbconn.is_lost`, 테스트 `tests/test_ingest.py`).
 
