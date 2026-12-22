@@ -20,7 +20,8 @@ SEEDS = tuple(20261222 + i for i in range(5))
 GB = {"learning_rate": 0.05, "subsample": 0.7, "min_samples_leaf": 20}
 ML5_BASE = {"max_depth": 2, "n_estimators": 100}      # ML_5는 ML_2 기본 모델(깊이 2·100그루)
 ROUND_TRIP = 0.0036                                    # 왕복 비용(보유 보너스 단위)
-_MEMO: list = []
+_MEMO: dict = {}
+MEMO_MAX = 160          # 한 칸(판)의 학습 해 수(최대 약 100)를 기본 판·이웃 두 판이 이어 돌아도 다 담는다
 
 
 def _int(knobs, name):
@@ -79,12 +80,12 @@ def _stamp(train_data) -> tuple:
 def fit_ml5(train_data, knobs, ctx):
     """보너스(bonus_k)는 점수에서만 쓰므로 모델은 조절값과 무관 — 같은 해·판의 이웃 실행이 다시 학습하지 않는다."""
     key = (ctx["rebal"], ctx["train"], str(ctx["tr_s"]), str(ctx["tr_e"]), _stamp(train_data))
-    for k, m in _MEMO:
-        if k == key:
-            return m
+    if key in _MEMO:
+        return _MEMO[key]
     m = fit_gbr(train_data, ML5_BASE, ctx)
-    _MEMO.append((key, m))
-    del _MEMO[:-4]
+    _MEMO[key] = m
+    while len(_MEMO) > MEMO_MAX:                 # 가장 오래된 것부터 버림
+        _MEMO.pop(next(iter(_MEMO)))
     return m
 
 

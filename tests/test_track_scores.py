@@ -220,6 +220,23 @@ def test_ml5_bonus_only_for_held():
     assert SM.fit_ml5(td, {"bonus_k": 2}, ctx) is SM.fit_ml5(td, {"bonus_k": 4}, ctx)
 
 
+def test_ml5_memo_keeps_models_across_neighbor_runs(monkeypatch):
+    """기본 판이 한 칸의 모든 해를 끝낸 뒤 이웃이 첫 해부터 다시 와도 다시 학습하지 않는다(48해 넘는 칸 포함)."""
+    monkeypatch.setattr(SM, "_MEMO", {})
+    calls = []
+    monkeypatch.setattr(SM, "fit_gbr", lambda td, kn, ctx: calls.append(ctx["tr_e"]) or {"y": ctx["tr_e"]})
+    years = range(1900, 1900 + 60)
+
+    def ctx(y):
+        return {"rebal": "M", "h": 1, "train": "all", "feature_start": None, "tr_s": pd.Timestamp("1880-01-31"), "tr_e": pd.Timestamp(f"{y}-11-30")}
+    base = [SM.fit_ml5({}, {"bonus_k": 2}, ctx(y)) for y in years]
+    nb = [SM.fit_ml5({}, {"bonus_k": 4}, ctx(y)) for y in years]
+    assert len(calls) == 60 and all(a is b for a, b in zip(base, nb))
+    for _ in range(SM.MEMO_MAX + 5):                      # 상한을 넘으면 오래된 것부터 버려 메모리가 끝없이 늘지 않는다
+        SM.fit_ml5({}, {"bonus_k": 2}, {**ctx(1900), "tr_s": pd.Timestamp(f"1880-01-{len(calls) % 28 + 1:02d}"), "rebal": f"M{len(calls)}"})
+    assert len(SM._MEMO) <= SM.MEMO_MAX
+
+
 # ---------------------------------------------------------------- ⑦ RULE_1 disc 14줄
 
 def _fake_b6_frame():
