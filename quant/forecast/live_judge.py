@@ -499,8 +499,8 @@ def main() -> int:
         if etf is not None:
             prices['etf'] = etf
         if os.environ.get('DATABASE_URL'):
-            import psycopg
-            with psycopg.connect(os.environ['DATABASE_URL']) as conn:
+            from quant import dbconn
+            with dbconn.connect(os.environ['DATABASE_URL']) as conn:
                 inp = R10.load_inputs(conn, store)
             t = r10_table(inp, as_of)
             if t is not None:

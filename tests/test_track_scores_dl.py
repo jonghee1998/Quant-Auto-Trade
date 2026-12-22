@@ -299,6 +299,22 @@ def test_etc5_reads_real_ml2_dl4_caches_with_different_fingerprints(monkeypatch,
     assert len(conn.results("disc")) == before + 5 and all(r["metrics"]["error"] is None for r in conn.results("disc")[before:])
 
 
+def test_etc5_reads_code_keyed_ingredients_across_commits(monkeypatch, tmp_path):
+    """재료를 커밋 c1에서 코드 지문으로 재고, 문서만 바뀐 c2에서 ETC_5를 돌려도 재료의 예측 저장을 읽는다."""
+    _etc_world(monkeypatch)
+    conn, store, code = TRN.FakeConn(), MultiStore(), "src-aaaaaaaaaaaa"
+    assert TR.run(conn, store, ["TK_ML_2@M_y5", "TK_DL_4@M_y5"], "disc", "c1", tmp_path, lambda s: None, code) == 0
+    n = len(conn.results("disc"))
+    for tid in SE.INGREDIENTS:
+        info_key, _ = SE.cell_info(store, tid, ("M", "y5"), "disc", "")
+        ident = store.puts[f"lab/track/{tid}/disc.json"]["cells"][f"{tid}_M_y5"]["ident"]
+        assert info_key == f"{code}|{ident['data']}"                          # 재료의 저장 키 = 코드 지문 + 자료(커밋 sha 아님)
+    assert TR.run(conn, store, ["TK_ETC_5@M_y5"], "disc", "c2", tmp_path, lambda s: None, code) == 0
+    rows = conn.results("disc")[n:]
+    assert len(rows) == 5 and all(r["metrics"]["error"] is None and r["metrics"]["n_windows"] > 0 for r in rows)
+    assert {r["code_version"] for r in rows} == {"c2"} and "TK_ETC_5_M_y5" in store.puts["lab/track/TK_ETC_5/disc.json"]["cells"]
+
+
 def test_etc5_windows_limited_to_ingredient_years(monkeypatch, tmp_path):
     ml2, dl4, etc = _etc_world(monkeypatch)
     conn, store = TRN.FakeConn(), MultiStore()

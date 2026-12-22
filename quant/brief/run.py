@@ -13,6 +13,8 @@ import json
 import os
 from pathlib import Path
 
+from quant import dbconn
+
 from .core import (SCORE_COLS, BriefError, check_main, check_why, cluster_news, match_news, merge, rules_version, score_counts, score_rows, split_parts,
                    trend_targets)
 
@@ -448,8 +450,7 @@ def main() -> int:
     ap.add_argument("--skip-if-done", action="store_true", help="이 날짜 데이터로 이미 썼으면 건너뜀(예약 실행)")
     ap.add_argument("--reason", default=None, help="score-eval: 잠금이 이미 있는데 다시 돌려야 할 때 사람이 적는 이유(장부에 남는다)")
     a = ap.parse_args()
-    import psycopg
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
         if a.cmd == "score-eval":
             return score_eval(conn, reason=a.reason)
         if a.cmd == "prepare":

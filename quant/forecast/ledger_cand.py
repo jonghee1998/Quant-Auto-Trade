@@ -25,6 +25,8 @@ import subprocess
 import numpy as np
 import pandas as pd
 
+from quant import dbconn
+
 from . import round10 as R10
 
 VERSION = "v1"
@@ -198,12 +200,10 @@ def main() -> int:
     if not os.environ.get("DATABASE_URL"):
         print("DATABASE_URL 없음 → 건너뜀(SPY·환율이 DB에 있다)")
         return 0
-    import psycopg
-
     from quant.kr import krx_index as KI
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
     store = R2()
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
         inp = R10.load_inputs(conn, store)
     record(inp, [KI.load_names(store, n) for n in NAMES], store, sha=sha)
     return 0

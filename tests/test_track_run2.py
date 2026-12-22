@@ -230,7 +230,12 @@ def test_pair_lookup_missing_counterpart_is_none(monkeypatch, tmp_path):
     assert run(FakeConn(), store, ["TK_RULE_1"], "disc", tmp_path) == 0
     ro = store.puts["lab/track/TK_RULE_1/disc.json"]["cells"]["TK_RULE_1_M_rule"]["report_only"]
     assert ro["pairs"] == {"TK_RULE_2": None, "TK_RULE_9": None} and "덧붙임 효과 없음" not in ro["badges"]
-    store2 = Store2(raise_get=True)                                                                                  # 읽기 실패도 모름
+    class PairBoom(Store2):                                                                                          # 읽기 실패도 모름(상대의 disc.json만 못 읽음)
+        def get_json(self, key, default=None):
+            if key == "lab/track/TK_RULE_2/disc.json":
+                raise RuntimeError("읽기 실패(가짜)")
+            return super().get_json(key, default)
+    store2 = PairBoom()
     assert run(FakeConn(), store2, ["TK_RULE_1"], "disc", tmp_path) == 0
     assert store2.puts["lab/track/TK_RULE_1/disc.json"]["cells"]["TK_RULE_1_M_rule"]["report_only"]["pairs"]["TK_RULE_2"] is None
 
@@ -597,11 +602,12 @@ def test_kr_run_passes_at_and_gates_ids(monkeypatch, tmp_path):
     monkeypatch.setattr(KR, "configured", lambda: True)
     monkeypatch.setattr(KR, "R2", lambda: "store")
     monkeypatch.setattr(psycopg, "connect", lambda url: "conn")
-    monkeypatch.setattr(TR, "run", lambda conn, store, ids, stage, sha, out, log: got.update(a=ids) or 0)
+    monkeypatch.setattr(TR, "run", lambda conn, store, ids, stage, sha, out, log, code: got.update(a=ids, code=code) or 0)
     monkeypatch.setenv("DATABASE_URL", "postgres://fake")
     for ids in ("TK_DL_3@M_all,TK_RULE_1", "TK_GATES"):
         monkeypatch.setattr(sys, "argv", ["x", "--mode", "run", "--period", "dev", "--ids", ids, "--out", str(tmp_path)])
         assert KR.main() == 0 and got["a"] == ids.split(",")
+        assert got.pop("code").startswith("src-")
 
 
 def test_public_outputs_have_no_six_digit_code(monkeypatch, tmp_path):
