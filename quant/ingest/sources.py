@@ -5,6 +5,7 @@ import hashlib
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import html
+import math
 import re
 from typing import Any
 
@@ -31,19 +32,28 @@ def url_hash(url: str) -> str:
 
 
 # ---------------------------------------------------------------- 미국 일봉: Tiingo
-def tiingo_daily(fetch: Fetch, ticker: str, start: date, end: date, token: str) -> list[dict]:
+def tiingo_daily(fetch: Fetch, ticker: str, start: date, end: date, token: str, strict_adj: bool = False) -> list[dict]:
+    """strict_adj: 수정 종가를 못 읽은 줄이 하나라도 있으면 HttpError(기본은 계수 1.0으로 둔다).
+    매일 수집은 이 계수로 옛 줄 전체를 이어 고치므로(store.rescale_us_adj) 모르는 값을 1.0으로 치면 안 된다."""
     data = get_json(fetch, f"https://api.tiingo.com/tiingo/daily/{ticker.lower()}/prices",
                     {"startDate": start.isoformat(), "endDate": end.isoformat(), "format": "json"},
                     {"Authorization": f"Token {token}"}, source="tiingo")
-    rows = []
+    if strict_adj and (not isinstance(data, list) or not all(isinstance(d, dict) for d in data)):
+        raise HttpError("tiingo: 응답 모양 이상")  # 본문은 넣지 않는다
+    rows, bad = [], 0
     for d in data or []:
         close, adj = _num(d.get("close")), _num(d.get("adjClose"))
         if close is None or close <= 0:
+            continue
+        if strict_adj and not (adj is not None and 0 < adj < math.inf and 0 < adj / close < math.inf):
+            bad += 1
             continue
         rows.append({"market": "US", "code": ticker.upper(), "date": d["date"][:10],
                      "open": _num(d.get("open")), "high": _num(d.get("high")), "low": _num(d.get("low")),
                      "close": close, "adj_factor": (adj / close) if adj else 1.0,
                      "volume": _num(d.get("volume")), "source": "tiingo"})
+    if bad:
+        raise HttpError(f"tiingo: 수정 종가를 못 읽은 줄 {bad}개")
     return rows
 
 
