@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses as _dc
 import datetime as _dt
+import hashlib
 import json
 import math
 import os
@@ -270,6 +271,34 @@ def _wrap_score(spec, fn, **kw):
     return _dc.replace(spec, score=sc, **kw)
 
 
+def _pair_cell_name(pid, cell):
+    """짝 상대 테스트 pid에서 내 판(rebal, train)과 맞는 판 이름. 상대가 룰(train 없음)이면 같은 rebal의 'rule' 판,
+    상대에 내 train이 있으면 같은 train, 룰인 내가 ML 판을 짝으로 두면(맞는 판 없음) None. 상대가 등록돼 있지 않으면 같은 꼴로 이름만 만든다."""
+    rebal, train = cell
+    other = SP.REGISTRY.get(pid)
+    if other is None:
+        return V.cell_name(pid, rebal, train)
+    if rebal not in other.rebal:
+        return None
+    if other.train is None:
+        return V.cell_name(pid, rebal, None)
+    return V.cell_name(pid, rebal, train) if train in other.train else None
+
+
+def _fingerprint(sd) -> str:
+    """점수·학습 자료(표 전부)의 지문 — 자료가 고쳐지면 달라진다(예측 저장·'@' 합치기의 키)."""
+    h = hashlib.sha1()
+    for k in sorted(sd):
+        v = sd[k]
+        h.update(str(k).encode())
+        if isinstance(v, (pd.DataFrame, pd.Series)):
+            h.update(str(list(v.columns) if isinstance(v, pd.DataFrame) else v.name).encode() + str(len(v)).encode())
+            h.update(pd.util.hash_pandas_object(v, index=True).to_numpy().tobytes())
+        else:
+            h.update(repr(v).encode())
+    return h.hexdigest()[:12]
+
+
 def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table, name) -> dict:
     """보고만 항목(규칙 8 H) — 장부에 줄을 남기지 않는다. 못 만든 것은 None(판정에 안 씀)."""
     no_drop = eq = None
@@ -285,7 +314,11 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
     pairs, means = {}, {}
     for pid in spec.pair_with:
         try:
-            w = {int(k): float(v) for k, v in store.get_json(f"lab/track/{pid}/disc.json", None)["cells"][name]["windows"].items() if v is not None}
+            other = _pair_cell_name(pid, cell)
+            js = store.get_json(f"lab/track/{pid}/disc.json", None)
+            if other is None or not isinstance(js, dict) or js.get("id") != pid:
+                raise KeyError(pid)
+            w = {int(k): float(v) for k, v in js["cells"][other]["windows"].items() if v is not None}
             pairs[pid] = RP.paired(mine, w)
             ys = set(mine) & set(w)
             means[pid] = sum(w[y] for y in ys) / len(ys) if ys else None
@@ -335,13 +368,16 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
     reg = DbRegistry(conn)
     dv = _data_version(meta)
     score_data = {"rets": rets, "fx": fx, "div": div, **extra}
+    fp = _fingerprint(score_data)
+    ident = {"sha": sha, "knobs": CA.knob_hash(spec.knobs), "data": f"{dv}|{fp}"}
+    old = {k: v for k, v in old.items() if v.get("ident") == ident}      # 코드·조절값·자료가 다른 옛 판은 이어 쓰지 않는다(다시 돌려야 함)
     base = {k: v[0] for k, v in spec.knobs.items()}
     res, lines = {}, []
     for cell in cells:
         name = V.cell_name(spec.id, *cell)
 
         def run_one(rec_name, values, extra):
-            table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, sha, ""))
+            table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, f"{sha}|{ident['data']}", ""))
             mean = V.train_mean(table)
             rep = V.report(table, n_trials=n_trials)
             reg.add(Experiment(rec_name, spec.hypothesis, {"id": spec.id, "rebal": cell[0], "train": cell[1] or "rule", "knobs": values, **extra},
@@ -354,7 +390,7 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
             nb[nm] = m
         promising = V.is_promising(mean, list(nb.values()))
         ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name)
-        res[name] = {"mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err,
+        res[name] = {"ident": ident, "mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err,
                      "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in rep.items()},
                      "windows": {str(y): _n(v) for y, v in RP.diffs_by_year(tbl).items()}, "report_only": ro}
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
@@ -492,7 +528,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
     first_valid = {c: rets[t].first_valid_index() for c, t in ({"SPX": "SPY", **spec.etf_map}.items() if spec.etf_map and "SPY" in rets.columns else {})} if etf_book is not None else {}
     etf_book_kr = _etf_rets(spec, rets_kr)[0] if spec.korea and spec.etf_map else None
     base = {k: v[0] for k, v in spec.knobs.items()}
-    res, lines = {}, []
+    res, lines, fps = {}, [], {}
     for cell in cells:
         name = V.cell_name(spec.id, *cell)
         row = {}
@@ -501,7 +537,10 @@ def _oos(conn, store, spec, sha, out, log) -> int:
             if book is None or sd is None:
                 return float("nan"), None, WAIT
             ctag = {"US_BOWL": "", "US_ETF": "etf", "KR": "kr"}[tag]
-            table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, sha, ctag))
+            fkey = id(sd)
+            if fkey not in fps:
+                fps[fkey] = _fingerprint(sd)
+            table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, f"{sha}|{dv}|{fps[fkey]}", ctag))
             mean = V.train_mean(table)
             reg.add(Experiment(f"{spec.id}_OOS_{tag}_{cell[0]}_{cell[1] or 'rule'}", spec.hypothesis, {"id": spec.id, "knobs": base, "rerun_reason": reason},
                                period, dv, sha, {"mean": _n(mean), "n_windows": len(table), "error": err}, False))

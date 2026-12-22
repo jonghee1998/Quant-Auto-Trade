@@ -137,14 +137,20 @@ def test_report_only_items_in_json_ledger_lines_unchanged(monkeypatch, tmp_path)
     TRN.register(monkeypatch, TRN.mk("TK_RULE_2"))
     TRN.patch_load(monkeypatch, strong_frame())
     conn, store = FakeConn(), Store2()
-    store.puts["lab/track/TK_RULE_2/disc.json"] = {"cells": {"TK_RULE_1_M_rule": {"windows": {"1997": 0.01}}}}
+    assert run(conn, store, ["TK_RULE_2"], "disc", tmp_path) == 0                                # 상대를 실제로 먼저 돌려 disc.json을 만든다
+    conn = FakeConn()
     assert run(conn, store, ["TK_RULE_1"], "disc", tmp_path) == 0
     assert len(conn.results()) == 14 and conn.locks() == []                                     # 판 + 이웃만(보고만은 줄로 세지 않음)
     assert {r["strategy"] for r in conn.results()} == {n for n in (r["strategy"] for r in conn.results())}
     js = store.puts["lab/track/TK_RULE_1/disc.json"]
     ro = js["cells"]["TK_RULE_1_M_rule"]["report_only"]
     assert {"nw_t", "no_drop_mean", "vs_equal_hold", "pairs", "badges"} <= set(ro)
-    assert ro["vs_equal_hold"]["n"] == 1 and ro["pairs"]["TK_RULE_2"]["n"] == 1 and "이미 본 구간" in ro["badges"]
+    other = store.puts["lab/track/TK_RULE_2/disc.json"]["cells"]["TK_RULE_2_M_rule"]["windows"]
+    mine = js["cells"]["TK_RULE_1_M_rule"]["windows"]
+    ys = sorted(set(mine) & set(other))
+    assert ro["vs_equal_hold"]["n"] >= 1 and ro["pairs"]["TK_RULE_2"] is not None and "이미 본 구간" in ro["badges"]
+    assert ro["pairs"]["TK_RULE_2"]["n"] == len(ys) > 0
+    assert ro["pairs"]["TK_RULE_2"]["mean"] == pytest.approx(sum(mine[y] - other[y] for y in ys) / len(ys))      # 손 계산 값
     assert js["n_trials"] == 14 + js["prior_trials"]
     json_text = (tmp_path / "track-TK_RULE_1-disc.json").read_text(encoding="utf-8")
     assert "NaN" not in json_text
@@ -163,6 +169,70 @@ def test_pair_compare_and_badges():
     tab = [{"year": 2000, "diff": 0.1}, {"year": 2010, "diff": 0.3}, {"year": 2015, "diff": 0.5}]
     assert RP.common_window_mean(tab, {"A": pd.Timestamp("2005-01-01")}) == pytest.approx(0.4)
     assert RP.common_window_mean(tab, {"A": None}) is None
+
+
+def _windows(store, tid, cell):
+    return store.puts[f"lab/track/{tid}/disc.json"]["cells"][cell]["windows"]
+
+
+def test_pair_lookup_uses_counterpart_cell_name(monkeypatch, tmp_path):
+    """RULE_3 − RULE_1: 상대 disc.json의 판 이름은 상대 id로 만든 것 — 손으로 바꾼 값으로 평균을 확인."""
+    TRN.register(monkeypatch, TRN.mk("TK_RULE_1", score=TRN.score_bowl))
+    TRN.register(monkeypatch, TRN.mk("TK_RULE_3", score=TRN.score_bowl, pair_with=("TK_RULE_1",)))
+    TRN.patch_load(monkeypatch, strong_frame())
+    store = Store2()
+    assert run(FakeConn(), store, ["TK_RULE_1"], "disc", tmp_path) == 0
+    for c in ("TK_RULE_1_M_rule", "TK_RULE_1_Q_rule"):
+        store.puts["lab/track/TK_RULE_1/disc.json"]["cells"][c]["windows"] = {y: 0.01 for y in _windows(store, "TK_RULE_1", c)}
+    assert run(FakeConn(), store, ["TK_RULE_3"], "disc", tmp_path) == 0
+    for rb in ("M", "Q"):
+        ro = store.puts["lab/track/TK_RULE_3/disc.json"]["cells"][f"TK_RULE_3_{rb}_rule"]["report_only"]
+        w = _windows(store, "TK_RULE_3", f"TK_RULE_3_{rb}_rule")
+        assert ro["pairs"]["TK_RULE_1"]["n"] == len(w) > 0
+        assert ro["pairs"]["TK_RULE_1"]["mean"] == pytest.approx(sum(w.values()) / len(w) - 0.01)
+
+
+def test_pair_rule_ml_cell_mapping_and_best(monkeypatch, tmp_path):
+    TRN.register(monkeypatch, TRN.mk("TK_RULE_1", score=TRN.score_bowl))
+    TRN.register(monkeypatch, TRN.mk("TK_RULE_2", score=TRN.score_bowl))
+    TRN.register(monkeypatch, TRN.mk("TK_ETC_1", "etc", train=("all", "y10", "y5"), score=TRN.score_bowl))
+    TRN.register(monkeypatch, TRN.mk("TK_ETC_2", "etc", train=("all", "y10", "y5"), score=TRN.score_bowl,
+                                     pair_with=("TK_RULE_1", "TK_RULE_2", "TK_ETC_1")))
+    TRN.patch_load(monkeypatch, strong_frame())
+    store = Store2()
+    for tid in ("TK_RULE_1", "TK_RULE_2", "TK_ETC_1"):
+        assert run(FakeConn(), store, [tid], "disc", tmp_path) == 0
+    val = {"TK_RULE_1": 0.0, "TK_RULE_2": 0.5, "TK_ETC_1": 0.25}
+    cells = {"TK_RULE_1": "TK_RULE_1_M_rule", "TK_RULE_2": "TK_RULE_2_M_rule", "TK_ETC_1": "TK_ETC_1_M_y10"}
+    for tid in cells:
+        cs = store.puts[f"lab/track/{tid}/disc.json"]["cells"]
+        for k in cs:
+            cs[k]["windows"] = {y: (val[tid] if k == cells[tid] else 9.0) for y in cs[k]["windows"]}      # 맞는 판만 손으로 정한 값, 나머지 판은 9.0
+    assert run(FakeConn(), store, ["TK_ETC_2@M_y10"], "disc", tmp_path) == 0
+    ro = store.puts["lab/track/TK_ETC_2/disc.json"]["cells"]["TK_ETC_2_M_y10"]["report_only"]
+    w = _windows(store, "TK_ETC_2", "TK_ETC_2_M_y10")
+    m = sum(w.values()) / len(w)
+    assert ro["pairs"]["TK_RULE_1"]["mean"] == pytest.approx(m - 0.0)                  # 룰 상대: 같은 rebal의 'rule' 판
+    assert ro["pairs"]["TK_RULE_2"]["mean"] == pytest.approx(m - 0.5)
+    assert ro["pairs"]["TK_ETC_1"]["mean"] == pytest.approx(m - 0.25)                  # ML 상대: 같은 train(y10) 판(M_all의 9.0이 아님)
+    assert ro["pairs"]["best"]["id"] == "TK_RULE_2" and ro["pairs"]["best"]["mean"] == pytest.approx(m - 0.5)
+    assert ("덧붙임 효과 없음" in ro["badges"]) is (m - 0.5 <= 0)
+    # 룰인 내가 ML 판을 짝으로 두면 맞는 판이 없다 → 모름(None)
+    assert TR._pair_cell_name("TK_ETC_1", ("M", None)) is None and TR._pair_cell_name("TK_RULE_1", ("Q", "y5")) == "TK_RULE_1_Q_rule"
+
+
+def test_pair_lookup_missing_counterpart_is_none(monkeypatch, tmp_path):
+    TRN.register(monkeypatch, TRN.mk("TK_RULE_1", score=TRN.score_bowl, pair_with=("TK_RULE_2", "TK_RULE_9")))
+    TRN.register(monkeypatch, TRN.mk("TK_RULE_2"))
+    TRN.patch_load(monkeypatch, strong_frame())
+    store = Store2()
+    store.puts["lab/track/TK_RULE_2/disc.json"] = {"id": "TK_RULE_2", "cells": {"TK_RULE_1_M_rule": {"windows": {"1997": 0.5}}}}   # 자기 id로 만든 틀린 이름은 못 찾음
+    assert run(FakeConn(), store, ["TK_RULE_1"], "disc", tmp_path) == 0
+    ro = store.puts["lab/track/TK_RULE_1/disc.json"]["cells"]["TK_RULE_1_M_rule"]["report_only"]
+    assert ro["pairs"] == {"TK_RULE_2": None, "TK_RULE_9": None} and "덧붙임 효과 없음" not in ro["badges"]
+    store2 = Store2(raise_get=True)                                                                                  # 읽기 실패도 모름
+    assert run(FakeConn(), store2, ["TK_RULE_1"], "disc", tmp_path) == 0
+    assert store2.puts["lab/track/TK_RULE_1/disc.json"]["cells"]["TK_RULE_1_M_rule"]["report_only"]["pairs"]["TK_RULE_2"] is None
 
 
 # ---------------------------------------------------------------- ④ Newey-West t(시차 2)
@@ -249,6 +319,35 @@ def test_bare_id_with_at_runs_all_cells(monkeypatch, tmp_path):
     assert len(conn.results()) == 42 and store.puts["lab/track/TK_ETC_1/disc.json"]["complete"] is True
 
 
+def test_at_merge_drops_stale_cells(monkeypatch, tmp_path):
+    """코드(sha)·조절값·자료가 다른 옛 판은 '@' 합치기에서 버려진다 — 새 sha 딱지를 달고 complete·promising이 되면 안 됨."""
+    conn = FakeConn()
+
+    def go(store, ids, sha="a", spec=None, frame=None):
+        TRN.register(monkeypatch, spec or etc_spec())
+        TRN.patch_load(monkeypatch, frame or strong_frame())
+        assert run(conn, store, ids, "disc", tmp_path, sha) == 0
+        return store.puts["lab/track/TK_ETC_1/disc.json"]
+
+    base_cells = [f"@{c}" for c in CELLS6]
+    for label, kw in (("sha", {"sha": "b"}), ("조절값", {"spec": etc_spec(knobs={"a": (2, 1, 3), "b": (5, 4, 6), "c": (0.7, 0.4, 0.6)})}),
+                      ("자료", {"frame": TRN.synth("1996-12-01", "1999-12-31", bowl_drift=0.003, seed=7)})):
+        store = Store2()
+        go(store, [f"TK_ETC_1{c}" for c in base_cells[:-1]])                                        # 5판을 옛 설정으로
+        js = go(store, [f"TK_ETC_1{base_cells[-1]}"], **kw)                                       # 마지막 판을 새 설정으로
+        assert list(js["cells"]) == [f"TK_ETC_1_{CELLS6[-1]}"], label                              # 옛 판은 이어 쓰지 않음
+        assert js["complete"] is False and js["promising"] is False, label
+        assert TR._promising_cells(store, SP.REGISTRY["TK_ETC_1"]) == [], label
+    store = Store2()                                                                                  # ident 없는 옛 형식도 버림
+    go(store, ["TK_ETC_1@M_all"])
+    for c in store.puts["lab/track/TK_ETC_1/disc.json"]["cells"].values():
+        c.pop("ident")
+    js = go(store, ["TK_ETC_1@M_y10"])
+    assert list(js["cells"]) == ["TK_ETC_1_M_y10"]
+    js = go(store, ["TK_ETC_1@M_all"])                                                              # 같은 설정이면 이어 쓴다
+    assert sorted(js["cells"]) == ["TK_ETC_1_M_all", "TK_ETC_1_M_y10"]
+
+
 # ---------------------------------------------------------------- ⑥ 예측 저장
 
 def ml_spec(fits, base_a=2, **kw):
@@ -282,6 +381,18 @@ def test_cache_hit_skips_fit_and_key_change_refits(monkeypatch, tmp_path):
     TRN.register(monkeypatch, ml_spec(fits, base_a=5))                                           # 조절값이 다름: 안 섞이고 다시 학습
     assert run(conn, store, ["TK_ML_1"], "disc", tmp_path, "sha2") == 0
     assert len(fits) > 2 * n1
+
+
+def test_cache_invalidated_by_data_change(monkeypatch, tmp_path):
+    fits = []
+    TRN.register(monkeypatch, ml_spec(fits))
+    TRN.patch_load(monkeypatch, ml_frame())
+    conn, store = FakeConn(), Store2()
+    assert run(conn, store, ["TK_ML_1"], "disc", tmp_path, "sha1") == 0
+    n1 = len(fits)
+    TRN.patch_load(monkeypatch, TRN.synth("1980-01-01", "1999-12-31", bowl_drift=0.003, seed=9))   # 코드·조절값은 같고 자료만 고쳐짐
+    assert run(conn, store, ["TK_ML_1"], "disc", tmp_path, "sha1") == 0
+    assert len(fits) == 2 * n1
 
 
 def test_cache_key_dirs_do_not_mix():
@@ -443,6 +554,18 @@ def test_time_gate_marks_over_150_min(monkeypatch, tmp_path):
             assert any("실행 불가" in r for r in t["reasons"]) and t["time"]["blocked"]
     spec2 = TRN.mk("TK_RULE_1")
     assert G.time_check(spec2, sd, Clock(1e6))["ok"] is True                                       # 룰은 학습이 없어 0분
+
+
+def test_time_gate_counts_report_only_runs(monkeypatch, tmp_path):
+    """보고만 'HITEC 뺀 판'도 해마다 다시 학습하므로 시간 어림에 한 번 더 들어간다(조절값 1개: 3회 → 4회)."""
+    rets, fx, div = ml_frame()
+    sd = {"rets": rets, "fx": fx, "div": div}
+    plain = ml_spec([])
+    dropped = ml_spec([], drop_col=BOWL)
+    a = G.time_check(plain, sd, Clock(60.0), limit=1e9)["cells"]["M_all"]
+    b = G.time_check(dropped, sd, Clock(60.0), limit=1e9)["cells"]["M_all"]
+    assert b == pytest.approx(a * 4 / 3, abs=0.02)
+    assert G.time_check(dropped, sd, Clock(60.0), limit=a + 0.01)["ok"] is False and G.time_check(plain, sd, Clock(60.0), limit=a + 0.01)["ok"] is True
 
 
 # ---------------------------------------------------------------- 연결

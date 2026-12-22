@@ -116,7 +116,7 @@ def time_check(spec, score_data, clock=time.monotonic, limit=LIMIT_MIN) -> dict:
     rets = score_data["rets"]
     fs = spec.feature_start(score_data) if spec.feature_start is not None else None
     knobs = {k: v[0] for k, v in spec.knobs.items()}
-    runs = 1 + 2 * len(spec.knobs)
+    runs = 1 + 2 * len(spec.knobs) + (1 if spec.drop_col else 0)      # 보고만 'HITEC 뺀 판'(기본 조절값)도 모델을 해마다 다시 학습한다
     cells, blocked = {}, []
     for rebal, train in SP.variants(spec):
         h = 1 if rebal == "M" else 3
