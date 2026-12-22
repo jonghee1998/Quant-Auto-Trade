@@ -1,0 +1,25 @@
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-wait.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
+name: wait
+run-name: "wait until ${{ inputs.until }} (#${{ inputs.issue }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      until: { required: true, type: string }   # ISO time the limit lifts
+      issue: { required: false, type: string }
+
+permissions: {}
+
+concurrency:
+  group: orch-wait-${{ inputs.until }}
+  cancel-in-progress: false
+
+jobs:
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-wait.yml@engine-stable
+    permissions:
+      actions: write
+    with:
+      engine_ref: engine-stable
+      until: ${{ inputs.until }}
+      issue: ${{ inputs.issue }}
