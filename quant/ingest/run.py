@@ -15,7 +15,7 @@ from typing import Callable
 
 from quant import dbconn
 from . import dart, sec, sources as S, store, universe as U
-from .http import Fetch, redact, requests_fetch
+from .http import Fetch, HttpError, redact, requests_fetch
 from quant.kr_calendar import is_kr_weekend
 
 from .quality import check_prices
@@ -24,18 +24,27 @@ ENV = {"tiingo": ["TIINGO_TOKEN"], "fred": ["FRED_API_KEY"], "kr": ["DATA_GO_KR_
        "naver": ["NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"], "finnhub": ["FINNHUB_TOKEN"], "sec": ["SEC_USER_AGENT"], "opendart": ["OPENDART_KEY"]}
 
 
+# Tiingo는 마지막 저장일보다 이만큼 앞부터 받는다. 매일 5일 창만 돌아 이미 어긋난 최근 구간의 앞쪽까지 겹치게 해,
+# 머지 뒤 첫 실행이 이미 생긴 어긋남도 고치게 하려는 것(수집이 멈춘 동안 빈 줄도 채운다). 요청 수는 그대로 종목당 1회.
+ADJ_OVERLAP_DAYS = 60
+
+
 def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None = None,
-         kr_top: list[str] | None = None) -> list[tuple[str, str, Callable[[Fetch], list[dict]], str]]:
+         kr_top: list[str] | None = None, us_last: dict[str, date] | None = None) -> list[tuple[str, str, Callable[[Fetch], list[dict]], str]]:
     """(source, dataset, 수집함수, 저장 종류). 키가 없는 소스는 빠진다.
-    kr_have: 이미 받은 data.go.kr (kind, 날짜) — 다시 받지 않는다(하루치가 2분쯤 걸려 이어 받기가 필요)."""
+    kr_have: 이미 받은 data.go.kr (kind, 날짜) — 다시 받지 않는다(하루치가 2분쯤 걸려 이어 받기가 필요).
+    us_last: 미국 종목마다 DB에 저장된 마지막 날 — 수정계수를 이어 고치려면 저장된 줄과 겹치게 받아야 한다."""
     kr_have = kr_have or set()
+    us_last = us_last or {}
     start = today - timedelta(days=days)
     jobs = []
     if env.get("TIINGO_TOKEN"):
         # Tiingo 무료 한도는 시간당 50건인데 대상이 그보다 많다 → 긴 과거용 펀드(실험실 관문 전용)는 긴 백필(days ≥ 365) 때만, 맨 먼저 받는다
         hist = U.US_HISTORY if days >= 365 else []
         for t in hist + U.US_ETFS + U.US_STOCKS:  # 주식도 시세가 있어야 트렌드의 '주식'이 채워진다
-            jobs.append(("tiingo", t, lambda f, t=t: S.tiingo_daily(f, t, start, today, env["TIINGO_TOKEN"]), "prices"))
+            begin = min(start, us_last[t] - timedelta(days=ADJ_OVERLAP_DAYS)) if t in us_last else start
+            jobs.append(("tiingo", t, lambda f, t=t, begin=begin: S.tiingo_daily(
+                f, t, begin, today, env["TIINGO_TOKEN"], strict_adj=True), "prices"))
     if env.get("FRED_API_KEY"):
         for s in U.FRED_SERIES:
             jobs.append(("fred", s, lambda f, s=s: S.fred_series(
@@ -118,7 +127,10 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
     kr_top: list[str] = []
     if conn and env.get("OPENDART_KEY") and (not sources or "opendart" in sources):
         kr_top = store.kr_top_stocks(conn, 300)
-    jobs = plan(env, today, days, kr_have, kr_top)
+    us_last: dict[str, date] = {}
+    if conn and env.get("TIINGO_TOKEN") and (not sources or "tiingo" in sources):
+        us_last = store.us_last_dates(conn)
+    jobs = plan(env, today, days, kr_have, kr_top, us_last)
     if sources:
         jobs = [j for j in jobs if j[0] in sources]
         out(f"고른 소스만: {', '.join(sorted(sources))}")
@@ -164,9 +176,11 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
             results = list(pool.map(lambda j: timed(j[2]), batch)) if len(batch) > 1 else [timed(batch[0][2])]
             for (source, dataset, _, kind), (rows, err, secs) in zip(batch, results):
                 issues: list[str] = []
-                n = 0
+                n = fixed = 0
                 if err is None:
                     try:
+                        if source == "tiingo" and not rows:  # 60일(새 종목도 5일) 창을 물었으므로 0건은 정상일 수 없다
+                            raise HttpError("tiingo: 0건")
                         issues = check_prices(rows) if kind == "prices" else []
                         if source == "westmetall" and not rows and dataset == f"LME_CU:{today.year}" and today.timetuple().tm_yday > 10:
                             issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
@@ -175,11 +189,13 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                         if conn:
                             def save(c, source=source, dataset=dataset, kind=kind, rows=rows, issues=issues):
                                 run_id = store.start_run(c, source, dataset)
+                                # 새 줄을 저장하기 전에(겹치는 날의 옛 계수가 남아 있을 때) 옛 줄의 수정계수를 이어 고친다
+                                fx = store.rescale_us_adj(c, rows) if source == "tiingo" else 0
                                 k = SAVE[kind](c, rows) if rows else 0
                                 store.finish_run(c, run_id, "partial" if issues else "success", k, "; ".join(issues[:20]) or None)
                                 c.commit()
-                                return k
-                            n = db(save)
+                                return k, fx
+                            n, fixed = db(save)
                         else:
                             n = len(rows)
                     except Exception as e:  # 한 소스 실패가 나머지를 막지 않는다
@@ -188,7 +204,8 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                     summary["ok"] += 1
                     summary["rows"] += n
                     summary["issues"] += len(issues)
-                    out(f"{source} {dataset}: {n}건" + (f", 점검 {len(issues)}" if issues else "") + f" ({secs:.0f}초)")
+                    out(f"{source} {dataset}: {n}건" + (f", 점검 {len(issues)}" if issues else "") + f" ({secs:.0f}초)"
+                        + (f", 수정계수 이어 고침 {fixed}줄" if fixed else ""))
                     continue
                 if conn:
                     msg = redact(f"{type(err).__name__}: {err}", secrets)
