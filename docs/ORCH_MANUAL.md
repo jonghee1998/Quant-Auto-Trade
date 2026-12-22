@@ -65,6 +65,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | `K5_RERUN`·`K6_RERUN`·`K7_RERUN`·`K8_RERUN`·`K9_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 5~9차 실험 잠금 해제(`quant/kr/experiments5.py`~`experiments9.py`) | 잠금 유지(정상) |
 | `R10_RERUN`·`R11_RERUN`·`R12_RERUN`·`R13_RERUN`·`R14_RERUN`·`R15_RERUN`·`R17_RERUN`·`R18_RERUN`·`R19_RERUN`·`R20_RERUN`·`R21_RERUN`·`TK_RERUN` | 실행 환경변수 · 워크플로에 없음(일부러) | 한 번만 도는 10~15·17~21차 측정과 새 기준 트랙 테스트 확인(`TK_<트랙>_<번호>_OOS`)의 잠금 해제(`quant/forecast/round10.py`~`round15.py`, `round17.py`~`round21.py` — 확인 R17C·R18C·R19C 포함, `quant/lab/track/run.py`) — 사람이 이유를 적을 때만, 다시 재면 누적 시도가 는다. 새 환경변수 없음: 새 기준 트랙은 `lab-kr`의 기존 `ids`에 `TK_X@M_all`(판 하나)·`TK_GATES`(관문, 시도 0)도 적는다(`docs/LAB_RUN.md`) | 잠금 유지(정상) |
 | `ECOS_API_KEY` | Secret · 이 저장소 | 한국은행 ECOS 인증키 — `python -m quant.ingest.ecos`(기준금리·국고채 3년·원/달러·소비자물가 → `macro_series`) | 건너뜀 |
+| `PW_APT_CACHE` | 워크플로 env · `.github/workflows/ci.yml` screens 잡 "Playwright 브라우저 설치" 단계(값 `~/.orch-apt`, 바로 앞 "시스템 패키지 보관함" 단계의 `actions/cache`가 보관) | 엔진 `pw-install.sh`(허브 엔진 2.178.0, 브라우저용 시스템 패키지 .deb 보관) | 없거나 엔진이 2.178.0 전이면 매번 미러에서 받음(미러가 느리면 화면 검사가 실패할 수 있음) |
 
 연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4, 18차 실시간 줄 K1의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
 
@@ -78,6 +79,8 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 새 화면(`app/**/page.tsx`)을 만들면 `routes.mjs`에 한 줄을 더합니다. 빠지면 `tests/screens-routes.test.mjs`가 실패하고, 허브 doc-sync와 매일 점검 U3도 잡습니다. 데이터가 채워진 화면 확인(가짜 데이터)은 아직 없습니다.
 
 화면 검사용 브라우저 설치(2026-12-23, 허브 엔진 2.170.0): CI `screens` 잡의 "Playwright 브라우저 설치" 단계는 엔진 공통 `$RUNNER_TEMP/orch/pw-install.sh chromium webkit`을 씁니다. 6분에 끊고, 끊긴 설치가 남긴 apt-get·dpkg를 정리한 뒤 한 번 더 깔고, 두 번째도 안 되면 잡이 실패합니다(사파리 사진 검사는 건너뛰지 않음). 단계 제한 16분, 잡 제한 25분. 엔진이 그 전 판이면 예전 명령(`npx playwright install --with-deps chromium webkit`)으로 깝니다. 전에는 시간 제한·다시 깔기가 없어 설치가 멈추면 잡 20분을 다 쓰고 실패했습니다.
+
+화면 검사 시스템 패키지 보관(2026-12-23, 허브 엔진 2.178.0): 설치 앞에서 `actions/cache`로 `~/.orch-apt`를 열고(열쇠 `orch-apt-<ImageOS>-<ImageVersion>-<arch>-wk-<package-lock 해시>`, 같은 이미지 보관본도 꺼냄, 실패해도 계속) 설치 단계에 `PW_APT_CACHE: ~/.orch-apt`를 넘깁니다. `pw-install.sh`가 보관한 .deb를 넣고 설치가 되면 받은 .deb를 모읍니다. 계기: 퀀트 #671 화면 검사가 미러 약 100KB/s로 webkit용 140MB를 두 번 다 못 받아 실패. 엔진이 2.178.0 전이면 이 env는 무시됩니다. 지키는 테스트: 허브 `scripts/orch/pw-install.test.mjs`.
 
 CI `pytest` 잡(전체 파이썬 3갈래)의 패키지 설치(2026-12-23): 엔진 구현 잡이 이 저장소에 보관해 둔 설치된 가상 환경(`~/.orch-venv`, 허브 엔진 2.109.0, 열쇠 `orch-venv-<OS>-<arch>-py<판>-<requirements.txt 해시>`)을 먼저 꺼내고(`actions/cache/restore`, 못 꺼내도 계속), 그 위에 `pip install -q -r requirements.txt`로 맞춥니다. CI는 보관하지 않습니다(엔진 구현 잡만 보관). 전에는 갈래마다 설치 50초(#667). 갈래마다 오래 걸린 테스트 20개를 `--durations=20`으로 남깁니다(#667에서 갈래 1이 5분 44초, 3이 3분 25초 — 무거운 테스트를 찾으려고). 지키는 테스트: `tests/ci-speed.test.mjs`.
 
