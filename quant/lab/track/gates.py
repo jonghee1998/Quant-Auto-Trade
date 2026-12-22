@@ -2,6 +2,7 @@
 
 테스트마다: 자료 파일·SHA(못 읽음 없음), 2025-07 뒤 0줄, 특성 첫 날·탐색 구간 수, ETF 첫 날, 한국 이음새(한국 확인 가능 여부),
 흔들기 검사(결정 날 t 뒤 자료를 바꿔도 t까지 점수가 같고, 하루 당긴 자료에서는 달라야 함), 시간 관문(판 하나·테스트 하나 시간 어림, 150분 넘는 판은 실행 불가).
+확인 단계의 자료 점검(빈 날·잘린 달력·한국 원본 구멍, 규칙 8 (24))은 oos_data로 미리 보고만 한다(pass에 넣지 않음).
 하나라도 실패하면 pass False — 그 테스트의 탐색·확인(gated 스펙)은 돌지 않는다. 모르면(예외·자료 없음) 실패.
 공개 산출물에는 건수·날짜·분·이름만(한국 자산 이름·키 없음)."""
 from __future__ import annotations
@@ -167,8 +168,12 @@ def _one(conn, store, spec, clock) -> dict:
     if spec.etf_map:
         t["etf_first"] = {c: (str(rets[x].first_valid_index().date()) if x in rets.columns and rets[x].first_valid_index() is not None else None)
                           for c, x in {"SPX": "SPY", **spec.etf_map}.items()}
-    if spec.korea:                                       # 한국 이음새(상관 ≥ 0.95)·자료는 kr_load가 확인 — 못 읽으면 한국 확인만 자료 대기(탐색은 막지 않음)
-        t["kr_ok"] = not TR._join_korea(spec, conn, store, rets, div)[2]
+    book_kr, kr_missing = None, []
+    if spec.korea:                                       # 한국 이음새(상관 ≥ 0.95)·자료는 kr_load가, 원본 구멍은 _join_korea가 확인 — 못 읽으면 한국 확인만 자료 대기(탐색은 막지 않음)
+        book_kr, _, kr_missing = TR._join_korea(spec, conn, store, rets, div)      # 한국 열은 확인의 ETF 판 표에서도 이 표와 같다
+        t["kr_ok"] = not kr_missing
+    us, kr = TR.oos_gaps(spec, rets, TR._etf_rets(spec, rets)[0] if spec.etf_map else None, book_kr, kr_missing)
+    t["oos_data"] = {"us": us, "kr": len(kr)}            # 확인이 잠그기 전에 보는 점검의 미리 보고 — pass·reasons에 넣지 않는다. 한국 쪽은 건수만
     sh = shake_check(spec, score_data)
     t["shake"] = sh
     if not sh["ok"]:
@@ -179,6 +184,13 @@ def _one(conn, store, spec, clock) -> dict:
         t["reasons"].append(f"실행 불가: 판 {', '.join(tm['blocked'])}이 {LIMIT_MIN:.0f}분 초과(또는 학습 해 없음)")
     t["pass"] = not t["reasons"]
     return t
+
+
+def _oos_note(t) -> str:
+    """관문 log·md 줄 끝에 붙일 미리 보고: 확인 단계가 자료 대기로 끝날 이유(없거나 점검 전에 끝난 테스트는 빈 글자)."""
+    d = t.get("oos_data") or {"us": [], "kr": 0}
+    pub = TR.public_gaps(d["us"], d["kr"])
+    return f" · 확인 때 {TR.WAIT}: {', '.join(pub)}" if pub else ""
 
 
 def run(conn, store, sha, out, log=print, clock=time.monotonic, code=None) -> int:
@@ -195,10 +207,10 @@ def run(conn, store, sha, out, log=print, clock=time.monotonic, code=None) -> in
         except Exception as e:  # noqa: BLE001 — 모르면 실패
             tests[sid] = {"pass": False, "reasons": [f"관문 오류({type(e).__name__})"]}
             rc = TR.CALC_ERROR
-        log(f"{sid} 관문: {'통과' if tests[sid]['pass'] else '실패 — ' + '; '.join(tests[sid]['reasons'])}")
+        log(f"{sid} 관문: {'통과' if tests[sid]['pass'] else '실패 — ' + '; '.join(tests[sid]['reasons'])}" + _oos_note(tests[sid]))
     js = TR._clean({"sha": sha if code is None else code, "commit": sha, "limit_min": LIMIT_MIN, "trials": 0, "tests": tests})
     store.put_json("lab/track/gates.json", js)
     lines = [f"- {k}: {'통과' if v['pass'] else '실패'}" + (f" · {'; '.join(v['reasons'])}" if v["reasons"] else "")
-             + (f" · 탐색 구간 {v['disc_windows']}" if v.get("disc_windows") else "") for k, v in tests.items()]
+             + (f" · 탐색 구간 {v['disc_windows']}" if v.get("disc_windows") else "") + _oos_note(v) for k, v in tests.items()]
     TR._write(out, "track-gates", "# 관문(시도 0, 장부 기록 없음)\n\n" + "\n".join(lines) + "\n", js)
     return rc
