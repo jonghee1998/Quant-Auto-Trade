@@ -5,6 +5,9 @@
 // eval·bash -c·sh -c 안쪽, 프로세스 치환 <(…)·>(…), 그룹 { }·( )의 입력 공유, sed w 명령,
 // 경로 표기 정규화(tmp//body, tmp/./body), uniq IN OUT처럼 위치 인자로 출력 파일을 주는 형태는
 // 읽기 명령으로 본다(과잉 탐지 허용), 목록에 없는 변환 명령(iconv·column·strings·hexdump·python 등).
+// curl 파이프 뒤 명령의 리다이렉션 파일, --output-dir·-D(헤더 저장)·--remote-name-all,
+// '-o -'(파일 '-'는 표준 출력인데 파일 저장으로 보아 놓침), exec 리다이렉션.
+// 지원: 짧은 옵션 묶음(-so, -obody, -sO)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>).
 // 또 공개 로그 예외가 남아 있으면(PENDING_PM_PR·매뉴얼 표시 문장) 로드맵 0.18이 done/na일 수 없다(securityStatusProblems).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -119,33 +122,54 @@ function segments(text) {
 function analyze(seg) {
   const toks = tokenize(seg.text);
   const args = [];
+  const outs = [];
   let redir = false;
   for (let i = 0; i < toks.length; i++) {
     const m = !toks[i].q && /^(\d*)(&>>|&>|>>|>|<)(.*)$/.exec(toks[i].w);
     if (!m) { args.push(toks[i].w); continue; }
     const [, fd, op, rest] = m;
-    if (op !== '<' && (fd === '' || fd === '1') && !rest.startsWith('&')) redir = true;
+    if (op !== '<' && (fd === '' || fd === '1') && !rest.startsWith('&')) {
+      redir = true;
+      const target = rest === '' ? toks[i + 1]?.w : rest;
+      if (target !== undefined && !target.startsWith('&')) outs.push(target);
+    }
     if (rest === '') i++;
     if (op === '<') args.push(rest === '' ? toks[i]?.w : rest);
   }
   const cmd = firstCmd(toks);
-  return { cmd, args: args.slice(args.indexOf(cmd) + 1), redir, mode: seg.mode };
+  return { cmd, args: args.slice(args.indexOf(cmd) + 1), redir, outs, mode: seg.mode };
 }
 
 // curl 한 호출의 출력 옵션: { hasOut, files }
+// 값을 받는 짧은 옵션(o는 따로 처리)
+const CURL_SHORT_ARG = new Set('AbcCdDeEFHKmPQrtTuUwxXyYz');
+
 function curlOutputs(args) {
   const files = [];
   let hasOut = false;
-  args.forEach((a, i) => {
-    let f;
-    if (a === '-o' || a === '--output') f = args[i + 1];
-    else if (a.startsWith('--output=')) f = a.slice(9);
-    else if (a === '-O' || a === '--remote-name') hasOut = true;
-    if (f !== undefined) {
-      hasOut = true;
-      if (f !== '/dev/null') files.push(f);
+  const out = (f) => {
+    if (f === undefined) return;
+    hasOut = true;
+    if (f !== '/dev/null') files.push(f);
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--output') out(args[++i]);
+    else if (a.startsWith('--output=')) out(a.slice(9));
+    else if (a === '--remote-name') hasOut = true;
+    else if (a.startsWith('-') && a.length >= 2 && !a.startsWith('--')) {
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j];
+        if (c === 'o' || CURL_SHORT_ARG.has(c)) {
+          const rest = a.slice(j + 1);
+          const val = rest !== '' ? rest : args[++i];
+          if (c === 'o') out(val);
+          break;
+        }
+        if (c === 'O') hasOut = true;
+      }
     }
-  });
+  }
   return { hasOut, files };
 }
 
@@ -178,7 +202,11 @@ export function publicLogProblems(workflows) {
     const files = new Set();
     for (const l of lines) {
       for (const p of l.pipes) {
-        for (const a of p) if (a.cmd === 'curl') curlOutputs(a.args).files.forEach((f) => files.add(f));
+        for (const a of p) {
+          if (a.cmd !== 'curl') continue;
+          curlOutputs(a.args).files.forEach((f) => files.add(f));
+          a.outs.filter((f) => f !== '/dev/null').forEach((f) => files.add(f));
+        }
       }
     }
     for (const { line, pipes } of lines) {
@@ -452,6 +480,50 @@ test('옛 빈 데이터 문구: 실제 echo 인자만 본다', () => {
     'echo "데이터 연결 중(DB 미설정)"',
   ];
   for (const s of ok) assert.deepEqual(bad(s), [], s);
+});
+
+test('curlOutputs 묶음 짧은 옵션과 표준 출력 리다이렉션: 탐지', () => {
+  const hit = [
+    'code=$(curl -obody.html "$u")\ncat body.html',
+    'code=$(curl -so body.html "$u")\ncat body.html',
+    'code=$(curl -sSLo body.html "$u")\nhead body.html',
+    'curl -sobody.html "$u"\ntail body.html',
+    'code=$(curl -s "$u" >body.html)\ncat body.html',
+    'curl -s "$u" > body.html\ncat body.html',
+    'curl -s "$u" >> body.html\nhead body.html',
+    'curl -s "$u" &> body.html\ncat body.html',
+    'curl -s "$u" 1>body.html\ncat body.html',
+    'code=$(curl -s -o body.html "$u")\ncat body.html',
+  ];
+  for (const s of hit) assert.deepEqual(bad(s), ['x.yml:2 응답 본문 출력 (body.html)'], s);
+});
+
+test('curlOutputs 묶음 짧은 옵션: 파일 저장만(탐지 없음)', () => {
+  const ok = [
+    'curl -obody.html "$u"',
+    'curl -so body.html "$u"',
+    'curl -so /dev/null "$u"',
+    'curl -sO "$u"',
+    'curl -s "$u" > body.html\nwc -c body.html',
+    'curl -so /dev/null "$u"\ncat body.html',
+    'curl -s "$u" > /dev/null\ncat body.html',
+  ];
+  for (const s of ok) assert.deepEqual(bad(s), [], s);
+});
+
+test('curlOutputs 값 받는 옵션은 출력 파일이 아님', () => {
+  const direct = ['x.yml:1 응답 본문 출력 (curl 표준 출력)'];
+  assert.deepEqual(bad('curl -dobody.html "$u"'), direct);
+  assert.deepEqual(bad('curl -sw "%{http_code}" "$u"'), direct);
+  assert.deepEqual(bad('curl -Hobody.html "$u" -o /dev/null\ncat body.html'), []);
+  assert.deepEqual(bad('curl -s "$u" 2> body.html\ncat body.html'), direct);
+  assert.deepEqual(bad('curl -H "-obody.html" "$u" -o /dev/null\ncat body.html'), []);
+  assert.deepEqual(bad('curl -d "-obody.html" "$u"\ncat body.html'), direct);
+});
+
+test('curlOutputs 범위 밖: 동작 고정', () => {
+  assert.deepEqual(bad('curl -s "$u" | tr a b > out.txt\ncat out.txt'), []);
+  assert.deepEqual(bad('cat notes.txt > body.html\ncat body.html'), []);
 });
 
 test('실제 워크플로 = PENDING_PM_PR', () => {
