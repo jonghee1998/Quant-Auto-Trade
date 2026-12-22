@@ -29,7 +29,7 @@ class DartFake:
 
 
 def _ok(items, total=1):
-    return {"status": "000", "message": "정상", "total_page": total, "list": items}
+    return {"status": "000", "message": "정상", "total_page": total, "total_count": len(items) * total, "list": items}
 
 
 D0, D1 = date(2024, 1, 1), date(2024, 1, 31)

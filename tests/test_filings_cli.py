@@ -26,7 +26,7 @@ def _item(rno, code="TEST01", dt="20240102", title=TITLE_KR):
 
 
 def _ok(items, total=1):
-    return {"status": "000", "message": "정상", "total_page": total, "list": items}
+    return {"status": "000", "message": "정상", "total_page": total, "total_count": len(items) * total, "list": items}
 
 
 def _sub(form="8-K", day="2024-01-02"):
@@ -301,3 +301,14 @@ def test_run_rejects_days_out_of_range():
         F.run({}, Fake(), days=0, out=lambda s: None)
     with pytest.raises(ValueError):
         F.run({}, Fake(), days=90, out=lambda s: None)
+
+
+def test_kr_truncated_list_recorded_failed_no_rows():
+    # 1쪽이 total_page 2·total_count 200인데 2쪽이 013: 잘린 목록은 failed로 남고 filings 표에는 한 줄도 넣지 않는다
+    page1 = dict(_ok([_item("R1")], 2), total_count=200)
+    conn = Conn()
+    s, text, _ = _run(Fake(dart={("A", 1): page1}), conn, markets=("KR",))
+    assert s["failed"] == 1 and s["ok"] == 0
+    assert conn.finishes() == [("opendart_filings", "failed", 0, "opendart 목록이 잘림")]
+    assert conn.saved == [] and not any(e[0] == "upsert" for e in conn.log)
+    _assert_clean(text)
