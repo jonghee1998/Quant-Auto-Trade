@@ -31,6 +31,23 @@ def test_handoff_marks_done_files_that_exist():
         assert rel in text, rel
 
 
+def test_handoff_tool_fix_line_does_not_claim_done_items_remain():
+    text = _handoff()
+    line = next(l for l in text.splitlines() if "도구 손질" in l)
+    idx = text.index(line)
+    block = text[idx : idx + 1200]
+    assert "나머지(DSR" not in block
+    assert "배당 자료뿐" in block
+    assert "quant/kr/experiments5.py" in block
+
+
+def test_phase6_gcp_end_applies_to_both_criteria():
+    note = _phase6_note()
+    tail = note[note.index("옛 기준 기록에만") :]
+    assert "GCP 앱 종료" in tail
+    assert "새 기준·옛 기준 모두" in tail
+
+
 def test_handoff_item4_mentions_dev_stdout():
     text = _handoff()
     m = re.search(r"^4\. PM PR.*?(?=^\d+\. |\Z)", text, re.S | re.M)
