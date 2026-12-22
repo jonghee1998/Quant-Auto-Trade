@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quant import dbconn
 from quant.dl.store import R2, configured
 
 from . import lab as L
@@ -113,13 +114,12 @@ def fresh_conn(old=None):
     """오래 걸린 계산 뒤 기록용 새 DB 연결(예전 연결은 닫는다). 테스트에서 넘긴 가짜 연결은 그대로 쓴다."""
     if not os.environ.get("DATABASE_URL") or (old is not None and not hasattr(old, "pgconn")):
         return old
-    import psycopg
     try:
         if old is not None:
             old.close()
     except Exception:  # noqa: BLE001
         pass
-    return psycopg.connect(os.environ["DATABASE_URL"])
+    return dbconn.connect(os.environ["DATABASE_URL"])
 
 
 def main() -> int:
@@ -144,109 +144,97 @@ def main() -> int:
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(트랙 테스트는 잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         idsk = [s.strip() for s in a.ids.split(",") if s.strip()]
-        return TK.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), idsk, "oos" if a.period == "valid" else "disc", sha, out, lambda s: print(s, flush=True))
+        return TK.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), idsk, "oos" if a.period == "valid" else "disc", sha, out, lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R21") for s in a.ids.split(",")):   # 21차(설계 #556): 켄 프렌치 그릇·BE/ME(R2)·KRX ETF 전체(S2) + 원/달러·잠금·장부(DB)
         from quant.forecast import round21 as R21
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(21차는 잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids21 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R21.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids21, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R21.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids21, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R20") for s in a.ids.split(",")):   # 20차(설계 #380): 켄 프렌치 나라·미국(R2)·OECD 수출·금리(R2)·KRX ETF 전체(S2) + 잠금·장부(DB)
         from quant.forecast import round20 as R20
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(20차는 잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids20 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R20.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids20, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R20.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids20, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R19") for s in a.ids.split(",")):   # 19차(설계 #348): 켄 프렌치(R2)·KRX ETF 전체(S2) + 원/달러·미국 ETF 가격·잠금·장부(DB)
         from quant.forecast import round19 as R19
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(19차는 잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids19 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R19.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids19, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R19.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids19, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R18") for s in a.ids.split(",")):   # 18차(설계 #341): 미국·국내 ETF 좌수(R2) + 가격·환율·금리·잠금·장부(DB)
         from quant.forecast import round18 as R18
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(18차는 가격·금리·잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids18 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R18.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids18, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R18.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids18, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R17") for s in a.ids.split(",")):   # 17차(설계 #335): ETF 좌수(R2) + 가격·환율·금리·잠금·장부(DB)
         from quant.forecast import round17 as R17
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(17차는 가격·금리·잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids17 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R17.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids17, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R17.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids17, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R15") for s in a.ids.split(",")):   # 15차(설계 #323): KRX 전체 ETF·지수 날(R2) + 잠금·장부(DB)
         from quant.forecast import round15 as R15
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(15차는 잠금·장부·N_eff 다시 셈이 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids15 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R15.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids15, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R15.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids15, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R14") for s in a.ids.split(",")):   # 14차(설계 #314): 켄 프렌치·FRED OECD·KRX 이름(R2) + 잠금·장부(DB)
         from quant.forecast import round14 as R14
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(14차는 잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids14 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R14.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids14, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R14.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids14, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R13") for s in a.ids.split(",")):   # 13차(설계 #300): 켄 프렌치 나라·미국·실러·JST·KRX 이름(R2) + 잠금·장부(DB)
         from quant.forecast import round13 as R13
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(13차는 잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids13 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R13.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids13, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R13.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids13, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R12") for s in a.ids.split(",")):   # 12차(설계 #290): 실러·FRED·켄 프렌치(R2) + 잠금·장부(DB)
         from quant.forecast import round12 as R12
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(12차는 잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids12 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R12.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids12, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R12.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids12, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R11") for s in a.ids.split(",")):   # 11차(설계 #274): 켄 프렌치 자료(R2) + 잠금·장부(DB)
         from quant.forecast import round11 as R11
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(11차는 잠금·장부가 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids11 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R11.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids11, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R11.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids11, sha=sha, out=out, log=lambda s: print(s, flush=True))
     if a.mode == "run" and any(s.strip().startswith("R10") for s in a.ids.split(",")):   # 10차(설계 #259): 지수·ETF(R2) + SPY·환율·금리(DB)만 읽는다
         from quant.forecast import round10 as R10
         if not os.environ.get("DATABASE_URL"):
             print("DATABASE_URL 없음 → 실행 안 함(10차는 잠금·SPY·환율이 DB에 있다)")
             return 1
-        import psycopg
         sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
         ids10 = {s.strip() for s in a.ids.split(",") if s.strip()}
-        return R10.run(psycopg.connect(os.environ["DATABASE_URL"]), R2(), ids=ids10, sha=sha, out=out, log=lambda s: print(s, flush=True))
+        return R10.run(dbconn.connect(os.environ["DATABASE_URL"]), R2(), ids=ids10, sha=sha, out=out, log=lambda s: print(s, flush=True))
     px, fund, corp, man, fman = load_all(R2())
     if a.mode == "summary":
         p = P.Panel.build(px)
@@ -281,8 +269,7 @@ def main() -> int:
         from .experiments6 import report
         conn = None
         if os.environ.get("DATABASE_URL"):
-            import psycopg
-            conn = psycopg.connect(os.environ["DATABASE_URL"])
+            conn = dbconn.connect(os.environ["DATABASE_URL"])
         rep = report(px, fund, fund_xbrl.load(R2(), list(range(2011, 2017))), corp, conn, log=lambda s: print(s, flush=True))
         (out / "k6-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1, default=str))
         return 0
@@ -327,8 +314,7 @@ def main() -> int:
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
     conn = None
     if os.environ.get("DATABASE_URL"):
-        import psycopg
-        conn = psycopg.connect(os.environ["DATABASE_URL"])
+        conn = dbconn.connect(os.environ["DATABASE_URL"])
     try:
         res = run_round(px, fund, corp, conn, period=a.period, ids=ids, sha=sha, log=lambda s: print(s, flush=True))
     finally:

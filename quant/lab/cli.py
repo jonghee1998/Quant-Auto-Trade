@@ -11,6 +11,7 @@ import subprocess
 
 import pandas as pd
 
+from quant import dbconn
 from quant.strategies import REGISTRY
 
 from .registry import DbRegistry
@@ -77,10 +78,9 @@ def main() -> int:
     if not url:
         print("DATABASE_URL 없음 → 실행 안 함")
         return 0
-    import psycopg
     make, hypothesis, params = REGISTRY[a.strategy]
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
-    with psycopg.connect(url) as conn:
+    with dbconn.connect(url) as conn:
         prices, fx = load_prices(conn)
         if prices.empty or fx.empty:
             print("시세 또는 환율이 아직 없음 → 실행 안 함")

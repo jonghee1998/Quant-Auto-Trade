@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
+from quant import dbconn
+
 from . import lab as L
 from . import ledger as G
 from .experiments5 import alpha_on, crisis_window, drop_crisis
@@ -245,8 +247,6 @@ def main() -> int:
     if not configured() or not os.environ.get("DATABASE_URL"):
         print("R2 키 또는 DATABASE_URL 없음 → 평가하지 않음")
         return 0
-    import psycopg
-
     from . import panel as P
     store = R2()
     man = store.get_json("kr/px/manifest.json", {}) or {}
@@ -255,7 +255,7 @@ def main() -> int:
     days = sorted(px["date"].unique())[-G.GONE_WAIT:]
     alive = set(px[px["date"].isin(days)]["code"].astype(str))             # 최근 20거래일에 줄이 있는 종목 = 살아 있음
     try:
-        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
             res = evaluate(store, lambda execs: sp_returns(conn, execs), n=a.months, commit=os.environ.get("GITHUB_SHA", "")[:7],
                            reason=a.reason or None, alive=alive)
     except EvalStop as e:
