@@ -117,6 +117,7 @@ _마지막 갱신: 2026-12-22 (인수인계·로드맵 표시 정리 · 21차 R2
     - 반영됨(이 계획): 공개 로그 검사 curlOutputs가 짧은 옵션 묶음(-so·-obody.html·-sO, 값 받는 옵션 CURL_SHORT_ARG 뒤는 출력 아님)과 curl 자신의 표준 출력 리다이렉션(> >> &> 1>) 파일도 응답 파일로 추적(파이프 뒤 리다이렉션·--output-dir·-D·-o -는 범위 밖, tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
     - 반영됨(run #634 스텝 2): 위 '-o -는 범위 밖'은 해소 — 공개 로그 검사가 `-o -`·`/dev/stdout`·`$GITHUB_STEP_SUMMARY`로 나가는 curl 출력과 따옴표가 붙은 리다이렉션도 검사한다(tests/public-log.test.mjs).
     - 반영됨(run #634): 브리프·실험실·한국 종목·장부 명령의 DB 접속 24곳을 `quant/dbconn.py`로 바꿔 접속 오류 원문(호스트·사용자 이름)이 공개 로그에 나오지 않음. `quant/` 전체에서 감싸지 않은 psycopg 접속을 막는 검사 추가(`tests/test_dbconn.py`). 시도 0·누적 시도 678 그대로. deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
+    - 반영됨(run #658 스텝 1): 공개 로그 검사가 응답 본문을 실행 요약(`$GITHUB_STEP_SUMMARY`)이나 `/dev/stderr`에 바로 쓰는 줄(`curl -o`·`tee`·`sort -o`·`cp`·`mv`·리다이렉션)도 잡는다. 마지막 출력을 버리거나 변수에 담아도 건너뛰지 않는다(publicWrites, 지원하지 않는 형태는 파일 맨 위 주석, tests/public-log.test.mjs). deploy-cf·codex-login 공개 로그 정리 PM PR은 그대로 남아 있다.
 
 ## 계획 작성 체크리스트
 - 실제 코드 확인, 기존 테스트 충돌, 기계로 확인할 수 있는 done_when, 실패·경계 경우(휴장일·결측·분할·호출 제한).
