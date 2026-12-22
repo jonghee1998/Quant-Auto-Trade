@@ -56,6 +56,21 @@ def ingredient_infos(store, cell, stage, tag) -> dict:
     return {tid: cell_info(store, tid, cell, stage, tag) for tid in INGREDIENTS}
 
 
+def check_predictions(store, cell, stage, tag, need=None) -> None:
+    """재료 결과 JSON만이 아니라 예측 저장(해별 parquet)이 실제로 읽히는지 확인한다. 예측 해가 없거나 한 해라도 비면 IngredientWait.
+    확인(OOS) 잠금 전에 불러, 저장 쓰기 실패·읽기 불가로 일회성 평가를 쓰지 않게 한다(fail-closed)."""
+    infos = ingredient_infos(store, tuple(cell), stage, tag)
+    years = eligible_years(infos)
+    if not years:
+        raise IngredientWait("두 재료가 함께 예측한 해 없음")
+    if need is not None:                              # 실제 구간이 쓰는 해만(모델이 학습했어도 쓰이지 않는 해의 저장은 만들어지지 않는다)
+        years = frozenset(need) & years
+    for tid, (key, _) in infos.items():
+        for y in sorted(years):
+            if not CA.read_year(store, tid, tuple(cell), INGREDIENTS[tid], key, y, tag):
+                raise IngredientWait(f"{tid}: {y}년 예측 저장 없음")
+
+
 def eligible_years(infos) -> frozenset:
     """두 재료가 모두 예측을 가진 해(교집합)."""
     sets = [y for _, y in infos.values()]

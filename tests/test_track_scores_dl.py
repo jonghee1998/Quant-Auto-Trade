@@ -347,6 +347,57 @@ def test_etc5_oos_waits_before_lock_without_ingredient_keys(monkeypatch, tmp_pat
     assert "재료 예측 없음" in (tmp_path / "track-TK_ETC_5-oos.md").read_text(encoding="utf-8")
 
 
+def _oos_ingredients(store, cell, keys, years, write):
+    """재료 확인(oos.json) 결과 + 꼬리표별 예측 저장 parquet. write(tag)가 거짓이면 그 꼬리표의 parquet은 만들지 않는다."""
+    from quant.lab.track import verdict as V
+    for tid, kn in SE.INGREDIENTS.items():
+        store.puts[f"lab/track/{tid}/oos.json"] = {"id": tid, "cells": {V.cell_name(tid, *cell): {
+            "cache_keys": dict(keys), "model_years": list(years)}}}
+        for tag, key in keys.items():
+            if write(tag):
+                for y in years:
+                    assert CA.write_year(store, tid, cell, kn, key, y, {pd.Timestamp(y, 6, 30): ML_SC}, tag)
+
+
+def test_check_predictions_requires_readable_parquet_per_tag_and_year():
+    store, cell = MultiStore(), ("M", "y5")
+    _oos_ingredients(store, cell, {"": "k1", "etf": "k2"}, (1995, 1996), lambda t: t == "")
+    SE.check_predictions(store, cell, "oos_us", "")                                  # 그릇 꼬리표: 예측 저장 있음
+    with pytest.raises(SE.IngredientWait):
+        SE.check_predictions(store, cell, "oos_us", "etf")                           # ETF 꼬리표는 따로 — 파일 없음
+    _oos_ingredients(store, cell, {"": "k1", "etf": "k2"}, (1995, 1996), lambda t: True)
+    SE.check_predictions(store, cell, "oos_us", "etf")
+    for tid in ("TK_ML_2", "TK_DL_4"):                                               # 한 재료의 한 해만 빠져도 대기
+        s2 = MultiStore()
+        _oos_ingredients(s2, cell, {"": "k1"}, (1995, 1996), lambda t: True)
+        s2.f.pop(f"{CA.cell_dir(tid, cell, SE.INGREDIENTS[tid], '')}/1996.parquet")
+        with pytest.raises(SE.IngredientWait):
+            SE.check_predictions(s2, cell, "oos_us", "")
+    s3 = MultiStore()                                                                # 키가 다른 parquet(옛 코드 저장)은 없는 것
+    _oos_ingredients(s3, cell, {"": "k1"}, (1995, 1996), lambda t: True)
+    s3.puts["lab/track/TK_ML_2/oos.json"]["cells"]["TK_ML_2_M_y5"]["cache_keys"][""] = "other"
+    with pytest.raises(SE.IngredientWait):
+        SE.check_predictions(s3, cell, "oos_us", "")
+    s4 = MultiStore()                                                                # 두 재료의 예측 해 교집합이 비면 대기
+    _oos_ingredients(s4, cell, {"": "k1"}, (1995,), lambda t: True)
+    s4.puts["lab/track/TK_DL_4/oos.json"]["cells"]["TK_DL_4_M_y5"]["model_years"] = [2001]
+    with pytest.raises(SE.IngredientWait):
+        SE.check_predictions(s4, cell, "oos_us", "")
+
+
+def test_etc5_oos_does_not_lock_when_prediction_parquet_missing(monkeypatch, tmp_path):
+    ml2, dl4, etc = _etc_world(monkeypatch)
+    cell = ("M", "y5")
+    prom = {"id": "TK_ETC_5", "promising": True, "complete": True, "promising_cells": ["TK_ETC_5_M_y5"], "cells": {"TK_ETC_5_M_y5": {"promising": True}}}
+    for label, write in (("전부 없음", lambda t: False), ("ETF 꼬리표만 없음", lambda t: t == "")):
+        conn, store = TRN.FakeConn(), MultiStore()
+        store.puts["lab/track/TK_ETC_5/disc.json"] = prom
+        _oos_ingredients(store, cell, {"": "k1", "etf": "k2"}, tuple(range(1999, 2025)), write)       # 재료 결과 JSON은 있고 예측 파일만 없음(캐시 쓰기 실패 뒤)
+        assert _run(conn, store, ["TK_ETC_5"], tmp_path, "oos") == 0, label
+        assert conn.locks() == [] and conn.results() == [] and "lab/track/TK_ETC_5/oos.json" not in store.puts, label
+        assert "재료 예측 없음" in (tmp_path / "track-TK_ETC_5-oos.md").read_text(encoding="utf-8"), label
+
+
 # ---------------------------------------------------------------- ⑥ 학습 표본 정답 끝날 ≤ tr_e
 
 @pytest.mark.parametrize("sid", ["TK_DL_1", "TK_DL_4"])
@@ -400,7 +451,7 @@ def test_dl1_disc_runs_and_records_elapsed(monkeypatch, tmp_path):
     TRN.register(monkeypatch, spec)
     TRN.patch_load(monkeypatch, (rets, fx, div))
     conn, store = TRN.FakeConn(), TRN.FakeStore()
-    store.puts["lab/track/gates.json"] = {"tests": {"TK_DL_1": {"pass": True}}}
+    store.puts["lab/track/gates.json"] = {"sha": "t", "tests": {"TK_DL_1": {"pass": True}}}
     assert TR.run(conn, store, ["TK_DL_1@M_y5"], "disc", "t", tmp_path, lambda s: None) == 0
     rows = conn.results("disc")
     assert len(rows) == 1 + 2 * 2 and all(r["metrics"]["error"] is None for r in rows)          # 판 하나 = 기본 + 이웃 4

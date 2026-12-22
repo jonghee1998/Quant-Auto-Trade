@@ -105,17 +105,32 @@ def _model_years(spec, score_data, cell, knobs):
     return sorted(m) if m else []
 
 
-def _etc_wait_cells(store, spec, cells, stage, tag=""):
-    """ETC_5 같은 합치기 테스트의 판 중 재료 결과를 못 읽는 판(자료 대기). 다른 테스트는 []."""
+def _etc_wait_cells(store, spec, cells, stage, tags=("",)):
+    """ETC_5 같은 합치기 테스트의 판 중 재료 결과·예측 저장(꼬리표마다)을 못 읽는 판(자료 대기). 다른 테스트는 []."""
     if not _is_etc(spec):
         return []
     out = []
     for c in cells:
         try:
-            ETC.ingredient_infos(store, c, stage, tag)
+            infos = ETC.ingredient_infos(store, c, stage, tags[0])
+            have = ETC.eligible_years(infos)
+            need = set()
+            for y in W3.start_years(stage, spec.first_year):          # _table이 실제로 읽는 해: 시작해 앞 해 12월부터 구간 끝해까지
+                span = range(y - 1, y + R.WINDOW_YEARS)
+                if all(k in have for k in span):
+                    need.update(span)
+            if not need:                                              # 두 재료가 함께 예측한 구간이 하나도 없으면 빈 결과로 끝나므로 자료 대기
+                raise ETC.IngredientWait("쓸 수 있는 구간 없음")
+            for tag in tags:
+                ETC.check_predictions(store, c, stage, tag, need)
         except ETC.IngredientWait:
             out.append(c)
     return out
+
+
+def _etc_tags(spec):
+    """확인에서 이 테스트가 읽을 예측 저장 꼬리표: 미국 그릇('') + ETF 판('etf') + 한국('kr')."""
+    return ("",) + (("etf",) if spec.etf_map else ()) + (("kr",) if spec.korea else ())
 
 
 def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset(), cache_ctx=None):
@@ -260,18 +275,18 @@ def _pct(x):
     return "—" if _n(x) is None else f"{x * 100:+.2f}%p"
 
 
-def _gate_ok(store, spec, log) -> bool:
+def _gate_ok(store, spec, log, sha) -> bool:
     """gated 스펙은 관문(TK_GATES)이 gates.json에 '통과'를 적은 경우에만 돈다. 없음·읽기 실패·형식 오류는 모름 → 돌지 않음."""
     if not spec.gated:
         return True
     try:
         js = store.get_json("lab/track/gates.json", None)
         t = ((js or {}).get("tests") or {}).get(spec.id) if isinstance(js, dict) else None
-        ok = isinstance(t, dict) and t.get("pass") is True
+        ok = isinstance(t, dict) and t.get("pass") is True and isinstance(sha, str) and bool(sha) and js.get("sha") == sha  # 관문이 잰 코드(sha)와 지금 돌릴 코드가 같을 때만
     except Exception:  # noqa: BLE001
         ok = False
     if not ok:
-        log(f"{spec.id}: 관문 미통과(또는 gates.json 없음) → 실행 안 함, 기록 없음")
+        log(f"{spec.id}: 관문 미통과(gates.json 없음·코드 sha 다름 포함) → 실행 안 함, 기록 없음")
     return ok
 
 
@@ -377,7 +392,7 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
     if conn is None:
         log(f"{spec.id}: DB 연결 없음 → 실행 안 함(모든 시도는 장부에 기록돼야 한다)")
         return 1
-    if not _gate_ok(store, spec, log):
+    if not _gate_ok(store, spec, log, sha):
         _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n관문 미통과 — 실행 안 함\n", {"id": spec.id, "status": "관문 미통과"})
         return 0
     old = {}
@@ -552,7 +567,7 @@ def _join_korea(spec, conn, store, rets, div):
 
 def _oos(conn, store, spec, sha, out, log) -> int:
     from quant.kr import oneshot
-    if not _gate_ok(store, spec, log):
+    if not _gate_ok(store, spec, log, sha):
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n관문 미통과 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "관문 미통과", "pass": False})
         return 0
     cells = _promising_cells(store, spec)
@@ -576,7 +591,7 @@ def _oos(conn, store, spec, sha, out, log) -> int:
                 pass
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{WAIT}: {', '.join(pub)}\n", {"id": spec.id, "status": WAIT, "missing": pub, "pass": False})
         return 0
-    ewait = _etc_wait_cells(store, spec, cells, "oos_us")           # 재료 확인 결과(예측 저장 키)가 없으면 잠그기 전에 자료 대기
+    ewait = _etc_wait_cells(store, spec, cells, "oos_us", _etc_tags(spec))           # 재료 확인 결과(예측 저장 키)가 없으면 잠그기 전에 자료 대기
     if ewait:
         names = [V.cell_name(spec.id, *c) for c in ewait]
         log(f"{spec.id}: {WAIT} — 재료 예측 없는 판 {len(ewait)}개 → 잠그지 않음")

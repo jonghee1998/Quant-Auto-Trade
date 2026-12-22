@@ -272,7 +272,7 @@ def test_rule1_disc_runs_with_fake_data_14_rows(monkeypatch, tmp_path):
     TRN.register(monkeypatch, spec)
     TRN.patch_load(monkeypatch, (rets, fx, div))
     conn, store = TRN.FakeConn(), TRN.FakeStore()
-    store.puts["lab/track/gates.json"] = {"tests": {"TK_RULE_1": {"pass": True}}}
+    store.puts["lab/track/gates.json"] = {"sha": "t", "tests": {"TK_RULE_1": {"pass": True}}}
     assert TR.run(conn, store, ["TK_RULE_1"], "disc", "t", tmp_path, lambda s: None) == 0
     rows = conn.results("disc")
     assert len(rows) == 14 and all(r["metrics"]["error"] is None for r in rows)
@@ -302,7 +302,7 @@ def test_rule3_pair_with_rule1_in_disc_report(monkeypatch, tmp_path):
         def get_json(self, key, default=None):
             return self.puts.get(key, default)
     store = PutStore()
-    store.puts["lab/track/gates.json"] = {"tests": {"TK_RULE_1": {"pass": True}, "TK_RULE_3": {"pass": True}}}
+    store.puts["lab/track/gates.json"] = {"sha": "t", "tests": {"TK_RULE_1": {"pass": True}, "TK_RULE_3": {"pass": True}}}
 
     def run3():
         conn = TRN.FakeConn()
@@ -368,7 +368,7 @@ def test_ml3_waits_without_macro(monkeypatch, tmp_path):
     assert missing2 == [] and "x" in extra2 and "macro" not in extra2             # ML_2는 거시를 요구하지 않는다
     assert missing3 and any("fred" in m or "ie_data" in m or "거시" in m for m in missing3)
     conn, store = TRN.FakeConn(), TRN.FakeStore()
-    store.puts["lab/track/gates.json"] = {"tests": {"TK_ML_3": {"pass": True}}}
+    store.puts["lab/track/gates.json"] = {"sha": "t", "tests": {"TK_ML_3": {"pass": True}}}
     logs = []
     assert TR.run(conn, store, ["TK_ML_3"], "disc", "t", tmp_path, logs.append) == 0
     assert conn.rows == [] and any("자료 대기" in s for s in logs)

@@ -489,6 +489,26 @@ def test_failed_gate_blocks_disc_and_oos(monkeypatch, tmp_path):
     assert run(conn3, Store2(raise_get=True), ["TK_RULE_1"], "disc", tmp_path) == 0 and conn3.rows == []
 
 
+def test_gate_approval_bound_to_sha(monkeypatch, tmp_path):
+    TRN.register(monkeypatch, TRN.mk("TK_RULE_1", score=clean_score, gated=True))
+    TRN.patch_load(monkeypatch, TRN.disc_frame())
+    store, conn = Store2(), FakeConn()
+    assert run(conn, store, ["TK_GATES"], "disc", tmp_path, "shaA") == 0
+    assert run(conn, store, ["TK_RULE_1"], "disc", tmp_path, "shaB") == 0                 # 다른 코드: 승인 무효
+    assert conn.rows == [] and "lab/track/TK_RULE_1/disc.json" not in store.puts
+    TRN.register(monkeypatch, TRN.oos_spec(gated=True))
+    TRN.patch_load(monkeypatch, TRN.oos_frame())
+    store.disc = TRN.prom_json()
+    assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path, "shaB") == 0 and conn.locks() == []   # 확인도 잠그지 않음
+    for bad in (None, "", 7):                                                             # sha가 없거나 형식 오류 → 모름 → 돌지 않음
+        store.puts["lab/track/gates.json"]["sha"] = bad
+        assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path, "shaA") == 0 and conn.locks() == []
+    store.puts["lab/track/gates.json"].pop("sha")
+    assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path, "") == 0 and conn.locks() == []   # 빈 sha끼리도 통과 아님
+    store.puts["lab/track/gates.json"]["sha"] = "shaA"
+    assert run(conn, store, ["TK_RULE_1"], "oos", tmp_path, "shaA") == 0 and conn.locks()    # 같은 코드: 돈다
+
+
 def test_gated_clean_test_runs_after_gates(monkeypatch, tmp_path):
     TRN.register(monkeypatch, TRN.mk("TK_RULE_1", score=clean_score, gated=True))
     TRN.patch_load(monkeypatch, TRN.disc_frame())
