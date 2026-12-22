@@ -24,9 +24,21 @@ CORP_COLS = ["code", "corp_code", "induty_code", "corp_cls", "acc_mt"]
 def company(fetch: Fetch, key: str, corp_code: str) -> dict | None:
     """회사 개황 한 건: 업종 코드(표준산업분류), 시장 구분(Y 유가·K 코스닥·N 코넥스·E 기타), 결산월."""
     d = get_json(fetch, f"{D.BASE}/company.json", {"crtfc_key": key, "corp_code": corp_code}, source="opendart")
-    if str(d.get("status")) != "000":
+    status = str(d.get("status"))
+    if status == "013":                                  # 자료 없음: 정말 개황이 없는 회사
         return None
+    if status != "000":                                  # 한도(020)·키(010)·점검(800)·status 없음: 모름 — 응답 message는 로그에 넣지 않는다
+        raise HttpError(f"opendart: status {status}")
     return {"corp_code": corp_code, "induty_code": str(d.get("induty_code") or "").strip() or None, "corp_cls": d.get("corp_cls"), "acc_mt": d.get("acc_mt")}
+
+
+def _empty(v) -> bool:
+    return v is None or (isinstance(v, float) and v != v) or (isinstance(v, str) and v.strip() == "")
+
+
+def blank_profile(row) -> bool:
+    """induty_code·corp_cls·acc_mt가 모두 None·NaN·빈 문자열이면 True(예전 오류로 굳은 빈 줄일 수 있다)."""
+    return all(_empty(row.get(k)) for k in ("induty_code", "corp_cls", "acc_mt"))
 
 
 def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int, log=print, sleep=time.sleep, shard: tuple[int, int] = (0, 1)) -> dict:
@@ -36,25 +48,51 @@ def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int,
     codes = {c: v for k, (c, v) in enumerate(sorted(codes.items())) if k % n_sh == i}
     old = store.get_frame(name)
     have = {} if old is None else {r["code"]: r for r in old.to_dict("records")}
-    todo = [c for c in sorted(codes) if c not in have]
-    n = fail = 0
+    new = [c for c in sorted(codes) if c not in have]
+    blank = [c for c in sorted(codes) if c in have and blank_profile(have[c])]     # 예전 오류로 굳은 빈 줄일 수 있어 다시 묻는다
+    cur_name = name.replace(".parquet", "-retry.json")                              # 빈 줄 다시 묻기 진행 위치(코드 하나, 종목 코드는 로그에 안 남김)
+    cursor = (store.get_json(cur_name, {}) or {}).get("after")
+    if cursor:                                                                      # 013이 계속되는 앞쪽 빈 줄이 뒤쪽을 막지 않게 돌려 가며 묻는다
+        blank = [c for c in blank if c > cursor] + [c for c in blank if c <= cursor]
+    todo = new + blank
+    n = fail = stopped_at = 0
+    requeried = filled = 0
+    last_blank = None
     for code in todo[:limit]:
+        again = code in have
+        if again:
+            requeried += 1
         try:
             row = company(fetch, key, codes[code])
         except HttpError:
             fail += 1
             if fail >= 10:
+                stopped_at = 1
                 log("회사 개황: 실패 10번 — 멈춤(한도일 수 있음), 다시 실행하면 이어서 한다")
                 break
             continue
+        if again:
+            last_blank = code
+            if row is None:
+                n += 1
+                sleep(0.1)
+                continue                                   # 013: 빈 줄 그대로
+            if not blank_profile(row):
+                filled += 1
         have[code] = {"code": code, **(row or {"corp_code": codes[code], "induty_code": None, "corp_cls": None, "acc_mt": None})}
         n += 1
         sleep(0.1)
     if n:
         store.put_frame(name, pd.DataFrame(list(have.values()), columns=CORP_COLS))
-    with_sector = sum(1 for r in have.values() if r.get("induty_code"))
+    if last_blank and last_blank != cursor:
+        store.put_json(cur_name, {"after": last_blank})
+    with_sector = sum(1 for r in have.values() if not _empty(r.get("induty_code")))
+    still_blank = requeried - filled
+    stopped = bool(stopped_at) or (n == 0 and fail >= 1)
     log(f"회사 개황: 이번에 {n}곳 · 누적 {len(have)}/{len(codes)}곳 · 업종 코드 있는 곳 {with_sector} · 실패 {fail}")
-    return {"done": n, "total": len(have), "left": max(len(todo) - n, 0), "with_sector": with_sector}
+    log(f"회사 개황: 빈 줄 다시 물음 {requeried}곳 · 채워짐 {filled}곳 · 여전히 빔 {still_blank}곳")
+    return {"done": n, "total": len(have), "left": max(len(todo) - n, 0), "with_sector": with_sector,
+            "requeried": requeried, "still_blank": still_blank, "stopped": stopped}
 
 
 def fund_names(today: date) -> list[str]:
@@ -68,7 +106,7 @@ def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, lim
     ys = years or list(range(FIRST_YEAR, today.year + 1))
     mans = {y: store.get_json(f"kr/fund/manifest-{y}.json", {}) or {} for y in ys}
     todo = [(y, r) for y in ys for r in D.REPORTS if f"{y}{D.REPORTS[r][0]}" not in mans[y] or (refresh and y >= today.year - 1)]
-    done = 0
+    done, stopped = 0, False
     for y, reprt in todo[:limit]:
         name = f"{y}{D.REPORTS[reprt][0]}"
         rows = []
@@ -78,6 +116,7 @@ def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, lim
                 sleep(0.1)
         except HttpError as e:
             log(f"{name}: 실패({type(e).__name__}) — 멈춤, 다시 실행하면 이어서 한다")
+            stopped = True
             break
         df = pd.DataFrame(rows)
         if len(df):
@@ -86,7 +125,8 @@ def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, lim
         store.put_json(f"kr/fund/manifest-{y}.json", mans[y])
         done += 1
         log(f"{name}: 회사 {mans[y][name]['codes']} · 줄 {mans[y][name]['rows']}")
-    return {"done": done, "left": max(len(todo) - done, 0), "files": sum(len(m) for m in mans.values())}
+    return {"done": done, "left": max(len(todo) - done, 0), "files": sum(len(m) for m in mans.values()),
+            "stopped": stopped}
 
 
 def mark_refreshed(store, res: dict, today: date, year: int, refresh: bool) -> list[int]:
@@ -120,6 +160,25 @@ def mode_of(year: int, reports: int, companies: int, workflow: str | None) -> st
     return "api"
 
 
+def xbrl_exit(res: dict, fatal) -> int:
+    """XBRL 만들기 종료 코드: 키·한도·점검으로 멈췄거나, 끝낸 것 없이 호출만 한 채 전부 연결 실패면 1. 이번 실행 몫을 다 쓰고 남은 것은 0."""
+    if res.get("멈춤") in fatal:
+        return 1
+    if not res.get("이번에 끝낸 보고서") and (res.get("남은 보고서(사실 포함)") or 0) >= 1 and (res.get("호출") or 0) >= 1:
+        return 1
+    return 0
+
+
+def prelim_exit(res: dict) -> int:
+    """잠정실적 목록: 멈춤이 있거나 일부라도 실패하면 1(다음 실행이 이어서 한다)."""
+    return 1 if res.get("멈춤") is not None or (res.get("실패(다음에 다시)") or 0) >= 1 else 0
+
+
+def probe_exit(res: dict) -> int:
+    """점검: 멈춤이 있거나 응답 상태에 연결 실패가 있으면 1."""
+    return 1 if res.get("멈춤") is not None or (res.get("응답 상태") or {}).get("연결 실패", 0) >= 1 else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--reports", type=int, default=40, help="이번에 받을 (연도·보고서) 수")
@@ -139,13 +198,13 @@ def main() -> int:
     if mode == "xbrl":
         from . import fund_old, fund_xbrl
         listed, _ = fund_old.listed_by_month(store, a.year, codes)
-        fund_xbrl.build_year(fetch, store, key, a.year, codes, max_calls=a.reports * 100, listed=listed,
-                             big=fund_xbrl.universe(store, codes, fund_old.sectors(store)))   # 2011~2019 후보 크기였던 비금융 회사(설계 #188)
-        return 0
+        res = fund_xbrl.build_year(fetch, store, key, a.year, codes, max_calls=a.reports * 100, listed=listed,
+                                   big=fund_xbrl.universe(store, codes, fund_old.sectors(store)))   # 2011~2019 후보 크기였던 비금융 회사(설계 #188)
+        return xbrl_exit(res, fund_old.FATAL)
     if mode == "prelim":
         from . import events
-        events.fetch_prelim(fetch, store, key, events.prelim_targets(store, codes))
-        return 0
+        res = events.fetch_prelim(fetch, store, key, events.prelim_targets(store, codes))
+        return prelim_exit(res)
     if mode == "probe":
         from . import fund_old
         alive = fund_old.alive_codes(store)
@@ -155,19 +214,23 @@ def main() -> int:
             from . import xbrl
             api = xbrl.api_index([store.get_frame(f"kr/fund/{y}{t}.parquet")
                                   for y, t in ((a.year - 1, "FY"), (a.year, "Q1"), (a.year, "Q2"), (a.year, "Q3"), (a.year, "FY"))])
-        fund_old.probe(fetch, key, a.year, 150, fund_old.alive_corps(store, codes),
-                       corps=set(codes.values()), listed=listed, sectors=fund_old.sectors(store), cover=cover, api=api,
-                       stock_of={corp: code for code, corp in codes.items()})
-        return 0
+        res = fund_old.probe(fetch, key, a.year, 150, fund_old.alive_corps(store, codes),
+                             corps=set(codes.values()), listed=listed, sectors=fund_old.sectors(store), cover=cover, api=api,
+                             stock_of={corp: code for code, corp in codes.items()})
+        return probe_exit(res)
+    bad = False
     if a.reports:
         res = fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports, years=[a.year] if a.year else None,
                          refresh=not a.no_refresh)
         print("재무:", res)
         mark_refreshed(store, res, date.today(), a.year, refresh=not a.no_refresh)
-    if a.companies:
+        bad = bool(res.get("stopped"))
+    if a.companies:                                                      # 재무가 멈춰도 개황은 이어서 시도한다
         i, n = (int(x) for x in a.shard.split("/"))
-        print("개황:", corp_table(fetch, store, key, codes, a.companies, shard=(i, n)))
-    return 0
+        res = corp_table(fetch, store, key, codes, a.companies, shard=(i, n))
+        print("개황:", res)
+        bad = bad or bool(res.get("stopped"))
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

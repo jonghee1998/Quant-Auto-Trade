@@ -67,7 +67,7 @@ def test_krx_holiday_is_empty_and_wrong_date_stops():
     f = fake_krx({})
     assert day_rows(f, "KOSPI", date(2015, 1, 1), "K") == []         # 휴장일: 빈 응답
     def wrong_day(url, params=None, headers=None, timeout=None):
-        return Response(200, json.dumps({"OutBlock_1": [krx_row("005930", BAS_DD="20150616")]}).encode(), {})
+        return Response(200, json.dumps({"OutBlock_1": [krx_row("TEST01", BAS_DD="20150616")]}).encode(), {})
     with pytest.raises(HttpError, match="다른 날"):
         raw_day(wrong_day, "KOSPI", date(2015, 6, 15), "K")          # 요청한 날과 다른 날이 오면 쓰지 않는다
     with pytest.raises(ValueError):
@@ -744,3 +744,55 @@ def test_filings_ask_all_corp_classes_so_delisted_companies_are_included():
     assert [r["corp"] for r in rows] == ["00000001", "00000002"]         # 사라진 회사는 남고, 종목코드가 없던 회사는 빠진다
     assert [r["cls"] for r in rows] == ["Y", "E"]
     assert len(R.filings(fetch, "KEY", 2016, 2016, log=QUIET, sleep=NOSLEEP)) == 3    # keep을 안 주면 전부
+
+
+# ------------------------------------------------------------------ KRX 백필 종료 코드·한 시장만 빈 날 (run #666 Step 4)
+def _mkt_fetch(empty_market_on=None, status=200, all_empty=False, holiday=None):
+    """두 시장 모두 한 줄씩 주는 가짜 KRX. empty_market_on: (시장, 날짜 8자리) 한쪽만 비움."""
+    def fetch(url, params=None, headers=None, timeout=None):
+        if status != 200:
+            return Response(status, b"no", {})
+        market = next(m for m, p in MARKETS.items() if p in url)
+        if all_empty or holiday == params["basDd"] or empty_market_on == (market, params["basDd"]):
+            return Response(200, json.dumps({"OutBlock_1": []}).encode(), {})
+        return Response(200, json.dumps({"OutBlock_1": [krx_row("TEST01", BAS_DD=params["basDd"])]}).encode(), {})
+    return fetch
+
+
+def test_krx_fetch_month_one_market_empty_is_error():
+    with pytest.raises(HttpError, match="한 시장만 비어 있음 2010-02-03"):
+        KB.fetch_month(_mkt_fetch(("KOSDAQ", "20100203")), "2010-02", "K", NOSLEEP)
+    store = _Store({"2010-01": {"rows": 1, "source": "data.go.kr"}})
+    res = KB.run(_mkt_fetch(("KOSPI", "20100203")), store, "K", limit=1, log=QUIET, sleep=NOSLEEP)
+    assert res["stopped"] is True and not store.frames and "2010-02" not in store.jsons["kr/px/manifest.json"]
+    assert KB.fetch_month(_mkt_fetch(), "2010-02", "K", NOSLEEP)["market"].nunique() == 2
+
+
+def test_krx_holiday_both_markets_empty_is_not_error():
+    f = _mkt_fetch(holiday="20100203")
+    df = KB.fetch_month(f, "2010-02", "K", NOSLEEP)
+    assert "2010-02-03" not in set(df["date"].astype(str)) and df["market"].nunique() == 2 and len(df)
+    store = _Store({"2010-01": {"rows": 1, "source": "data.go.kr"}})
+    res = KB.run(f, store, "K", limit=1, log=QUIET, sleep=NOSLEEP)
+    assert res["stopped"] is False and res["done"] == 1 and "2010-02" in store.jsons["kr/px/manifest.json"]
+
+
+def test_krx_run_stopped_flags_and_main(monkeypatch):
+    assert KB.run(_mkt_fetch(status=401), _Store(), "K", limit=2, log=QUIET, sleep=NOSLEEP)["stopped"] is True
+    assert KB.run(_mkt_fetch(all_empty=True), _Store(), "K", limit=1, log=QUIET, sleep=NOSLEEP)["stopped"] is True   # 한 달 통째로 빔
+    none = KB.run(_mkt_fetch(), _Store({m: {} for m in KB.todo_months({})}), "K", limit=2, log=QUIET, sleep=NOSLEEP)
+    assert none["stopped"] is False and none["done"] == 0
+    ok = KB.run(_mkt_fetch(), _Store(), "K", limit=1, log=QUIET, sleep=NOSLEEP)
+    assert ok["stopped"] is False and ok["left"] == 119                    # limit으로 남은 것은 실패가 아니다
+
+    def main_with(res):
+        monkeypatch.setattr("sys.argv", ["krx_backfill"])
+        monkeypatch.setenv("KRX_API_KEY", "가짜키")
+        monkeypatch.setattr(KB, "requests_fetch", lambda: None)
+        monkeypatch.setattr(KB, "R2", lambda: None)
+        monkeypatch.setattr(KB, "configured", lambda: True)
+        monkeypatch.setattr(KB, "run", lambda *a, **k: res)
+        return KB.main()
+    assert main_with({"stopped": True}) == 1 and main_with({"stopped": False}) == 0
+    monkeypatch.delenv("KRX_API_KEY", raising=False)
+    assert KB.main() == 0                                                  # 키 없음 건너뜀

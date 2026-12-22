@@ -34,9 +34,14 @@ def fetch_month(fetch: Fetch, ym: str, key: str, sleep=time.sleep) -> pd.DataFra
     for d in month_days(ym, END):
         if d < FIRST:
             continue
+        per = {}
         for market in MARKETS:
-            rows += day_rows(fetch, market, d, key)
+            per[market] = day_rows(fetch, market, d, key)
             sleep(0.12)
+        if any(per.values()) and not all(per.values()):      # 두 시장은 같은 날 열린다: 한쪽만 비면 키 없는 응답일 수 있어 휴장일로 치지 않는다
+            raise HttpError(f"krx: 한 시장만 비어 있음 {d.isoformat()}")
+        for market in MARKETS:
+            rows += per[market]
     return pd.DataFrame(rows, columns=COLS)
 
 
@@ -50,16 +55,18 @@ def run(fetch: Fetch, store, key: str, limit: int, log=print, sleep=time.sleep) 
     todo = todo_months(manifest)
     if not todo:
         log("2010~2019: 받을 달 없음(이미 다 있음)")
-        return {"done": 0, "left": 0, "months": 0}
-    done, calls = 0, 0
+        return {"done": 0, "left": 0, "months": 0, "stopped": False}
+    done, calls, stopped = 0, 0, False
     for ym in todo[:limit]:
         try:
             df = fetch_month(fetch, ym, key, sleep)
         except HttpError as e:
             log(f"{ym}: 실패({type(e).__name__}: {str(e)[:100]}) — 멈춤, 다시 실행하면 이어서 한다")
+            stopped = True
             break
-        if df.empty:
-            log(f"{ym}: 자료 없음")
+        if df.empty:                                          # 2010~2019는 모든 달에 거래일이 있다 — 통째로 빈 달은 자료 없음이 아니라 모름
+            log(f"{ym}: 통째로 빈 응답 — 실패로 친다")
+            stopped = True
             continue
         store.put_frame(f"kr/px/{ym}.parquet", df)
         manifest[ym] = {"rows": int(len(df)), "days": int(df["date"].nunique()), "codes": int(df["code"].nunique()),
@@ -70,7 +77,8 @@ def run(fetch: Fetch, store, key: str, limit: int, log=print, sleep=time.sleep) 
             f"· 등락률 빈 줄 {manifest[ym]['ret_missing']:.1%} · 종가 빈 줄 {manifest[ym]['close_missing']:.1%}")
     got = sorted(m for m in manifest if manifest[m].get("source") == SOURCE)
     s = {"done": done, "left": max(len(todo) - done, 0), "months": len(got), "first": got[0] if got else None, "last": got[-1] if got else None,
-         "rows": int(sum(manifest[m]["rows"] for m in got)), "days": int(sum(manifest[m]["days"] for m in got)), "calls": calls}
+         "rows": int(sum(manifest[m]["rows"] for m in got)), "days": int(sum(manifest[m]["days"] for m in got)), "calls": calls,
+         "stopped": stopped}
     log(f"요약(KRX 몫): {s}")
     return s
 
@@ -92,8 +100,8 @@ def main() -> int:
     if not configured():
         print("R2 키 없음 → 건너뜀")
         return 0
-    run(requests_fetch(), R2(), key, a.months)
-    return 0
+    res = run(requests_fetch(), R2(), key, a.months)
+    return 1 if res.get("stopped") else 0
 
 
 if __name__ == "__main__":
