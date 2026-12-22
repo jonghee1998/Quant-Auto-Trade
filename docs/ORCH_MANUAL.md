@@ -37,6 +37,10 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 지금 이 규칙과 어긋나는 보호 경로 두 곳은 PM PR로 고칩니다: `deploy-cf.yml`(smoke 실패 응답 본문 출력, 옛 빈 데이터 문구), `codex-login.yml`(승인 코드 출력). 워크플로 본문 검사: tests/public-log.test.mjs (고칠 예정 목록 PENDING_PM_PR). `curl -o`·`tee`·`sort -o`·`cp`·`mv`·리다이렉션으로 응답 본문을 실행 요약(`$GITHUB_STEP_SUMMARY`)이나 `/dev/stderr`에 바로 쓰는 것도 이 검사가 막습니다. codex-login 승인 코드는 허브 본문이라 이 저장소 워크플로로 검사할 수 없습니다. securityStatusProblems는 PENDING_PM_PR가 남았거나, 이 문단 도입 문장 표시 또는 codex-login 승인 코드 출력 표시 중 하나라도 남아 있으면 로드맵 0.18을 done/na로 두지 못하게 막습니다.
 
+## 워크플로 실패 숨김 방지
+
+파이썬·노드 출력을 `| tee` 등으로 넘기는 `run` 단계는 맨 앞에 `set -o pipefail`을 두거나 같은 단계에 `shell: bash`를 적습니다. 이유: GitHub Actions 리눅스 러너는 shell을 적지 않으면 `bash -e`로 돌려 pipefail이 꺼져 있어, 파이썬이 실패해도 `tee`의 성공이 단계 결과가 되어 실행이 초록색으로 끝납니다. `shell: bash`는 `-eo pipefail`로 돌립니다. 검사: tests/workflow-pipefail.test.mjs (pipefailProblems, 고칠 예정 목록 PENDING_PIPEFAIL). 지금 어긋난 세 곳(`kr-backfill.yml` 39줄, `kr-fund-backfill.yml` 49·76줄)은 PM PR로 고치며, 그 PR에서 PENDING_PIPEFAIL을 함께 비웁니다. job·워크플로의 `defaults.run.shell`은 읽지 않으므로 단계에 직접 적습니다.
+
 ## 이 저장소 설정
 
 공통 설정(엔진 Secrets·스위치 Variables·상황판)은 [허브 매뉴얼 8장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다. 아래는 이 저장소에서 쓰는 이름 전체입니다(값은 쓰지 않음). CI `doc-sync`가 코드·워크플로가 읽는 이름이 이 표에 모두 있는지 확인합니다. 데이터 출처별 설명은 [DATA_SOURCES.md](DATA_SOURCES.md), 구조 변경 규칙은 `docs/impact-map.json`과 [허브 매뉴얼 11장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업).
