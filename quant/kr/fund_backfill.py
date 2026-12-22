@@ -50,11 +50,18 @@ def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int,
     have = {} if old is None else {r["code"]: r for r in old.to_dict("records")}
     new = [c for c in sorted(codes) if c not in have]
     blank = [c for c in sorted(codes) if c in have and blank_profile(have[c])]     # 예전 오류로 굳은 빈 줄일 수 있어 다시 묻는다
+    cur_name = name.replace(".parquet", "-retry.json")                              # 빈 줄 다시 묻기 진행 위치(코드 하나, 종목 코드는 로그에 안 남김)
+    cursor = (store.get_json(cur_name, {}) or {}).get("after")
+    if cursor:                                                                      # 013이 계속되는 앞쪽 빈 줄이 뒤쪽을 막지 않게 돌려 가며 묻는다
+        blank = [c for c in blank if c > cursor] + [c for c in blank if c <= cursor]
     todo = new + blank
     n = fail = stopped_at = 0
     requeried = filled = 0
+    last_blank = None
     for code in todo[:limit]:
         again = code in have
+        if again:
+            requeried += 1
         try:
             row = company(fetch, key, codes[code])
         except HttpError:
@@ -65,17 +72,20 @@ def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int,
                 break
             continue
         if again:
-            requeried += 1
+            last_blank = code
             if row is None:
                 n += 1
                 sleep(0.1)
                 continue                                   # 013: 빈 줄 그대로
-            filled += 1
+            if not blank_profile(row):
+                filled += 1
         have[code] = {"code": code, **(row or {"corp_code": codes[code], "induty_code": None, "corp_cls": None, "acc_mt": None})}
         n += 1
         sleep(0.1)
     if n:
         store.put_frame(name, pd.DataFrame(list(have.values()), columns=CORP_COLS))
+    if last_blank and last_blank != cursor:
+        store.put_json(cur_name, {"after": last_blank})
     with_sector = sum(1 for r in have.values() if not _empty(r.get("induty_code")))
     still_blank = requeried - filled
     stopped = bool(stopped_at) or (n == 0 and fail >= 1)

@@ -67,7 +67,7 @@ def test_krx_holiday_is_empty_and_wrong_date_stops():
     f = fake_krx({})
     assert day_rows(f, "KOSPI", date(2015, 1, 1), "K") == []         # 휴장일: 빈 응답
     def wrong_day(url, params=None, headers=None, timeout=None):
-        return Response(200, json.dumps({"OutBlock_1": [krx_row("005930", BAS_DD="20150616")]}).encode(), {})
+        return Response(200, json.dumps({"OutBlock_1": [krx_row("TEST01", BAS_DD="20150616")]}).encode(), {})
     with pytest.raises(HttpError, match="다른 날"):
         raw_day(wrong_day, "KOSPI", date(2015, 6, 15), "K")          # 요청한 날과 다른 날이 오면 쓰지 않는다
     with pytest.raises(ValueError):
@@ -747,15 +747,15 @@ def test_filings_ask_all_corp_classes_so_delisted_companies_are_included():
 
 
 # ------------------------------------------------------------------ KRX 백필 종료 코드·한 시장만 빈 날 (run #666 Step 4)
-def _mkt_fetch(empty_market_on=None, status=200, all_empty=False):
+def _mkt_fetch(empty_market_on=None, status=200, all_empty=False, holiday=None):
     """두 시장 모두 한 줄씩 주는 가짜 KRX. empty_market_on: (시장, 날짜 8자리) 한쪽만 비움."""
     def fetch(url, params=None, headers=None, timeout=None):
         if status != 200:
             return Response(status, b"no", {})
         market = next(m for m, p in MARKETS.items() if p in url)
-        if all_empty or empty_market_on == (market, params["basDd"]):
+        if all_empty or holiday == params["basDd"] or empty_market_on == (market, params["basDd"]):
             return Response(200, json.dumps({"OutBlock_1": []}).encode(), {})
-        return Response(200, json.dumps({"OutBlock_1": [krx_row("005930", BAS_DD=params["basDd"])]}).encode(), {})
+        return Response(200, json.dumps({"OutBlock_1": [krx_row("TEST01", BAS_DD=params["basDd"])]}).encode(), {})
     return fetch
 
 
@@ -766,6 +766,15 @@ def test_krx_fetch_month_one_market_empty_is_error():
     res = KB.run(_mkt_fetch(("KOSPI", "20100203")), store, "K", limit=1, log=QUIET, sleep=NOSLEEP)
     assert res["stopped"] is True and not store.frames and "2010-02" not in store.jsons["kr/px/manifest.json"]
     assert KB.fetch_month(_mkt_fetch(), "2010-02", "K", NOSLEEP)["market"].nunique() == 2
+
+
+def test_krx_holiday_both_markets_empty_is_not_error():
+    f = _mkt_fetch(holiday="20100203")
+    df = KB.fetch_month(f, "2010-02", "K", NOSLEEP)
+    assert "2010-02-03" not in set(df["date"].astype(str)) and df["market"].nunique() == 2 and len(df)
+    store = _Store({"2010-01": {"rows": 1, "source": "data.go.kr"}})
+    res = KB.run(f, store, "K", limit=1, log=QUIET, sleep=NOSLEEP)
+    assert res["stopped"] is False and res["done"] == 1 and "2010-02" in store.jsons["kr/px/manifest.json"]
 
 
 def test_krx_run_stopped_flags_and_main(monkeypatch):

@@ -649,7 +649,54 @@ def test_corp_table_requery_http_error_keeps_old_row():
     r = FB.corp_table(_company_fetch({"00000001": "020"}), st, "가짜키", {"TEST01": "00000001", "TEST02": "00000002"}, limit=5,
                       log=lambda s: None, sleep=lambda s: None)
     assert r["stopped"] is True and r["total"] == 2
+    assert r["requeried"] == 1 and r["still_blank"] == 1                  # 물었으나 실패한 빈 줄도 센다
     assert sorted(st.files["kr/corp.parquet"]["code"]) == ["TEST01", "TEST02"]
+
+
+def test_corp_table_requery_mixed_failure_counts():
+    from quant.kr import fund_backfill as FB
+    st, logs = FakeStore(), []
+    blank = {"induty_code": None, "corp_cls": None, "acc_mt": None}
+    st.files["kr/corp.parquet"] = pd.DataFrame([{"code": f"TEST0{i}", "corp_code": f"0000000{i}", **blank} for i in (1, 2, 3)], columns=FB.CORP_COLS)
+    codes = {f"TEST0{i}": f"0000000{i}" for i in (1, 2, 3)}
+    r = FB.corp_table(_company_fetch({"00000001": "020", "00000002": "020"}), st, "가짜키", codes, limit=5, log=logs.append, sleep=lambda s: None)
+    assert (r["requeried"], r["still_blank"], r["stopped"]) == (3, 2, False)
+    assert any("빈 줄 다시 물음 3곳 · 채워짐 1곳 · 여전히 빔 2곳" in s for s in logs)
+
+
+def test_corp_table_requery_000_but_blank_counts_still_blank():
+    from quant.kr import fund_backfill as FB
+    st, logs = FakeStore(), []
+    blank = {"induty_code": None, "corp_cls": None, "acc_mt": None}
+    st.files["kr/corp.parquet"] = pd.DataFrame([{"code": f"TEST0{i}", "corp_code": f"0000000{i}", **blank} for i in (1, 2, 3)], columns=FB.CORP_COLS)
+    codes = {f"TEST0{i}": f"0000000{i}" for i in (1, 2, 3)}
+
+    def fetch(url, params=None, headers=None):
+        if params["corp_code"] == "00000003":
+            return _company_fetch({})(url, params, headers)
+        return Response(200, json.dumps({"status": "000", "induty_code": "", "corp_cls": " "}))     # 000이지만 세 칸이 빔
+    r = FB.corp_table(fetch, st, "가짜키", codes, limit=5, log=logs.append, sleep=lambda s: None)
+    assert (r["requeried"], r["still_blank"]) == (3, 2)
+    assert any("빈 줄 다시 물음 3곳 · 채워짐 1곳 · 여전히 빔 2곳" in s for s in logs)
+    assert sum(FB.blank_profile(x) for x in st.files["kr/corp.parquet"].to_dict("records")) == 2
+
+
+def test_corp_table_blank_retry_rotates_past_permanent_013():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    blank = {"induty_code": None, "corp_cls": None, "acc_mt": None}
+    st.files["kr/corp.parquet"] = pd.DataFrame([{"code": f"TEST0{i}", "corp_code": f"0000000{i}", **blank} for i in (1, 2, 3)], columns=FB.CORP_COLS)
+    codes = {f"TEST0{i}": f"0000000{i}" for i in (1, 2, 3)}
+    asked = []
+
+    def fetch(url, params=None, headers=None):
+        asked.append(params["corp_code"])
+        return _company_fetch({"00000001": "013"})(url, params, headers)
+    for _ in range(4):
+        FB.corp_table(fetch, st, "가짜키", codes, limit=1, log=lambda s: None, sleep=lambda s: None)
+    assert asked == ["00000001", "00000002", "00000003", "00000001"]      # 앞이 계속 013이어도 뒤 빈 줄이 채워진다
+    df = st.files["kr/corp.parquet"].set_index("code")
+    assert df.loc["TEST02", "induty_code"] == "26110" and df.loc["TEST03", "induty_code"] == "26110" and FB.blank_profile(df.loc["TEST01"].to_dict())
 
 
 def _fund_fetch(fail_year=None):
