@@ -79,6 +79,8 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 화면 검사용 브라우저 설치(2026-12-23, 허브 엔진 2.170.0): CI `screens` 잡의 "Playwright 브라우저 설치" 단계는 엔진 공통 `$RUNNER_TEMP/orch/pw-install.sh chromium webkit`을 씁니다. 6분에 끊고, 끊긴 설치가 남긴 apt-get·dpkg를 정리한 뒤 한 번 더 깔고, 두 번째도 안 되면 잡이 실패합니다(사파리 사진 검사는 건너뛰지 않음). 단계 제한 16분, 잡 제한 25분. 엔진이 그 전 판이면 예전 명령(`npx playwright install --with-deps chromium webkit`)으로 깝니다. 전에는 시간 제한·다시 깔기가 없어 설치가 멈추면 잡 20분을 다 쓰고 실패했습니다.
 
+화면 검사 시스템 패키지 보관(2026-12-23, 허브 엔진 2.178.0): 설치 앞에서 `actions/cache`로 `~/.orch-apt`를 열고(열쇠 `orch-apt-<ImageOS>-<ImageVersion>-<arch>-wk-<package-lock 해시>`, 같은 이미지 보관본도 꺼냄, 실패해도 계속) 설치 단계에 `PW_APT_CACHE: ~/.orch-apt`를 넘깁니다. `pw-install.sh`가 보관한 .deb를 넣고 설치가 되면 받은 .deb를 모읍니다. 계기: 퀀트 #671 화면 검사가 미러 약 100KB/s로 webkit용 140MB를 두 번 다 못 받아 실패. 엔진이 2.178.0 전이면 이 env는 무시됩니다. 지키는 테스트: 허브 `scripts/orch/pw-install.test.mjs`.
+
 CI `pytest` 잡(전체 파이썬 3갈래)의 패키지 설치(2026-12-23): 엔진 구현 잡이 이 저장소에 보관해 둔 설치된 가상 환경(`~/.orch-venv`, 허브 엔진 2.109.0, 열쇠 `orch-venv-<OS>-<arch>-py<판>-<requirements.txt 해시>`)을 먼저 꺼내고(`actions/cache/restore`, 못 꺼내도 계속), 그 위에 `pip install -q -r requirements.txt`로 맞춥니다. CI는 보관하지 않습니다(엔진 구현 잡만 보관). 전에는 갈래마다 설치 50초(#667). 갈래마다 오래 걸린 테스트 20개를 `--durations=20`으로 남깁니다(#667에서 갈래 1이 5분 44초, 3이 3분 25초 — 무거운 테스트를 찾으려고). 지키는 테스트: `tests/ci-speed.test.mjs`.
 
 CI 파이썬 3갈래 고르게 나누기(2026-12-23): `tests/conftest.py`가 `tests/shard_weights.json`(CI `--durations` 결과에서 3초 넘은 테스트와 초)을 읽어, 기록된 테스트를 무거운 순으로 가장 덜 찬 갈래에 먼저 주고 나머지는 예전처럼 이름 순 `k % 3`으로 나눕니다. 같은 갈래 안 순서는 그대로 둡니다(앞에 모으면 xdist가 처음 묶음을 작업자 하나에 줘서 줄을 섬). 기록에 없는 새 테스트도 빠지지 않습니다(가벼운 쪽으로 감). 기록이 낡으면 CI 로그의 `slowest 20 durations`로 파일을 다시 만듭니다. 전에는 갈래 3에 174·83·55·55초짜리가 몰려 4분 54초, 갈래 1·2는 2분 36~38초(#669). 지키는 테스트: `tests/test_shard.py`.

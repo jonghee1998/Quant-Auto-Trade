@@ -180,10 +180,25 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-wk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      # 엔진 2.178.0: 브라우저용 시스템 패키지(.deb)도 보관(우분투 미러가 느리면 webkit용 140MB를 못 받아 실패 — 퀀트 #671). 못 꺼내도 설치는 그대로.
+      - name: 시스템 패키지 보관함 열쇠
+        id: aptkey
+        if: steps.need.outputs.run != 'false'
+        run: echo "key=orch-apt-${ImageOS:-x}-${ImageVersion:-x}-$(uname -m)" >> "$GITHUB_OUTPUT"
+      - name: 시스템 패키지 보관함
+        if: steps.need.outputs.run != 'false'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ~/.orch-apt
+          key: ${{ steps.aptkey.outputs.key }}-wk-${{ hashFiles('package-lock.json') }}
+          restore-keys: ${{ steps.aptkey.outputs.key }}-
       # 엔진 2.170.0: 설치는 엔진 공통 pw-install.sh(6분에 끊고, 남은 apt-get·dpkg 정리 뒤 한 번 더). 엔진이 그 전 판이면 예전 명령.
       - name: Playwright 브라우저 설치
         if: steps.need.outputs.run != 'false'
         timeout-minutes: 16
+        env:
+          PW_APT_CACHE: ~/.orch-apt
         run: if [ -f "$RUNNER_TEMP/orch/pw-install.sh" ]; then bash "$RUNNER_TEMP/orch/pw-install.sh" chromium webkit; else npx playwright install --with-deps chromium webkit; fi
       - if: steps.need.outputs.run != 'false'
         run: npm run build
