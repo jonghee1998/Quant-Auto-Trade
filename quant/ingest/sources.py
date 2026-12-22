@@ -55,6 +55,25 @@ FRED_DAILY = {"VIXCLS", "VXVCLS", "DEXKOUS", "DGS10", "DGS2", "T10Y2Y", "T10Y3M"
               "USEPUINDXD", "WLEMUINDXD", "DTWEXBGS", "DCOILWTICO", "T5YIE", "DFII10", "BAMLC0A0CM", "BAA10Y", "DTB3"}
 
 
+# 신문 기사 지수는 발표 뒤에 값이 고쳐진다. 창을 넓히면 고쳐진 값이 '다음 날 알던 값'(release_date = ref + 1일)을
+# 덮으므로 일부러 넓히지 않는다(start 그대로).
+FRED_REVISED_DAILY = {"USEPUINDXD", "WLEMUINDXD"}
+# 가정: 나머지 일간 계열(DEXKOUS·DTWEXBGS·DCOILWTICO처럼 한 주 치가 한꺼번에 나오는 것 포함)은 뒤에 값이
+# 고쳐지는 일이 드물다고 보고 45일 창으로 넓힌다. 고쳐지면 그 값이 '7일 뒤 알던 값'을 덮을 수 있는 위험을
+# 알고 받아들인다. 고쳐지는 계열이 확인되면 FRED_REVISED_DAILY에 더한다.
+FRED_DAILY_WINDOW = 45
+# 월간·주간·그 밖의 모르는 계열: 기준일보다 한참 늦게 발표되므로 200일 창.
+FRED_SLOW_WINDOW = 200
+
+
+def fred_start(series: str, start: date, today: date) -> date:
+    """계열마다 observation_start. 언제나 min(start, 계산값)이라 긴 백필의 시작일을 뒤로 밀지 않는다."""
+    if series in FRED_REVISED_DAILY:
+        return start
+    window = FRED_DAILY_WINDOW if series in FRED_DAILY else FRED_SLOW_WINDOW
+    return min(start, today - timedelta(days=window))
+
+
 def fred_series(fetch: Fetch, series: str, start: date, api_key: str) -> list[dict]:
     """release_date = 그 값이 처음 공개된 날. 백테스트는 이 날짜 이후에만 쓴다.
 
@@ -71,9 +90,12 @@ def fred_series(fetch: Fetch, series: str, start: date, api_key: str) -> list[di
         # 일간 시장 시리즈는 빈티지가 수천 개라 FRED가 거절(최대 2,000) → 다음 날 발표로 보고 첫 발표값 조회는 월간·주간만
         params.update({"realtime_start": "1776-07-04", "realtime_end": "9999-12-31", "output_type": 4})
     data = get_json(fetch, "https://api.stlouisfed.org/fred/series/observations", params, source="fred")
+    obs = data.get("observations") if isinstance(data, dict) else None
+    if not isinstance(obs, list) or not all(isinstance(o, dict) for o in obs):
+        raise HttpError("fred: 응답 모양 이상")  # 본문은 넣지 않는다. 0건 성공으로 치지 않음
     lag = timedelta(days=7 if series in FRED_WEEKLY_RELEASE else 1 if daily else 45 if market_monthly else 35)
     rows = []
-    for o in data.get("observations", []):
+    for o in obs:
         v = _num(o.get("value"))
         if v is None:
             continue
