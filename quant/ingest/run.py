@@ -38,7 +38,8 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
             jobs.append(("tiingo", t, lambda f, t=t: S.tiingo_daily(f, t, start, today, env["TIINGO_TOKEN"]), "prices"))
     if env.get("FRED_API_KEY"):
         for s in U.FRED_SERIES:
-            jobs.append(("fred", s, lambda f, s=s: S.fred_series(f, s, start, env["FRED_API_KEY"]), "macro"))
+            jobs.append(("fred", s, lambda f, s=s: S.fred_series(
+                f, s, S.fred_start(s, start, today), env["FRED_API_KEY"]), "macro"))
     for y in range(start.year, today.year + 1):  # 구리(LME 현금가): 키 없는 공개 표, 해마다 한 번 요청
         jobs.append(("westmetall", f"LME_CU:{y}", lambda f, y=y: S.westmetall_cu(f, y), "macro"))
     if env.get("DATA_GO_KR_KEY"):
@@ -169,6 +170,8 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                         issues = check_prices(rows) if kind == "prices" else []
                         if source == "westmetall" and not rows and dataset == f"LME_CU:{today.year}" and today.timetuple().tm_yday > 10:
                             issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
+                        if source == "fred" and not rows and dataset not in S.FRED_REVISED_DAILY:
+                            issues = ["0건(계열이 끊겼거나 응답이 바뀌었을 수 있음)"]
                         if conn:
                             def save(c, source=source, dataset=dataset, kind=kind, rows=rows, issues=issues):
                                 run_id = store.start_run(c, source, dataset)
