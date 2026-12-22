@@ -1,0 +1,174 @@
+"""한국 상장사 재무·업종 백필: python -m quant.kr.fund_backfill
+
+OpenDART에서 ① 주요 재무(매출·영업이익·순이익·자본·자산, 분기별)를 2019년부터, ② 회사 개황(업종 코드·시장 구분·결산월)을 받아 R2에 둔다.
+종목코드가 있었던 회사 전부(지금은 상장폐지된 회사 포함)가 대상이다. 재무는 접수일(filed_date)을 같이 저장해, 실험은 접수일 이후에만 쓴다.
+파일: `kr/fund/<연도><분기>.parquet`, `kr/corp.parquet`. 필요한 Secrets: OPENDART_KEY, R2_*. 로그에는 건수만 남긴다.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import time
+from datetime import date
+
+import pandas as pd
+
+from quant.dl.store import R2, configured
+from quant.ingest import dart as D
+from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
+
+FIRST_YEAR = 2015
+CORP_COLS = ["code", "corp_code", "induty_code", "corp_cls", "acc_mt"]
+
+
+def company(fetch: Fetch, key: str, corp_code: str) -> dict | None:
+    """회사 개황 한 건: 업종 코드(표준산업분류), 시장 구분(Y 유가·K 코스닥·N 코넥스·E 기타), 결산월."""
+    d = get_json(fetch, f"{D.BASE}/company.json", {"crtfc_key": key, "corp_code": corp_code}, source="opendart")
+    if str(d.get("status")) != "000":
+        return None
+    return {"corp_code": corp_code, "induty_code": str(d.get("induty_code") or "").strip() or None, "corp_cls": d.get("corp_cls"), "acc_mt": d.get("acc_mt")}
+
+
+def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int, log=print, sleep=time.sleep, shard: tuple[int, int] = (0, 1)) -> dict:
+    """이미 받은 회사는 건너뛰고 limit곳까지 더 받는다. shard=(i, n): 종목을 n조각으로 나눠 i번째만(여러 작업이 나란히 받게, 파일도 조각마다)."""
+    i, n_sh = shard
+    name = "kr/corp.parquet" if n_sh == 1 else f"kr/corp/{i}.parquet"
+    codes = {c: v for k, (c, v) in enumerate(sorted(codes.items())) if k % n_sh == i}
+    old = store.get_frame(name)
+    have = {} if old is None else {r["code"]: r for r in old.to_dict("records")}
+    todo = [c for c in sorted(codes) if c not in have]
+    n = fail = 0
+    for code in todo[:limit]:
+        try:
+            row = company(fetch, key, codes[code])
+        except HttpError:
+            fail += 1
+            if fail >= 10:
+                log("회사 개황: 실패 10번 — 멈춤(한도일 수 있음), 다시 실행하면 이어서 한다")
+                break
+            continue
+        have[code] = {"code": code, **(row or {"corp_code": codes[code], "induty_code": None, "corp_cls": None, "acc_mt": None})}
+        n += 1
+        sleep(0.1)
+    if n:
+        store.put_frame(name, pd.DataFrame(list(have.values()), columns=CORP_COLS))
+    with_sector = sum(1 for r in have.values() if r.get("induty_code"))
+    log(f"회사 개황: 이번에 {n}곳 · 누적 {len(have)}/{len(codes)}곳 · 업종 코드 있는 곳 {with_sector} · 실패 {fail}")
+    return {"done": n, "total": len(have), "left": max(len(todo) - n, 0), "with_sector": with_sector}
+
+
+def fund_names(today: date) -> list[str]:
+    return [f"{y}{D.REPORTS[r][0]}" for y in range(FIRST_YEAR, today.year + 1) for r in D.REPORTS]
+
+
+def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, limit: int, log=print, sleep=time.sleep, years: list[int] | None = None,
+               refresh: bool = True) -> dict:
+    """연도·보고서마다 파일 하나, 기록은 연도마다(여러 작업이 연도별로 나란히 받아도 서로 덮어쓰지 않게).
+    받은 파일은 건너뛰되, refresh면 최근 2개 연도는 새 공시가 붙으므로 다시 받는다."""
+    ys = years or list(range(FIRST_YEAR, today.year + 1))
+    mans = {y: store.get_json(f"kr/fund/manifest-{y}.json", {}) or {} for y in ys}
+    todo = [(y, r) for y in ys for r in D.REPORTS if f"{y}{D.REPORTS[r][0]}" not in mans[y] or (refresh and y >= today.year - 1)]
+    done = 0
+    for y, reprt in todo[:limit]:
+        name = f"{y}{D.REPORTS[reprt][0]}"
+        rows = []
+        try:
+            for i in range(0, len(corps), 100):
+                rows += D.to_rows(D.multi_accounts(fetch, key, corps[i:i + 100], y, reprt), reprt, y)
+                sleep(0.1)
+        except HttpError as e:
+            log(f"{name}: 실패({type(e).__name__}) — 멈춤, 다시 실행하면 이어서 한다")
+            break
+        df = pd.DataFrame(rows)
+        if len(df):
+            store.put_frame(f"kr/fund/{name}.parquet", df)
+        mans[y][name] = {"rows": int(len(df)), "codes": int(df["code"].nunique()) if len(df) else 0}
+        store.put_json(f"kr/fund/manifest-{y}.json", mans[y])
+        done += 1
+        log(f"{name}: 회사 {mans[y][name]['codes']} · 줄 {mans[y][name]['rows']}")
+    return {"done": done, "left": max(len(todo) - done, 0), "files": sum(len(m) for m in mans.values())}
+
+
+def mark_refreshed(store, res: dict, today: date, year: int, refresh: bool) -> list[int]:
+    """새 공시를 다시 받는 실행(refresh)이 남김없이 끝났으면 그 연도에 '갱신한 날'을 남긴다 — `kr/fund/refreshed-<연도>.json`.
+    주문 없는 장부(설계 #172)는 신호일 뒤에 이 표시가 생겨야 그 달을 적는다. 연도마다 파일을 따로 둬 나란히 도는 작업이 서로 덮어쓰지 않는다."""
+    if not refresh or res.get("left", 1) != 0:
+        return []
+    years = [year] if year else [today.year - 1, today.year]
+    for y in years:
+        store.put_json(f"kr/fund/refreshed-{y}.json", {"at": today.isoformat()})
+    return years
+
+
+XBRL_LAST = 2016                                 # 6차(설계 #188): 2011~2015 접수분 + 2016(API와 겹쳐 이음새 G1 확인용 — 2015 사업보고서·2016 분기)
+
+
+def mode_of(year: int, reports: int, companies: int, workflow: str | None) -> str:
+    """이 실행이 할 일: 'probe'(받지 않고 자료 관문 점검만), 'xbrl'(XBRL 원본으로 재무 만들기), 'api'(OpenDART API로 받기 — 원래 일).
+    - 2011~2015(kr-data에서): reports ≥ 1이면 XBRL로 만들기(`fund_xbrl.build_year`, 이번 실행의 호출 상한 = reports × 100 — 하루 2만 건 한도를 나눠 쓴다).
+      2015년 API 파일은 이미 받아 두었으므로 kr-data에서 2015에 reports를 주면 API가 아니라 XBRL이다.
+    - reports 0이고 companies 0이면 점검(`fund_old.probe`, 2015년부터는 API 값과 맞춰 보기 포함).
+      단 2017년 이후(XBRL_LAST 뒤)에서는 'prelim' — 7차(설계 #221) 잠정실적 공시 목록 받기(`events.fetch_prelim`, 2011~2025 전부를 한 번에, 이어서 함).
+      kr-data에서 task=fund, years=2017-2017, reports=0으로 부른다(워크플로를 고치지 않고 쓰는 길).
+    - 매주 도는 kr-fund-backfill에서는 언제나 원래 일(API) — 거기서 reports 0은 '회사 개황만 받는다'는 뜻이다."""
+    if not year or workflow == "kr-fund-backfill":
+        return "api"
+    if year < FIRST_YEAR or (year <= XBRL_LAST and reports):
+        return "xbrl" if reports else "probe"
+    if not reports and not companies:
+        return "prelim" if year > XBRL_LAST else "probe"
+    return "api"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--reports", type=int, default=40, help="이번에 받을 (연도·보고서) 수")
+    ap.add_argument("--companies", type=int, default=5000, help="이번에 받을 회사 개황 수")
+    ap.add_argument("--year", type=int, default=0, help="이 연도 재무만(0=전부)")
+    ap.add_argument("--shard", default="0/1", help="회사 개황 조각 i/n")
+    ap.add_argument("--no-refresh", action="store_true", help="이미 받은 파일은 최근 연도라도 다시 받지 않는다")
+    a = ap.parse_args()
+    key = os.environ.get("OPENDART_KEY")
+    if not key or not configured():
+        print("OPENDART_KEY 또는 R2 키 없음 → 건너뜀")
+        return 0
+    fetch, store = requests_fetch(), R2()
+    codes = D.corp_codes(fetch, key)
+    print(f"종목코드가 있는 회사 {len(codes)}곳")
+    mode = mode_of(a.year, a.reports, a.companies, os.environ.get("GITHUB_WORKFLOW"))
+    if mode == "xbrl":
+        from . import fund_old, fund_xbrl
+        listed, _ = fund_old.listed_by_month(store, a.year, codes)
+        fund_xbrl.build_year(fetch, store, key, a.year, codes, max_calls=a.reports * 100, listed=listed,
+                             big=fund_xbrl.universe(store, codes, fund_old.sectors(store)))   # 2011~2019 후보 크기였던 비금융 회사(설계 #188)
+        return 0
+    if mode == "prelim":
+        from . import events
+        events.fetch_prelim(fetch, store, key, events.prelim_targets(store, codes))
+        return 0
+    if mode == "probe":
+        from . import fund_old
+        alive = fund_old.alive_codes(store)
+        listed, cover = fund_old.listed_by_month(store, a.year, codes, alive)
+        api = None
+        if a.year >= FIRST_YEAR:                                         # API가 있는 해: XBRL에서 꺼낸 값을 API 값과 맞춰 본다(파서 검증)
+            from . import xbrl
+            api = xbrl.api_index([store.get_frame(f"kr/fund/{y}{t}.parquet")
+                                  for y, t in ((a.year - 1, "FY"), (a.year, "Q1"), (a.year, "Q2"), (a.year, "Q3"), (a.year, "FY"))])
+        fund_old.probe(fetch, key, a.year, 150, fund_old.alive_corps(store, codes),
+                       corps=set(codes.values()), listed=listed, sectors=fund_old.sectors(store), cover=cover, api=api,
+                       stock_of={corp: code for code, corp in codes.items()})
+        return 0
+    if a.reports:
+        res = fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports, years=[a.year] if a.year else None,
+                         refresh=not a.no_refresh)
+        print("재무:", res)
+        mark_refreshed(store, res, date.today(), a.year, refresh=not a.no_refresh)
+    if a.companies:
+        i, n = (int(x) for x in a.shard.split("/"))
+        print("개황:", corp_table(fetch, store, key, codes, a.companies, shard=(i, n)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
