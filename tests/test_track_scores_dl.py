@@ -1,0 +1,291 @@
+"""새 기준 트랙 1차(Fable 설계 #626) 딥러닝 5개·ETC_5 등록·점수·fit(Step 5/5). 합성 값·가짜 저장소·가짜 연결만 — 인터넷·DB 없음.
+작게 돌린다: 바퀴 수를 줄이고(EPOCHS) 합성 자료(1930~1950)만 쓴다."""
+import dataclasses
+import importlib
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+from quant.lab.track import cache as CA
+from quant.lab.track import feats as FE
+from quant.lab.track import run as TR
+from quant.lab.track import scores_dl as SD
+from quant.lab.track import scores_etc as SE
+from quant.lab.track import scores_rule as SR
+from quant.lab.track import spec as SP
+from quant.lab.track import tests14 as T14
+from tests import test_track_feats as TF
+from tests import test_track_run as TRN
+
+SPX = FE.SPX
+SEEDS3 = SD.SEEDS
+DATA, D = TF.DATA, TF.D
+B6 = FE.B6_COLS
+KN = {"TK_DL_1": {"hidden": 8, "weight_decay": 0.001}, "TK_DL_2": {"channels": 4, "kernel": 3}, "TK_DL_3": {"hidden": 4},
+      "TK_DL_4": {"d_model": 8}, "TK_DL_5": {"hidden": 8}}
+
+
+@pytest.fixture(autouse=True)
+def _small(monkeypatch):
+    monkeypatch.delenv("TK_RERUN", raising=False)
+    monkeypatch.setattr(SP, "REGISTRY", {})
+    monkeypatch.setattr(SD, "EPOCHS", 1)
+    monkeypatch.setattr(SD, "SEEDS", SD.SEEDS[:1])                  # 시간 절약: 시드 1개(시드 3개 평균은 아래 한 테스트가 따로 확인)
+
+
+def specs():
+    return {s.id: s for s in T14.build_specs()}
+
+
+CTX = {"rebal": "M", "h": 1, "train": "y5", "feature_start": None, "tr_s": DATA["rets"].index[0], "tr_e": pd.Timestamp("1946-11-30")}
+
+
+def train_data(ctx=CTX):
+    return {k: TR._cut_at(v, ctx["tr_e"]) for k, v in DATA.items()}
+
+
+TD0 = train_data()                                       # 같은 표 객체를 다시 써서 특성 표(feats.panel_for)를 한 번만 만든다
+
+
+def fit(sid, ctx=CTX, data=None):
+    return specs()[sid].fit(TD0 if data is None else data, KN[sid], ctx)
+
+
+# ---------------------------------------------------------------- ① 등록
+
+def test_registry_has_14_with_line_counts(monkeypatch):
+    monkeypatch.setattr(SP, "REGISTRY", {})
+    importlib.reload(T14)
+    assert len(SP.REGISTRY) == 14
+    want = {"TK_RULE_1": 14, "TK_RULE_2": 10, "TK_RULE_3": 14, "TK_RULE_4": 10, "TK_ML_1": 18, "TK_ML_2": 30, "TK_ML_3": 30, "TK_ML_5": 18,
+            "TK_DL_1": 30, "TK_DL_2": 30, "TK_DL_3": 18, "TK_DL_4": 18, "TK_DL_5": 18, "TK_ETC_5": 30}
+    assert set(SP.REGISTRY) == set(want)
+    for k, n in want.items():
+        s = SP.REGISTRY[k]
+        assert len(SP.variants(s)) * (1 + 2 * len(s.knobs)) == n, k
+        assert s.universe == "bowl" and s.hypothesis.startswith("SPX 보유보다 탐색 3년 구간 평균 세후 연율이 높")
+    assert sum(want.values()) == 288
+    for k in ("TK_DL_1", "TK_DL_2", "TK_DL_3", "TK_DL_4", "TK_DL_5"):
+        assert SP.REGISTRY[k].track == "dl" and SP.REGISTRY[k].gated
+    assert SP.REGISTRY["TK_DL_1"].knobs == {"hidden": (32, 16, 64), "weight_decay": (0.001, 0.0001, 0.01)}
+    assert SP.REGISTRY["TK_DL_2"].knobs == {"channels": (16, 8, 32), "kernel": (5, 3, 9)}
+    assert SP.REGISTRY["TK_DL_4"].knobs == {"d_model": (16, 8, 32)} and SP.REGISTRY["TK_DL_5"].knobs == {"hidden": (32, 16, 64)}
+    e = SP.REGISTRY["TK_ETC_5"]
+    assert e.track == "etc" and e.knobs == {"w_rule": (1, 0.5, 2), "w_dl": (1, 0.5, 2)} and e.pair_with == ("TK_RULE_1", "TK_ML_2", "TK_DL_4")
+    assert SEEDS3 == (20261222, 20261223, 20261224) and (SD.LR, SD.DROPOUT, SD.BATCH) == (0.001, 0.2, 256)
+
+
+def test_dl_knob_validation():
+    for fn, bad in ((SD.fit_mlp, {"hidden": 0, "weight_decay": 0.001}), (SD.fit_mlp, {"hidden": 2.5, "weight_decay": 0.001}),
+                    (SD.fit_mlp, {"hidden": 8, "weight_decay": -1}), (SD.fit_cnn, {"channels": 4, "kernel": True}),
+                    (SD.fit_transformer, {"d_model": 0})):
+        with pytest.raises(ValueError):
+            fn(train_data(), bad, CTX)
+    with pytest.raises(ValueError):
+        SD.TokenTransformer(7)                                       # 머리 2개로 나누어떨어지지 않음
+
+
+# ---------------------------------------------------------------- ② 같은 시드 → 같은 예측
+
+def test_same_seed_same_prediction_dl():
+    for sid in KN:
+        tok = sid in ("TK_DL_4", "TK_DL_5")
+        sc = (lambda m: SD.score_tokens(D, DATA, KN[sid], m)) if tok else (lambda m: SD.score_flat(D, DATA, KN[sid], m))
+        a = fit(sid)
+        pa = sc(a)
+        assert a is not None and len(a["nets"]) == 1 and all(math.isfinite(pa[c]) for c in B6), sid
+        if sid in ("TK_DL_1", "TK_DL_3", "TK_DL_5"):                  # 같은 시드로 다시 학습하면 예측이 같다(대표 셋 — 시간 절약)
+            assert sc(fit(sid)) == pa, sid
+    # 시드 3개(20261222~4)를 평균: 시드 하나짜리와 예측이 다르고, 같은 시드 셋이면 같다
+    seeds3 = (20261222, 20261223, 20261224)
+    SD.SEEDS = seeds3
+    m3 = fit("TK_DL_3")
+    assert len(m3["nets"]) == 3 and SD.score_flat(D, DATA, {}, m3) == SD.score_flat(D, DATA, {}, fit("TK_DL_3"))
+    SD.SEEDS = seeds3[:1]
+    assert SD.score_flat(D, DATA, {}, m3) != SD.score_flat(D, DATA, {}, fit("TK_DL_3"))
+    # 다른 조절값(은닉 수)이면 다른 예측
+    other = SD.fit_mlp(train_data(), {"hidden": 16, "weight_decay": 0.001}, CTX)
+    assert SD.score_flat(D, DATA, {}, other) != SD.score_flat(D, DATA, {}, fit("TK_DL_1"))
+
+
+def test_dl_score_without_model_is_nan():
+    sc = SD.score_flat(D, DATA, {}, None)
+    assert sc[SPX] == 0.0 and all(np.isnan(sc[c]) for c in B6) and set(sc) == set(B6) | {SPX}
+    tiny = {"rebal": "M", "h": 1, "train": "all", "feature_start": None, "tr_s": DATA["rets"].index[0], "tr_e": pd.Timestamp("1931-01-31")}
+    assert SD.fit_mlp(train_data(tiny), KN["TK_DL_1"], tiny) is None and SD.fit_softmax(train_data(tiny), KN["TK_DL_5"], tiny) is None
+    m = fit("TK_DL_1")
+    early = DATA["rets"].index[100]                                   # 52주 창·특성이 생기기 전
+    assert all(np.isnan(v) for c, v in SD.score_flat(early, DATA, {}, m).items() if c != SPX)
+    m4 = fit("TK_DL_4")
+    assert all(np.isnan(v) for c, v in SD.score_tokens(early, DATA, {}, m4).items() if c != SPX)
+
+
+# ---------------------------------------------------------------- ③ 그릇 순서 무관
+
+def test_dl4_dl5_scores_do_not_depend_on_bowl_order():
+    rng = np.random.default_rng(4)
+    for sid in ("TK_DL_4", "TK_DL_5"):
+        m = fit(sid)
+        base = SD.predict_tokens(m, DATA, D)
+        assert set(base) == set(B6) | {SPX}
+        for _ in range(3):
+            order = [B6[i] for i in rng.permutation(len(B6))]
+            got = SD.predict_tokens(m, DATA, D, order=order)
+            for c in base:
+                assert got[c] == pytest.approx(base[c], abs=1e-5), (sid, c)
+        assert base != {c: 0.0 for c in base}
+    w = SD.predict_tokens(fit("TK_DL_5"), DATA, D)
+    assert sum(w.values()) == pytest.approx(1.0, abs=1e-5) and all(v > 0 for v in w.values())       # 비중 6개(SPX 포함) 합 1
+    assert SD.predict_tokens(fit("TK_DL_4"), DATA, D)[SPX] == 0.0                                       # DL_4: SPX 0
+
+
+# ---------------------------------------------------------------- ④ DL_5 손실
+
+def test_dl5_loss_formula():
+    w = torch.tensor([[0.5, 0.2, 0.3], [0.1, 0.1, 0.8]])
+    y = torch.tensor([[0.04, -0.01, 0.0], [0.02, 0.03, 0.0]])             # 마지막 열 = SPX 초과수익(0)
+    want = -float(np.mean([0.5 * 0.04 + 0.2 * -0.01 + 0.3 * 0.0 - 0.0, 0.1 * 0.02 + 0.1 * 0.03 + 0.8 * 0.0 - 0.0]))
+    assert float(SD.dl5_loss(w, y)) == pytest.approx(want)
+    raw = torch.tensor([[0.05, 0.00, 0.01]])                                # 그릇 수익 원값(SPX 0.01) — SPX 수익을 빼는 식
+    wr = torch.tensor([[0.6, 0.1, 0.3]])
+    assert float(SD.dl5_loss(wr, raw)) == pytest.approx(-((0.6 * 0.05 + 0.1 * 0.0 + 0.3 * 0.01) - 0.01))
+    assert float(SD.dl5_loss(torch.tensor([[0.0, 0.0, 1.0]]), raw)) == pytest.approx(0.0)     # SPX만 들면 손실 0(초과수익 0)
+
+
+# ---------------------------------------------------------------- ⑤ ETC_5
+
+class FrameStore:
+    def __init__(self):
+        self.f = {}
+
+    def put_frame(self, key, df):
+        self.f[key] = df
+
+    def get_frame(self, key):
+        return self.f.get(key)
+
+
+ML_SC = {B6[0]: 0.03, B6[1]: 0.01, B6[2]: -0.02, B6[3]: 0.0, B6[4]: 0.02, SPX: 0.0}
+DL_SC = {B6[0]: -0.01, B6[1]: 0.02, B6[2]: 0.05, B6[3]: 0.01, B6[4]: 0.0, SPX: 0.0}
+
+
+def _pct(s):
+    return pd.Series(s).rank(pct=True)
+
+
+def test_etc5_is_weighted_sum_of_three_percentiles():
+    store, cell, sha = FrameStore(), ("M", "y5"), "sha|data"
+    assert CA.write_year(store, "TK_ML_2", cell, SE.ML2_KNOBS, sha, D.year, {D: ML_SC})
+    assert CA.write_year(store, "TK_DL_4", cell, SE.DL4_KNOBS, sha, D.year, {D: DL_SC})
+    SE.bind(store, sha, "", cell)
+    rule = SR.rule1(D, DATA, SE.RULE_KNOBS, None)
+    for knobs in ({"w_rule": 1, "w_dl": 1}, {"w_rule": 0.5, "w_dl": 2}, {"w_rule": 2, "w_dl": 0.5}):
+        got = SE.score(D, DATA, knobs, None)
+        want = (knobs["w_rule"] * _pct(rule) + _pct(ML_SC) + knobs["w_dl"] * _pct(DL_SC)) / (knobs["w_rule"] + 1 + knobs["w_dl"])
+        assert set(got) == set(B6) | {SPX}
+        for c in got:
+            assert got[c] == pytest.approx(float(want[c])), (knobs, c)
+    assert SE.score(D, DATA, {"w_rule": 2, "w_dl": 0.5}, None) != SE.score(D, DATA, {"w_rule": 0.5, "w_dl": 2}, None)
+    with pytest.raises(ValueError):
+        SE.score(D, DATA, {"w_rule": -1, "w_dl": 1}, None)
+
+
+def test_etc5_waits_without_ingredient_cache():
+    store, cell, sha = FrameStore(), ("M", "y5"), "sha|data"
+    SE._SRC.clear()
+    with pytest.raises(SE.IngredientWait):                                 # 저장소 연결 없음
+        SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
+    SE.bind(store, sha, "", cell)
+    with pytest.raises(SE.IngredientWait):                                 # 저장 없음
+        SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
+    CA.write_year(store, "TK_ML_2", cell, SE.ML2_KNOBS, sha, D.year, {D: ML_SC})
+    SE.bind(store, sha, "", cell)
+    with pytest.raises(SE.IngredientWait):                                 # DL_4만 없음
+        SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
+    CA.write_year(store, "TK_DL_4", cell, SE.DL4_KNOBS, sha, D.year, {D: DL_SC})
+    SE.bind(store, "다른 코드", "", cell)                                  # 코드 키가 다르면 없는 것으로 본다
+    with pytest.raises(SE.IngredientWait):
+        SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
+    SE.bind(store, sha, "", ("Q", "y5"))                                   # 다른 판이면 없음
+    with pytest.raises(SE.IngredientWait):
+        SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
+    SE.bind(store, sha, "", cell)
+    SE.bind(store, sha, "", cell)                                          # 다시 묶어도 같다
+    assert SE.score(D, DATA, {"w_rule": 1, "w_dl": 1}, None)
+    # 틀에서는 판 자료 대기로 기록된다(오류 이름만, 평균은 NaN)
+    spec = specs()["TK_ETC_5"]
+    SE._SRC.clear()
+    table, err = TR._safe_table(dataclasses.replace(spec, first_year=1945), DATA["rets"], DATA["fx"], DATA["div"], DATA, "disc", ("M", "y5"),
+                                {"w_rule": 1, "w_dl": 1}, cache_ctx=(store, "다른 코드", ""))
+    assert err == "IngredientWait" and table == []
+
+
+# ---------------------------------------------------------------- ⑥ 학습 표본 정답 끝날 ≤ tr_e
+
+@pytest.mark.parametrize("sid", ["TK_DL_1", "TK_DL_4"])
+def test_dl_training_labels_end_by_tr_e(monkeypatch, sid):
+    seen = []
+    real = FE.train_samples
+
+    def spy(td, ctx, **kw):
+        s = real(td, ctx, **kw)
+        seen.append((ctx["tr_e"], ctx["h"], s, kw))
+        return s
+    monkeypatch.setattr(FE, "train_samples", spy)
+    spec = specs()[sid]
+    models = TR._models(spec, DATA, "M", "y5", KN[sid])
+    m = models[1946].get()
+    tr_e, h, S, kw = seen[-1]
+    assert m is not None and len(S) >= SD.MIN_SAMPLES and S.W is not None
+    assert max(S.dates) + pd.DateOffset(months=h) <= tr_e                       # 정답 끝날 ≤ 학습 끝 날
+    assert kw.get("weekly_samples", False) == (sid == "TK_DL_4") and set(S.cols) <= set(FE.BOWL13)
+    if sid == "TK_DL_4":
+        assert set(S.cols) <= set(B6)                                           # DL_4·5는 B6·매주
+    ref = FE.Scaler(S.X)
+    assert np.array_equal(m["sx"].mu, ref.mu)
+    # 학습 끝 날 뒤 자료를 극단 값(1e6)으로 바꿔도 모델·예측이 같다
+    bad = {k: (v.copy() if hasattr(v, "copy") else v) for k, v in DATA.items()}
+    for k in ("rets", "x", "macro"):
+        bad[k].loc[bad[k].index > tr_e] = 1e6
+    m2 = TR._models(spec, bad, "M", "y5", KN[sid])[1946].get()
+    assert np.array_equal(m["sx"].mu, m2["sx"].mu) and np.array_equal(m["sw"].sd, m2["sw"].sd)
+    d = DATA["rets"].index[DATA["rets"].index <= "1946-06-30"][-1]
+    f = SD.predict_tokens if sid == "TK_DL_4" else SD.predict_flat
+    assert f(m, DATA, d) == f(m2, DATA, d)
+
+
+# ---------------------------------------------------------------- ⑦ DL_1 disc 한 판 + 걸린 시간
+
+def _frame():
+    idx = pd.bdate_range("1983-06-01", "1999-12-31")
+    rng = np.random.default_rng(12)
+    cols = {c: rng.normal(0.0004, 0.01, len(idx)) for c in FE.BOWL13}
+    cols[SPX] = rng.normal(0.0003, 0.008, len(idx))
+    rets = pd.DataFrame(cols, index=idx)
+    yrs = pd.DatetimeIndex([pd.Timestamp(y, 7, 1) for y in range(1970, 2000)])
+    x = pd.DataFrame(np.cumsum(rng.normal(0, 0.2, (len(yrs), len(FE.BOWL13))), axis=0), index=yrs, columns=FE.BOWL13)
+    return rets, pd.Series(1300.0, index=idx), pd.DataFrame(0.0, index=idx, columns=rets.columns), x
+
+
+def test_dl1_disc_runs_and_records_elapsed(monkeypatch, tmp_path):
+    rets, fx, div, x = _frame()
+    spec = dataclasses.replace(specs()["TK_DL_1"], first_year=1996, extra_load=lambda c, s: ({"x": x}, []))
+    TRN.register(monkeypatch, spec)
+    TRN.patch_load(monkeypatch, (rets, fx, div))
+    conn, store = TRN.FakeConn(), TRN.FakeStore()
+    store.puts["lab/track/gates.json"] = {"tests": {"TK_DL_1": {"pass": True}}}
+    assert TR.run(conn, store, ["TK_DL_1@M_y5"], "disc", "t", tmp_path, lambda s: None) == 0
+    rows = conn.results("disc")
+    assert len(rows) == 1 + 2 * 2 and all(r["metrics"]["error"] is None for r in rows)          # 판 하나 = 기본 + 이웃 4
+    js = store.puts["lab/track/TK_DL_1/disc.json"]
+    assert list(js["cells"]) == ["TK_DL_1_M_y5"] and js["complete"] is False and js["promising"] is False
+    c = js["cells"]["TK_DL_1_M_y5"]
+    assert isinstance(c["elapsed_sec"], float) and 0 <= c["elapsed_sec"] < 600 and c["windows"]
+    # 같은 코드 경로가 판 시간 어림(gates.time_check)에도 쓰이며, 가짜 시계로 분이 계산된다
+    from quant.lab.track import gates as G
+    ticks = iter([0.0, 30.0] * 20)
+    tm = G.time_check(spec, {"rets": rets, "fx": fx, "div": div, "x": x}, clock=lambda: next(ticks))
+    assert tm["cells"]["M_y5"] is not None and tm["cells"]["M_y5"] > 0

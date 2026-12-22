@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,7 @@ from quant.lab.track import data as TD
 from quant.lab.track import report as RP
 from quant.lab.track import rules as R
 from quant.lab.track import schedule as SC
+from quant.lab.track import scores_etc as ETC
 from quant.lab.track import spec as SP
 from quant.lab.track import verdict as V
 from quant.lab.track import windows3 as W3
@@ -104,6 +106,8 @@ def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_col
     with_held = B.accepts_held(spec.score, 5, varargs=False)
     yc = CA.YearCache(cache_ctx[0], spec.id, cell, values, cache_ctx[1], cache_ctx[2]) if (cache_ctx and models is not None and not with_held) else None
     last = [None]
+    if cache_ctx and spec.score is ETC.score:       # ETC_5: 재료 예측 저장을 읽을 곳(저장소·키·판)을 알려 준다
+        ETC.bind(cache_ctx[0], cache_ctx[1], cache_ctx[2], cell)
 
     def decide(d, held=()):
         y = int(d.year)
@@ -308,7 +312,7 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
         no_drop, _ = _safe_table(_wrap_score(spec, drop), rets, fx, div, score_data, "disc", cell, base)
     if spec.equal_hold:
         names = list(spec.equal_hold)
-        eq_spec = _dc.replace(spec, n_e=len(names), n_s=0, fit=None, train=None, score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
+        eq_spec = _dc.replace(spec, track="rule", n_e=len(names), n_s=0, fit=None, train=None, score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
         eq, _ = _safe_table(eq_spec, rets, fx, div, score_data, "disc", (cell[0], None), base)
     mine = RP.diffs_by_year(table)
     pairs, means = {}, {}
@@ -375,6 +379,7 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
     res, lines = {}, []
     for cell in cells:
         name = V.cell_name(spec.id, *cell)
+        t_cell = time.monotonic()
 
         def run_one(rec_name, values, extra):
             table, err = _safe_table(spec, rets, fx, div, score_data, "disc", cell, values, cache_ctx=(store, f"{sha}|{ident['data']}", ""))
@@ -392,7 +397,8 @@ def _disc(conn, store, spec, sha, out, log, only=None) -> int:
         ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name)
         res[name] = {"ident": ident, "mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err,
                      "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in rep.items()},
-                     "windows": {str(y): _n(v) for y, v in RP.diffs_by_year(tbl).items()}, "report_only": ro}
+                     "windows": {str(y): _n(v) for y, v in RP.diffs_by_year(tbl).items()}, "report_only": ro,
+                     "elapsed_sec": round(time.monotonic() - t_cell, 1)}          # 판 하나(기본 + 이웃 + 보고만) 걸린 시간 — 150분 관문의 실제 값과 견주는 용도
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
                      + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else ""))
     merged = {**old, **res}
