@@ -69,6 +69,8 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4, 18차 실시간 줄 K1의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
 
+엔진 밖에서 Claude를 직접 부르는 워크플로(`brief`·`lab-fable`·`lab-idea`)는 단계마다 `CLAUDE_CODE_PROMPT_CACHE_TTL: 5m`·`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'`·`--tools`(허용한 도구와 Agent만)를 넣고, 바로 다음 두 단계에서 엔진 `tokens.mjs`로 사용량을 기록하고 올립니다(아티팩트 `orch-tokens_brief-write_…`·`orch-tokens_lab-…`). 빠지면 `tests/workflow-ai-cost.test.mjs`가 실패합니다.
+
 ## 보안 헤더 (2026-12-12)
 
 `next.config.ts`의 `headers()`가 모든 경로(`/:path*`)에 기본 보안 헤더 네 가지를 붙입니다: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`(같은 사이트만 틀(iframe)에 넣을 수 있음), `Permissions-Policy: camera=(), microphone=(), geolocation=()`. 허브와 같은 목록이고, 허브 매일 점검 S3가 이 네 이름을 확인하며 `tests/security-headers.test.mjs`가 값을 확인합니다. 화면을 깨뜨릴 수 있는 콘텐츠 보안 정책(CSP)은 쓰는 외부 주소를 확인한 뒤 사람이 정합니다.
