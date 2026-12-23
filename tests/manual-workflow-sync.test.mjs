@@ -140,13 +140,16 @@ export function manualWorkflowProblems(manualText, workflows) {
 // python [옵션 [값]]… -m quant.forecast.<모듈>. 옵션 값(-W ignore, -X dev)도 건너뛴다.
 const LEDGER_RUN_RE = /\bpython[\w.]*(?:\s+-(?!m\b)[A-Za-z]\S*(?:\s+(?!-)[^\s;&|]+)?)*\s+-m\s+quant\.forecast\.([A-Za-z0-9_]+)/g;
 
-/** ledger 워크플로 본문에서 실행 줄(주석·step name 제외)의 quant.forecast.<모듈> 이름을 모두 모은다. */
+/** 장부가 아니라 장부들을 읽기만 하는 점검 모듈(R2에 자기 ROOT가 없음). 계획 #693 전제 (가)로 ledger.yml 끝에 붙은 '장부 빠진 날 점검'. */
+export const LEDGER_CHECKERS = Object.freeze(["ledger_health"]);
+
+/** ledger 워크플로 본문에서 실행 줄(주석·step name 제외)의 quant.forecast.<모듈> 이름을 모두 모은다(점검 모듈 LEDGER_CHECKERS는 뺀다). */
 export function ledgerModules(ledgerWorkflowText) {
   const mods = [];
   for (const line of ledgerWorkflowText.split(/\r?\n/)) {
     const code = codePart(line);
     if (code === null) continue;
-    for (const m of code.matchAll(LEDGER_RUN_RE)) if (!mods.includes(m[1])) mods.push(m[1]);
+    for (const m of code.matchAll(LEDGER_RUN_RE)) if (!mods.includes(m[1]) && !LEDGER_CHECKERS.includes(m[1])) mods.push(m[1]);
   }
   return mods;
 }
@@ -427,4 +430,12 @@ test("새 경로: 따옴표 있음·없음·uses 따옴표 모두 통과", () =>
 test("stripComment: 따옴표 안 #과 단어 중간 #은 남김", () => {
   assert.equal(stripComment('run: echo "a # b" # 주석'), 'run: echo "a # b" ');
   assert.equal(stripComment("run: echo a#b"), "run: echo a#b");
+});
+
+test("장부 빠진 날 점검(ledger_health)은 장부가 아니라 ROOT를 묻지 않는다 — 다른 장부 모듈은 그대로 모음", () => {
+  const wf = ["      - run: python -u -m quant.forecast.ledger10", "      - run: python -u -m quant.forecast.ledger_health", "      - run: python -u -m quant.forecast.ledger18"].join("\n");
+  assert.deepEqual(ledgerModules(wf), ["ledger10", "ledger18"]);
+  assert.deepEqual(ledgerManualProblems("R2: ledger/r10/v1/ ledger/r18/v1/", wf, { ledger10: fakeSrc("r10"), ledger18: fakeSrc("r18") }), []);
+  assert.ok(realLedgerWf.includes("quant.forecast.ledger_health"), "실제 ledger.yml에 점검 단계가 있음");
+  assert.deepEqual(realModules, ["ledger10", "ledger_cand", "ledger16", "ledger18"]);
 });
