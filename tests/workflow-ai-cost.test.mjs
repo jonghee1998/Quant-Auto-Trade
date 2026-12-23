@@ -1,6 +1,7 @@
 // 엔진 밖에서 Claude를 직접 부르는 워크플로(brief·lab-*)가 토큰 절약 설정과 사용량 기록을 빠뜨리지 않게 하는 검사.
 // 계기(2026-12-23): 엔진은 프롬프트 캐시 유지 시간(TTL)을 5분으로 바꿔 약 25%를 아꼈는데, 이 워크플로들은 빠져 있었고 사용량 기록에도 안 잡혔다.
-// 모양을 하나로 정해 글자 그대로 비교한다. 다르게 적은 Claude 단계는 '정해진 모양이 아님'으로 실패한다(YAML로 같은 뜻이어도 이 모양으로 맞춘다).
+// 모양을 하나로 정해 글자 그대로 비교한다. 다르게 적은 Claude 액션 단계와 명령으로 바로 부르는 Claude(CALLS)는
+// '정해진 모양이 아님'으로 실패한다(YAML로 같은 뜻이어도 이 모양으로 맞춘다). 다른 스크립트 파일 안에서 부르는 것은 이 검사가 보지 않는다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -15,6 +16,7 @@ const ENV = `        env:
           CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
         with:
 `;
+const CALLS = /claude-code-(?:base-)?action|@anthropic-ai\/claude-code|\bclaude\s+(?:-p|--print)\b/gi;
 const record = (role, cond) => `      - name: AI 사용량 기록 (${role})
         id: tokens
         if: always()${cond ? ` && ${cond}` : ''}
@@ -34,9 +36,9 @@ const record = (role, cond) => `      - name: AI 사용량 기록 (${role})
 /** 워크플로 글 → 문제 목록(없으면 빈 배열). */
 export function costProblems(yml) {
   const text = plain(yml), out = [];
-  const mentions = text.match(/claude-code-(?:base-)?action/g)?.length ?? 0;
+  const mentions = text.match(CALLS)?.length ?? 0;
   let seen = 0;
-  for (const job of text.split(/^(?=  [\w-]+:\s*$)/m)) {
+  for (const job of text.split(/^(?=  \S.*:\s*$)/m)) {
     const parts = job.split(/^(?=      - )/m);
     parts.forEach((step, i) => {
       if (!step.startsWith('      - uses: anthropics/claude-code-action@v1\n')) return;
@@ -48,7 +50,7 @@ export function costProblems(yml) {
       const next = `${parts[i + 1] ?? ''}${parts[i + 2] ?? ''}`, role = /^      - name: AI 사용량 기록 \(([a-z-]+)\)$/m.exec(next)?.[1];
       const cond = /^        if: (.*)$/m.exec(step)?.[1] ?? '';
       if (!role || !next.startsWith(record(role, cond))) out.push('바로 다음의 사용량 기록·올리기 단계가 정해진 모양이 아님');
-      if (!parts.slice(0, i).some((s) => /^      - uses: jonghee1998\/ai-orchestrator\/\.github\/actions\/orch-engine@engine-stable$/m.test(s))) out.push('같은 작업에서 엔진을 먼저 받지 않음');
+      if (!parts.slice(0, i).some((s) => /^      - uses: jonghee1998\/ai-orchestrator\/\.github\/actions\/orch-engine@engine-stable$/m.test(s) && !/^        if:/m.test(s))) out.push('같은 작업에서 엔진을 먼저(조건 없이) 받지 않음');
     });
   }
   if (seen !== mentions) out.push(`정해진 모양이 아닌 Claude 단계 ${mentions - seen}개`);
@@ -78,6 +80,9 @@ test('빠뜨린 모양을 실제로 잡는다', () => {
   bad(/if: always\(\) && steps\.gate\.outputs\.run == 'true'/, 'if: always()', /기록·올리기/);
   bad('      - uses: anthropics/claude-code-action@v1', '      - uses: "anthropics/claude-code-action@v1"', /정해진 모양이 아닌 Claude 단계 1개/);
   bad('anthropics/claude-code-action@v1', 'anthropics/claude-code-base-action@v1', /정해진 모양이 아닌 Claude 단계 1개/);
+  for (const call of ['- run: npx -y @anthropic-ai/claude-code -p hi', '- run: claude -p hi', '- uses: Anthropics/Claude-Code-Action@v1', '- run: claude --print hi']) {
+    assert.deepEqual(costProblems(`${ok}\n  more:\n    steps:\n      ${call}\n`), ['정해진 모양이 아닌 Claude 단계 1개'], call);
+  }
   assert.deepEqual(costProblems('jobs:\n  a:\n    steps:\n      # - uses: anthropics/claude-code-action@v1\n      - run: echo\n'), []);
 });
 
@@ -92,6 +97,12 @@ test('기록 단계가 쓰는 엔진은 같은 작업에서 먼저 받아야 한
       i = 0;
       assert.match(costProblems(ok.replace(/^  (\w[\w-]*):$/gm, '  $1:   # 작업').replace(ENGINE, (m) => (i++ === k ? to(m) : m))).join(), /엔진을 먼저/, `작업 이름 뒤 주석 ${k + 1}번째`);
     }
+  }
+  for (const cond of ['if: false', 'if: inputs.x']) assert.match(costProblems(ok.replace(ENGINE, (m) => `${m}        ${cond}\n`)).join(), /엔진을 먼저/, cond);
+  assert.deepEqual(costProblems(ok.replace(ENGINE, (m) => `${m}        continue-on-error: true\n`)), [], 'continue-on-error는 괜찮음');
+  for (const name of ['"$1":', '$1 :']) {
+    let i = 0;
+    assert.match(costProblems(ok.replace(/^  (\w[\w-]*):$/gm, `  ${name}`).replace(ENGINE, (m) => (i++ === jobs - 1 ? '' : m))).join(), /엔진을 먼저/, name);
   }
   const [line] = ok.match(ENGINE), late = ok.replace(line, '').replace('      - name: Post\n', `${line}      - name: Post\n`);
   assert.match(costProblems(late).join(), /엔진을 먼저/, '뒤에 받음');
