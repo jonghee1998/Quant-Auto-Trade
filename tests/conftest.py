@@ -91,6 +91,15 @@ def shard_keep(nodeids, spec, weights=None):
     return {nid for nid, k in owner.items() if k == i - 1}
 
 
+@pytest.fixture(autouse=True)
+def _track_cost_checks_off(request, monkeypatch):
+    """새 기준 트랙 테스트(test_track_*)는 기본 실행의 계산 횟수·끊김 지점을 센다. 보고만 비용 검사(LAB_COST_CHECKS)는
+    표를 더 만들어 그 횟수를 바꾸므로 여기서는 끈다. 켠 경로는 tests/test_track_cost_checks.py가 따로 시험한다."""
+    name = request.module.__name__.rsplit(".", 1)[-1]
+    if name.startswith("test_track_") and name != "test_track_cost_checks":
+        monkeypatch.setenv("LAB_COST_CHECKS", "0")
+
+
 def pytest_make_parametrize_id(config, val, argname):
     """바이트 값은 테스트 이름에 넣지 않고 인자 이름을 쓴다(겹치면 pytest가 번호를 붙임).
 

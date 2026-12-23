@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quant.lab.household import Costs5
 from quant.lab.registry import DbRegistry, Experiment
 from quant.lab.track import book as B
 from quant.lab.track import cache as CA
@@ -200,7 +201,7 @@ def _expected(spec, score_data, stage, cell, knobs, cache_ctx):
         return None, type(e).__name__
 
 
-def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset(), cache_ctx=None):
+def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_cols=frozenset(), cache_ctx=None, cost_kw=None):
     """cache_ctx = (저장소, 코드 지문|자료 지문, 자료 꼬리표) — 있으면 해마다 결정일 점수를 저장·재사용한다(보유 목록을 받는 점수는 제외)."""
     rebal, train = cell
     models = _models(spec, score_data, rebal, train, values)
@@ -225,7 +226,7 @@ def _table(spec, book_rets, fx, div, score_data, stage, cell, values, *, etf_col
         return sc
     try:
         return W3.table(book_rets, fx, div, years, decide, spec.n_e, spec.n_s, rebal, _kind_fn(spec, etf_cols),
-                        us_calendar=(stage == "oos_us"))
+                        us_calendar=(stage == "oos_us"), **(cost_kw or {}))      # cost_kw = 보고만 비용 검사(costs·fee_before·delay), 기본은 없음
     finally:
         if yc is not None:
             yc.flush()
@@ -444,10 +445,98 @@ def _fingerprint(sd) -> str:
     return h.hexdigest()[:12]
 
 
-def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table, name) -> dict:
+def _equal_hold_spec(spec):
+    """고루 들기 기준 스펙: 그릇 수만큼 칸, 점수는 늘 같은 순서(규칙 판)."""
+    names = list(spec.equal_hold)
+    return _dc.replace(spec, track="rule", n_e=len(names), n_s=0, fit=None, train=None,
+                       score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
+
+
+def _tax_matched(table, rets, fx, div, stage):
+    """보고만: (vs_tax_matched, 오류 종류). 구간표가 비었거나 못 만들면 None — 예외는 종류만 남기고 삼킨다(판정·종료 코드에 안 씀)."""
+    if not table:
+        return None, None
+    try:
+        h = W3.harvest_bench(rets, fx, div, [r["year"] for r in table], us_calendar=(stage == "oos_us"))
+        return RP.vs_tax_matched(table, h), None
+    except Exception as e:  # noqa: BLE001
+        return None, type(e).__name__
+
+
+def _ro_cols(ro, rep=None) -> str:
+    """결과 md 보고만 열: 세금 맞춘 기준 대비·고루 들기 대비 평균(수익률 차이), 비용 검사, 겹침 감안 DSR(rep = V.report 결과)·1985년 이후 평균. 모르면 '모름'. 판정에 안 씀."""
+    ro = ro or {}
+    rep = rep or {}
+    def _f(x):
+        return f"{x:.2f}" if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) else "모름"
+    s85 = ro.get("since1985")
+    tail = (f" · 겹침 감안 DSR(보고만) {_f(rep.get('dsr_overlap'))}(문턱 {_f(rep.get('dsr_bar_overlap'))})"
+            + " · 1985년 이후 평균(보고만) " + (f"{_pct(s85['mean'])}({s85['n']}구간)" if isinstance(s85, dict) and s85.get("mean") is not None else "모름"))
+    def col(label, key):
+        m = (ro.get(key) or {}).get("mean") if key in ro else None
+        return f" · {label} " + (_pct(m) if m is not None else "모름")
+    cc = ro.get("cost_checks")
+    def cost(label, key):
+        m = (cc.get(key) or {}).get("mean")
+        return f"{label} " + (_pct(m) if m is not None else "모름")
+    return (col("세금 맞춘 기준 대비(보고만)", "vs_tax_matched") + (col("고루 들기 대비(보고만)", "vs_equal_hold") if "vs_equal_hold" in ro else "")
+            + (" · 비용 검사 평균 차이(보고만) " + " / ".join(cost(l, k) for l, k in (("비용 2배", "x2"), ("1975-05 전 0.50%", "pre1975"), ("5거래일 늦춤", "delay5"))) if isinstance(cc, dict) else "") + tail)
+
+
+COST_BUDGET = 3.0          # 비용 검사 전체가 기본 실행 시간의 이 배수를 넘기면 남은 검사는 건너뛴다
+
+
+def _cost_checks_on() -> bool:
+    """env LAB_COST_CHECKS=0이면 끈다(180분 한도용). 그 밖의 값·없음은 켬."""
+    return os.environ.get("LAB_COST_CHECKS", "").strip() != "0"
+
+
+def _cost_stat(tbl, err, base_years):
+    """보고만: 다시 돌린 구간표 → {'mean','nw_t'}(전략−기준 구간 평균 차이). 오류·유한하지 않은 줄·기본보다 모자란 구간이면 None."""
+    if err or fail_kind(tbl, err) is not None:
+        return None
+    d = RP.diffs_by_year(tbl)
+    if not d or set(d) != set(base_years):
+        return None
+    return {"mean": float(sum(d.values()) / len(d)), "nw_t": RP.newey_west_t(list(d.values()))}
+
+
+def _cost_checks(spec, rets, fx, div, score_data, stage, cell, base, table, *, etf_cols=frozenset(), cache_ctx=None, base_sec=None):
+    """보고만(판정·장부에 안 씀): 비용 2배 · 1975-05 앞 체결 편도 0.50% · 체결 5거래일 늦춤을 다시 돌린 (전략−기준) 평균 차이.
+    기준은 bench_window 그대로(같은 비용 조건의 같은 계좌). → (cost_checks|None, 오류 종류). 꺼져 있으면 (None, {}).
+    못 만든 항목은 None. 시간: 시작 뒤 base_sec×COST_BUDGET을 넘기면 남은 검사는 하지 않는다(오류 'TimeBudget')."""
+    if not _cost_checks_on():
+        return None, {}
+    base_years = RP.diffs_by_year(table)
+    out, errs = {"x2": None, "pre1975": None, "delay5": None}, {}
+    plan = (("x2", {"costs": Costs5().scaled(2)}),
+            ("pre1975", {"fee_before": (B.PRE1975_CUTOFF, B.PRE1975_FEE)}),
+            ("delay5", {"delay": 5}))
+    t0 = time.monotonic()
+    for key, kw in plan:
+        if key == "pre1975" and (not base_years or min(base_years) >= 1975):
+            continue                                   # 첫 구간 시작이 1975년 이후면 pre1975는 None(지시)
+        if not base_years:
+            break
+        if base_sec is not None and time.monotonic() - t0 > COST_BUDGET * base_sec:
+            errs[f"cost_{key}"] = "TimeBudget"
+            continue
+        try:
+            tbl, err = _safe_table(spec, rets, fx, div, score_data, stage, cell, base, etf_cols=etf_cols, cache_ctx=cache_ctx, cost_kw=kw)
+            out[key] = _cost_stat(tbl, err, base_years)
+            if out[key] is None:
+                errs[f"cost_{key}"] = fail_kind(tbl, err) or "Short"
+        except Exception as e:  # noqa: BLE001 — 보고만: 종류만 남기고 삼킨다
+            errs[f"cost_{key}"] = type(e).__name__
+    return out, errs
+
+
+def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table, name, *, cache_ctx=None, base_sec=None) -> dict:
     """보고만 항목(규칙 8 H) — 장부에 줄을 남기지 않는다. 못 만든 것은 None(판정에 안 씀)."""
     no_drop = eq = None
     errors = {}
+    tm, tm_err = _tax_matched(table, rets, fx, div, "disc")
+    errors["tax_matched"] = tm_err
     if spec.drop_col:
         def drop(sc):
             return {a: (float("nan") if a == spec.drop_col else v) for a, v in sc.items()}
@@ -455,9 +544,8 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
                                    cache_ctx=((store, "", "") if _is_etc(spec) else None))     # ETC_5는 재료 예측을 읽어야 하므로 저장소를 알려 준다(자체 저장은 없음)
         errors["no_drop"] = fail_kind(no_drop, err)
     if spec.equal_hold:
-        names = list(spec.equal_hold)
-        eq_spec = _dc.replace(spec, track="rule", n_e=len(names), n_s=0, fit=None, train=None, score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
-        eq, err = _safe_table(eq_spec, rets, fx, div, score_data, "disc", (cell[0], None), base)
+        eq_spec = _equal_hold_spec(spec)
+        eq, err = _safe_table(eq_spec,rets, fx, div, score_data, "disc", (cell[0], None), base)
         errors["equal_hold"] = fail_kind(eq, err)
     mine = RP.diffs_by_year(table)
     pairs, means = {}, {}
@@ -477,8 +565,12 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
     if len(spec.pair_with) > 1 and good:                  # 'ETC_5 − 세 재료 중 최고': 같은 시작 해에서 평균이 가장 높은 재료와 비교
         b = max(good, key=lambda k: means[k])
         pairs["best"] = {**pairs[b], "id": b}
-    ex = RP.extras(table, no_drop=no_drop, equal_hold=eq, pair=pairs if spec.pair_with else None)
+    ex = RP.extras(table, no_drop=no_drop, equal_hold=eq, pair=pairs if spec.pair_with else None, tax_matched=tm)
     ex["badges"] = RP.badges(spec.badges, ex)
+    cc, cc_errs = _cost_checks(spec, rets, fx, div, score_data, "disc", cell, base, table, cache_ctx=cache_ctx, base_sec=base_sec)
+    if cc is not None:
+        ex["cost_checks"] = cc
+        errors.update(cc_errs)
     ex["errors"] = {k: v for k, v in errors.items() if v is not None}      # 보고만이라 판정·complete·종료 코드에는 쓰지 않는다
     return _clean(ex)
 
@@ -567,7 +659,9 @@ def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
                                       "disc", dv, sha, {"mean": _n(mean), "n_windows": len(table), "wins": rep["wins"], "error": err}, False))
             return mean, rep, err, table
         model_years, years_err = _safe_model_years(spec, score_data, cell, base)      # 장부 줄(pending)을 만들기 전에 — 장부와 disc.json의 오류가 같게
+        t_base = time.monotonic()
         mean, rep, err, tbl = run_one(name, base, {}, years_err)
+        base_sec = time.monotonic() - t_base                 # 기본 실행 시간 — 보고만 비용 검사의 시간 한도 기준
         nb, nb_err = {}, {}
         for item, nm in zip(SP.neighbors(spec, cell), V.neighbor_names(name, spec.knobs)):
             if waited:
@@ -581,7 +675,8 @@ def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
             log(f"{name}: {WAIT} — 재료 예측 모자람 → 기록 없음")
             continue
         promising = V.is_promising(mean, list(nb.values()))
-        ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name)
+        ro = _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, tbl, name,
+                          cache_ctx=(store, f"{code}|{ident['data']}", ""), base_sec=base_sec)
         done = {"ident": ident, "mean": _n(mean), "neighbors": {k: _n(v) for k, v in nb.items()}, "promising": promising, "error": err, "neighbor_errors": nb_err,
                 "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in rep.items()},
                 "model_years": model_years,
@@ -596,7 +691,7 @@ def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
         res[name] = done
         js = save(cell, name)
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
-                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else "")
+                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else "") + _ro_cols(ro, rep)
                      + (f" · 계산 오류({err})" if err is not None else "") + (f" · 이웃 계산 오류 {len(nb_err)}개" if nb_err else "")
                      + (f" · 보고만 계산 오류({', '.join(f'{k}: {v}' for k, v in ro['errors'].items())})" if ro.get("errors") else ""))
     if not res:                                        # 모든 판이 자료 대기 — disc.json을 건드리지 않는다
@@ -846,9 +941,10 @@ def _oos(conn, store, spec, sha, code, out, log) -> int:
     first_valid = {c: rets[t].first_valid_index() for c, t in ({"SPX": "SPY", **spec.etf_map}.items() if spec.etf_map and "SPY" in rets.columns else {})} if etf_book is not None else {}
     base = {k: v[0] for k, v in spec.knobs.items()}
     res, lines, fps = {}, [], {}
+    bowl_sec = [None]
     for cell in cells:
         name = V.cell_name(spec.id, *cell)
-        keys = {}                                           # 이 판의 예측 저장 키(꼬리표별) — ETC_5가 재료로 읽는다
+        keys = {}                                         # 이 판의 예측 저장 키(꼬리표별) — ETC_5가 재료로 읽는다
         plates, errors, windows = [], {}, {}                # 꼬리표별 (평균, 오류 종류, 구간 부족)·오류 종류·구간 수(잰 것/기대) — 이 판의 상태를 정한다
 
         def run_one(tag, period, book, stage, cols, sd=score_data, dv_=div, years_err=None):
@@ -864,7 +960,10 @@ def _oos(conn, store, spec, sha, code, out, log) -> int:
                 fps[fkey] = _fingerprint(sd)
             ckey = f"{code}|{dv}|{fps[fkey]}"
             keys[ctag] = ckey
+            t_run = time.monotonic()
             table, err = _safe_table(spec, book, fx, dv_, sd, stage, cell, base, etf_cols=cols, cache_ctx=(store, ckey, ctag))
+            if tag == "US_BOWL":
+                bowl_sec[0] = time.monotonic() - t_run        # 보고만 비용 검사의 시간 한도 기준
             expected, exp_err = _expected(spec, sd, stage, cell, base, (store, ckey, ctag))
             err = fail_kind(table, err) or years_err or exp_err
             mean = V.train_mean(table)
@@ -884,15 +983,34 @@ def _oos(conn, store, spec, sha, code, out, log) -> int:
         ok = V.judge_pass({"knobs": len(spec.knobs), "etf": bool(spec.etf_map), "korea": spec.korea}, True, us_bowl, us_etf, kr_m)
         status = oos_status(plates)
         ok = ok is True and status == PASSED                # 판정 함수는 그대로 — 구간이 모자라거나 오류가 있는 판은 판정이 True여도 통과가 아니다
-        ro_etf = _clean(RP.extras(t_etf, common=RP.common_window_mean(t_etf, first_valid))) if t_etf is not None else None   # 보고만
+        # 보고만(판정·통과·종료 코드에 안 씀): 세금 맞춘 기준 대비(그릇·ETF 판), 고루 들기 대비(그릇 판) — 못 만들면 None, 오류는 종류만
+        ro_err = {}
+        tm_b, ro_err["tax_matched"] = _tax_matched(t_bowl, rets, fx, div, "oos_us")
+        tm_e, e_err = _tax_matched(t_etf, etf_book, fx, div, "oos_us") if t_etf is not None else (None, None)
+        eq_b = None
+        if spec.equal_hold and t_bowl is not None:
+            eq_b, ro_err["equal_hold"] = _safe_table(_equal_hold_spec(spec), rets, fx, div, score_data, "oos_us", (cell[0], None), base)
+            ro_err["equal_hold"] = fail_kind(eq_b, ro_err["equal_hold"])
+        ro_etf = _clean(RP.extras(t_etf, common=RP.common_window_mean(t_etf, first_valid), tax_matched=tm_e)) if t_etf is not None else None
+        if ro_etf is not None:
+            ro_etf["badges"] = RP.badges((), ro_etf)
+            ro_etf["errors"] = {k: v for k, v in {"tax_matched": e_err}.items() if v is not None}
+        ro_bowl = _clean(RP.extras(t_bowl, equal_hold=eq_b, tax_matched=tm_b)) if t_bowl is not None else None
+        if ro_bowl is not None:
+            ro_bowl["badges"] = RP.badges((), ro_bowl)
+            cc, cc_errs = _cost_checks(spec, rets, fx, div, score_data, "oos_us", cell, base, t_bowl, cache_ctx=(store, keys.get("", ""), ""), base_sec=bowl_sec[0])
+            if cc is not None:                              # 보고만: 확인 판정·잠금·종료 코드에 안 씀
+                ro_bowl["cost_checks"] = _clean(cc)
+                ro_err.update(cc_errs)
+            ro_bowl["errors"] = {k: v for k, v in ro_err.items() if v is not None}
         res[name] = {"us_bowl": _n(us_bowl), "us_etf": _n(us_etf), "kr": _n(kr_m), "pass": ok, "status": status, "errors": errors, "windows": windows,
                      "cache_keys": dict(keys), "model_years": model_years,
                      "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in V.report(t_bowl).items()},
-                     "report_only": {"bowl": _clean(RP.extras(t_bowl)) if t_bowl is not None else None, "etf": ro_etf},
+                     "report_only": {"bowl": ro_bowl, "etf": ro_etf},
                      "badges": list(spec.badges)}
         seen = {t: f"구간 {w['n']}/{'모름' if w['expected'] is None else w['expected']}" + (f" · 오류 {errors[t]}" if errors[t] is not None else "") for t, w in windows.items()}
         lines.append(f"- {name}: " + " · ".join(f"{OOS_LABEL[t]} {_pct(m)}" + (f"({seen[t]})" if t in seen else "") for t, m in (("", us_bowl), ("etf", us_etf), ("kr", kr_m)))
-                     + f" · 통과 {'예' if ok else '아니오'} · {status}")
+                     + f" · 통과 {'예' if ok else '아니오'} · {status}" + _ro_cols(ro_bowl, res[name]["report"]))
         log(f"{name}: " + " · ".join(f"{OOS_LABEL[t]}({w})" for t, w in seen.items()) + f" · {status}")      # 수익률은 log에 쓰지 않는다
     passed = any(r["pass"] for r in res.values())
     states = [r["status"] for r in res.values()]

@@ -55,6 +55,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_DAILY_PLANS` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(허브 엔진 액션이 받아 둔 `$RUNNER_TEMP/orch/gate.mjs` — `brief`·`lab-fable`·`lab-idea`) | 허브 4장 기본값 |
 | `ORCH_PARALLEL` | Variable · 선택(넣지 않음 — 엔진 기본 2, 끄려면 1) | 엔진(동시 실행 스텝 수) | 허브 8장 |
 | `LAB_AUTO` | Variable · 선택 | `lab-idea` 주간 자동 아이디어(`on`일 때만) | 자동 아이디어 없음 |
+| `LAB_COST_CHECKS` | 환경변수 · 선택(`0`이면 끔, 넣지 않으면 켬) | 새 기준 트랙 실행기(`quant/lab/track/run.py`)의 보고만 비용 검사(비용 2배·1975-05 전 0.50%·5거래일 늦춤) | 켬(판정·장부엔 영향 없음) |
 | `LAB_MONTHLY_PLANS` | Variable · 선택 | `lab-idea` 월 실험 계획 상한(기본 10) | 기본값 |
 | `DATABASE_URL` | Secret(Actions) + Cloudflare Worker 비밀값 · Neon | 수집·브리프·실험실 저장, `ledger`의 10차·후보 장부(SPY·환율 읽기), 화면 조회(`lib/source.ts`), 로그인·즐겨찾기(`lib/auth/store.ts`) | 화면 '데이터 연결 중', 수집은 건수만, 장부 단계 실패(종료 코드 1), 로그인 화면은 '지금은 로그인을 쓸 수 없어요' |
 | `ADMIN_LOGIN_IDS` | Cloudflare Worker 비밀값 · 선택(Cloudflare 화면 Workers → quant-auto-trade → Settings → Variables and Secrets에서 직접 넣음, 종류는 Secret 권장. `wrangler.jsonc`의 `keep_vars: true` 덕에 Text 종류도 배포해도 남음. GitHub Secret 아님) | 관리자 아이디(쉼표로 여러 개, `lib/auth/core.ts` `isAdminLoginId`) — 관리자 화면 `/admin`을 이 아이디만 연다 | 관리자 없음(관리자 화면 404) |
@@ -68,6 +69,8 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | `PW_APT_CACHE` | 워크플로 env · `.github/workflows/ci.yml` screens 잡 "Playwright 브라우저 설치" 단계(값 `~/.orch-apt`, 바로 앞 "시스템 패키지 보관함" 단계의 `actions/cache`가 보관) | 엔진 `pw-install.sh`(허브 엔진 2.178.0, 브라우저용 시스템 패키지 .deb 보관) | 없거나 엔진이 2.178.0 전이면 매번 미러에서 받음(미러가 느리면 화면 검사가 실패할 수 있음) |
 
 연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4, 18차 실시간 줄 K1의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
+
+엔진 밖에서 Claude를 직접 부르는 워크플로(`brief`·`lab-fable`·`lab-idea`)는 단계마다 `CLAUDE_CODE_PROMPT_CACHE_TTL: 5m`·`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'`·`--tools`(허용한 도구와 Agent만)를 넣고, 바로 다음 두 단계에서 엔진 `tokens.mjs`로 사용량을 기록하고 올립니다(아티팩트 `orch-tokens_brief-write_…`·`orch-tokens_lab-…`). 빠지면 `tests/workflow-ai-cost.test.mjs`가 실패합니다.
 
 ## 보안 헤더 (2026-12-12)
 
