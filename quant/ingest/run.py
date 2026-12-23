@@ -10,7 +10,7 @@ import functools
 import time
 from concurrent.futures import ThreadPoolExecutor
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 
 from quant import dbconn
@@ -27,6 +27,7 @@ ENV = {"tiingo": ["TIINGO_TOKEN"], "fred": ["FRED_API_KEY"], "kr": ["DATA_GO_KR_
 # Tiingo는 마지막 저장일보다 이만큼 앞부터 받는다. 매일 5일 창만 돌아 이미 어긋난 최근 구간의 앞쪽까지 겹치게 해,
 # 머지 뒤 첫 실행이 이미 생긴 어긋남도 고치게 하려는 것(수집이 멈춘 동안 빈 줄도 채운다). 요청 수는 그대로 종목당 1회.
 ADJ_OVERLAP_DAYS = 60
+DAILY_DAYS = 5  # 매일 수집이 받는 날 수(--days 기본값). 시간 부족을 실패로 적는 '매일 몫'의 기준이기도 하다
 
 
 def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None = None,
@@ -105,13 +106,35 @@ MAX_RECONNECTS = 5  # 한 번 실행에서 다시 연결하는 최대 횟수(DB�
 SAVE = {"fundamentals": store.upsert_fundamentals, "prices": store.upsert_prices, "macro": store.upsert_macro, "news": store.upsert_news}
 
 
-def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int = 5, out=print,
+Key = tuple[str, str]  # (source, dataset)
+
+
+def skip_notes(daily: set[Key], tried: set[Key], skipped: set[Key], done: dict[Key, str]) -> dict[str, int]:
+    """시간 부족 표시를 적을 소스와 남은 수. 0은 앞 실행의 실패 표시를 푸는 줄이다.
+    daily: 매일 몫, tried: 이번에 시작한 작업, skipped: 이번에 예산 때문에 시작하지 못한 작업, done: 오늘 완료 기록.
+    daily에 작업이 없는 소스(고르지 않음, 키 없음 등)는 적지도 풀지도 않는다."""
+    notes: dict[str, int] = {}
+    for source in sorted({s for s, _ in daily}):
+        left = {k for k in daily if k[0] == source} - tried - done.keys()
+        if left & skipped:
+            notes[source] = len(left)
+        elif not left and done.get((source, store.SKIP_DATASET)) == "failed":
+            notes[source] = 0
+    return notes
+
+
+def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int = DAILY_DAYS, out=print,
         sources: set[str] | None = None, budget_s: float | None = None, clock=time.monotonic,
-        reconnect: Callable[[], object] | None = None) -> dict:
+        reconnect: Callable[[], object] | None = None, now: datetime | None = None) -> dict:
     """budget_s: 이 시간을 넘기면 남은 작업은 시작하지 않고 '시간 부족'으로 남긴다.
     (Actions 제한 시간에 걸려 로그·요약 없이 통째로 취소되는 일을 막는다)
+    DB가 있으면 오늘 아직 못 받은 작업부터 돌고, 매일 몫을 시작하지 못한 소스를 ingest_runs에 실패로 적는다.
     reconnect: 새 DB 연결을 여는 함수. 오래 걸리는 수집 동안 DB(Neon)가 잠들어 연결이 끊기면
-    다시 연결해 그 작업의 저장부터 이어 간다(전에는 실행 전체가 실패했다)."""
+    다시 연결해 그 작업의 저장부터 이어 간다(전에는 실행 전체가 실패했다).
+    now: 실행 시작 시각(시간대 필수, 기본은 지금). KST 자정을 넘겨 끝나도 시간 부족은 시작한 날에 적는다."""
+    if now is not None and now.tzinfo is None:
+        raise ValueError("now는 시간대가 있어야 한다")
+    at = now or datetime.now(timezone.utc)
     today = today or date.today()
     t0 = clock()
     secrets = [v for k, v in env.items() if any(w in k for w in ("KEY", "TOKEN", "SECRET", "DATABASE_URL", "AGENT")) and v]
@@ -155,12 +178,21 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
         state["conn"] = reconnect()
         return work(state["conn"])
 
+    track = bool(conn) and budget_s is not None  # 시간 부족을 읽고 적는 실행인지
+    done: dict[Key, str] = {}
+    if track:  # 위 조회들은 처음 받은 conn을 그대로 쓰므로, 다시 연결할 수 있는 이 읽기는 반드시 그 뒤에 둔다
+        done = db(lambda c: store.runs_today(c, at))
+        jobs.sort(key=lambda j: done.get(j[:2]) in ("success", "partial"))  # 안정 정렬: 오늘 못 받은 작업부터
+    tried: set[Key] = set()
+    skipped: set[Key] = set()
+
     # 응답이 느린 소스는 여러 개를 동시에 받는다(받기만 병렬, 저장·로그는 순서대로 하나씩)
     i = 0
     with ThreadPoolExecutor(max_workers=max(PARALLEL.values())) as pool:
         while i < len(jobs):
             if budget_s is not None and clock() - t0 > budget_s:
                 summary["skipped"] += len(jobs) - i
+                skipped = {j[:2] for j in jobs[i:]}
                 break
             src = jobs[i][0]
             size = PARALLEL.get(src, 1)
@@ -168,6 +200,7 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
             while len(batch) < size and i + len(batch) < len(jobs) and jobs[i + len(batch)][0] == src:
                 batch.append(jobs[i + len(batch)])
             i += len(batch)
+            tried.update(j[:2] for j in batch)
 
             def timed(collect):
                 t = clock()
@@ -223,17 +256,30 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                     db(fail)
                 summary["failed"] += 1
                 out(f"{source} {dataset}: 실패 {type(err).__name__}: {err} ({secs:.0f}초)")
+    notes: dict[str, int] = {}
+    if track and (skipped or any(ds == store.SKIP_DATASET and st == "failed" for (_, ds), st in done.items())):
+        # 긴 백필(days=400)에서 잘린 옛 날짜는 매일 몫이 아니므로 days와 상관없이 DAILY_DAYS로 다시 계산한다
+        daily = {j[:2] for j in plan(env, today, DAILY_DAYS, kr_have, kr_top, us_last) if not sources or j[0] in sources}
+        notes = skip_notes(daily, tried, skipped, done)
+    for source, left in notes.items():
+        def note(c, source=source, left=left):
+            store.note_skipped(c, source, at, left)
+            c.commit()
+        db(note)
     if state["reconnects"]:
         out(f"DB 다시 연결: {state['reconnects']}번 (오래 걸린 수집 동안 DB가 잠들어 연결이 끊김)")
     if summary["skipped"]:
         out(f"시간 부족({budget_s:.0f}초 초과)으로 {summary['skipped']}개 작업을 건너뜀 — 다음 실행에서 이어서 받는다")
+    short = [f"{source} {left}개" for source, left in notes.items() if left]
+    if short:  # Actions 화면에 경고로 뜨는 줄 — 소스 이름과 개수만
+        out(f"::warning title=수집 시간 부족::{', '.join(short)}")
     out(f"합계: 성공 {summary['ok']}, 실패 {summary['failed']}, {summary['rows']}건, 점검 {summary['issues']}, 건너뜀 {summary['skipped']}")
     return summary
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--days", type=int, default=5)
+    ap.add_argument("--days", type=int, default=DAILY_DAYS)
     ap.add_argument("--budget-min", type=float, default=20, help="수집에 쓸 최대 분(Actions 제한 30분보다 작게)")
     ap.add_argument("--sources", default="", help="쉼표 구분: tiingo,fred,westmetall,data.go.kr,google_news,naver,finnhub,sec (빈칸=전부)")
     a = ap.parse_args()

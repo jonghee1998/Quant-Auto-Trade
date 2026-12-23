@@ -180,6 +180,29 @@ def finish_run(conn, run_id: int, status: str, rows: int, error: str | None = No
                     (_now(), status, rows, (error or None) and error[:500], run_id))
 
 
+SKIP_DATASET = "시작 못 한 작업"  # 시간 부족 표시 줄의 dataset(소스마다 한 줄, 실제 작업 이름이 아님)
+
+
+def runs_today(conn, at: datetime) -> dict[tuple[str, str], str]:
+    """at이 속한 KST 날짜에 시작한 완료 기록에서 (source, dataset)마다 가장 늦게 시작한 것의 status.
+    날짜 계산은 lib/streak.ts와 같은 식이라 데이터 상태 화면의 '그날'과 어긋나지 않는다."""
+    with conn.cursor() as cur:
+        cur.execute("""select distinct on (source, dataset) source, dataset, status from ingest_runs
+                       where status <> 'running'
+                         and (started_at at time zone 'Asia/Seoul')::date = (%s::timestamptz at time zone 'Asia/Seoul')::date
+                       order by source, dataset, started_at desc, id desc""", (at,))
+        return {(source, dataset): status for source, dataset, status in cur.fetchall()}
+
+
+def note_skipped(conn, source: str, at: datetime, left: int) -> None:
+    """시간 부족으로 시작하지 못한 매일 몫의 개수를 한 줄로 남긴다. left가 0이면 앞 실행의 실패 표시를 덮는 성공 줄.
+    commit은 부르는 쪽이 한다. at은 실행 시작 시각 — KST 자정을 넘겨 끝나도 시작한 날에 기록한다."""
+    status, error = ("failed", f"시간 부족으로 {left}개 작업을 시작하지 못함") if left else ("success", None)
+    with conn.cursor() as cur:
+        cur.execute("""insert into ingest_runs (source, dataset, started_at, finished_at, rows, status, error)
+                       values (%s, %s, %s, %s, %s, %s, %s)""", (source, SKIP_DATASET, at, _now(), 0, status, error))
+
+
 def kr_done(conn, since) -> set[tuple[str, str]]:
     """data.go.kr에서 이미 받은 (kind, 날짜). 하루치가 충분히(100종목 이상) 들어온 날만 완료로 본다."""
     with conn.cursor() as cur:
