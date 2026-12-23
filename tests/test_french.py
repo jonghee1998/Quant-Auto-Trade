@@ -223,8 +223,221 @@ def test_parse_bundle_and_run_bundles():
 
         def put_frame(self, k, v):
             self.f[k] = v
+
+        def get_frame(self, k):
+            return self.f.get(k)
     st = St()
     s = F.run_bundles(lambda u, p=None, h=None: Response(200, "", buf.getvalue()), st, ["F-F_International_Countries"], log=lambda *_: None,
                       sleep=lambda s: None, today="2026-12-03")
     assert s["받음"] == 1 and st.j["ff/manifest.json"]["F-F_International_Countries"]["series"] == 2
     assert "ff/F-F_International_Countries.parquet" in st.f and "ff/raw/2026-12-03/F-F_International_Countries.zip" in st.b
+
+
+# ---------------------------------------------------------------- 덮어쓰기 보호(가짜 합성 값만)
+
+def fac_text(n: int) -> str:
+    rows = [f"{2000 + i // 12}{i % 12 + 1:02d},  1.00, 2.00" for i in range(n)]
+    return "설명\n\n,Mkt-RF,SMB\n" + "\n".join(rows) + "\n"
+
+
+def ff_fetch(texts: dict):
+    def fetch(url, params=None, headers=None):
+        for name, text in texts.items():
+            if f"/{name}_CSV.zip" in url:
+                return Response(200, "", zipped(text))
+        return Response(404, "not found")
+    return fetch
+
+
+def snap(st: MemStore):
+    """저장소 전체 모습(원본 바이트·표·manifest) — 두 시점이 같은지 비교용."""
+    return ({k: (v if isinstance(v, bytes) else v.to_csv(index=False)) for k, v in st.f.items()}, json.loads(json.dumps(st.j)))
+
+
+def go(fetch, st, names, today="2026-12-03"):
+    return F.run(fetch, st, names, log=lambda *_: None, sleep=lambda *_: None, today=today)
+
+
+def test_run_keeps_stored_when_shrunk():
+    st = MemStore()
+    go(ff_fetch({"F-F_A": fac_text(40)}), st, ["F-F_A"])
+    before = snap(st)
+    logs = []
+    s = F.run(ff_fetch({"F-F_A": fac_text(20)}), st, ["F-F_A"], log=logs.append, sleep=lambda *_: None, today="2026-12-10")
+    assert s["받음"] == 0 and s["건너뜀"] == ["F-F_A"] and s["덮지 않음"] == ["F-F_A"]
+    assert snap(st) == before and "ff/raw/2026-12-10/F-F_A.zip" not in st.f              # 원본·parquet·manifest 그대로
+    assert any("F-F_A: 덮지 않음(" in x for x in logs)
+
+
+def test_run_shrunk_one_name_others_saved():
+    st = MemStore()
+    go(ff_fetch({"F-F_A": fac_text(40)}), st, ["F-F_A"])
+    s = go(ff_fetch({"F-F_A": fac_text(20), "F-F_B": fac_text(20)}), st, ["F-F_A", "F-F_B"], today="2026-12-10")
+    assert s["받음"] == 1 and s["덮지 않음"] == ["F-F_A"] and "ff/F-F_B.parquet" in st.f
+    assert len(st.f["ff/F-F_A.parquet"]) == 80 and st.get_json("ff/manifest.json")["F-F_B"]["vintage"] == "2026-12-10"
+
+
+def test_run_same_response_twice_saves_again():
+    st = MemStore()
+    f = ff_fetch({"F-F_A": fac_text(40)})
+    go(f, st, ["F-F_A"])
+    s = go(f, st, ["F-F_A"], today="2026-12-10")
+    assert s["받음"] == 1 and "덮지 않음" not in s and "ff/raw/2026-12-10/F-F_A.zip" in st.f
+    s = go(ff_fetch({"F-F_A": fac_text(45)}), st, ["F-F_A"], today="2026-12-17")             # 달이 더해지면 저장
+    assert s["받음"] == 1 and "덮지 않음" not in s and len(st.f["ff/F-F_A.parquet"]) == 90
+
+
+def test_run_accepts_after_stored_removed():
+    st = MemStore()
+    go(ff_fetch({"F-F_A": fac_text(40)}), st, ["F-F_A"])
+    del st.f["ff/F-F_A.parquet"]                                                       # 사람이 R2에서 저장본을 지움
+    s = go(ff_fetch({"F-F_A": fac_text(20)}), st, ["F-F_A"], today="2026-12-10")
+    assert s["받음"] == 1 and "덮지 않음" not in s and len(st.f["ff/F-F_A.parquet"]) == 40
+
+
+class BadRead(MemStore):
+    def get_frame(self, name):
+        raise OSError("읽기 실패")
+
+
+def test_run_get_frame_error_writes_nothing():
+    st = BadRead()
+    with pytest.raises(OSError):
+        go(ff_fetch({"F-F_A": fac_text(40)}), st, ["F-F_A"])
+    assert st.f == {} and st.j == {}
+
+
+def dat_text(n: int) -> str:
+    rows = [f"  {2000 + i // 12}{i % 12 + 1:02d}   1.00" for i in range(n)]
+    return "       Value-Weight Dollar Returns\n            Mkt\n" + "\n".join(rows) + "\n"
+
+
+def bundle_fetch(n_by_member: dict):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, n in n_by_member.items():
+            z.writestr(name, dat_text(n))
+    blob = buf.getvalue()
+    return lambda u, p=None, h=None: Response(200, "", blob)
+
+
+def test_run_bundles_keeps_stored_when_shrunk():
+    st = MemStore()
+    F.run_bundles(bundle_fetch({"Japan.Dat": 40, "Canada.Dat": 40}), st, ["BUN"], log=lambda *_: None, sleep=lambda *_: None, today="2026-12-03")
+    before = snap(st)
+    for short in ({"Japan.Dat": 40}, {"Japan.Dat": 40, "Canada.Dat": 20}):         # 나라 하나 빠짐 / 한 나라가 짧아짐
+        s = F.run_bundles(bundle_fetch(short), st, ["BUN"], log=lambda *_: None, sleep=lambda *_: None, today="2026-12-10")
+        assert s["받음"] == 0 and s["건너뜀"] == ["BUN"] and s["덮지 않음"] == ["BUN"]
+        assert snap(st) == before
+
+
+def test_run_bundles_get_frame_error_writes_nothing():
+    st = BadRead()
+    with pytest.raises(OSError):
+        F.run_bundles(bundle_fetch({"Japan.Dat": 40}), st, ["BUN"], log=lambda *_: None, sleep=lambda *_: None, today="2026-12-03")
+    assert st.f == {} and st.j == {}
+
+
+def test_main_exit_code_french(monkeypatch):
+    import sys
+
+    import quant.dl.store as S
+    import quant.ingest.http as H
+    monkeypatch.setattr(S, "configured", lambda *a, **k: True)
+    monkeypatch.setattr(S, "R2", lambda: MemStore())
+    monkeypatch.setattr(H, "requests_fetch", lambda: None)
+    for argv, fn, res, code in (
+        (["x", "--files", "A"], "run", {"받음": 1, "건너뜀": []}, 0),
+        (["x", "--files", "A"], "run", {"받음": 1, "건너뜀": ["B"], "덮지 않음": ["B"]}, 1),
+        (["x", "--bundles", "A"], "run_bundles", {"받음": 1, "건너뜀": []}, 0),
+        (["x", "--bundles", "A"], "run_bundles", {"받음": 1, "건너뜀": ["B"], "덮지 않음": ["B"]}, 1),
+    ):
+        monkeypatch.setattr(sys, "argv", argv)
+        monkeypatch.setattr(F, fn, lambda *a, _r=res, **k: _r)
+        assert F.main() == code
+
+
+def multi_text(series, months=60, years=0, b_months=0) -> str:
+    """표 하나(월 수익)에 시리즈 여럿 + 선택: 같은 표 안의 연 줄, 시리즈 하나짜리 둘째 표(종목 수)."""
+    def row(d, n_cols):
+        return f"{d}," + ",".join("1.00" for _ in range(n_cols))
+    out = ["Average Value Weighted Returns -- Monthly", "," + ",".join(series)]
+    out += [row(f"{2000 + i // 12}{i % 12 + 1:02d}", len(series)) for i in range(months)]
+    out += [row(str(2000 + i), len(series)) for i in range(years)]
+    if b_months:
+        out += ["", "Number of Firms in Portfolios", f",{series[0]}"] + [row(f"{2000 + i // 12}{i % 12 + 1:02d}", 1) for i in range(b_months)]
+    return "\n".join(out) + "\n"
+
+
+def only_one_group_missing(full: str, short: str):
+    """전체 줄 90% 이상·표 전체 기간은 그대로인데 묶음 하나만 빠진 응답 → 덮지 않음, 저장소 그대로, 이유 '빠진 묶음 1개'."""
+    st, logs = MemStore(), []
+    go(ff_fetch({"F-F_A": full}), st, ["F-F_A"])
+    before = snap(st)
+    old_rows = len(st.f["ff/F-F_A.parquet"])
+    s = F.run(ff_fetch({"F-F_A": short}), st, ["F-F_A"], log=logs.append, sleep=lambda *_: None, today="2026-12-10")
+    assert len(F.parse(short)) >= 0.9 * old_rows                                            # 줄 수만으로는 안 걸리는 크기
+    assert s["받음"] == 0 and s["덮지 않음"] == ["F-F_A"] and snap(st) == before
+    assert any("F-F_A: 덮지 않음(빠진 묶음 1개)" in x for x in logs)
+
+
+def test_run_keeps_when_one_series_missing():
+    names = [f"S{i:02d}" for i in range(20)]
+    only_one_group_missing(multi_text(names), multi_text(names[:-1]))                      # 시리즈 20개 중 1개(줄 95%)
+
+
+def test_run_keeps_when_one_section_missing():
+    names = [f"S{i:02d}" for i in range(20)]
+    only_one_group_missing(multi_text(names, b_months=2), multi_text(names))              # 같은 이름의 시리즈가 다른 표에도 있는 작은 표 하나
+
+
+def test_run_keeps_when_one_freq_missing():
+    only_one_group_missing(multi_text(["S00"], years=5), multi_text(["S00"]))             # 같은 표 안의 연 줄(빈도 A)만 빠짐
+
+
+def dat_two(n: int, small: int) -> str:
+    rows = lambda k: "\n".join(f"  {2000 + i // 12}{i % 12 + 1:02d}   1.00" for i in range(k))      # noqa: E731
+    return f"       Value-Weight Dollar Returns A\n            Mkt\n{rows(n)}\n\n       Value-Weight Dollar Returns B\n            Mkt\n{rows(small)}\n"
+
+
+def bundle_text_fetch(texts: dict):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, t in texts.items():
+            z.writestr(name, t)
+    blob = buf.getvalue()
+    return lambda u, p=None, h=None: Response(200, "", blob)
+
+
+def bundle_one_group_missing(full: dict, short: dict):
+    st, logs = MemStore(), []
+    F.run_bundles(bundle_text_fetch(full), st, ["BUN"], log=lambda *_: None, sleep=lambda *_: None, today="2026-12-03")
+    before = snap(st)
+    s = F.run_bundles(bundle_text_fetch(short), st, ["BUN"], log=logs.append, sleep=lambda *_: None, today="2026-12-10")
+    assert s["받음"] == 0 and s["덮지 않음"] == ["BUN"] and snap(st) == before
+    assert any("BUN: 덮지 않음(빠진 묶음 1개)" in x for x in logs)
+
+
+def test_run_bundles_keeps_when_one_country_missing():
+    full = {f"C{i:02d}.Dat": dat_text(40) for i in range(20)}
+    short = dict(list(full.items())[:-1])                                                   # 나라 20개 중 1개(줄 95%)
+    bundle_one_group_missing(full, short)
+
+
+def test_run_bundles_keeps_when_one_section_of_a_country_missing():
+    full = {f"C{i:02d}.Dat": dat_two(40, 2) if i == 0 else dat_text(40) for i in range(20)}
+    short = {**full, "C00.Dat": dat_two(40, 0)}                                            # 나라는 그대로, 그 안의 표 하나만 빠짐
+    bundle_one_group_missing(full, short)
+
+
+def test_run_shrunk_then_normal_saves():
+    st = MemStore()
+    go(ff_fetch({"F-F_A": fac_text(40)}), st, ["F-F_A"])
+    before = snap(st)
+    s = go(ff_fetch({"F-F_A": fac_text(20)}), st, ["F-F_A"], today="2026-12-10")
+    assert s["덮지 않음"] == ["F-F_A"] and snap(st) == before
+    s = go(ff_fetch({"F-F_A": fac_text(41)}), st, ["F-F_A"], today="2026-12-17")             # 이어 정상 응답이면 저장
+    assert s["받음"] == 1 and "덮지 않음" not in s and s["건너뜀"] == []
+    m = st.get_json("ff/manifest.json")["F-F_A"]
+    assert len(st.f["ff/F-F_A.parquet"]) == 82 and m["rows"] == 82 and m["vintage"] == "2026-12-17"
+    assert st.f["ff/raw/2026-12-17/F-F_A.zip"] == zipped(fac_text(41)) and "ff/raw/2026-12-10/F-F_A.zip" not in st.f

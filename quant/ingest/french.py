@@ -18,6 +18,7 @@ import zipfile
 import pandas as pd
 
 from .http import Fetch, HttpError, get_bytes, get_text
+from .keep import shrunk
 
 BASE = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp"
 LIBRARY = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html"
@@ -108,7 +109,7 @@ def run_bundles(fetch: Fetch, store, names: list[str], log=print, sleep=time.sle
     import hashlib
     today = today or pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
     man = store.get_json("ff/manifest.json", {}) or {}
-    got, missing = 0, []
+    got, missing, kept = 0, [], []
     for name in names:
         try:
             blob = get_bytes(fetch, bundle_url(name), source=f"french/{name}", sleep=sleep)
@@ -121,6 +122,12 @@ def run_bundles(fetch: Fetch, store, names: list[str], log=print, sleep=time.sle
             missing.append(name)
             log(f"{name}: 표를 못 읽음")
             continue
+        why = shrunk(store.get_frame(f"ff/{name}.parquet"), df, ("iso", "section", "freq", "series"))   # 읽기 예외는 그대로 올린다
+        if why:
+            missing.append(name)
+            kept.append(name)
+            log(f"{name}: 덮지 않음({why})")
+            continue
         store.put(f"ff/raw/{today}/{name}.zip", blob)
         store.put_frame(f"ff/{name}.parquet", df)
         man[name] = {"rows": int(len(df)), "series": int(df["iso"].nunique()), "sections": sorted(df["section"].unique().tolist()),
@@ -130,6 +137,8 @@ def run_bundles(fetch: Fetch, store, names: list[str], log=print, sleep=time.sle
         log(f"{name}: 줄 {len(df):,} · 나라 {df['iso'].nunique()} · 표 {df['section'].nunique()} · {df['date'].min().date()}~{df['date'].max().date()}")
         sleep(0.5)
     s = {"받음": got, "건너뜀": missing}
+    if kept:
+        s["덮지 않음"] = kept
     log(f"켄 프렌치 묶음 요약: {s}")
     return s
 
@@ -241,7 +250,7 @@ def run(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep, toda
     import hashlib
     today = today or pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
     man = store.get_json("ff/manifest.json", {}) or {}
-    got, missing = 0, []
+    got, missing, kept = 0, [], []
     for name in names:
         try:
             blob = fetch_raw(fetch, name, sleep)
@@ -254,6 +263,12 @@ def run(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep, toda
             missing.append(name)
             log(f"{name}: 표를 못 읽음")
             continue
+        why = shrunk(store.get_frame(f"ff/{name}.parquet"), df, ("section", "freq", "series"))   # 읽기 예외는 그대로 올린다
+        if why:
+            missing.append(name)
+            kept.append(name)
+            log(f"{name}: 덮지 않음({why})")
+            continue
         store.put(f"ff/raw/{today}/{name}.zip", blob)
         store.put_frame(f"ff/{name}.parquet", df)
         sm = summary(df)
@@ -265,6 +280,8 @@ def run(fetch: Fetch, store, names: list[str], log=print, sleep=time.sleep, toda
         log(f"{name}: 줄 {len(df):,} · 표 {df['section'].nunique()} · {first}~{last}")
         sleep(0.5)
     s = {"받음": got, "건너뜀": missing, "파일 수(전체)": len(man)}
+    if kept:
+        s["덮지 않음"] = kept
     log(f"켄 프렌치 요약: {s}")
     return s
 
@@ -342,10 +359,10 @@ def main() -> int:
     if a.bundles:
         names_b = BUNDLES if a.bundles == "all" else [n.strip() for n in a.bundles.split(",") if n.strip()]
         sb = run_bundles(requests_fetch(), R2(), names_b)
-        return 0 if sb["받음"] else 1
+        return 0 if sb["받음"] and not sb.get("덮지 않음") else 1
     names = [n.strip() for n in a.files.split(",") if n.strip()] or FILES
     s = run(requests_fetch(), R2(), names)
-    return 0 if s["받음"] else 1
+    return 0 if s["받음"] and not s.get("덮지 않음") else 1
 
 
 if __name__ == "__main__":
