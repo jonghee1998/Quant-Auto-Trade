@@ -238,3 +238,21 @@ test('공유 캐시는 공용 시장 데이터 네 파일만 쓴다(상황판·�
   assert.deepEqual(users.sort(), ['lib/detail.ts', 'lib/events.ts', 'lib/filings.ts', 'lib/source.ts']);
   for (const f of users) assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), /cookies|headers\(|lib\/auth|\.\/auth|user_id|session/i, f);
 });
+
+test('캐시 주소는 v2이고 v1에 남은 옛 값은 읽지 않는다 · 상세 asOf가 그대로 나온다', async () => {
+  const first = await getDetail('US:TEST01');
+  assert.equal(first.asOf, undefined);
+  const url = [...cache.store.keys()][0];
+  assert.ok(url.includes('/v2/'));
+  const old = url.replace('/v2/', '/v1/');
+  cache.store.clear();
+  cache.store.set(old, JSON.stringify({ at: Date.now(), value: { date: 'OLD', chart: [] } }));
+  memoClear(); db.calls = 0;
+  const again = await getDetail('US:TEST01');
+  assert.ok(db.calls > 0);
+  assert.notEqual(again.date, 'OLD');
+  const saved = DETAIL.asOf;
+  DETAIL.asOf = '2026-01-04';
+  cache.store.clear(); memoClear();
+  try { assert.equal((await getDetail('US:TEST01')).asOf, '2026-01-04'); } finally { if (saved === undefined) delete DETAIL.asOf; else DETAIL.asOf = saved; }
+});
