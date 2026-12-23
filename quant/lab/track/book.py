@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import dataclasses as _dc
 import inspect
 import math
 from collections import defaultdict
@@ -129,12 +130,26 @@ def window_bounds(index: pd.DatetimeIndex, years, *, closes_year_end: bool = Fal
 
 # ------------------------------------------------------------------ 계좌(일반 계좌 하나)
 
+PRE1975_CUTOFF = pd.Timestamp("1975-05-01")      # 보고만 비용 검사: 이 날짜 앞 체결은 편도 수수료 0.50%
+PRE1975_FEE = 0.005
+
+
 class _Acct:
-    def __init__(self, kinds: dict, costs: Costs5):
+    def __init__(self, kinds: dict, costs: Costs5, fee_before=None):
+        """fee_before = (날짜, 수수료)면 그 날짜보다 앞선 체결에만 그 편도 수수료를 쓴다(슬리피지·환전은 그대로). None이면 costs 그대로."""
         krw = frozenset(a for a, k in kinds.items() if k in R.KRW_KINDS)
         self.kinds, self.hh = kinds, Household({"main": Book("foreign", cash=R.CAPITAL)}, krw, costs)
         self.b = self.hh.books["main"]
         self.tax = defaultdict(float)
+        self.fee_before = fee_before
+        self._costs = costs
+
+    def at(self, d) -> None:
+        """이 날짜 체결에 쓸 수수료를 맞춘다(fee_before가 없으면 아무것도 하지 않음)."""
+        if self.fee_before is None:
+            return
+        cut, fee = self.fee_before
+        self.hh.c = _dc.replace(self._costs, fee=fee if pd.Timestamp(d) < cut else self._costs.fee)
 
     def _mark(self):
         self.hh.trades[-1]["book"] = "main"
@@ -152,6 +167,7 @@ class _Acct:
             return 0.0
         if not _num(row[t]):
             raise ValueError(f"{t}: 매도일 가격 없음")
+        self.at(d)
         if qty is None and amt is None:
             qty = b.q[t]
         before, ntr = b.cash, len(hh.trades)
@@ -182,6 +198,7 @@ class _Acct:
     def buy(self, t, amt, row, rate, d) -> None:
         if not _num(row[t]):
             raise ValueError(f"{t}: 체결일 가격 없음")
+        self.at(d)
         ntr = len(self.hh.trades)
         self.hh.buy(self.b, t, amt, row, rate, d)
         if len(self.hh.trades) > ntr:
@@ -212,6 +229,7 @@ class _Acct:
         """해외 상장 그해 손익 통산·공제·22%(household.year_end). 모자란 현금은 보유분 비례 매도로 마련하되,
         그 매도의 실현손익·즉시 세금도 같은 해에 넣어 다시 계산한다(필요한 현금이 채워질 때까지 되풀이)."""
         b = self.b
+        self.at(d)
         for _ in range(60):
             due = max(0.0, b.realized_year - TAX["deduction"]) * TAX["foreign"]
             need = due - b.cash
@@ -237,8 +255,11 @@ class _Acct:
         k = t in self.hh.krw
         return q * float(row[t]) * (1.0 if k else rate) * (1 - c.fee - c.slippage) * (1.0 if k else 1 - c.fx_spread)
 
-    def liquidation(self, row, rate) -> float:
-        """그날 다 팔고 세금까지 낸 뒤 원화. ①·②는 household.liquidation, ③은 비과세(+한국 주식 거래세)."""
+    def liquidation(self, row, rate, d=None) -> float:
+        """그날 다 팔고 세금까지 낸 뒤 원화. ①·②는 household.liquidation, ③은 비과세(+한국 주식 거래세).
+        d = 청산 날짜(날짜별 수수료를 쓸 때만 필요)."""
+        if d is not None:
+            self.at(d)
         b, hh = self.b, self.hh
         for t in b.q:
             if not _num(row[t]):
@@ -315,10 +336,11 @@ def _rebal_days(W, rebal):
 
 # ------------------------------------------------------------------ 기준
 
-def bench_window(rets, fx, div_yield, start, end, *, costs: Costs5 | None = None) -> float:
-    """기준: SPX를 구간 첫날 종가에 사서 끝까지 보유, 끝 날 청산 세후(같은 일반 계좌·같은 ① 세금)."""
+def bench_window(rets, fx, div_yield, start, end, *, costs: Costs5 | None = None, fee_before=None) -> float:
+    """기준: SPX를 구간 첫날 종가에 사서 끝까지 보유, 끝 날 청산 세후(같은 일반 계좌·같은 ① 세금).
+    fee_before는 보고만 비용 검사용(기본 None = 지금과 같음)."""
     W, px, rate, kinds, costs, _ = _setup(rets, fx, start, end, lambda c: None, costs, R.FEE_GAP)
-    a = _Acct({SPX: "spx"}, costs)
+    a = _Acct({SPX: "spx"}, costs, fee_before)
     row0 = px.iloc[0]
     a.buy(SPX, R.CAPITAL, row0, float(rate.iloc[0]), W[0])
     yl, n = _year_last(W), len(W)
@@ -327,18 +349,39 @@ def bench_window(rets, fx, div_yield, start, end, *, costs: Costs5 | None = None
         a.dividends(px.iloc[i - 1], d, rt, div_yield)
         if i < n - 1 and d in yl:
             a.year_end(row, rt, d)
+    return a.liquidation(px.iloc[-1], float(rate.iloc[-1]), W[-1])
+
+
+def bench_window_harvest(rets, fx, div_yield, start, end, *, costs: Costs5 | None = None) -> float:
+    """보고만 기준(세금 맞춘 기준): bench_window와 같은 SPX·계좌·비용인데, 구간 안 매년 마지막 거래일(끝 날 제외)에
+    SPX 전량을 팔아 그해 이익을 실현하고(공제·세금은 year_end 규칙 그대로) 같은 날 같은 종가로 다시 산다(매매·환전 비용 그대로).
+    끝 날 청산 세후를 돌려준다. 판정에 쓰지 않는다."""
+    W, px, rate, kinds, costs, _ = _setup(rets, fx, start, end, lambda c: None, costs, R.FEE_GAP)
+    a = _Acct({SPX: "spx"}, costs)
+    a.buy(SPX, R.CAPITAL, px.iloc[0], float(rate.iloc[0]), W[0])
+    yl, n = _year_last(W), len(W)
+    for i in range(1, n):
+        d, row, rt = W[i], px.iloc[i], float(rate.iloc[i])
+        a.dividends(px.iloc[i - 1], d, rt, div_yield)
+        if i < n - 1 and d in yl:
+            a.sell(SPX, row, rt, d)                # 전량 매도 → 그해 이익 실현
+            a.year_end(row, rt, d)                     # 공제 뒤 22%를 현금에서 낸다
+            a.buy(SPX, a.b.cash, row, rt, d)           # 같은 날 같은 종가로 다시 산다
     return a.liquidation(px.iloc[-1], float(rate.iloc[-1]))
 
 
 # ------------------------------------------------------------------ 전략 구간
 
 def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of, *,
-               costs: Costs5 | None = None, fee_gap: float = R.FEE_GAP) -> dict:
-    """구간 하나. decide(d) 또는 decide(d, held) → {자산: 점수}(SPX 포함). held = 결정 날 지금 들고 있는 자산 목록
+               costs: Costs5 | None = None, fee_gap: float = R.FEE_GAP, fee_before=None, delay: int = 0) -> dict:
+    """구간 하나. (보고만 비용 검사용 기본값 꺼짐: fee_before=None = 날짜별 수수료 없음, delay=0 = 결정 다음 거래일 체결. delay=k>0이면
+    결정은 그대로 두고 체결만 k거래일 뒤 종가로, 구간 끝을 넘으면 마지막 날에.) decide(d) 또는 decide(d, held) → {자산: 점수}(SPX 포함). held = 결정 날 지금 들고 있는 자산 목록
     (칸 순서, 중복 없음, 빈 칸 제외; 구간 첫날 결정은 []). 둘째 인자를 받지 않는 decide는 예전처럼 부른다. 돌려주는 값: liq·nav·trades·stops·taxes_by_class·swaps."""
     w_e, w_s = sleeve_weights(n_e, n_s)
     W, px, rate, kinds, costs, prior = _setup(rets, fx, start, end, kind_of, costs, fee_gap)
-    acct = _Acct(kinds, costs)
+    if int(delay) != delay or delay < 0:
+        raise ValueError("delay는 0 이상의 정수")
+    acct = _Acct(kinds, costs, fee_before)
     b = acct.b
     n_days = len(W)
     rebal_days, yl = _rebal_days(W, rebal), _year_last(W)
@@ -397,7 +440,7 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
 
     def pick_stop(s):
         cand, spx = last["scores"][s], last["spx"]
-        taken = held_all()
+        taken = held_all() | {p["to"] for p in pending if p["to"] not in (None, SPX)}      # 다른 칸이 사려고 기다리는 자산도 뺀다
         for a in sorted((x for x in cand if _num(cand[x])), key=lambda x: (-float(cand[x]), x)):
             if float(cand[a]) > spx and a not in stopped and a not in taken:
                 return a
@@ -426,10 +469,18 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
             for x in sp:
                 x["q"] *= f
 
-    def execute(d, row, rt):
+    def queue(op, i):
+        """체결 대기열에 넣는다(체결일 = 결정 다음 날 + delay). delay>0이면 같은 칸의 옛 대기를 새 결정이 덮는다."""
+        nonlocal pending
+        op["due"] = i + 1 + delay
+        if delay > 0:
+            pending = [p for p in pending if (p["sleeve"], p["slot"]) != (op["sleeve"], op["slot"])]
+        pending.append(op)
+
+    def execute(d, row, rt, ops):
         nonlocal swaps
         done = []
-        for op in pending:
+        for op in ops:
             sl = slots[op["sleeve"]][op["slot"]]
             if op.get("stop") and sl["asset"] != op["from"]:
                 continue
@@ -457,11 +508,15 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
         end_day = i == n_days - 1
         acct.dividends(px.iloc[i - 1], d, rt, div_yield)
         if end_day:
+            if delay > 0 and pending:                # 늦춘 체결이 구간 끝을 넘으면 마지막 날에 체결(보고만 검사)
+                execute(d, row, rt, pending)
+                pending = []
             nav.append(acct.nav(row, rt))
-            break                                    # 끝 날: 체결·결정 없이 liquidation만
+            break                                    # 끝 날: 새 결정 없이 liquidation만
         if pending:
-            execute(d, row, rt)
-            pending = []
+            ready = [op for op in pending if op["due"] <= i]
+            pending = [op for op in pending if op["due"] > i]
+            execute(d, row, rt, ready)
         flagged = flagged_slots(row, rt)
         if d in rebal_days:
             stopped = {a for _, _, a in flagged}
@@ -469,23 +524,27 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
             for s, ss in slots.items():
                 n = sleeves[s][0]
                 held = [sl["asset"] for sl in ss]
+                if delay > 0:                         # 새 교체 결정이 이 묶음의 옛 체결 대기를 모두 대신한다('유지'로 정해도 옛 손절·교체 대기는 취소)
+                    pending = [p for p in pending if p["sleeve"] != s]
                 for j, t in enumerate(fill_slots(last["scores"][s], held, stopped, n, last["spx"])):
                     if t != held[j]:
                         rec = {"date": d, "asset": held[j], "sleeve": s, "slot": j, "sold": None} if held[j] in stopped else None
                         if rec:
                             stops.append(rec)
-                        pending.append({"sleeve": s, "slot": j, "to": t, "rec": rec})
+                        queue({"sleeve": s, "slot": j, "to": t, "rec": rec}, i)
         else:
             for s, j, a in flagged:
+                if delay > 0 and any((p["sleeve"], p["slot"]) == (s, j) for p in pending):
+                    continue                          # 늦춘 체결 대기 중인 칸은 다시 손절 표시하지 않는다
                 stopped.add(a)
                 rec = {"date": d, "asset": a, "sleeve": s, "slot": j, "sold": None}
                 stops.append(rec)
-                pending.append({"sleeve": s, "slot": j, "to": None, "stop": True, "from": a, "rec": rec})
+                queue({"sleeve": s, "slot": j, "to": None, "stop": True, "from": a, "rec": rec}, i)
         if d in yl:
             acct.year_end(row, rt, d)
             renorm_spx()
         nav.append(acct.nav(row, rt))
 
-    liq = acct.liquidation(px.iloc[-1], float(rate.iloc[-1]))
+    liq = acct.liquidation(px.iloc[-1], float(rate.iloc[-1]), W[-1])
     return {"liq": liq, "nav": pd.Series(nav, index=W), "trades": acct.hh.trades, "stops": stops,
             "taxes_by_class": dict(acct.tax), "swaps": swaps}
