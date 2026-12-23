@@ -11,11 +11,13 @@ import re
 import math
 import os
 import statistics
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 
+from . import dbconn
 from . import market as MK
 from .ingest import universe as U
 from .ingest.filings_check import local_today, weekdays_after
@@ -492,7 +494,70 @@ def warn_if_older(conn, day: date, out=print) -> None:
         out(f"::warning title=기준일 뒤로 감::저장된 최신 {latest}, 새 기준일 {day}")
 
 
-def run(conn, now: datetime | None = None, out=print) -> int:
+def _save_details_once(conn, payload: dict, day: date) -> tuple[list[str], dict[str, pd.Series]]:
+    """상세를 읽고 계산해 저장한다. (로그 줄, 지표별 계열)을 돌려주고, 실패는 예외로 낸다."""
+    from . import detail as DT
+    from . import events as EV
+    kr_codes = [u["code"] for u in payload["universe"] if u["market"] == "KR"] + list(KR_INDEX_CODES) + [KR_BENCH]
+    us, kr, macro, fund = DT.load_inputs(conn, kr_codes)
+    fav = EV.load_favorites(conn)
+    if fav is None and dbconn.is_lost(conn):
+        raise ConnectionError("즐겨찾기를 읽다 연결이 끊김")
+    failed: list[tuple[str, str]] = []
+    details = DT.build(payload, us, kr, macro, fund, fav, failed=failed)
+    n = DT.save(conn, details, day, keep_events=fav is None)
+    n_fav = sum(1 for k, v in details.items() if "events" in v and not k.startswith("Q:"))
+    lines = [f"상세: {n}개 (즐겨찾기 종목 사건 후보 {n_fav}종목)"]
+    if failed:  # 공개 로그에는 종목 키를 쓰지 않는다
+        kinds = ", ".join(f"{kind} {c}" for kind, c in Counter(kind for _key, kind in failed).most_common())
+        lines.append(f"::warning title=상세 일부 실패::{len(failed)}개({kinds})")
+    if fav is None:
+        lines.append("::warning title=즐겨찾기 못 읽음::이전 사건 후보를 그대로 둠")
+    qs = {qid: (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro.get(src)) for qid, _n, kind, src in QUOTE_DEFS}
+    return lines, {q: s for q, s in qs.items() if s is not None}
+
+
+def save_details(conn, payload: dict, day: date, reconnect=None, out=print) -> None:
+    """상세 화면 값(item_detail) 저장. 예외를 밖으로 내지 않고 로그 줄로 남긴다(종류 이름만).
+    연결이 끊겨 실패했으면 reconnect()로 새로 연결해 처음부터 한 번만 더 한다(Neon은 쉬는 연결을 끊는다)."""
+    new = None
+    try:
+        try:
+            lines, series = _save_details_once(conn, payload, day)
+        except Exception:  # noqa: BLE001 — 끊긴 연결이 아니면 바깥에서 실패로 남긴다
+            _rollback(conn)
+            if reconnect is None or not dbconn.is_lost(conn):
+                raise
+            new = reconnect()
+            lines, series = _save_details_once(new, payload, day)
+    except Exception as e:  # noqa: BLE001
+        if new is not None:
+            _rollback(new)
+        lines, series = [f"::warning title=상세 실패::{type(e).__name__}", f"상세 실패: {type(e).__name__}"], None
+    finally:
+        if new is not None:
+            _close(new)
+    for line in lines:
+        out(line)
+    if series is None:
+        return
+    try:  # 지표별 큰 변동일 후보 개수(공개 지수의 개수만, 날짜·값 없음). 이미 저장했으므로 실패해도 상세 실패가 아니다
+        from . import events as EV
+        line = EV.count_line(EV.counts(series))
+    except Exception as e:  # noqa: BLE001
+        line = f"::warning title=사건 개수 줄 실패::{type(e).__name__}"
+    out(line)
+
+
+def _close(conn) -> None:
+    try:
+        conn.close()
+    except Exception:  # noqa: BLE001 — 닫기 실패가 이미 저장한 상세를 실패로 만들지 않게
+        pass
+
+
+def run(conn, now: datetime | None = None, out=print, reconnect=None) -> int:
+    """reconnect: 상세를 저장하다 연결이 끊겼을 때 새 연결을 여는 함수(없으면 다시 하지 않는다)."""
     now = now or datetime.now(timezone.utc)
     us, macro, news = load_from_db(conn)
     if MK.ref_day(us, US_GROUPS) is None:
@@ -514,19 +579,9 @@ def run(conn, now: datetime | None = None, out=print) -> int:
         k = f"{u['market']}/{u['kind']}"
         cover[k] = cover.get(k, 0) + (u["r"][2] is not None)
     out("화면 목록(6개월 수익률 있는 개수): " + ", ".join(f"{k} {v}" for k, v in sorted(cover.items())))
-    try:  # 상세 화면 값(실패해도 홈 요약은 이미 저장됨)
-        from . import detail as DT
-        kr_codes = [u["code"] for u in payload["universe"] if u["market"] == "KR"] + list(KR_INDEX_CODES) + [KR_BENCH]
-        us_d, kr_d, macro_long, fund = DT.load_inputs(conn, kr_codes)
-        from . import events as EV  # 지표별 큰 변동일 후보 개수(공개 지수의 개수만, 날짜·값 없음)
-        fav = EV.load_favorites(conn)
-        details = DT.build(payload, us_d, kr_d, macro_long, fund, fav)
-        out(f"상세: {DT.save(conn, details, day)}개 (즐겨찾기 종목 사건 후보 {sum(1 for k, v in details.items() if 'events' in v and not k.startswith('Q:'))}종목)")
-        qs = {qid: (us_d.get(src) if kind == "etf" else kr_d.get(src) if kind == "kr" else macro_long.get(src)) for qid, _n, kind, src in QUOTE_DEFS}
-        out(EV.count_line(EV.counts({q: s for q, s in qs.items() if s is not None})))
-    except Exception as e:  # noqa: BLE001
-        _rollback(conn)
-        out(f"상세 실패: {type(e).__name__}")  # 공개 로그에는 예외 원문을 쓰지 않는다
+    # 상세가 실패해도 종료 코드는 0: ingest 실행이 실패로 끝나면 brief.yml(아침 브리프)이 돌지 않아 그날 AI 브리프를 잃는다.
+    # 홈 요약은 이미 저장됐고, 상세 실패는 save_details가 쓰는 '::warning' 줄로 드러난다.
+    save_details(conn, payload, day, reconnect, out)
     return 0
 
 
@@ -535,9 +590,8 @@ def main() -> int:
     if not url:
         print("DATABASE_URL 없음 → 건너뜀")
         return 0
-    from . import dbconn
     with dbconn.connect(url) as conn:
-        return run(conn)
+        return run(conn, reconnect=lambda: dbconn.connect(url))
 
 
 if __name__ == "__main__":
