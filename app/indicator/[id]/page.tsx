@@ -7,7 +7,7 @@ import { getDetail, type Related } from '../../../lib/detail';
 import { getEvents } from '../../../lib/events';
 import { buildMarks } from '../../../lib/eventMarks';
 import { sparkPoints } from '../../../lib/spark';
-import { num, pct, quoteDigits, sentences } from '../../../lib/format';
+import { num, pct, quoteDigits, sentences, whyTitle } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
 
@@ -84,7 +84,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
         <>
           <section className="card dark brief">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="sub">{(q.change ?? 0) >= 0 ? '오늘 왜 올랐나' : '오늘 왜 내렸나'}</span>
+              <span className="sub">{whyTitle(q.change, '오늘 왜 올랐나', '오늘 왜 내렸나', '오늘 왜 움직였나')}</span>
               <span className="tag">AI 해석</span>
             </div>
             {why ? (
