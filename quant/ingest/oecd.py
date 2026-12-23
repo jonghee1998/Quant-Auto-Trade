@@ -7,6 +7,8 @@
 - 발표 시점 늦춤(금리 t−1달, CPI 2달)은 쓰는 쪽(`quant/forecast/round14.py`)이 한다. 여기서는 기준 달 그대로 둔다.
 - 원자료는 R2에만: `macro/raw/<받은 날>/<시리즈>.csv` + `macro/<oecd|fx>/<시리즈>.parquet`(date, series, value)
   + `macro/manifest.json`(SHA-256·기간). 없는 시리즈(예: 월 CPI가 없는 나라)는 건너뛰고 적는다. 로그에는 건수·기간만.
+- 덮어쓰기 보호: 저장본(`macro/<kind>/<s>.parquet`)이 있으면 후보를 돌지 않고 manifest의 `series_id` 하나만 묻고, 새 표가 저장본보다 모자라면
+  (`keep.shrunk`) 덮지 않는다(요약 '덮지 않음', main 종료 코드 1). 받아들이려면 R2의 그 parquet와 manifest 항목을 지우고 다시 받는다.
 - 키는 기존 FRED_API_KEY. HTTP는 주입받는다(테스트는 가짜 응답).
 """
 from __future__ import annotations
@@ -19,6 +21,7 @@ import time
 import pandas as pd
 
 from .http import Fetch, HttpError, get_json, redact
+from .keep import shrunk
 
 FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
 CCS = ["AU", "AT", "BE", "CA", "DK", "FR", "DE", "IT", "JP", "NL", "NO", "ES", "SE", "CH", "GB", "US", "KR"]
@@ -52,22 +55,55 @@ def run(fetch: Fetch, store, api_key: str, *, log=print, sleep=time.sleep, today
         only: list[str] | None = None) -> dict:
     today = today or pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
     man = (store.get_json("macro/manifest.json", {}) or {}) if store is not None else {}
-    got, bad = [], []
+    got, bad, kept = [], [], []
     for kind, names in (("oecd", RATES + CPIS + EXPS), ("fx", FX)):
         for s in names:
             if only and s not in only:
                 continue
             df, used = None, None
-            for sid in CANDIDATES.get(s, [s]):
+            old = None
+            if not probe:                                                  # 저장본 읽기 예외는 그대로 올린다(그 이름은 아무것도 쓰지 않음)
+                old = store.get_frame(f"macro/{kind}/{s}.parquet")
+                if old is not None and len(old) == 0:
+                    old = None
+            if old is not None:                                            # 저장된 시리즈 하나만 묻는다(정의가 다른 후보로 바뀌지 않게)
+                ent = man.get(s)
+                sid = ent.get("series_id") if isinstance(ent, dict) else None
+                if not isinstance(sid, str) or not sid.strip():
+                    if s in CANDIDATES:
+                        bad.append(s)
+                        kept.append(s)
+                        log(f"{s}: 덮지 않음(저장된 시리즈를 알 수 없음)")
+                        continue
+                    sid = s                                                # 시리즈가 하나뿐인 이름(금리·환율)은 다른 정의로 바뀔 수 없다
                 try:
                     df = fred_obs(fetch, sid, api_key, sleep)
                 except HttpError as e:
                     log(f"{sid}: 없음({redact(str(e), [api_key])[:80]})")
                     df = None
+                if df is None or df.empty:
+                    bad.append(s)
+                    kept.append(s)
+                    log(f"{s}: 덮지 않음(저장된 시리즈 응답 없음)")
                     continue
-                if df is not None and not df.empty:
-                    used = sid
-                    break
+                used = sid
+                why = shrunk(old, df.assign(series=s))
+                if why:
+                    bad.append(s)
+                    kept.append(s)
+                    log(f"{s}: 덮지 않음({why})")
+                    continue
+            else:
+                for sid in CANDIDATES.get(s, [s]):
+                    try:
+                        df = fred_obs(fetch, sid, api_key, sleep)
+                    except HttpError as e:
+                        log(f"{sid}: 없음({redact(str(e), [api_key])[:80]})")
+                        df = None
+                        continue
+                    if df is not None and not df.empty:
+                        used = sid
+                        break
             if df is None or df.empty:
                 bad.append(s)
                 log(f"{s}: 값 없음")
@@ -85,7 +121,10 @@ def run(fetch: Fetch, store, api_key: str, *, log=print, sleep=time.sleep, today
             sleep(0.6)
     s_ = {"받음": len(got), "없음": bad}
     log(f"OECD·환율 요약: {s_}")
-    return {"받음": got, "없음": bad}
+    res = {"받음": got, "없음": bad}
+    if kept:
+        res["덮지 않음"] = kept
+    return res
 
 
 def load(store, series: str) -> pd.DataFrame | None:
@@ -116,7 +155,7 @@ def main() -> int:
             return 0
         store = R2()
     res = run(requests_fetch(), store, key, probe=a.probe, only=[x.strip() for x in a.only.split(",") if x.strip()] or None)
-    return 0 if res["받음"] else 1
+    return 0 if res["받음"] and not res.get("덮지 않음") else 1
 
 
 if __name__ == "__main__":

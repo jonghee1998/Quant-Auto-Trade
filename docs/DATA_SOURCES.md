@@ -215,3 +215,6 @@ KRX 지수·ETF 매일 받기(`quant.kr.krx_index`, `run_all`): 달력이 거래
 
 ## 새 기준 트랙 한국 K 이음(quant/lab/track/kr.py)
 - 2010~ R2 `kr/idx`·`kr/etf`(KODEX 200 NAV + 분배금 다시 넣기), 2001-06~2009는 DB `prices_daily` EWY 수정 종가 × 원/달러(`DEXKOUS`). 겹치는 2010~ 월 수익 상관 0.95 미만이거나 배당률을 못 만들면 못 읽음(한국 확인만 자료 대기). 2025-06-30 뒤 줄은 버린다. 새 환경변수 없음.
+
+## 연구 자료 덮어쓰기 보호
+- `lab-data`가 부르는 네 파일(`quant/ingest/french.py`·`longrun.py`·`oecd.py`·`etf_shares.py`)은 저장하기 직전에 R2 저장본을 읽어 `quant/ingest/keep.py`의 `shrunk`로 비교한다. 새 표가 저장본보다 모자라면(① 저장본에 있던 묶음이 빠짐 ② 어떤 묶음의 첫 날이 31일 넘게 늦어짐 ③ 마지막 날이 31일 넘게 당겨짐 ④ 전체 줄 수가 90% 미만 — 정확히 31일·90%는 통과) 원본·parquet·manifest를 하나도 쓰지 않고 그 이름을 실패 목록과 요약의 '덮지 않음'에 넣은 뒤 나머지 이름은 계속 받는다. 묶음 열: french `section·freq·series`(묶음 zip은 `iso` 추가)·shiller와 FRED `series`·JST `iso·series`·oecd와 `etf_shares` 가격은 표 전체. `etf_shares`는 좌수·NAV·순자산마다 값이 있는 줄만 따로 비교한다(날짜는 같고 값만 빈 칸이 된 응답을 잡기 위함, 저장본의 NAV·순자산이 원래 전부 빈 열은 검사하지 않음). oecd는 저장본이 있으면 후보를 돌지 않고 manifest의 `series_id` 하나만 묻는다(앞 후보가 새로 살아나도 정의가 바뀌지 않음, 그 시리즈가 오류·빈 값이면 덮지 않음, manifest 항목을 알 수 없을 때 후보가 여럿인 CPI·수출은 덮지 않고 금리·환율은 자기 이름으로 물음). 저장본 읽기 예외는 삼키지 않고 그대로 올라간다. 덮지 않은 이름이 있으면 각 main은 종료 코드 1로 끝난다(probe는 저장하지 않으므로 검사하지 않음, '키 없음 → 건너뜀'은 그대로). 줄어든 자료를 사람이 받아들이려면 R2의 그 parquet와 manifest 항목을 지우고 다시 받는다 — 강제로 덮는 옵션은 없다. 새 환경변수 없음.
