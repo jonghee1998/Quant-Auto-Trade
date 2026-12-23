@@ -7,6 +7,7 @@ OpenDART에서 ① 주요 재무(매출·영업이익·순이익·자본·자산
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import time
 from datetime import date
@@ -82,13 +83,23 @@ def corp_overlap(store) -> dict:
             "blank_wins": int((old["_grade"] < new["_grade"]).sum()), "sector_changed": int((old["induty_code"] != new["induty_code"]).sum())}
 
 
+def shard_of(code: str, n: int) -> int:
+    """종목 코드 → 조각 번호(0~n-1). 코드만으로 정해 상장사 목록이 바뀌어도 다른 회사의 조각은 그대로다(파이썬 hash()는 실행마다 달라 쓰지 않는다)."""
+    return int(hashlib.sha256(code.encode("utf-8")).hexdigest()[:8], 16) % n
+
+
 def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int, log=print, sleep=time.sleep, shard: tuple[int, int] = (0, 1)) -> dict:
-    """이미 받은 회사는 건너뛰고 limit곳까지 더 받는다. shard=(i, n): 종목을 n조각으로 나눠 i번째만(여러 작업이 나란히 받게, 파일도 조각마다)."""
+    """이미 받은 회사는 건너뛰고 limit곳까지 더 받는다. shard=(i, n): 종목을 n조각으로 나눠(`shard_of`) i번째만(여러 작업이 나란히 받게, 파일도 조각마다).
+    이미 받았는지는 모든 파일을 합친 표로 정하고, 쓰는 표는 자기 조각 파일 하나다(그 파일의 옛 줄·남의 조각 줄은 빼지 않는다). 읽기 예외는 묻거나 쓰기 전에 그대로 올린다."""
     i, n_sh = shard
     name = "kr/corp.parquet" if n_sh == 1 else f"kr/corp/{i}.parquet"
-    codes = {c: v for k, (c, v) in enumerate(sorted(codes.items())) if k % n_sh == i}
+    if name not in CORP_FILES:                          # 합쳐 읽지 않는 파일에 쓰면 받은 회사를 영영 다시 묻는다
+        raise ValueError("회사 개황 조각 번호가 합쳐 읽는 파일 밖")
+    have = {r["code"]: r for r in corp_merged(store).to_dict("records")}            # 모든 파일을 합친 표: 이미 받음 판단·누적 수
     old = store.get_frame(name)
-    have = {} if old is None else {r["code"]: r for r in old.to_dict("records")}
+    have_own = [] if old is None else [{**r, "code": str(r["code"])} for r in old.to_dict("records")]     # 이 조각 파일에 저장할 줄
+    at = {r["code"]: k for k, r in enumerate(have_own)}                             # 회사 → 이 파일의 마지막 줄 자리
+    codes = {c: v for c, v in codes.items() if shard_of(c, n_sh) == i}
     new = [c for c in sorted(codes) if c not in have]
     blank = [c for c in sorted(codes) if c in have and blank_profile(have[c])]     # 예전 오류로 굳은 빈 줄일 수 있어 다시 묻는다
     cur_name = name.replace(".parquet", "-retry.json")                              # 빈 줄 다시 묻기 진행 위치(코드 하나, 종목 코드는 로그에 안 남김)
@@ -96,7 +107,8 @@ def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int,
     if cursor:                                                                      # 013이 계속되는 앞쪽 빈 줄이 뒤쪽을 막지 않게 돌려 가며 묻는다
         blank = [c for c in blank if c > cursor] + [c for c in blank if c <= cursor]
     todo = new + blank
-    n = fail = stopped_at = 0
+    n = n_new = fail = stopped_at = 0
+    got = False                                                                     # 저장할 줄을 받았는지(013만 온 빈 줄 다시 묻기는 저장할 것이 없다)
     requeried = filled = 0
     last_blank = None
     for code in todo[:limit]:
@@ -120,19 +132,27 @@ def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int,
                 continue                                   # 013: 빈 줄 그대로
             if not blank_profile(row):
                 filled += 1
+        else:
+            n_new += 1
         have[code] = {"code": code, **(row or {"corp_code": codes[code], "induty_code": None, "corp_cls": None, "acc_mt": None})}
+        if code in at:                                      # 이 파일에 있던 빈 줄을 그 자리에서 채운다
+            have_own[at[code]] = have[code]
+        else:
+            have_own.append(have[code])
+        got = True
         n += 1
         sleep(0.1)
-    if n:
-        store.put_frame(name, pd.DataFrame(list(have.values()), columns=CORP_COLS))
+    if got:
+        store.put_frame(name, pd.DataFrame(have_own, columns=CORP_COLS))
     if last_blank and last_blank != cursor:
         store.put_json(cur_name, {"after": last_blank})
-    with_sector = sum(1 for r in have.values() if not _empty(r.get("induty_code")))
+    mine = [have[c] for c in codes if c in have]                                    # 배정된 회사 가운데 줄이 있는 곳(빈 줄 포함)
+    with_sector = sum(1 for r in mine if not _empty(r.get("induty_code")))
     still_blank = requeried - filled
     stopped = bool(stopped_at) or (n == 0 and fail >= 1)
-    log(f"회사 개황: 이번에 {n}곳 · 누적 {len(have)}/{len(codes)}곳 · 업종 코드 있는 곳 {with_sector} · 실패 {fail}")
+    log(f"회사 개황: 이번에 {n}곳(새 회사 {n_new}곳) · 누적 {len(mine)}/{len(codes)}곳 · 업종 코드 있는 곳 {with_sector} · 실패 {fail}")
     log(f"회사 개황: 빈 줄 다시 물음 {requeried}곳 · 채워짐 {filled}곳 · 여전히 빔 {still_blank}곳")
-    return {"done": n, "total": len(have), "left": max(len(todo) - n, 0), "with_sector": with_sector,
+    return {"done": n, "total": len(mine), "left": max(len(todo) - n, 0), "with_sector": with_sector,
             "requeried": requeried, "still_blank": still_blank, "stopped": stopped}
 
 
