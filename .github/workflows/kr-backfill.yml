@@ -35,5 +35,6 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           MONTHS: ${{ inputs.months || '2' }}
         run: |
+          set -o pipefail   # python이 1을 내도 tee의 0이 결과가 되지 않게(계획 #693 전제 (나))
           [[ "$MONTHS" =~ ^[0-9]+$ ]] || { echo "months 는 숫자"; exit 1; }
           python -u -m quant.kr.backfill --months "$MONTHS" | tee -a "$GITHUB_STEP_SUMMARY"
