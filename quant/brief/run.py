@@ -248,6 +248,24 @@ def _insert_scores(conn, rows: list[dict]) -> int:
         return 0
 
 
+def _add_scores(conn, rows: list[dict], day, out=print) -> int | None:
+    """save용: 이번에 새로 쓴 줄은 항상, 넘어온 줄(fresh=False)은 그 날짜 장부에 아직 없을 때만 추가한다. 같은 날 다시 저장할 때
+    넘어온 줄을 또 적으면 평가(날짜·대상마다 마지막 줄만 봄)에서 먼저 새로 쓴 점수가 빠지기 때문이다. 반환: 추가한 줄 수, 읽기·추가 실패면 None."""
+    if not rows:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            cur.execute("select kind, key from brief_scores where brief_date = %s", (day,))
+            have = {(k, key) for k, key in cur.fetchall()}
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        out(f"뉴스 점수 장부: 저장 실패({type(e).__name__}) — 브리핑은 저장됨")
+        return None
+    todo = [r for r in rows if r["fresh"] is True or (r["kind"], r["key"]) not in have]
+    n = _insert_scores(conn, todo)
+    return None if todo and not n else n
+
+
 def backfill_scores(conn, out=print) -> int:
     """이미 쌓인 날(2026-11-29~)의 daily_brief.payload.ai를 점수 장부로 옮긴다. 장부에 그 날짜가 이미 있으면 건너뛴다(여러 번 돌려도 같다)."""
     with conn.cursor() as cur:
@@ -397,7 +415,8 @@ def score_eval(conn, *, today=None, load_days=None, load_prices=None, reason=Non
     return 0
 
 
-def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
+def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None) -> dict[str, str]:
+    """부분별 출력을 검사해 저장한다. problems를 주면 점수 장부 읽기·추가가 실패했을 때 'ledger'를 넣는다(걸러서 0줄인 정상과 구별)."""
     day, payload = _latest(conn)
     parts, status, inputs, events = {}, {}, {}, []
     for part in sorted(f.name[3:-5] for f in d.glob("in-*.json")):   # 나뉜 부분(why-kr-stock-1 …)까지 있는 대로
@@ -420,8 +439,10 @@ def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
             inputs[part] = inp
             status[part] = (f"ok (지표 이유 {len(parts[part]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[part]['quoteSkipped'])}" if parts[part]["quoteSkipped"] else "") + ")") if part == "main" else (
                 f"ok {len(parts[part]['items'])}/{len(inp['items'])}개" + (f" (같은 문장·근거 없음으로 버림 {len(parts[part]['dropped'])})" if parts[part]["dropped"] else ""))
-        except (BriefError, json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
+        except (BriefError, json.JSONDecodeError) as e:
             status[part] = f"실패: {e}"
+        except Exception as e:  # noqa: BLE001 — 한 부분이 어떻게 틀려도 나머지는 저장한다. 본문에는 AI가 쓴 글이 섞일 수 있어 종류만 적는다
+            status[part] = f"실패: 형식 오류({type(e).__name__})"
     for k, v in status.items():
         out(f"{k}: {v}")
     if events:
@@ -431,10 +452,13 @@ def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
         with conn.cursor() as cur:
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
         conn.commit()
-        n = _insert_scores(conn, score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
-                                            model=env.get("BRIEF_MODEL")))
-        out(f"뉴스 점수 장부: {n}줄 추가")
-        if n:
+        rows = score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
+                          model=env.get("BRIEF_MODEL"))
+        n = _add_scores(conn, rows, day, out)
+        if n is None and problems is not None:
+            problems.append("ledger")
+        out(f"뉴스 점수 장부: {n or 0}줄 추가")
+        if rows and n is not None:      # 걸러서 0줄이어도 장부는 정상이다
             try:
                 backfill_scores(conn, out)      # 장부가 생기기 전에 쌓인 날을 한 번 옮긴다(이미 있는 날은 건너뜀)
             except Exception as e:  # noqa: BLE001

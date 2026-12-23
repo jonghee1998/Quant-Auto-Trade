@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from ..events import GROUP_NAME, is_stock
-from .core import KR_SOURCES, BriefError, _s, _url, cluster_news
+from .core import KR_SOURCES, BriefError, _list, _s, _url, cluster_news
 
 NEAR = 7          # 같은 묶음에서 이 일수 안의 후보·기록은 같은 사건
 RETRY_AFTER = 7   # 이유를 못 찾은 사건은 7일 뒤 한 번 더 찾는다
@@ -164,8 +164,9 @@ def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
     (매일 같은 날짜를 다시 묻지 않게). 형식이 틀린 사건은 저장하지 않는다(다음 날 다시 묻는다). 반환: (줄, 버린 이유)."""
     want = {(e["date"], e["group"]): e for e in inp.get("events") or []}
     rows, notes, seen = [], [], set()
-    for x in (out.get("events") if isinstance(out, dict) else None) or []:
-        if not isinstance(x, dict):
+    listed = out.get("events") if isinstance(out, dict) else None
+    for x in listed if isinstance(listed, list) else []:
+        if not isinstance(x, dict) or not isinstance(x.get("group"), str):
             continue
         key = (str(x.get("date") or "")[:10], x.get("group"))
         e = want.get(key)
@@ -181,7 +182,7 @@ def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
             if x.get("status") != "found":
                 raise BriefError("status는 found 또는 none")
             src, bad = [], []
-            for s in (x.get("sources") or [])[:3]:
+            for s in _list(x.get("sources"), "sources")[:3]:   # 목록이 아니면 '못 찾음'이 아니라 형식 오류(다음 날 다시 묻는다)
                 try:
                     src.append(_source(s, e["window"]["from"], e["window"]["to"]))
                 except BriefError as err:

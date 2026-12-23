@@ -151,24 +151,51 @@ def _url(v: Any) -> str | None:
     return v if isinstance(v, str) and re.match(r"^https?://\S+$", v) and len(v) <= 600 else None
 
 
+def _obj(v: Any, name: str) -> dict:
+    """객체여야 하는 칸. 오류 글에는 칸 이름만 적는다(AI가 쓴 글을 공개 로그에 옮기지 않는다)."""
+    if not isinstance(v, dict):
+        raise BriefError(f"{name}: 객체가 아님")
+    return v
+
+
+def _list(v: Any, name: str) -> list:
+    """목록이어야 하는 칸. 없거나 null이면 빈 목록, 그 밖(글자·객체·숫자)은 형식 오류."""
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise BriefError(f"{name}: 목록이 아님")
+    return v
+
+
+def _objs(v: Any, name: str, cap: int) -> list[dict]:
+    """객체 목록에서 앞 cap개."""
+    return [_obj(x, f"{name}[{i}]") for i, x in enumerate(_list(v, name)[:cap])]
+
+
+def _obj_or_empty(v: Any, name: str) -> dict:
+    return {} if v is None else _obj(v, name)
+
+
 def check_main(out: dict, inp: dict) -> dict:
+    out = _obj(out, "출력")
     news_ids = {c["id"] for c in inp.get("news", [])}
-    t = out.get("today") or {}
+    t = _obj_or_empty(out.get("today"), "today")
+    why_news = t.get("why_news") if isinstance(t.get("why_news"), list) else []
     today = {"what": _s(t.get("what"), "today.what", 160), "why": _s(t.get("why"), "today.why", 200),
-             "why_news": [i for i in (t.get("why_news") or []) if i in news_ids][:3],
-             "next": [_next(x) for x in (t.get("next") or [])[:3]]}
+             "why_news": [i for i in why_news if isinstance(i, str) and i in news_ids][:3],
+             "next": [_next(x) for x in _objs(t.get("next"), "today.next", 3)]}
     if not today["next"]:
         raise BriefError("today.next: 최소 1개")
-    m = out.get("market") or {}
+    m = _obj_or_empty(out.get("market"), "market")
     market = {"us": _s(m.get("us"), "market.us", 400), "kr": _s(m.get("kr"), "market.kr", 400)}
     news = []
-    for i, x in enumerate((out.get("news") or [])[:20]):
+    for i, x in enumerate(_objs(out.get("news"), "news", 20)):
         if x.get("cat") not in CATS:
             raise BriefError(f"news[{i}].cat: {CATS} 중 하나")
-        summary = [_s(s, f"news[{i}].summary", 120) for s in (x.get("summary") or [])[:3]]
+        summary = [_s(s, f"news[{i}].summary", 120) for s in _list(x.get("summary"), f"news[{i}].summary")[:3]]
         if not summary:
             raise BriefError(f"news[{i}].summary: 비었음")
-        links = [{"name": _s(l.get("name"), "link.name", 40), "url": _url(l.get("url"))} for l in (x.get("links") or [])[:6]]
+        links = [{"name": _s(l.get("name"), "link.name", 40), "url": _url(l.get("url"))} for l in _objs(x.get("links"), f"news[{i}].links", 6)]
         links = [l for l in links if l["url"]]
         if not links:
             raise BriefError(f"news[{i}].links: 원문 링크가 없음")
@@ -216,11 +243,11 @@ def _quote_why(quotes: Any, inp: dict, skipped: list | None = None) -> dict:
             continue
         try:
             ev = [{"type": e.get("type") if e.get("type") in EVIDENCE else "기타", "label": _s(e.get("label"), f"{qid}.evidence", 140),
-                   "url": _url(e.get("url"))} for e in (x.get("evidence") or [])[:4]]
+                   "url": _url(e.get("url"))} for e in _objs(x.get("evidence"), f"{qid}.evidence", 4)]
             if not ev:
                 raise BriefError(f"{qid}: 근거 없음")  # 근거 없는 설명은 싣지 않는다
             out[qid] = {"line": _s(x.get("line"), f"{qid}.line", 60), "text": _s(x.get("text"), f"{qid}.text", 400), "evidence": ev}
-        except (BriefError, AttributeError) as e:
+        except BriefError as e:
             if skipped is not None:
                 skipped.append(str(e))
     return out
@@ -229,16 +256,17 @@ def _quote_why(quotes: Any, inp: dict, skipped: list | None = None) -> dict:
 def check_why(out: dict, inp: dict) -> dict:
     keys = {e["key"] for e in inp.get("items", [])}
     items = {}
-    for key, x in (out.get("items") or {}).items():
+    for key, x in _obj(_obj(out, "출력").get("items"), "items").items():   # items가 없으면 실패, 빈 객체면 0개로 정상
         if key not in keys or not isinstance(x, dict):
             continue  # 입력에 없는 종목은 버린다
         try:
             ev = []
-            for e in (x.get("evidence") or [])[:6]:
+            tags = x.get("tags") if isinstance(x.get("tags"), list) else []
+            for e in _objs(x.get("evidence"), f"{key}.evidence", 6):
                 typ = e.get("type") if e.get("type") in EVIDENCE else "기타"
                 ev.append({"type": typ, "label": _s(e.get("label"), f"{key}.evidence", 140), "url": _url(e.get("url"))})
             items[key] = {"line": _s(x.get("line"), f"{key}.line", 60), "text": _s(x.get("text"), f"{key}.text", 500),
-                          "tags": [str(t)[:12] for t in (x.get("tags") or [])[:4]],
+                          "tags": [str(t)[:12] for t in tags[:4]],
                           "confidence": x.get("confidence") if x.get("confidence") in ("높음", "보통", "낮음") else "낮음",
                           "evidence": ev, **_score(x)}
         except BriefError:
