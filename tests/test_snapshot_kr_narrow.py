@@ -41,7 +41,7 @@ class FakeCur:
         t = self.table
         if "min(d)" in sql:
             ds = sorted({r[3] for r in t}, reverse=True)[:20]
-            self.out = [(min(ds), max(ds))] if ds else [(None, None)]
+            self.out = [(min(ds),)] if ds else [(None,)]
         elif "group by i.code" in sql:
             lo = params[0]
             g: dict = {}
@@ -49,12 +49,13 @@ class FakeCur:
                 if d >= lo:
                     g.setdefault((c, n, k), []).append(cl * v)
             self.out = [(c, n, k, sum(v) / len(v)) for (c, n, k), v in g.items()]
-        elif "group by i.kind" in sql:
+        elif "group by i.kind, p.date" in sql:
             g2: dict = {}
             for c, n, k, d, cl, v in t:
-                if d == params[0]:
-                    g2.setdefault(k, set()).add(c)
-            self.out = [(k, len(s)) for k, s in g2.items()]
+                if d >= params[0]:
+                    g2.setdefault((k, d), set()).add(c)
+            self.out = [(k, d, len(s)) for (k, d), s in g2.items()]
+            self.log["totals"] = len(self.out)
         elif "any(%s)" in sql:
             self.out = [(c, d, cl) for c, n, k, d, cl, v in t if c in params[0]]
             self.log["closes"] = len(self.out)
@@ -110,6 +111,32 @@ def test_narrow_reads_only_picked_rows():
     assert conn.log["closes"] <= len(codes) * DAYS
     assert conn.log["closes"] < len(_table())  # 전 종목 줄보다 적음
     assert "TEST02" not in px.columns
+
+
+def _rows(code, kind, days):
+    return [(code, f"가짜 {code}", kind, d, 100 + i, 10) for i, d in enumerate(days)]
+
+
+def test_totals_when_index_is_one_day_ahead():
+    table = [r for r in _table() if r[2] == "index" or r[3] < IDX[-1]]
+    totals = SN.load_kr_picked(FakeConn(table))[3]
+    assert totals == {"stock": 6, "etf": 4, "index": 1}
+
+
+def test_totals_when_last_day_has_one_stock():
+    table = _rows("KOSPI", "index", IDX) + _rows("TEST0000", "stock", IDX)
+    for i in range(1, 300):
+        table += _rows(f"TEST{i:04d}", "stock", IDX[:-1])
+    conn = FakeConn(table)
+    assert SN.load_kr_picked(conn, n_stock=5)[3] == {"index": 1, "stock": 300}
+    assert conn.log["totals"] <= 2 * 20                      # 종류·날짜별로 묶인 줄만 읽는다
+
+
+def test_totals_half_boundary_and_max_in_window():
+    d1, d2, d3 = IDX[:3]
+    assert SN.kind_totals([("stock", d1, 10), ("stock", d2, 5), ("stock", d3, 4)]) == {"stock": 5}   # 절반이면 그날, 모자라면 앞날
+    assert SN.kind_totals([("stock", d3, 4), ("stock", d1, 10)]) == {"stock": 10}                   # 줄 순서와 무관
+    assert SN.kind_totals([]) == {}
 
 
 def test_empty_kr_returns_empty():
