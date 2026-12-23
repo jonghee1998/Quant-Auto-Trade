@@ -1,6 +1,6 @@
 """한국 시세 백필 테스트: 가짜 응답만(인터넷·R2 접속 없음)."""
 import json
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -482,13 +482,13 @@ class FixedDate(date):
         return cls(2027, 4, 9)
 
 
-def run_main(monkeypatch, store, fetch, hook=True, key=KEY):
+def run_main(monkeypatch, store, fetch, hook=True, key=KEY, configured=True):
     """main을 가짜 포털·보관소로 돌린다 → (종료 코드, ledger_hook 호출 수)."""
     hooks = []
     monkeypatch.setattr(B, "date", FixedDate)
     monkeypatch.setattr(B, "requests_fetch", lambda: fetch)
     monkeypatch.setattr(B, "R2", lambda: store)
-    monkeypatch.setattr(B, "configured", lambda: True)
+    monkeypatch.setattr(B, "configured", lambda: configured)
     monkeypatch.setattr(B, "ledger_hook", lambda st: hooks.append(st) or hook)
     monkeypatch.setattr("sys.argv", ["backfill", "--months", "2"])
     if key is None:
@@ -503,12 +503,39 @@ def run_main(monkeypatch, store, fetch, hook=True, key=KEY):
     ({"202704": envelope([], code="22")}, True, KEY, (1, 1)),                 # 시세 실패: 장부는 그래도 부른다
     ({"202704": TypeError(f"TEST01 {KEY}")}, True, KEY, (1, 1)),
     (None, False, KEY, (1, 1)),                                               # 장부 실패
-    (None, True, None, (0, 0)),                                               # 키 없음: 건너뜀
+    (None, True, None, (0, 1)),                                               # 포털 키만 없음: 시세만 건너뛰고 장부는 부른다
 ], ids=["ok", "http-error", "type-error", "ledger-fail", "no-key"])
 def test_main_exit_codes(monkeypatch, capsys, special, hook, key, expected):
     assert run_main(monkeypatch, settled_store(), portal(special=special), hook, key) == expected
     printed = capsys.readouterr()
     assert not any(x in printed.out + printed.err for x in SECRETS)
+
+
+def spy_run(monkeypatch):
+    calls = []
+    monkeypatch.setattr(B, "run", lambda *a, **k: calls.append(a) or {"failed": False})
+    return calls
+
+
+@pytest.mark.parametrize("key", [KEY, None], ids=["portal-key", "no-key"])
+def test_main_without_r2_keys_fails(monkeypatch, capsys, key):
+    runs = spy_run(monkeypatch)
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "FAKE-R2-0001")                    # 네 이름 중 하나만 있어도 '없음'이고 값은 찍지 않는다
+    assert run_main(monkeypatch, settled_store(), portal(), key=key, configured=False) == (1, 0) and runs == []
+    printed = capsys.readouterr()
+    assert printed.out == "R2 키 없음 → 장부를 적지 못함\n"
+    assert not any(x in printed.out + printed.err for x in (*SECRETS, "FAKE-R2-0001"))
+
+
+@pytest.mark.parametrize("key", [None, ""], ids=["unset", "empty"])
+@pytest.mark.parametrize("hook,code", [(True, 0), (False, 1)])
+def test_main_without_portal_key_still_checks_ledger(monkeypatch, capsys, hook, code, key):
+    runs, fetch = spy_run(monkeypatch), portal()
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "FAKE-R2-0001")
+    assert run_main(monkeypatch, settled_store(), fetch, hook, key) == (code, 1) and runs == [] and fetch.calls == []
+    printed = capsys.readouterr()
+    assert printed.out == "DATA_GO_KR_KEY 없음 → 시세 받기 건너뜀\n"
+    assert not any(x in printed.out + printed.err for x in (*SECRETS, "FAKE-R2-0001"))
 
 
 def test_main_calls_ledger_hook_even_when_manifest_has_broken_entries(monkeypatch):
@@ -528,6 +555,36 @@ def test_ledger_hook_reports_success_and_failure(monkeypatch):
     monkeypatch.setattr(ledger, "record_due", explode)
     assert B.ledger_hook(FakeStore(), log=logs.append) is False
     assert logs[-1] == "장부: 실패(RuntimeError) — 다음 실행에서 다시 시도"
+
+
+@pytest.mark.parametrize("today,ok", [((2027, 1, 20), True), ((2027, 1, 21), False)])          # 2026-12 월말 + 20일 / + 21일
+def test_ledger_hook_fails_when_a_month_is_overdue(monkeypatch, today, ok):
+    from quant.kr import ledger
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(*today, 9, tzinfo=tz)
+
+    monkeypatch.setattr(ledger, "datetime", Clock)
+    st, logs = FakeStore(), []
+    st.json[f"{ledger.ROOT}/start.json"] = {"start_month": "2026-12"}
+    st.json[MAN] = {"2026-12": {"rows": 1}}
+    assert B.ledger_hook(st, log=logs.append) is ok
+    waiting, late = "장부: 2026-12 — 다음 달 시세가 아직 없다", "장부: 2026-12 — 월말에서 20일이 넘도록 못 적음"
+    assert logs == ([waiting] if ok else [waiting, late])
+
+
+def test_ledger_hook_overdue_error_logs_type_only(monkeypatch):
+    from quant.kr import ledger
+
+    def explode(*a, **k):
+        raise KeyError(f"TEST01 가짜종목A {KEY}")
+    logs, due = [], []
+    monkeypatch.setattr(ledger, "record_due", lambda *a, **k: due.append(1))
+    monkeypatch.setattr(ledger, "overdue", explode)
+    assert B.ledger_hook(FakeStore(), log=logs.append) is False
+    assert due == [1] and logs == ["장부: 실패(KeyError) — 다음 실행에서 다시 시도"]
 
 
 def test_logs_never_contain_codes_names_or_key():

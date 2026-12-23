@@ -37,7 +37,7 @@
   대상은 XBRL 대상 회사 ∪ 2020~2025 후보 크기였던 비금융 회사(`kr/disclosures/corps.json`). 결과 `kr/disclosures/prelim-<접수 연도>.json`({고유번호: [접수일]}), 진행 `prelim-progress.json`.
 
 재무 갱신 표시: 새 공시를 다시 받는 주간 실행(`kr-fund-backfill`)이 남김없이 끝나면 `kr/fund/refreshed-<연도>.json`에 날짜를 남긴다. 주문 없는 장부(`docs/LEDGER_EVAL.md`)는 신호일 뒤에 이 표시가 생겨야 그 달을 적는다. **`kr-fund-backfill.yml`의 연도 목록은 2030까지 적혀 있다 — 2031년 전에 사람이 연도를 더해야 한다.**
-장부는 시세 확정도 기다린다: 신호 달의 월말 시세와 다음 달 첫 거래일(체결일) 시세가 확정되기 전에는 그 달을 적지 않는다(`quant/kr/ledger.py`의 `px_ready` — manifest의 `asked_through`와 휴장일 달력으로 판단하고, 기록이 없거나 못 읽으면 기다린다).
+장부는 시세 확정도 기다린다: 신호 달의 월말 시세와 다음 달 첫 거래일(체결일) 시세가 확정되기 전에는 그 달을 적지 않는다(`quant/kr/ledger.py`의 `px_ready` — manifest의 `asked_through`와 휴장일 달력으로 판단하고, 기록이 없거나 못 읽으면 기다린다). ① 기록 중 끊긴 달: 요약 json이 '적힌 달'의 표시라 마지막에 쓰고, json 없이 표만 남은 달은 다음 실행이 새로 계산한 표로 바꿔 이어 적는다. ② 시세 읽기: 종목 고르기 창(48개월) 안에서 manifest에 빠진 달이 있거나, manifest에는 있는데 그 달 parquet이 없거나 비었으면 적지 않고 실패한다(manifest 첫 달이 창 시작보다 늦은 것은 허용). ③ 오래 밀린 달: 처음 비어 있는 달의 월말에서 20일(`OVERDUE_DAYS`)이 넘게 지나면 로그에 달 이름을 남기고 실패한다(20일 안의 기다림은 정상). ④ R2 키가 없으면 장부를 적을 수 없으므로 실패다. ⑤ `DATA_GO_KR_KEY`만 없으면 시세 받기만 건너뛰고 장부는 확인해 그 결과를 따른다. 실패는 모두 `quant/kr/backfill.py`의 종료 코드 1이다. 이 종료 코드는 kr-backfill.yml 실행 단계에 set -o pipefail이 들어가야(PM PR) 실행 결과에 나타난다.
 
 `OPENDART_KEY`는 재무 수집(`quant/kr/fund_backfill.py`)과 정정공시 대조(`quant/kr/revisions.py`)가 같이 쓴다.
 
