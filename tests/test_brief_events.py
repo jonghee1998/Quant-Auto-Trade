@@ -2,6 +2,8 @@
 import json
 from datetime import date
 
+import pytest
+
 from quant.brief import events as EV
 
 DAY = date(2026, 12, 10)
@@ -101,8 +103,35 @@ def test_check_events_found_without_usable_source_becomes_none_and_bad_text_is_n
 def test_check_events_rejects_garbage():
     assert EV.check_events({"events": "x"}, _inp())[0] == []
     assert EV.check_events([], _inp())[0] == []
+    for bad in (5, True):                                                  # 숫자·true도 예외 없이 빈 결과
+        assert EV.check_events({"events": bad}, _inp()) == ([], [])
+        assert EV.check_events(bad, _inp()) == ([], [])
     rows, _ = EV.check_events({"events": [{"date": "2026-11-21", "group": "us", "status": "maybe"}]}, _inp())
     assert rows == []
+
+
+_US = {"date": "2026-11-21", "group": "us", "status": "found", "title": "가짜 사건", "what": "가짜 일", "why": "가짜 이유"}
+_KR_NONE = {"date": "2026-09-05", "group": "kr", "status": "none"}
+
+
+@pytest.mark.parametrize("sources", [{"0": _src()}, {}, "가짜 글자", "", False, 3])
+def test_check_events_wrong_sources_shape_is_not_saved_as_none(sources):
+    # 형식 오류를 '못 찾음'으로 적으면 7일 동안 다시 묻지 않는다 — 줄을 남기지 않아야 다음 날 다시 묻는다
+    rows, notes = EV.check_events({"events": [{**_US, "sources": sources}, _KR_NONE]}, _inp())
+    assert [(r["grp"], r["status"]) for r in rows] == [("kr", "none")]
+    assert len(notes) == 1 and "2026-11-21 us" in notes[0] and "sources" in notes[0] and "가짜 글자" not in notes[0]
+
+
+@pytest.mark.parametrize("extra", [{}, {"sources": None}, {"sources": []}])
+def test_check_events_missing_sources_still_becomes_none(extra):
+    rows, _ = EV.check_events({"events": [{**_US, **extra}]}, _inp())
+    assert [(r["grp"], r["status"]) for r in rows] == [("us", "none")]
+
+
+@pytest.mark.parametrize("group", [["us"], {"us": 1}, 7, None])
+def test_check_events_skips_non_string_group(group):
+    rows, _ = EV.check_events({"events": [{**_US, "group": group, "sources": [_src()]}, {**_US, "sources": [_src()]}]}, _inp())
+    assert [(r["grp"], r["status"]) for r in rows] == [("us", "found")]
 
 
 class _Cur:
