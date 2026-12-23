@@ -7,6 +7,7 @@ OpenDART에서 ① 주요 재무(매출·영업이익·순이익·자본·자산
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import time
 from datetime import date
@@ -19,6 +20,7 @@ from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
 FIRST_YEAR = 2015
 CORP_COLS = ["code", "corp_code", "induty_code", "corp_cls", "acc_mt"]
+CORP_FILES = ["kr/corp.parquet"] + [f"kr/corp/{i}.parquet" for i in range(8)]      # 회사 개황 파일 전부(뒤에 있을수록 같은 등급에서 이긴다)
 
 
 def company(fetch: Fetch, key: str, corp_code: str) -> dict | None:
@@ -41,13 +43,63 @@ def blank_profile(row) -> bool:
     return all(_empty(row.get(k)) for k in ("induty_code", "corp_cls", "acc_mt"))
 
 
+def _corp_rows(store) -> pd.DataFrame:
+    """회사 개황 파일 전부를 파일 순서대로 붙인 줄(파일마다 code 하나에 한 줄 — 그 파일의 마지막 줄)과 등급 `_grade`:
+    2 = 업종 코드 있음, 1 = 시장 구분·결산월만 있음, 0 = 빈 줄. 없는 파일·0줄 파일·code 열이 없는 파일만 건너뛰고 읽기 예외는 그대로 올린다. 없는 값은 None으로 맞춘다."""
+    parts = []
+    for name in CORP_FILES:
+        df = store.get_frame(name)
+        if df is None or not len(df) or "code" not in df:
+            continue
+        df = df.reindex(columns=CORP_COLS).astype(object)
+        df = df.where(df.notna(), None)
+        df["code"] = df["code"].astype(str)
+        df = df.drop_duplicates("code", keep="last")
+        parts.append(df.assign(_grade=[2 if not _empty(r["induty_code"]) else 0 if blank_profile(r) else 1 for r in df.to_dict("records")]))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=CORP_COLS + ["_grade"])
+
+
+def _corp_pick(rows: pd.DataFrame) -> pd.DataFrame:
+    """회사마다 등급이 가장 높은 줄(같으면 뒤 파일). 줄 순서는 고른 줄이 있던 자리(파일 순서 → 파일 안 순서)."""
+    return rows.sort_values("_grade", kind="stable").drop_duplicates("code", keep="last").sort_index()
+
+
+def corp_merged(store) -> pd.DataFrame:
+    """회사 개황 파일들을 회사(code)마다 한 줄로 합친다 — 읽는 곳은 모두 이것을 쓴다. 업종 코드 있는 줄 > 다른 칸만 채워진 줄 > 빈 줄, 같으면 뒤 파일."""
+    return _corp_pick(_corp_rows(store))[CORP_COLS].reset_index(drop=True)
+
+
+def corp_overlap(store) -> dict:
+    """여러 파일에 겹친 회사 점검(읽기만, 건수만). overlap: 두 파일 이상에 있는 회사, differ: 그중 세 칸 값이 파일마다 다른 회사,
+    blank_wins: 옛 규칙(붙여서 마지막 줄)이 고른 줄의 등급이 새 규칙보다 낮은 회사, sector_changed: 두 규칙의 업종 코드가 다른 회사."""
+    rows = _corp_rows(store)
+    for k in ("induty_code", "corp_cls", "acc_mt"):
+        rows[k] = ["" if _empty(v) else str(v).strip() for v in rows[k]]
+    by = rows.groupby("code")
+    differ = (by[["induty_code", "corp_cls", "acc_mt"]].nunique() > 1).any(axis=1)
+    old = rows.drop_duplicates("code", keep="last").set_index("code")
+    new = _corp_pick(rows).set_index("code").reindex(old.index)
+    return {"overlap": int((by.size() > 1).sum()), "differ": int(differ.sum()),
+            "blank_wins": int((old["_grade"] < new["_grade"]).sum()), "sector_changed": int((old["induty_code"] != new["induty_code"]).sum())}
+
+
+def shard_of(code: str, n: int) -> int:
+    """종목 코드 → 조각 번호(0~n-1). 코드만으로 정해 상장사 목록이 바뀌어도 다른 회사의 조각은 그대로다(파이썬 hash()는 실행마다 달라 쓰지 않는다)."""
+    return int(hashlib.sha256(code.encode("utf-8")).hexdigest()[:8], 16) % n
+
+
 def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int, log=print, sleep=time.sleep, shard: tuple[int, int] = (0, 1)) -> dict:
-    """이미 받은 회사는 건너뛰고 limit곳까지 더 받는다. shard=(i, n): 종목을 n조각으로 나눠 i번째만(여러 작업이 나란히 받게, 파일도 조각마다)."""
+    """이미 받은 회사는 건너뛰고 limit곳까지 더 받는다. shard=(i, n): 종목을 n조각으로 나눠(`shard_of`) i번째만(여러 작업이 나란히 받게, 파일도 조각마다).
+    이미 받았는지는 모든 파일을 합친 표로 정하고, 쓰는 표는 자기 조각 파일 하나다(그 파일의 옛 줄·남의 조각 줄은 빼지 않는다). 읽기 예외는 묻거나 쓰기 전에 그대로 올린다."""
     i, n_sh = shard
     name = "kr/corp.parquet" if n_sh == 1 else f"kr/corp/{i}.parquet"
-    codes = {c: v for k, (c, v) in enumerate(sorted(codes.items())) if k % n_sh == i}
+    if name not in CORP_FILES:                          # 합쳐 읽지 않는 파일에 쓰면 받은 회사를 영영 다시 묻는다
+        raise ValueError("회사 개황 조각 번호가 합쳐 읽는 파일 밖")
+    have = {r["code"]: r for r in corp_merged(store).to_dict("records")}            # 모든 파일을 합친 표: 이미 받음 판단·누적 수
     old = store.get_frame(name)
-    have = {} if old is None else {r["code"]: r for r in old.to_dict("records")}
+    have_own = [] if old is None else [{**r, "code": str(r["code"])} for r in old.to_dict("records")]     # 이 조각 파일에 저장할 줄
+    at = {r["code"]: k for k, r in enumerate(have_own)}                             # 회사 → 이 파일의 마지막 줄 자리
+    codes = {c: v for c, v in codes.items() if shard_of(c, n_sh) == i}
     new = [c for c in sorted(codes) if c not in have]
     blank = [c for c in sorted(codes) if c in have and blank_profile(have[c])]     # 예전 오류로 굳은 빈 줄일 수 있어 다시 묻는다
     cur_name = name.replace(".parquet", "-retry.json")                              # 빈 줄 다시 묻기 진행 위치(코드 하나, 종목 코드는 로그에 안 남김)
@@ -55,7 +107,8 @@ def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int,
     if cursor:                                                                      # 013이 계속되는 앞쪽 빈 줄이 뒤쪽을 막지 않게 돌려 가며 묻는다
         blank = [c for c in blank if c > cursor] + [c for c in blank if c <= cursor]
     todo = new + blank
-    n = fail = stopped_at = 0
+    n = n_new = fail = stopped_at = 0
+    got = False                                                                     # 저장할 줄을 받았는지(013만 온 빈 줄 다시 묻기는 저장할 것이 없다)
     requeried = filled = 0
     last_blank = None
     for code in todo[:limit]:
@@ -79,19 +132,27 @@ def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int,
                 continue                                   # 013: 빈 줄 그대로
             if not blank_profile(row):
                 filled += 1
+        else:
+            n_new += 1
         have[code] = {"code": code, **(row or {"corp_code": codes[code], "induty_code": None, "corp_cls": None, "acc_mt": None})}
+        if code in at:                                      # 이 파일에 있던 빈 줄을 그 자리에서 채운다
+            have_own[at[code]] = have[code]
+        else:
+            have_own.append(have[code])
+        got = True
         n += 1
         sleep(0.1)
-    if n:
-        store.put_frame(name, pd.DataFrame(list(have.values()), columns=CORP_COLS))
+    if got:
+        store.put_frame(name, pd.DataFrame(have_own, columns=CORP_COLS))
     if last_blank and last_blank != cursor:
         store.put_json(cur_name, {"after": last_blank})
-    with_sector = sum(1 for r in have.values() if not _empty(r.get("induty_code")))
+    mine = [have[c] for c in codes if c in have]                                    # 배정된 회사 가운데 줄이 있는 곳(빈 줄 포함)
+    with_sector = sum(1 for r in mine if not _empty(r.get("induty_code")))
     still_blank = requeried - filled
     stopped = bool(stopped_at) or (n == 0 and fail >= 1)
-    log(f"회사 개황: 이번에 {n}곳 · 누적 {len(have)}/{len(codes)}곳 · 업종 코드 있는 곳 {with_sector} · 실패 {fail}")
+    log(f"회사 개황: 이번에 {n}곳(새 회사 {n_new}곳) · 누적 {len(mine)}/{len(codes)}곳 · 업종 코드 있는 곳 {with_sector} · 실패 {fail}")
     log(f"회사 개황: 빈 줄 다시 물음 {requeried}곳 · 채워짐 {filled}곳 · 여전히 빔 {still_blank}곳")
-    return {"done": n, "total": len(have), "left": max(len(todo) - n, 0), "with_sector": with_sector,
+    return {"done": n, "total": len(mine), "left": max(len(todo) - n, 0), "with_sector": with_sector,
             "requeried": requeried, "still_blank": still_blank, "stopped": stopped}
 
 
@@ -232,6 +293,12 @@ def main() -> int:
         mark_refreshed(store, res, date.today(), a.year, refresh=not a.no_refresh)
         bad = bool(res.get("stopped"))
     if a.companies:                                                      # 재무가 멈춰도 개황은 이어서 시도한다
+        try:
+            o = corp_overlap(store)
+            print(f"회사 개황 겹침 점검: 여러 파일에 있는 회사 {o['overlap']}곳 · 값이 다른 회사 {o['differ']}곳 · "
+                  f"옛 규칙이면 빈 줄이 이긴 회사 {o['blank_wins']}곳 · 옛 규칙과 업종 코드가 다른 회사 {o['sector_changed']}곳")
+        except Exception as e:  # noqa: BLE001 — 점검일 뿐이라 받기를 막지 않는다. 종류만 남긴다
+            print(f"회사 개황 겹침 점검 못함({type(e).__name__})")
         i, n = (int(x) for x in a.shard.split("/"))
         res = corp_table(fetch, store, key, codes, a.companies, shard=(i, n))
         print("개황:", res)
