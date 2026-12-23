@@ -292,10 +292,15 @@ def run_all(fetch: Fetch, store, key: str, whats: list[str], calls: int, *, rech
 def load(store, what: str, *, strict: bool = False) -> pd.DataFrame:
     """R2에 받아 둔 해마다 파일을 이어 붙인다(없으면 빈 표). strict=True면 목록이 없거나 값이 있는 해의 파일이 없을 때 RuntimeError."""
     raw_man = store.get_json(f"kr/{what}/manifest.json", {})
-    man = raw_man if isinstance(raw_man, dict) else {}
-    years = sorted({int(k[:4]) for k, v in man.items() if v and v > 0}) if strict else sorted({int(k[:4]) for k, v in man.items() if v})
-    if strict and not years:
-        raise RuntimeError(f"kr/{what}: 받은 목록 없음")
+    if strict:
+        if not isinstance(raw_man, dict) or any(v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))) for v in raw_man.values()):
+            raise RuntimeError(f"kr/{what}: 받은 목록 없음")
+        years = sorted({int(k[:4]) for k, v in raw_man.items() if v and v > 0})
+        if not years:
+            raise RuntimeError(f"kr/{what}: 받은 목록 없음")
+    else:
+        man = raw_man or {}
+        years = sorted({int(k[:4]) for k, v in man.items() if v})
     parts = []
     for y in years:
         f = store.get_frame(f"kr/{what}/{y}.parquet")

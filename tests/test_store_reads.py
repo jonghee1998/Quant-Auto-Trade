@@ -136,6 +136,24 @@ def test_krx_strict_manifest_not_dict_raises():
         KI.load(Mem({MAN: [1, 2]}), "idx", strict=True)
 
 
+@pytest.mark.parametrize("bad", [[1, 2], "x", 5, True])
+def test_krx_default_non_dict_manifest_raises(bad):
+    with pytest.raises(Exception):
+        KI.load(Mem({MAN: bad}), "idx")
+
+
+@pytest.mark.parametrize("empty", [None, {}, []])
+def test_krx_default_empty_manifest_is_empty_frame(empty):
+    assert KI.load(Mem({MAN: empty}), "idx").empty
+    assert KI.load(Mem({MAN: {"2020-01-05": 0, "2021-01-05": None}}), "idx").empty
+
+
+@pytest.mark.parametrize("bad", ["1", None, True])
+def test_krx_strict_non_numeric_value_raises(bad):
+    with pytest.raises(RuntimeError):
+        KI.load(Mem({MAN: {"2020-01-05": bad}}, {"kr/idx/2020.parquet": yr(2020)}), "idx", strict=True)
+
+
 def test_krx_strict_all_zero_manifest_raises():
     with pytest.raises(RuntimeError):
         KI.load(Mem({MAN: {"2020-01-05": 0}}), "idx", strict=True)
