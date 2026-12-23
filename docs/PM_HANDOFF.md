@@ -13,6 +13,7 @@ _마지막 갱신: 2026-12-22 (인수인계·로드맵 표시 정리 · 21차 R2
 - **사용자 상시 지시**: 찾을 때까지 계속(규칙·ML·DL·미국 자료 등), 특이 계좌·레버리지 없음, S&P500 원화 보유는 기준선일 뿐 답이 아님. 한 번 재기는 상시 승인. 짧은 진행 메시지, 요청엔 링크.
 
 ## 현재 상태
+- 2026-12-22 수집기 모르는 응답·잘린 목록 정리: 이번 계획에서 뉴스·SEC·OpenDART 재무·공시 목록·ECOS가 모르는 응답과 잘린 목록을 0건 성공으로 치지 않게 됨(시세·FRED·KRX는 앞선 계획에서 끝남). 공시·ECOS의 매일 수집 연결은 여전히 사람 결정. `quant/` 코드 지문이 바뀌어 남은 트랙 실행은 TK_GATES부터 다시. 시도 0, 누적 시도 678 그대로.
 - 2026-12-22 실험 장부 구간 제약 고침: 새 기준 트랙 첫 탐색(실행 50994679670)이 `period` 제약에 `disc`가 없어 기록 0줄로 실패 → 마이그레이션 0013이 `disc`·`oos_us`·`oos_kr`을 더함(final은 holdout만 그대로). 수집이 매번 모든 마이그레이션을 다시 적용하므로 0009·0013은 이미 허용돼 있으면 건너뛴다 — 구간 제약을 또 바꾸는 파일도 같은 조건을 넣는다. 테스트 `tests/db/50_experiments_track_periods.test.sql`·`tests/test_track_periods.py`. 다음: `ingest`가 한 번 돌아 0013이 운영 DB에 적용된 뒤 `lab-kr ids=TK_RULE_1` 탐색을 다시 실행. 시도 0, 누적 시도 678 그대로.
 - 2026-12-18 내 정보 자리 옮김(사용자 "탭으로 뜰거까진 없고 오른쪽 위 아이콘으로"): 아래 탭은 시장·투자 2칸(`components/ui.tsx` `TABS`), 내 정보는 시장(오늘·트렌드)·투자 화면 제목 줄 오른쪽 사람 아이콘 `AccountLink`(→ `/me`, 로그아웃이면 그 화면에 로그인·가입 버튼). `/me`는 '‹ 시장' 뒤로가기와 켜진 칸 없는 탭. 회귀 테스트 `tests/tabbar.test.mjs`.
 - 2026-12-18 관리자 표시(사용자 "아이콘에도 붙이기"·"관리자 표시 지워진거같은데"): 원인은 코드가 아니라 배포 — Cloudflare 화면에 Text 종류로 넣은 `ADMIN_LOGIN_IDS`를 다음 `wrangler deploy`가 지움. `wrangler.jsonc`에 `keep_vars: true`(지키는 테스트 `tests/deploy-config.test.mjs`), 값은 Secret 종류로 다시 넣기. 아이콘 관리자 점(`components/AccountLink.tsx`, `/api/me/favorites`가 `admin` 함께 줌)과 내 정보 '관리자' 표시 추가, 테스트 `tests/tabbar.test.mjs`·`tests/auth-routes.test.mjs`.

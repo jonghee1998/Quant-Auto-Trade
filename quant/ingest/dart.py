@@ -14,6 +14,7 @@ import re
 import io
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from datetime import date, timedelta
 
 from .http import Fetch, HttpError, get_bytes, get_json
@@ -38,16 +39,26 @@ FLOW = {"revenue", "op_income", "net_income"}  # 기간 값(손익). 나머지�
 def corp_codes(fetch: Fetch, key: str) -> dict[str, str]:
     """상장 종목코드(6자리) → 고유번호(8자리)."""
     raw = get_bytes(fetch, f"{BASE}/corpCode.xml", {"crtfc_key": key}, source="opendart")
+    shape = "opendart: 회사 코드 파일 모양 이상"
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            xml = z.read(z.namelist()[0])
+            names = z.namelist()
+            if not names:
+                raise HttpError(shape)
+            xml = z.read(names[0])
+        root = ET.fromstring(xml)
     except zipfile.BadZipFile:
         raise HttpError("opendart: 회사 코드 파일이 ZIP이 아님(키 확인)") from None
+    except (ET.ParseError, ValueError, LookupError, OSError, EOFError, NotImplementedError, RuntimeError, zlib.error):
+        raise HttpError(shape) from None
     out = {}
-    for it in ET.fromstring(xml).iter("list"):
+    for it in root.iter("list"):
         stock = (it.findtext("stock_code") or "").strip()
-        if len(stock) == 6:
-            out[stock] = it.findtext("corp_code").strip()
+        corp = (it.findtext("corp_code") or "").strip()
+        if len(stock) == 6 and corp:
+            out[stock] = corp
+    if not out:
+        raise HttpError("opendart: 상장 회사 0곳")
     return out
 
 
@@ -79,16 +90,88 @@ def _months_before(end: date, months: int) -> date:
     return date(y, m, 1)
 
 
+def api_status(data) -> str:
+    """응답의 status. 숫자 세 자리 글자면 그 값, 그 밖(키 없음·null·긴 글·dict 아님)은 '형식 밖'. 응답 글은 되돌리지 않는다."""
+    if isinstance(data, dict):
+        s = data.get("status")
+        if isinstance(s, str) and re.fullmatch(r"[0-9]{3}", s):
+            return s
+    return "형식 밖"
+
+
+LIST_SHAPE = "opendart: 목록 모양 이상"
+LIST_CUT = "opendart: 목록이 잘림"
+
+
+def _positive_int(v) -> int | None:
+    """1 이상의 정수 또는 숫자 문자열만. 참거짓·소수·음수·0·빈 글은 None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if v >= 1 else None
+    if isinstance(v, str) and re.fullmatch(r"[0-9]+", v):
+        return int(v) if int(v) >= 1 else None
+    return None
+
+
+def list_rows(data) -> tuple[list[dict], int, int]:
+    """status 000인 list.json 응답 → (항목 목록, total_page, total_count). 모양이 어긋나면 HttpError.
+    OpenDART는 total_page·total_count를 늘 준다. 자료가 없으면 013을 주므로 000 + 빈 목록도 모르는 응답이다."""
+    if not isinstance(data, dict):
+        raise HttpError(LIST_SHAPE)
+    items = data.get("list")
+    pages, count = _positive_int(data.get("total_page")), _positive_int(data.get("total_count"))
+    if (not isinstance(items, list) or not items or not all(isinstance(x, dict) for x in items)
+            or pages is None or count is None):
+        raise HttpError(LIST_SHAPE)
+    return items, pages, count
+
+
+class ListWalk:
+    """list.json 쪽 넘기기 규칙(세 곳 공통). 1쪽의 013만 '자료 없음'이다.
+    다음 쪽이 있는지는 가장 최근 응답의 total_page로 정한다. 총 쪽수·총 건수가 앞 응답보다 늘어나는 것은 정상,
+    줄어들면 '목록이 잘림'. 마지막 쪽까지 읽은 뒤 받은 원본 항목 수가 total_count보다 적어도 '목록이 잘림'."""
+
+    def __init__(self) -> None:
+        self.page, self.pages, self.count, self.received = 1, 1, 0, 0
+
+    def more(self) -> bool:
+        return self.page <= self.pages
+
+    def empty(self) -> None:
+        """013 응답. 1쪽이면 자료 없음(예외 없음), 2쪽부터면 목록이 잘린 것."""
+        if self.page > 1:
+            raise HttpError(LIST_CUT)
+
+    def take(self, data) -> list[dict]:
+        """status 000 응답 한 쪽을 검사하고 항목을 돌려준다. 다음 쪽 번호로 넘어간다."""
+        items, pages, count = list_rows(data)
+        if pages < self.pages or count < self.count:
+            raise HttpError(LIST_CUT)
+        self.pages, self.count = pages, count
+        self.received += len(items)
+        self.page += 1
+        return items
+
+    def finish(self) -> None:
+        """끝까지 읽은 뒤 부른다(호출 상한으로 멈췄으면 부르지 않는다)."""
+        if self.received < self.count:
+            raise HttpError(LIST_CUT)
+
+
 def multi_accounts(fetch: Fetch, key: str, corp: list[str], year: int, reprt: str) -> list[dict]:
     data = get_json(fetch, f"{BASE}/fnlttMultiAcnt.json",
                     {"crtfc_key": key, "corp_code": ",".join(corp), "bsns_year": str(year), "reprt_code": reprt},
                     source="opendart")
-    st = str(data.get("status"))
+    st = api_status(data)
     if st == "013":  # 조회된 데이터 없음(아직 공시 전)
         return []
     if st != "000":
-        raise HttpError(f"opendart: status {st} {str(data.get('message', ''))[:80]}")
-    return data.get("list") or []
+        raise HttpError(f"opendart: status {st}")
+    items = data.get("list")
+    if not isinstance(items, list) or not items or not all(isinstance(x, dict) for x in items):
+        raise HttpError("opendart: 응답 모양 이상")  # 자료가 없으면 013을 주므로 000 + 빈 목록도 모르는 응답
+    return items
 
 
 def to_rows(items: list[dict], reprt: str, year: int) -> list[dict]:
@@ -151,13 +234,24 @@ def jobs(key: str, stock_codes: list[str], today: date, years: int = 3) -> list[
     def corps(f) -> list[str]:
         if "c" not in cache:
             m = corp_codes(f, key)
-            cache["c"] = [m[c] for c in stock_codes if c in m]
+            found = [m[c] for c in stock_codes if c in m]
+            if stock_codes and not found:  # 일부만 없는 것은 정상(우선주는 고유번호가 없다), 전부 없으면 모르는 응답
+                raise HttpError("opendart: 화면 종목의 고유번호 0곳")
+            cache["c"] = found
         return cache["c"]
+
+    def collect(f, y, reprt, b):
+        chunk = corps(f)[b * 100:(b + 1) * 100]
+        if not chunk:
+            return []
+        items = multi_accounts(f, key, chunk, y, reprt)
+        rows = to_rows(items, reprt, y)
+        if items and not rows:
+            raise HttpError("opendart: 읽은 줄 0")
+        return rows
     out = []
     for y in range(today.year, today.year - years, -1):  # 최근 해부터
         for reprt, (fp, _form) in REPORTS.items():
             for b in range(n):
-                out.append((f"{y}{fp} {b + 1}/{n}",
-                            lambda f, y=y, reprt=reprt, b=b: to_rows(multi_accounts(f, key, corps(f)[b * 100:(b + 1) * 100], y, reprt), reprt, y)
-                            if corps(f)[b * 100:(b + 1) * 100] else []))
+                out.append((f"{y}{fp} {b + 1}/{n}", lambda f, y=y, reprt=reprt, b=b: collect(f, y, reprt, b)))
     return out

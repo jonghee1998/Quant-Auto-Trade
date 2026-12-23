@@ -40,7 +40,7 @@ def _dart_list(pages: dict, status: str = "000"):
             return Response(200, json.dumps({"status": "013"}))
         k = int(params["page_no"])
         chunk = items[(k - 1) * 2:k * 2]
-        return Response(200, json.dumps({"status": "000", "total_page": (len(items) + 1) // 2,
+        return Response(200, json.dumps({"status": "000", "total_page": (len(items) + 1) // 2, "total_count": len(items),
                                          "list": [{"report_nm": n, "rcept_dt": d} for n, d in chunk]}))
     return fetch, calls
 

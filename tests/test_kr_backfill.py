@@ -82,7 +82,9 @@ def test_fund_backfill_files_and_company_table_resume():
             return Response(200, json.dumps({"status": "000" if ok else "013", "induty_code": "26110", "corp_cls": "Y", "acc_mt": "12"}))
         item = {"stock_code": "TEST01", "account_nm": "매출액", "fs_div": "CFS", "thstrm_dt": "2020.01.01 ~ 2020.03.31", "thstrm_amount": "1,000",
                 "rcept_no": "20200515000001"}
-        return Response(200, json.dumps({"status": "000", "list": [item] if params["reprt_code"] == "11013" else []}))
+        if params["reprt_code"] != "11013":                              # 실제 API는 자료가 없으면 013을 준다(000 + 빈 목록이 아님)
+            return Response(200, json.dumps({"status": "013"}))
+        return Response(200, json.dumps({"status": "000", "list": [item]}))
 
     class Store(FakeStore):
         def get_frame(self, name):
@@ -703,7 +705,7 @@ def _fund_fetch(fail_year=None):
     def fetch(url, params=None, headers=None):
         if fail_year and params["bsns_year"] == str(fail_year):
             return Response(200, json.dumps({"status": "020", "message": "가짜 message 문구"}))
-        return Response(200, json.dumps({"status": "000", "list": []}))
+        return Response(200, json.dumps({"status": "013", "message": "가짜 message 문구"}))     # 실제 API는 자료가 없으면 013을 준다
     return fetch
 
 
@@ -776,3 +778,111 @@ def test_fund_main_exit_codes(monkeypatch):
     assert _run_main(monkeypatch, q, probe={"멈춤": "020", "응답 상태": {}})[0] == 1
     assert _run_main(monkeypatch, q, probe={"멈춤": None, "응답 상태": {"000": 4, "연결 실패": 1}})[0] == 1
     assert _run_main(monkeypatch, q, probe={"멈춤": None, "응답 상태": {"000": 4, "013": 2}})[0] == 0
+
+
+# ------------------------------------------------------------------ 재무 응답 모양 이상은 파일을 저장하지 않고 멈춘다 (run #686 Step 2)
+def _good_item(code="TEST01", name="매출액"):
+    return {"stock_code": code, "account_nm": name, "fs_div": "CFS", "thstrm_dt": "2019.01.01 ~ 2019.03.31", "thstrm_amount": "1,000",
+            "rcept_no": "20190515000001"}
+
+
+def _batched_fetch(per_batch):
+    """묶음 번호(0부터, 같은 보고서 안 호출 순서)마다 per_batch(번호, 보고서) -> 응답 본문. 보고서가 바뀌면 번호가 다시 0부터."""
+    state = {"n": 0, "reprt": None}
+
+    def fetch(url, params=None, headers=None):
+        if params["reprt_code"] != state["reprt"]:
+            state["reprt"], state["n"] = params["reprt_code"], 0
+        body = per_batch(state["n"], params["reprt_code"])
+        state["n"] += 1
+        return Response(200, json.dumps(body))
+    return fetch
+
+
+def test_fund_files_second_batch_bad_shape_keeps_files():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    old = pd.DataFrame([{"code": "TEST01", "value": 1.0}])
+    st.files["kr/fund/2019Q1.parquet"] = old.copy()
+    corps = [f"{i:08d}" for i in range(1, 151)]                                   # 100곳 + 50곳 두 묶음
+    f = _batched_fetch(lambda n, r: {"status": "000", "list": [_good_item()]} if n == 0 else {"status": "000"})
+    out = FB.fund_files(f, st, "가짜키", corps, date(2019, 6, 1), limit=4, years=[2019], log=lambda s: None, sleep=lambda s: None)
+    assert out["stopped"] is True and out["done"] == 0
+    pd.testing.assert_frame_equal(st.files["kr/fund/2019Q1.parquet"], old)        # 미리 넣어 둔 파일 그대로
+    assert "kr/fund/manifest-2019.json" not in st.json
+
+
+def _fund_run(per_batch, ncorps, logs=None):
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    out = FB.fund_files(_batched_fetch(per_batch), st, "가짜키", [f"{i:08d}" for i in range(1, ncorps + 1)], date(2019, 6, 1), limit=4, years=[2019],
+                        log=(logs.append if logs is not None else (lambda s: None)), sleep=lambda s: None)
+    return FB, st, out
+
+
+def test_fund_files_zero_rows_rules():
+    unknown = {"status": "000", "list": [_good_item(name="모르는 계정 이름")]}
+    # 모든 묶음에 항목이 있는데 계정 이름이 모두 모르는 이름 → 읽은 줄 0: 멈춤, 저장 없음, 갱신 표시 없음
+    logs = []
+    FB, st, out = _fund_run(lambda n, r: unknown, 150, logs)
+    assert out["stopped"] is True and out["done"] == 0 and out["left"] != 0
+    assert "kr/fund/2019Q1.parquet" not in st.files and "kr/fund/manifest-2019.json" not in st.json
+    assert FB.mark_refreshed(st, out, date(2019, 6, 1), 0, refresh=True) == [] and not any(k.startswith("kr/fund/refreshed-") for k in st.json)
+    assert logs == ["2019Q1: 읽은 줄 0 — 멈춤, 다시 실행하면 이어서 한다"]                  # 이름과 '읽은 줄 0'만
+    # 한 묶음만 읽은 줄 0이어도 같은 파일의 다른 묶음에서 줄이 읽히면 정상(어느 쪽 묶음이든)
+    for bad in (0, 1):
+        good = {"status": "000", "list": [_good_item()]}
+        _, st, out = _fund_run(lambda n, r, bad=bad: unknown if n == bad else good, 101)
+        assert out["stopped"] is False and out["done"] == 4 and st.json["kr/fund/manifest-2019.json"]["2019Q1"]["rows"] == 1
+        assert "kr/fund/2019Q1.parquet" in st.files
+    # 모든 묶음이 013이면 항목 0개 → 줄 0 정상
+    _, st, out = _fund_run(lambda n, r: {"status": "013"}, 150)
+    assert out["stopped"] is False and out["done"] == 4 and out["left"] == 0
+    assert st.json["kr/fund/manifest-2019.json"]["2019Q1"] == {"rows": 0, "codes": 0} and "kr/fund/2019Q1.parquet" not in st.files
+
+
+@pytest.mark.parametrize("zero_first", [True, False])
+def test_fund_files_items_summed_across_batches(zero_first):
+    unknown = {"status": "000", "list": [_good_item(name="모르는 계정 이름")]}
+    none = {"status": "013"}
+    FB, st, out = _fund_run(lambda n, r: (unknown if n == 0 else none) if zero_first else (none if n == 0 else unknown), 150)
+    assert out["stopped"] is True and out["done"] == 0 and out["left"] != 0
+    assert not st.files and "kr/fund/manifest-2019.json" not in st.json
+    assert FB.mark_refreshed(st, out, date(2019, 6, 1), 0, refresh=True) == [] and not any(k.startswith("kr/fund/refreshed-") for k in st.json)
+
+
+def test_fund_files_http_error_stops_before_later_reports():
+    from quant.kr import fund_backfill as FB
+    st, asked = FakeStore(), []
+
+    def fetch(url, params=None, headers=None):
+        asked.append(params["reprt_code"])
+        if params["reprt_code"] == "11013":
+            return Response(200, json.dumps({"status": "020"}))
+        return Response(200, json.dumps({"status": "000", "list": [_good_item()]}))
+    out = FB.fund_files(fetch, st, "가짜키", ["00000001"], date(2019, 6, 1), limit=4, years=[2019], log=lambda s: None, sleep=lambda s: None)
+    assert out["stopped"] is True and out["done"] == 0 and asked == ["11013"]
+    assert not st.files and "kr/fund/manifest-2019.json" not in st.json
+
+
+def test_fund_backfill_main_zero_listed_writes_nothing(monkeypatch):
+    import io
+    import zipfile
+    from quant.kr import fund_backfill as FB
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("CORPCODE.xml", "<result><list><corp_code>00000002</corp_code><stock_code> </stock_code></list></result>")
+    st = FakeStore()
+
+    def fetch(url, params=None, headers=None):
+        assert url.endswith("corpCode.xml")                                         # 회사 코드 뒤로는 아무것도 묻지 않는다
+        return Response(200, "", b.getvalue())
+    monkeypatch.setattr("sys.argv", ["fund_backfill", "--reports", "3", "--companies", "5"])
+    monkeypatch.setattr(FB, "requests_fetch", lambda: fetch)
+    monkeypatch.setattr(FB, "R2", lambda: st)
+    monkeypatch.setattr(FB, "configured", lambda: True)
+    monkeypatch.delenv("GITHUB_WORKFLOW", raising=False)
+    monkeypatch.setenv("OPENDART_KEY", "가짜키")
+    with pytest.raises(HttpError):
+        FB.main()
+    assert not st.files and not st.json                                              # 갱신 표시·manifest 하나도 없음
