@@ -1,9 +1,11 @@
-"""회사 개황 합쳐 읽기(corp_merged)와 겹침 점검(corp_overlap). 가짜 코드·합성 표·가짜 저장소만 쓴다(인터넷·R2 접속 없음)."""
+"""회사 개황 합쳐 읽기(corp_merged)·겹침 점검(corp_overlap)·조각 배정과 받기(corp_table). 가짜 코드·합성 표·가짜 저장소만 쓴다(인터넷·R2 접속 없음)."""
+import json
 import re
 
 import pandas as pd
 import pytest
 
+from quant.ingest.http import Response
 from quant.kr import fund_backfill as FB
 from quant.kr import fund_old as FO
 from quant.kr import run as RUN
@@ -212,6 +214,175 @@ def test_read_errors_are_raised(monkeypatch, name):
     for read in (FB.corp_merged, FB.corp_overlap, FO.sectors, lambda s: RUN.load_all(s, log=lambda x: None)):
         with pytest.raises(RuntimeError):
             read(Store({shard(3): frame(row("000001", "A"))}, fail=[name]))
+
+
+# ------------------------------------------------------------------ 조각 배정·이미 받음 판단 (corp_table)
+FAKE = [f"TEST{i:03d}" for i in range(300)]
+
+
+class SavingStore(Store):
+    """쓴 것을 실제로 담아 두는 가짜 저장소."""
+    def __init__(self, files=None, fail=()):
+        super().__init__(files, fail)
+        self.json = {}
+
+    def get_json(self, name, default=None):
+        return self.json.get(name, default)
+
+    def put_frame(self, name, df):
+        super().put_frame(name, df)
+        self.files[name] = df
+
+    def put_json(self, name, obj):
+        super().put_json(name, obj)
+        self.json[name] = obj
+
+
+def in_shard(i, count, n=6):
+    return [c for c in FAKE if FB.shard_of(c, n) == i][:count]
+
+
+def ask(store, codes, sh, limit=1000, none=()):
+    """corp_table을 한 번 돌린다 → (결과, 물은 종목 코드, 로그). none에 든 회사는 013(개황 없음)."""
+    asked, logs = [], []
+
+    def fetch(url, params=None, headers=None):
+        code = params["corp_code"].removeprefix("00")
+        asked.append(code)
+        body = {"status": "013"} if code in none else {"status": "000", "induty_code": "26110", "corp_cls": "Y", "acc_mt": "12"}
+        return Response(200, json.dumps(body))
+    res = FB.corp_table(fetch, store, "가짜키", {c: f"00{c}" for c in codes}, limit, log=logs.append, sleep=lambda s: None, shard=sh)
+    return res, asked, logs
+
+
+def as_rows(df):
+    return [tuple(None if FB._empty(v) else v for v in r) for r in df[FB.CORP_COLS].itertuples(index=False)]
+
+
+def test_shard_of_values():
+    assert FB.shard_of("TEST01", 2) == 1 and FB.shard_of("TEST02", 2) == 0
+    assert {FB.shard_of(c, 1) for c in FAKE} == {0}
+
+
+def test_shard_of_is_stable_and_even():
+    base = {c: FB.shard_of(c, 6) for c in FAKE}
+    assert {c: FB.shard_of(c, 6) for c in FAKE} == base                                # 다시 불러도 같다
+    for codes in (["AAAA00", *FAKE], FAKE[:150] + FAKE[151:]):
+        now = {c: FB.shard_of(c, 6) for c in sorted(codes)}
+        assert all(now[c] == base[c] for c in FAKE if c in now)
+    sizes = [list(base.values()).count(i) for i in range(6)]
+    assert sum(sizes) == 300 and min(sizes) >= 25
+
+
+def test_corp_table_assignment_does_not_shift_when_list_changes():
+    def assigned(codes):
+        out = {}
+        for i in range(6):
+            st = SavingStore()
+            _, asked, _ = ask(st, codes, (i, 6))
+            assert st.writes == [shard(i)] and not set(asked) & set(out)                # 자기 조각 파일에만 쓰고 조각끼리 겹치지 않는다
+            out.update({c: i for c in asked})
+        return out
+    base = assigned(FAKE)
+    assert base == {c: FB.shard_of(c, 6) for c in FAKE}
+    more, less = assigned(["AAAA00", *FAKE]), assigned(FAKE[:150] + FAKE[151:])
+    assert {c: more[c] for c in FAKE} == base and less == {c: i for c, i in base.items() if c != FAKE[150]}
+
+
+def test_corp_table_skips_company_filled_in_other_file():
+    a, b, c, d = in_shard(1, 4)
+    st = SavingStore({shard(3): frame(row(a, "A"), row(b, "B")), shard(1): frame(row(b), row(c, cls="K")), ROOT: frame(row(c))})
+    _, asked, _ = ask(st, [a, b, c, d], (1, 6))
+    assert asked == [d]                                                                # 채워진 줄이 어느 파일에 있든 묻지 않고, 어디에도 없는 회사만 묻는다
+    assert as_rows(st.files[shard(1)]) == as_rows(frame(row(b), row(c, cls="K"), row(d, "26110", "Y", "12")))
+
+
+@pytest.mark.parametrize("empty", EMPTIES)
+def test_corp_table_blank_anywhere_is_requeried_not_new(empty):
+    a, b = in_shard(1, 2)
+    other = frame(row(a, empty, empty, empty))
+    st = SavingStore({shard(3): other})
+    res, asked, logs = ask(st, [a, b], (1, 6), limit=1)
+    assert asked == [b] and res["requeried"] == 0                                      # 새 회사 먼저
+    res, asked, logs = ask(st, [a, b], (1, 6))
+    assert asked == [a] and (res["requeried"], res["still_blank"], res["done"], res["left"]) == (1, 0, 1, 0)
+    assert st.files[shard(3)] is other and list(st.files[shard(1)]["code"]) == [b, a]     # 다른 파일은 두고 자기 파일에 새 줄로 더한다
+    assert any("(새 회사 0곳)" in s for s in logs)
+    assert set(st.writes) == {shard(1), "kr/corp/1-retry.json"} and st.json == {"kr/corp/1-retry.json": {"after": a}}
+    st.writes.clear()
+    assert ask(st, [a, b], (1, 6))[1] == [] and st.writes == []                          # 채운 뒤에는 다시 묻지 않는다
+
+
+def test_corp_table_013_for_blank_in_other_file_writes_no_frame():
+    a, = in_shard(1, 1)
+    st = SavingStore({shard(3): frame(row(a))})
+    res, asked, _ = ask(st, [a], (1, 6), none=[a])
+    assert asked == [a] and res["still_blank"] == 1 and res["total"] == 1
+    assert st.writes == ["kr/corp/1-retry.json"]                                       # 받은 줄이 없으면 0줄 파일을 만들지 않는다
+
+
+def test_corp_table_keeps_every_old_row_and_writes_only_own_file():
+    mine, filled, waiting, fresh = in_shard(1, 4)
+    theirs, theirs_blank = in_shard(2, 2)
+    gone = "TESTZZ"                                                                    # 지금 목록에 없는 회사
+    old = [row(theirs, "C", "K", "12"), row(theirs_blank), row(mine, "A"), row(mine, "B", "Y"), row(filled), row(waiting), row(gone, "D")]
+    st = SavingStore({shard(1): frame(*old), shard(4): frame(row(filled, "E"))})
+    _, asked, _ = ask(st, [mine, filled, waiting, fresh, theirs, theirs_blank], (1, 6), limit=1)
+    assert asked == [fresh] and st.writes == [shard(1)]
+    assert as_rows(st.files[shard(1)]) == as_rows(frame(*old, row(fresh, "26110", "Y", "12")))
+    # 빈 줄을 다시 물어 채우면 그 회사의 줄만 그 자리에서 채워지고 나머지는 그대로
+    st.writes.clear()
+    _, asked, _ = ask(st, [mine, filled, waiting, fresh, theirs, theirs_blank], (1, 6))
+    assert asked == [waiting] and st.writes == [shard(1), "kr/corp/1-retry.json"]
+    want = [r if r["code"] != waiting else row(waiting, "26110", "Y", "12") for r in old]
+    assert as_rows(st.files[shard(1)]) == as_rows(frame(*want, row(fresh, "26110", "Y", "12")))
+
+
+def test_corp_table_refill_updates_last_duplicate_row():
+    a, = in_shard(1, 1)
+    st = SavingStore({shard(1): frame(row(a, "A"), row(a))})                              # 한 파일에 두 줄: 합친 표는 마지막 줄(빈 줄)을 본다
+    _, asked, _ = ask(st, [a], (1, 6))
+    assert asked == [a] and as_rows(st.files[shard(1)]) == as_rows(frame(row(a, "A"), row(a, "26110", "Y", "12")))
+    assert one(st, a)["induty_code"] == "26110"
+
+
+@pytest.mark.parametrize("name", [shard(1), shard(3), ROOT])
+def test_corp_table_read_error_stops_before_fetch_and_write(name):
+    a, b = in_shard(1, 2)
+    st, asked = SavingStore({shard(1): frame(row(a))}, fail=[name]), []
+    with pytest.raises(RuntimeError):
+        FB.corp_table(lambda *x, **k: asked.append(x), st, "가짜키", {a: "1", b: "2"}, 5, log=lambda s: None, sleep=lambda s: None, shard=(1, 6))
+    assert asked == [] and st.writes == []
+
+
+def test_corp_table_missing_files_are_not_errors():
+    a, = in_shard(1, 1)
+    for files in ({}, {shard(1): frame(), shard(2): pd.DataFrame()}):
+        st = SavingStore(files)
+        res, asked, _ = ask(st, [a], (1, 6))
+        assert asked == [a] and res["total"] == 1 and st.writes == [shard(1)] and list(st.files[shard(1)]["code"]) == [a]
+
+
+def test_corp_table_rejects_shard_outside_merged_files():
+    st, asked = SavingStore(), []
+    with pytest.raises(ValueError):
+        FB.corp_table(lambda *x, **k: asked.append(x), st, "가짜키", {c: c for c in FAKE}, 5, log=lambda s: None, sleep=lambda s: None, shard=(8, 9))
+    assert asked == [] and st.writes == []
+
+
+def test_corp_table_counts_only_assigned_companies():
+    mine, blank, new, new_none, later = in_shard(1, 5)
+    theirs = in_shard(2, 10)
+    st = SavingStore({shard(1): frame(*[row(c, "C") for c in theirs], row(blank)), shard(3): frame(row(mine, "A"))})
+    codes = [mine, blank, new, new_none, later, *theirs]
+    res, asked, logs = ask(st, codes, (1, 6), limit=2, none=[new_none])
+    assert asked == [new, new_none]
+    assert res["total"] == 4 and res["with_sector"] == 2                               # 다른 파일에 있는 회사·개황 없는 줄도 '받아 둔 회사', 남의 조각 줄 10개는 세지 않음
+    assert logs[0] == "회사 개황: 이번에 2곳(새 회사 2곳) · 누적 4/5곳 · 업종 코드 있는 곳 2 · 실패 0"
+    res, asked, logs = ask(st, codes, (1, 6), none=[new_none])
+    assert asked == [later, blank, new_none] and res["done"] == 3 and res["total"] == 5 and res["with_sector"] == 4
+    assert logs[0] == "회사 개황: 이번에 3곳(새 회사 1곳) · 누적 5/5곳 · 업종 코드 있는 곳 4 · 실패 0"   # 빈 줄 다시 묻기 응답 2곳은 새 회사가 아니다
+    assert not any(c in s for s in logs for c in codes)                                # 종목 코드는 로그에 없다
 
 
 # ------------------------------------------------------------------ main 로그
