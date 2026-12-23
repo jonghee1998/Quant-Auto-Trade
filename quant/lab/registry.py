@@ -77,6 +77,29 @@ class DbRegistry(Registry):
             cols = ["strategy", "hypothesis", "params", "period", "data_version", "code_version", "metrics", "final", "trial_no", "at"]
             return [dict(zip(cols, r)) for r in cur.fetchall()]
 
+    # 아래 다섯 개는 표 전체(all) 대신 개수·존재 쿼리만 쓴다 — Neon 전송량을 줄이기 위해. 뜻은 파일 Registry와 같다(final 제외).
+    def _one(self, sql: str, args=()):
+        with self.conn.cursor() as cur:
+            cur.execute(sql, args)
+            return cur.fetchone()[0]
+
+    def trials(self, strategy: str) -> int:
+        return int(self._one("select count(*) from experiments where strategy = %s and not final", (strategy,)))
+
+    def has_final(self, strategy: str) -> bool:
+        return bool(self._one("select exists (select 1 from experiments where strategy = %s and final)", (strategy,)))
+
+    def total_trials(self) -> int:
+        return int(self._one("select count(*) from experiments where not final"))
+
+    def distinct_trials(self) -> int:
+        return int(self._one("select count(distinct strategy) from experiments where not final"))
+
+    def trial_sharpes(self) -> list[float]:
+        with self.conn.cursor() as cur:
+            cur.execute("select metrics->'sharpe' from experiments where not final and jsonb_typeof(metrics->'sharpe') = 'number' order by id")
+            return [float(r[0]) for r in cur.fetchall() if r[0] == r[0]]
+
     def add(self, exp: Experiment) -> dict:
         if exp.final and self.has_final(exp.strategy):
             raise PermissionError(f"{exp.strategy}: 홀드아웃 최종 평가는 이미 한 번 했다")
