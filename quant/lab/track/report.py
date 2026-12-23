@@ -48,6 +48,18 @@ def paired(mine: dict, other: dict):
     return {"n": len(d), "mean": float(sum(d) / len(d)), "t": newey_west_t(d)}
 
 
+def vs_tax_matched(table, harvest):
+    """보고만: 구간마다 (전략 연율 − 세금 맞춘 기준 연율). paired와 같은 모양 {'n','mean','t','nw_t','wins'}.
+    table = 구간표(year·strat), harvest = {시작 해: 세금 맞춘 기준 연율}. 둘 다 유한한 해만 쓰고 해 오름차순. 없으면 None."""
+    rows = {int(r["year"]): r["strat"] for r in (table or []) if isinstance(r, dict) and _fin(r.get("strat"))}
+    ys = sorted(y for y in rows if y in (harvest or {}) and _fin(harvest[y]))
+    if not ys:
+        return None
+    d = [float(rows[y] - harvest[y]) for y in ys]
+    nw = newey_west_t(d)
+    return {"n": len(d), "mean": float(sum(d) / len(d)), "t": nw, "nw_t": nw, "wins": sum(1 for x in d if x > 0)}
+
+
 def common_window_mean(table, first_valid: dict):
     """ETF 판: 후보 열이 모두 상장해 있던 구간(시작 해 1월 1일 ≥ 가장 늦은 첫 유효일)만 평균. 없으면 None.
     first_valid = {열: 첫 유효 날짜(Timestamp)|None}. 하나라도 모르면(None) None."""
@@ -58,8 +70,12 @@ def common_window_mean(table, first_valid: dict):
     return float(sum(ds) / len(ds)) if ds else None
 
 
-def extras(table, *, no_drop=None, equal_hold=None, pair=None, common=None) -> dict:
-    """보고만 묶음. table = 판의 구간표. no_drop/equal_hold = 같은 시작 해끼리 비교용 구간표(없으면 None)."""
+_NOT_ASKED = object()
+
+
+def extras(table, *, no_drop=None, equal_hold=None, pair=None, common=None, tax_matched=_NOT_ASKED) -> dict:
+    """보고만 묶음. table = 판의 구간표. no_drop/equal_hold = 같은 시작 해끼리 비교용 구간표(없으면 None).
+    tax_matched = vs_tax_matched() 결과(못 만들었으면 None — 키는 남긴다). 인자를 안 주면 키를 만들지 않는다."""
     d = diffs_by_year(table)
     out = {"nw_t": newey_west_t(list(d.values())), "n_windows": len(d)}
     if no_drop is not None:
@@ -67,6 +83,8 @@ def extras(table, *, no_drop=None, equal_hold=None, pair=None, common=None) -> d
         out["no_drop_mean"] = float(sum(dd.values()) / len(dd)) if dd else None
     if equal_hold is not None:
         out["vs_equal_hold"] = paired(d, diffs_by_year(equal_hold))
+    if tax_matched is not _NOT_ASKED:
+        out["vs_tax_matched"] = tax_matched
     if pair is not None:
         out["pairs"] = pair
     if common is not None:
@@ -80,6 +98,9 @@ def badges(spec_badges, ex: dict) -> list[str]:
     nd, eh = ex.get("no_drop_mean"), (ex.get("vs_equal_hold") or {}).get("mean")
     if (_fin(nd) and nd <= 0) or (_fin(eh) and eh <= 0):
         out.append("그릇 덕")
+    tm = (ex.get("vs_tax_matched") or {}).get("mean")
+    if _fin(tm) and tm <= 0:
+        out.append("세금 덕")                         # 보유 기준보다만 이기고 해마다 공제를 쓴 기준에는 못 이김(판정에 안 씀)
     for p in (ex.get("pairs") or {}).values():
         if isinstance(p, dict) and _fin(p.get("mean")) and p["mean"] <= 0:
             out.append("덧붙임 효과 없음")

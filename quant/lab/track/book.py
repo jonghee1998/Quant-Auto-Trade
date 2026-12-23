@@ -330,6 +330,24 @@ def bench_window(rets, fx, div_yield, start, end, *, costs: Costs5 | None = None
     return a.liquidation(px.iloc[-1], float(rate.iloc[-1]))
 
 
+def bench_window_harvest(rets, fx, div_yield, start, end, *, costs: Costs5 | None = None) -> float:
+    """보고만 기준(세금 맞춘 기준): bench_window와 같은 SPX·계좌·비용인데, 구간 안 매년 마지막 거래일(끝 날 제외)에
+    SPX 전량을 팔아 그해 이익을 실현하고(공제·세금은 year_end 규칙 그대로) 같은 날 같은 종가로 다시 산다(매매·환전 비용 그대로).
+    끝 날 청산 세후를 돌려준다. 판정에 쓰지 않는다."""
+    W, px, rate, kinds, costs, _ = _setup(rets, fx, start, end, lambda c: None, costs, R.FEE_GAP)
+    a = _Acct({SPX: "spx"}, costs)
+    a.buy(SPX, R.CAPITAL, px.iloc[0], float(rate.iloc[0]), W[0])
+    yl, n = _year_last(W), len(W)
+    for i in range(1, n):
+        d, row, rt = W[i], px.iloc[i], float(rate.iloc[i])
+        a.dividends(px.iloc[i - 1], d, rt, div_yield)
+        if i < n - 1 and d in yl:
+            a.sell(SPX, row, rt, d)                # 전량 매도 → 그해 이익 실현
+            a.year_end(row, rt, d)                     # 공제 뒤 22%를 현금에서 낸다
+            a.buy(SPX, a.b.cash, row, rt, d)           # 같은 날 같은 종가로 다시 산다
+    return a.liquidation(px.iloc[-1], float(rate.iloc[-1]))
+
+
 # ------------------------------------------------------------------ 전략 구간
 
 def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of, *,

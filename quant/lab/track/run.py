@@ -444,10 +444,39 @@ def _fingerprint(sd) -> str:
     return h.hexdigest()[:12]
 
 
+def _equal_hold_spec(spec):
+    """고루 들기 기준 스펙: 그릇 수만큼 칸, 점수는 늘 같은 순서(규칙 판)."""
+    names = list(spec.equal_hold)
+    return _dc.replace(spec, track="rule", n_e=len(names), n_s=0, fit=None, train=None,
+                       score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
+
+
+def _tax_matched(table, rets, fx, div, stage):
+    """보고만: (vs_tax_matched, 오류 종류). 구간표가 비었거나 못 만들면 None — 예외는 종류만 남기고 삼킨다(판정·종료 코드에 안 씀)."""
+    if not table:
+        return None, None
+    try:
+        h = W3.harvest_bench(rets, fx, div, [r["year"] for r in table], us_calendar=(stage == "oos_us"))
+        return RP.vs_tax_matched(table, h), None
+    except Exception as e:  # noqa: BLE001
+        return None, type(e).__name__
+
+
+def _ro_cols(ro) -> str:
+    """결과 md 보고만 두 열: 세금 맞춘 기준 대비·고루 들기 대비 평균(수익률 차이). 모르면 '모름'. 판정에 안 씀."""
+    ro = ro or {}
+    def col(label, key):
+        m = (ro.get(key) or {}).get("mean") if key in ro else None
+        return f" · {label} " + (_pct(m) if m is not None else "모름")
+    return col("세금 맞춘 기준 대비(보고만)", "vs_tax_matched") + (col("고루 들기 대비(보고만)", "vs_equal_hold") if "vs_equal_hold" in ro else "")
+
+
 def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table, name) -> dict:
     """보고만 항목(규칙 8 H) — 장부에 줄을 남기지 않는다. 못 만든 것은 None(판정에 안 씀)."""
     no_drop = eq = None
     errors = {}
+    tm, tm_err = _tax_matched(table, rets, fx, div, "disc")
+    errors["tax_matched"] = tm_err
     if spec.drop_col:
         def drop(sc):
             return {a: (float("nan") if a == spec.drop_col else v) for a, v in sc.items()}
@@ -455,9 +484,8 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
                                    cache_ctx=((store, "", "") if _is_etc(spec) else None))     # ETC_5는 재료 예측을 읽어야 하므로 저장소를 알려 준다(자체 저장은 없음)
         errors["no_drop"] = fail_kind(no_drop, err)
     if spec.equal_hold:
-        names = list(spec.equal_hold)
-        eq_spec = _dc.replace(spec, track="rule", n_e=len(names), n_s=0, fit=None, train=None, score=lambda d, data, knobs, model: {"SPX": 0.0, **{a: 1.0 - i * 1e-6 for i, a in enumerate(names)}})
-        eq, err = _safe_table(eq_spec, rets, fx, div, score_data, "disc", (cell[0], None), base)
+        eq_spec = _equal_hold_spec(spec)
+        eq, err = _safe_table(eq_spec,rets, fx, div, score_data, "disc", (cell[0], None), base)
         errors["equal_hold"] = fail_kind(eq, err)
     mine = RP.diffs_by_year(table)
     pairs, means = {}, {}
@@ -477,7 +505,7 @@ def _report_only(conn, store, spec, rets, fx, div, score_data, cell, base, table
     if len(spec.pair_with) > 1 and good:                  # 'ETC_5 − 세 재료 중 최고': 같은 시작 해에서 평균이 가장 높은 재료와 비교
         b = max(good, key=lambda k: means[k])
         pairs["best"] = {**pairs[b], "id": b}
-    ex = RP.extras(table, no_drop=no_drop, equal_hold=eq, pair=pairs if spec.pair_with else None)
+    ex = RP.extras(table, no_drop=no_drop, equal_hold=eq, pair=pairs if spec.pair_with else None, tax_matched=tm)
     ex["badges"] = RP.badges(spec.badges, ex)
     ex["errors"] = {k: v for k, v in errors.items() if v is not None}      # 보고만이라 판정·complete·종료 코드에는 쓰지 않는다
     return _clean(ex)
@@ -596,7 +624,7 @@ def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
         res[name] = done
         js = save(cell, name)
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
-                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else "")
+                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else "") + _ro_cols(ro)
                      + (f" · 계산 오류({err})" if err is not None else "") + (f" · 이웃 계산 오류 {len(nb_err)}개" if nb_err else "")
                      + (f" · 보고만 계산 오류({', '.join(f'{k}: {v}' for k, v in ro['errors'].items())})" if ro.get("errors") else ""))
     if not res:                                        # 모든 판이 자료 대기 — disc.json을 건드리지 않는다
@@ -884,15 +912,30 @@ def _oos(conn, store, spec, sha, code, out, log) -> int:
         ok = V.judge_pass({"knobs": len(spec.knobs), "etf": bool(spec.etf_map), "korea": spec.korea}, True, us_bowl, us_etf, kr_m)
         status = oos_status(plates)
         ok = ok is True and status == PASSED                # 판정 함수는 그대로 — 구간이 모자라거나 오류가 있는 판은 판정이 True여도 통과가 아니다
-        ro_etf = _clean(RP.extras(t_etf, common=RP.common_window_mean(t_etf, first_valid))) if t_etf is not None else None   # 보고만
+        # 보고만(판정·통과·종료 코드에 안 씀): 세금 맞춘 기준 대비(그릇·ETF 판), 고루 들기 대비(그릇 판) — 못 만들면 None, 오류는 종류만
+        ro_err = {}
+        tm_b, ro_err["tax_matched"] = _tax_matched(t_bowl, rets, fx, div, "oos_us")
+        tm_e, e_err = _tax_matched(t_etf, etf_book, fx, div, "oos_us") if t_etf is not None else (None, None)
+        eq_b = None
+        if spec.equal_hold and t_bowl is not None:
+            eq_b, ro_err["equal_hold"] = _safe_table(_equal_hold_spec(spec), rets, fx, div, score_data, "oos_us", (cell[0], None), base)
+            ro_err["equal_hold"] = fail_kind(eq_b, ro_err["equal_hold"])
+        ro_etf = _clean(RP.extras(t_etf, common=RP.common_window_mean(t_etf, first_valid), tax_matched=tm_e)) if t_etf is not None else None
+        if ro_etf is not None:
+            ro_etf["badges"] = RP.badges((), ro_etf)
+            ro_etf["errors"] = {k: v for k, v in {"tax_matched": e_err}.items() if v is not None}
+        ro_bowl = _clean(RP.extras(t_bowl, equal_hold=eq_b, tax_matched=tm_b)) if t_bowl is not None else None
+        if ro_bowl is not None:
+            ro_bowl["badges"] = RP.badges((), ro_bowl)
+            ro_bowl["errors"] = {k: v for k, v in ro_err.items() if v is not None}
         res[name] = {"us_bowl": _n(us_bowl), "us_etf": _n(us_etf), "kr": _n(kr_m), "pass": ok, "status": status, "errors": errors, "windows": windows,
                      "cache_keys": dict(keys), "model_years": model_years,
                      "report": {k: _n(v) if k not in ("n", "wins", "worst_year") else v for k, v in V.report(t_bowl).items()},
-                     "report_only": {"bowl": _clean(RP.extras(t_bowl)) if t_bowl is not None else None, "etf": ro_etf},
+                     "report_only": {"bowl": ro_bowl, "etf": ro_etf},
                      "badges": list(spec.badges)}
         seen = {t: f"구간 {w['n']}/{'모름' if w['expected'] is None else w['expected']}" + (f" · 오류 {errors[t]}" if errors[t] is not None else "") for t, w in windows.items()}
         lines.append(f"- {name}: " + " · ".join(f"{OOS_LABEL[t]} {_pct(m)}" + (f"({seen[t]})" if t in seen else "") for t, m in (("", us_bowl), ("etf", us_etf), ("kr", kr_m)))
-                     + f" · 통과 {'예' if ok else '아니오'} · {status}")
+                     + f" · 통과 {'예' if ok else '아니오'} · {status}" + _ro_cols(ro_bowl))
         log(f"{name}: " + " · ".join(f"{OOS_LABEL[t]}({w})" for t, w in seen.items()) + f" · {status}")      # 수익률은 log에 쓰지 않는다
     passed = any(r["pass"] for r in res.values())
     states = [r["status"] for r in res.values()]
