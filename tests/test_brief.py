@@ -1,7 +1,9 @@
+import datetime as dt
 import json
 import pytest
 
 from quant.brief import core as B
+from quant.brief import run as R
 
 
 def _n(title, pub, src="finnhub_market", at="2024-01-02T10:00:00+00:00", url=None):
@@ -254,3 +256,283 @@ def test_score_ledger_backfill_is_append_only_and_failure_is_harmless():
     assert backfill_scores(conn, out=lambda s: None) == 2 and len(conn.rows) == 2          # 이미 옮긴 날은 건너뛴다
     bad = _ScoreConn([], fail=True)
     assert _insert_scores(bad, [{"kind": "뉴스", "key": "n", "brief_date": "2026-12-01"}]) == 0 and bad.rolled   # 장부 저장이 실패해도 예외를 내지 않는다
+
+
+# ------------------------------------------------------------------ 형식이 틀린 AI 출력
+_NEWS1 = GOOD_MAIN["news"][0]
+_EV = [{"type": "뉴스", "label": "합성 기사", "url": "https://e.example/w"}]
+_WHY = {"line": "합성 이유", "text": "합성 설명", "tags": ["뉴스"], "confidence": "보통", "score": 1, "evidence": _EV}
+
+
+def _main(**kw):
+    return {**GOOD_MAIN, **kw}
+
+
+def _news(**kw):
+    return _main(news=[{**_NEWS1, **kw}] * 3)
+
+
+def _today(**kw):
+    return _main(today={**GOOD_MAIN["today"], **kw})
+
+
+@pytest.mark.parametrize("bad, where", [
+    (_main(today="글자"), "today"), (_main(today=[]), "today"),
+    (_main(market=[]), "market"), (_main(market=["글자"]), "market"),
+    (_main(news=["글자"] * 3), "news[0]"), (_main(news={"0": _NEWS1}), "news"), (_main(news=""), "news"),
+    (_news(summary="금리가"), "news[0].summary"), (_news(summary={"0": "a"}), "news[0].summary"),
+    (_today(next=["글자"]), "today.next[0]"), (_today(next="글자"), "today.next"), (_today(next={"what": "합성"}), "today.next"),
+    (_news(links=["글자"]), "news[0].links[0]"), (_news(links="글자"), "news[0].links"),
+    ([GOOD_MAIN], "출력"), ([], "출력"), ("글자", "출력"), (None, "출력"),
+])
+def test_check_main_wrong_shape_is_brief_error(bad, where):
+    with pytest.raises(B.BriefError) as e:
+        B.check_main(bad, MAIN_IN)
+    assert str(e.value).startswith(where + ":")                       # 어느 칸인지 적고, AI가 쓴 글은 옮기지 않는다
+    assert "글자:" not in str(e.value) and "금리가" not in str(e.value)
+
+
+@pytest.mark.parametrize("key, text", [("today", "today.what"), ("market", "market.us"), ("news", "news: 최소 3개")])
+def test_check_main_missing_or_null_keys_behave_as_before(key, text):
+    for out in ({k: v for k, v in GOOD_MAIN.items() if k != key}, _main(**{key: None})):
+        with pytest.raises(B.BriefError, match=text):
+            B.check_main(out, MAIN_IN)
+    for out, msg in ((_today(next=None), "최소 1개"), (_news(links=None), "원문 링크가 없음"), (_news(summary=None), "비었음")):
+        with pytest.raises(B.BriefError, match=msg):
+            B.check_main(out, MAIN_IN)
+
+
+def test_check_main_why_news_keeps_only_known_strings():
+    for v, want in ((["n1", ["n1"], {"id": "n1"}, 3, None], ["n1"]), ("n1", []), ({"n1": 1}, []), (5, []), (None, [])):
+        assert B.check_main(_today(why_news=v), MAIN_IN)["today"]["why_news"] == want
+
+
+@pytest.mark.parametrize("evidence", [["글자"], {"type": "뉴스"}, "글자", 5, [_EV[0], None]])
+def test_quote_why_wrong_evidence_drops_only_that_quote(evidence):
+    inp = {**MAIN_IN, "quotes": [{"id": "korea"}, {"id": "vix"}]}
+    ok = {"line": "합성 이유", "text": "합성 설명", "evidence": _EV}
+    m = B.check_main(_main(quotes={"korea": {**ok, "evidence": evidence}, "vix": ok}), inp)
+    assert list(m["quoteWhy"]) == ["vix"] and len(m["news"]) == 3
+    assert len(m["quoteSkipped"]) == 1 and m["quoteSkipped"][0].startswith("korea.evidence")
+
+
+WHY_IN = {"items": [{"key": "KR:TEST01"}, {"key": "KR:TEST02"}]}
+
+
+@pytest.mark.parametrize("evidence", [["글자"], [_EV[0], ["목록"]], {"type": "뉴스"}, {}, "글자", "", " ", 0, False])
+def test_check_why_wrong_evidence_drops_only_that_item(evidence):
+    out = {"items": {"KR:TEST01": {**_WHY, "evidence": evidence}, "KR:TEST02": {**_WHY, "text": "다른 합성 설명"}}}
+    assert list(B.check_why(out, WHY_IN)["items"]) == ["KR:TEST02"]
+
+
+@pytest.mark.parametrize("out", [[], "x", None, 5, {}, {"items": ["x"]}, {"items": []}, {"items": "x"}, {"items": None}])
+def test_check_why_rejects_wrong_top_level_shape(out):
+    with pytest.raises(B.BriefError):
+        B.check_why(out, WHY_IN)
+
+
+def test_check_why_empty_items_is_ok():
+    assert B.check_why({"items": {}}, WHY_IN) == {"items": {}, "dropped": []}
+
+
+def test_check_why_missing_evidence_and_wrong_tags_are_empty_lists():
+    none = {k: v for k, v in _WHY.items() if k != "evidence"}
+    w = B.check_why({"items": {"KR:TEST01": {**none, "tags": "공시"}, "KR:TEST02": {**none, "text": "다른 합성 설명", "evidence": None, "tags": None}}}, WHY_IN)
+    assert [(x["evidence"], x["tags"]) for x in w["items"].values()] == [([], []), ([], [])] and len(w["items"]) == 2
+
+
+def test_shape_check_ignores_elements_past_the_cap():
+    m = B.check_main(_main(news=[{**_NEWS1, "links": _NEWS1["links"] * 6 + ["글자"]}] * 20 + ["글자"],
+                           today={**GOOD_MAIN["today"], "next": GOOD_MAIN["today"]["next"] * 3 + ["글자"]}), MAIN_IN)
+    assert len(m["news"]) == 20 and len(m["news"][0]["links"]) == 6 and len(m["today"]["next"]) == 3
+    w = B.check_why({"items": {"KR:TEST01": {**_WHY, "evidence": _EV * 6 + ["글자"]}}}, WHY_IN)
+    assert len(w["items"]["KR:TEST01"]["evidence"]) == 6
+
+
+# ------------------------------------------------------------------ 저장 전체(save) · 같은 날 다시 저장한 장부
+BRIEF_DAY = dt.date(2026, 12, 10)
+
+
+class _LedgerConn:
+    """가짜 DB: daily_brief 한 줄과 brief_scores(추가만)를 기억한다. 장부 줄에는 DB처럼 id·saved_at을 붙인다."""
+
+    def __init__(self, payload=None, fail_read=False, fail_insert=False):
+        self.payload, self.fail_read, self.fail_insert = payload or {}, fail_read, fail_insert
+        self.ledger, self.log, self._last = [], [], []
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, q, args=None):
+        q = " ".join(q.split())
+        if q.startswith("update daily_brief"):
+            self.log.append("update")
+            self.payload = json.loads(args[0])
+        elif q == "select kind, key from brief_scores where brief_date = %s":
+            self.log.append("read")
+            if self.fail_read:
+                raise RuntimeError("비밀 오류 원문")
+            self._last = [(r["kind"], r["key"]) for r in self.ledger if str(r["brief_date"]) == str(args[0])]
+        elif "distinct brief_date" in q:
+            self.log.append("backfill")
+            self._last = [(d,) for d in {dt.date.fromisoformat(str(r["brief_date"])) for r in self.ledger}]
+        elif "payload -> 'ai' from daily_brief" in q:
+            self._last = []
+        else:
+            assert q == "select date, payload from daily_brief order by date desc limit 1"
+            self._last = [(BRIEF_DAY, self.payload)]
+
+    def executemany(self, q, rows):
+        assert q.startswith("insert into brief_scores")               # 추가만 한다(update·delete 없음)
+        self.log.append("insert")
+        if self.fail_insert:
+            raise RuntimeError("비밀 오류 원문")
+        for r in rows:
+            n = len(self.ledger) + 1
+            self.ledger.append({**dict(zip(B.SCORE_COLS, r)), "id": n, "saved_at": f"2026-12-10T09:00:{n:02d}+00:00"})
+
+    def fetchone(self):
+        return self._last[0]
+
+    def fetchall(self):
+        return self._last
+
+    def commit(self):
+        self.log.append("commit")
+
+    def rollback(self):
+        self.log.append("rollback")
+
+    def of(self, kind, key=None):
+        return [r for r in self.ledger if r["kind"] == kind and key in (None, r["key"])]
+
+
+LEDGER_MAIN = _main(news=[{**_NEWS1, "id": f"n{i}", "score": s} for i, s in ((1, 1), (2, 0), (3, -1))])
+
+
+def _why_out(score, key="KR:TEST01"):
+    return {"items": {key: {**_WHY, "score": score}}}
+
+
+def _save(conn, d, at, problems=None, **outs):
+    """실제 실행처럼 입력은 부분마다 다 있고, 이번에 AI가 쓴 부분(outs)만 출력 파일이 있다. at = 쓴 시각."""
+    d.mkdir()
+    inputs = {"main": {"news": [], "quotes": []},
+              "why-us": {"items": [{"key": "US:FAKEA", "kind": "주식", "news": [], "lists": []}]},
+              "why-kr-stock": {"items": [{"key": "KR:TEST01", "kind": "주식", "news": [], "lists": ["1개월 강한 1위"]}]}}
+    for part, inp in inputs.items():
+        (d / f"in-{part}.json").write_text(json.dumps({"date": str(BRIEF_DAY), **inp}))
+        if (o := outs.get(part.replace("-", "_"))) is not None:
+            (d / f"out-{part}.json").write_text(json.dumps(o))
+    lines = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(R, "merge", lambda payload, parts, data_date=None: B.merge(payload, parts, generated_at=at, data_date=data_date))
+        st = R.save(conn, d, out=lines.append, env={}, **({} if problems is None else {"problems": problems}))
+    return st, "\n".join(lines)
+
+
+T1, T2 = "2026-12-10T07:10+09:00", "2026-12-10T12:30+09:00"
+
+
+def test_save_keeps_good_part_when_another_part_is_malformed(tmp_path):
+    for i, bad in enumerate((["글자"], "글자", {"items": ["글자"]}, {})):
+        conn = _LedgerConn()
+        st, _ = _save(conn, tmp_path / str(i), T1, main=LEDGER_MAIN, why_us=bad)
+        assert st["main"].startswith("ok") and st["why-us"].startswith("실패") and st["why-kr-stock"] == "출력 없음"
+        assert [n["id"] for n in conn.payload["ai"]["news"]] == ["n1", "n2", "n3"] and conn.payload["ai"]["why"] == {}
+
+
+def test_save_unexpected_error_hides_message_and_keeps_other_parts(tmp_path, monkeypatch):
+    conn = _LedgerConn()
+    bad_number = _main(news=[{**_NEWS1, "outlets": "비밀 글자"}] * 3)      # int()의 ValueError 본문에는 AI가 쓴 글이 들어간다
+    st, text = _save(conn, tmp_path / "a", T1, main=bad_number, why_kr_stock=_why_out(1))
+    assert st["main"] == "실패: 형식 오류(ValueError)" and "비밀" not in text and list(conn.payload["ai"]["why"]) == ["KR:TEST01"]
+
+    def boom(res, inp):
+        raise RuntimeError("비밀 오류 원문")
+    monkeypatch.setattr(R, "check_why", boom)
+    conn = _LedgerConn()
+    st, text = _save(conn, tmp_path / "b", T1, main=LEDGER_MAIN, why_kr_stock=_why_out(1), why_us={"items": {}})
+    assert st["why-kr-stock"] == st["why-us"] == "실패: 형식 오류(RuntimeError)" and "비밀" not in text
+    assert st["main"].startswith("ok") and len(conn.payload["ai"]["news"]) == 3
+
+
+def test_ledger_item_then_main_same_day_keeps_item_score(tmp_path):
+    from quant.brief.score_eval import select_records
+    conn = _LedgerConn()
+    _save(conn, tmp_path / "a", T1, why_kr_stock=_why_out(1))
+    _save(conn, tmp_path / "b", T2, main=LEDGER_MAIN)
+    kept, counts = select_records(conn.ledger)
+    assert [(r["key"], r["score"]) for r in kept if r["kind"] == "종목"] == [("KR:TEST01", 1)]
+    assert counts.get("새로 쓰지 않음", 0) == 0
+    assert [r["key"] for r in kept if r["kind"] == "뉴스"] == ["n1", "n2", "n3"]
+    assert conn.of("종목", "KR:TEST01")[0]["generated_at"] == T1
+
+
+def test_ledger_main_then_item_same_day_keeps_news_once(tmp_path):
+    from quant.brief.score_eval import select_records
+    conn = _LedgerConn()
+    _save(conn, tmp_path / "a", T1, main=LEDGER_MAIN)
+    _save(conn, tmp_path / "b", T2, why_kr_stock=_why_out(-1))
+    assert [(r["key"], r["generated_at"], r["fresh"]) for r in conn.of("뉴스")] == [(k, T1, True) for k in ("n1", "n2", "n3")]
+    kept, _ = select_records(conn.ledger)
+    assert [(r["key"], r["score"]) for r in kept if r["kind"] == "종목"] == [("KR:TEST01", -1)] and len(kept) == 4
+
+
+def test_ledger_same_item_written_twice_keeps_both_and_last_wins(tmp_path):
+    from quant.brief.score_eval import select_records
+    conn = _LedgerConn()
+    _save(conn, tmp_path / "a", T1, why_kr_stock=_why_out(1))
+    _save(conn, tmp_path / "b", T2, why_kr_stock=_why_out(-1))
+    assert [(r["score"], r["fresh"], r["generated_at"]) for r in conn.of("종목")] == [(1, True, T1), (-1, True, T2)]
+    kept, counts = select_records(conn.ledger)
+    assert [r["score"] for r in kept] == [-1] and counts["같은 날 이전 저장"] == 1
+
+
+def test_ledger_carried_row_missing_from_ledger_is_added_once(tmp_path):
+    conn = _LedgerConn({"ai": {"why": {"US:FAKEA": {"score": 1, "confidence": "보통"}}}})
+    problems = []
+    _save(conn, tmp_path / "a", T1, problems, main=LEDGER_MAIN)
+    _save(conn, tmp_path / "b", T2, problems, main=LEDGER_MAIN)
+    assert [(r["fresh"], r["score"], r["generated_at"]) for r in conn.of("종목", "US:FAKEA")] == [(False, 1, T1)] and problems == []
+
+
+def test_ledger_all_carried_rows_already_there_is_not_a_problem(tmp_path):
+    conn = _LedgerConn()
+    _save(conn, tmp_path / "a", T1, main=LEDGER_MAIN)
+    n, problems = len(conn.ledger), []
+    st, text = _save(conn, tmp_path / "b", T2, problems, why_us={"items": {}})    # 새로 쓴 종목 0개, 뉴스는 모두 이미 있음
+    assert st["why-us"].startswith("ok") and len(conn.ledger) == n and problems == []
+    assert "뉴스 점수 장부: 0줄 추가" in text and "저장 실패" not in text
+    assert conn.log.count("backfill") == 2                              # 0줄이어도 옛 기록 옮기기는 전처럼 확인한다
+
+
+def test_ledger_filter_matches_date_kind_and_key(tmp_path):
+    conn = _LedgerConn({"ai": {"why": {"US:FAKEA": {"score": 1}}}})
+    base = dict.fromkeys(B.SCORE_COLS)
+    conn.ledger = [{**base, "id": 1, "brief_date": "2026-12-09", "kind": "종목", "key": "US:FAKEA"},      # 전날 줄
+                   {**base, "id": 2, "brief_date": str(BRIEF_DAY), "kind": "뉴스", "key": "US:FAKEA"}]    # 종류가 다른 줄
+    _save(conn, tmp_path / "a", T1, main=LEDGER_MAIN)
+    assert [r["brief_date"] for r in conn.of("종목", "US:FAKEA")] == ["2026-12-09", str(BRIEF_DAY)]
+
+
+def test_ledger_read_failure_inserts_nothing_and_reports_problem(tmp_path):
+    conn, problems = _LedgerConn(fail_read=True), []
+    st, text = _save(conn, tmp_path / "a", T1, problems, main=LEDGER_MAIN, why_kr_stock=_why_out(1))
+    assert conn.log[:4] == ["update", "commit", "read", "rollback"] and not {"insert", "backfill"} & set(conn.log) and conn.ledger == []
+    assert problems == ["ledger"] and st["main"].startswith("ok") and len(conn.payload["ai"]["news"]) == 3
+    assert "뉴스 점수 장부: 저장 실패(RuntimeError)" in text and "비밀" not in text
+    assert _save(_LedgerConn(fail_read=True), tmp_path / "b", T1, main=LEDGER_MAIN)[0]["main"].startswith("ok")   # problems를 안 넘겨도 된다
+
+
+def test_ledger_insert_failure_reports_problem(tmp_path, capsys):
+    conn, problems = _LedgerConn(fail_insert=True), []
+    _save(conn, tmp_path / "a", T1, problems, main=LEDGER_MAIN)
+    assert problems == ["ledger"] and "rollback" in conn.log and conn.ledger == [] and len(conn.payload["ai"]["news"]) == 3
+    assert "비밀" not in capsys.readouterr().out

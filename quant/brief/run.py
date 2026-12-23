@@ -1,7 +1,7 @@
 """CLI. prepare: DB → brief-io/in-<part>.json / save: brief-io/out-<part>.json 검사 → daily_brief.payload["ai"].
 
-python -m quant.brief.run prepare --dir brief-io
-python -m quant.brief.run save --dir brief-io          # events 부분은 market_events로(지표 화면 주요 사건)
+python -m quant.brief.run prepare --dir brief-io [--skip-if-done]   # --skip-if-done(예약): main을 이미 썼으면 건너뛰고, main만 비었으면 다시 쓴다
+python -m quant.brief.run save --dir brief-io          # events 부분은 market_events로(지표 화면 주요 사건). 일부라도 실패하면 저장은 하고 종료 코드 1
 python -m quant.brief.run backfill-scores      # 뉴스 점수 장부로 옛 기록 옮기기(한 번, 여러 번 돌려도 같다)
 python -m quant.brief.run score-counts         # 장부 건수만(가격을 읽지 않는다)
 python -m quant.brief.run score-eval [--reason 이유]   # 뉴스 점수 평가(2027-06-15부터, 창·항목마다 한 번 — docs/NEWS_SCORE_EVAL.md)
@@ -17,6 +17,23 @@ from quant import dbconn
 
 from .core import (SCORE_COLS, BriefError, check_main, check_why, cluster_news, match_news, merge, rules_version, score_counts, score_rows, split_parts,
                    trend_targets)
+
+
+EVENTS_FAILED = "prepare-events-failed.txt"     # prepare가 주요 사건 입력을 못 만들었다는 표시(예외 종류만). save가 보고 1로 끝낸다
+
+
+def _ai(payload: dict) -> dict:
+    """payload.ai. 객체가 아니면 빈 객체로 보고, 그 안의 why가 객체가 아니면 뺀다(다시 쓴 글을 저장하다 멈추지 않게)."""
+    ai = payload.get("ai")
+    if not isinstance(ai, dict):
+        return {}
+    return ai if isinstance(ai.get("why", {}), dict) else {k: v for k, v in ai.items() if k != "why"}
+
+
+def main_done(payload: dict, day) -> bool:
+    """그 날짜의 main(홈 '오늘의 브리핑')을 썼나. 종목 이유만 저장돼도 ai.date는 찍히므로 today까지 본다."""
+    ai = _ai(payload)
+    return ai.get("date") == str(day) and isinstance(ai.get("today"), dict) and bool(ai["today"])
 
 
 def _latest(conn) -> tuple:
@@ -95,13 +112,16 @@ def _search_item_news(items: list[dict], day: str, env, fetch=None, log=print, s
 
 
 def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None) -> dict[str, int]:
-    """force=False(예약 실행): 이 날짜 데이터로 이미 썼으면 아무것도 안 만든다(빈 dict)."""
+    """force=False(예약 실행): 이 날짜의 main을 이미 썼으면 아무것도 안 만든다(빈 dict). 이 날짜에 쓴 것이 있는데 main이 없으면 다시 쓰기 —
+    main은 만들고, 종목 하나라도 이미 저장된 묶음은 통째로 건너뛴다(같은 조사를 되풀이하지 않게). 종목이 0개인 부분은 파일을 만들지 않는다."""
     day, payload = _latest(conn)
     if not payload:
         raise SystemExit("daily_brief 없음")
     d.mkdir(parents=True, exist_ok=True)
-    if not force and (payload.get("ai") or {}).get("date") == str(day):
+    if not force and main_done(payload, day):
         return {}
+    ai = _ai(payload)
+    written = ai.get("why", {}) if not force and ai.get("date") == str(day) else {}
     clusters = cluster_news(_news(conn, 36))
     us = [c for c in clusters if c["where"] == "미국"][:40]
     kr = [c for c in clusters if c["where"] == "한국"][:40]
@@ -112,7 +132,8 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None) -> di
     (d / "in-main.json").write_text(json.dumps(main, ensure_ascii=False, default=str))
     for old in d.glob("in-why-*.json"):
         old.unlink()
-    whole = trend_targets(payload.get("universe", []), payload.get("bench", {}))
+    whole = {name: items for name, items in trend_targets(payload.get("universe", []), payload.get("bench", {})).items()
+             if items and not any(e["key"] in written for e in items)}
     for items in whole.values():
         news = _item_news(conn, items)
         fund = _fundamentals(conn, [e["code"] for e in items if e["market"] == "US" and e["kind"] == "주식"])
@@ -131,9 +152,11 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None) -> di
         sizes[part + " 뉴스 있는 종목"] = sum(1 for e in items if e["news"])
     try:
         sizes["events"] = prepare_events(conn, d, day)
+        (d / EVENTS_FAILED).unlink(missing_ok=True)
     except Exception as e:  # noqa: BLE001 — 주요 사건 찾기가 실패해도 아침 브리프는 그대로 쓴다
         conn.rollback()
         (d / "in-events.json").unlink(missing_ok=True)
+        (d / EVENTS_FAILED).write_text(type(e).__name__)
         print(f"주요 사건 입력: 실패({type(e).__name__}) — 건너뜀")
     return sizes
 
@@ -246,6 +269,24 @@ def _insert_scores(conn, rows: list[dict]) -> int:
         conn.rollback()
         print(f"뉴스 점수 장부: 저장 실패({type(e).__name__}) — 브리핑은 저장됨")
         return 0
+
+
+def _add_scores(conn, rows: list[dict], day, out=print) -> int | None:
+    """save용: 이번에 새로 쓴 줄은 항상, 넘어온 줄(fresh=False)은 그 날짜 장부에 아직 없을 때만 추가한다. 같은 날 다시 저장할 때
+    넘어온 줄을 또 적으면 평가(날짜·대상마다 마지막 줄만 봄)에서 먼저 새로 쓴 점수가 빠지기 때문이다. 반환: 추가한 줄 수, 읽기·추가 실패면 None."""
+    if not rows:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            cur.execute("select kind, key from brief_scores where brief_date = %s", (day,))
+            have = {(k, key) for k, key in cur.fetchall()}
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        out(f"뉴스 점수 장부: 저장 실패({type(e).__name__}) — 브리핑은 저장됨")
+        return None
+    todo = [r for r in rows if r["fresh"] is True or (r["kind"], r["key"]) not in have]
+    n = _insert_scores(conn, todo)
+    return None if todo and not n else n
 
 
 def backfill_scores(conn, out=print) -> int:
@@ -397,7 +438,10 @@ def score_eval(conn, *, today=None, load_days=None, load_prices=None, reason=Non
     return 0
 
 
-def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
+def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None) -> dict[str, str]:
+    """부분별 출력을 검사해 저장한다. problems를 주면 저장하는 동안에만 알 수 있는 문제를 넣는다: 점수 장부 읽기·추가 실패 'ledger'
+    (걸러서 0줄인 정상과 구별), 물어본 사건이 있는데 저장할 줄이 0개, 사건 저장 실패, 저장이 끝났는데 그 날짜에 main이 없음."""
+    problems = [] if problems is None else problems
     day, payload = _latest(conn)
     parts, status, inputs, events = {}, {}, {}, []
     for part in sorted(f.name[3:-5] for f in d.glob("in-*.json")):   # 나뉜 부분(why-kr-stock-1 …)까지 있는 대로
@@ -415,39 +459,82 @@ def save(conn, d: Path, out=print, env=os.environ) -> dict[str, str]:
                 events += rows
                 status[part] = (f"ok 찾음 {sum(r['status'] == 'found' for r in rows)} · 못 찾음 {sum(r['status'] == 'none' for r in rows)} "
                                 f"/ {len(inp.get('events') or [])}건") + (f" ({'; '.join(notes[:5])})" if notes else "")
+                if inp.get("events") and not rows:
+                    problems.append("events 저장할 줄 없음")
                 continue
             parts[part] = check_main(res, inp) if part == "main" else check_why(res, inp)
             inputs[part] = inp
             status[part] = (f"ok (지표 이유 {len(parts[part]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[part]['quoteSkipped'])}" if parts[part]["quoteSkipped"] else "") + ")") if part == "main" else (
                 f"ok {len(parts[part]['items'])}/{len(inp['items'])}개" + (f" (같은 문장·근거 없음으로 버림 {len(parts[part]['dropped'])})" if parts[part]["dropped"] else ""))
-        except (BriefError, json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
+        except (BriefError, json.JSONDecodeError) as e:
             status[part] = f"실패: {e}"
+        except Exception as e:  # noqa: BLE001 — 한 부분이 어떻게 틀려도 나머지는 저장한다. 본문에는 AI가 쓴 글이 섞일 수 있어 종류만 적는다
+            status[part] = f"실패: 형식 오류({type(e).__name__})"
     for k, v in status.items():
         out(f"{k}: {v}")
     if events:
-        out(f"주요 사건: {save_events(conn, events, day, out)}건 저장")
+        saved = save_events(conn, events, day, out)
+        if not saved:
+            problems.append("events 저장 실패")
+        out(f"주요 사건: {saved}건 저장")
+    new = payload
     if parts:   # events만 있을 때는 ai(날짜 표시 포함)를 건드리지 않는다 — 아침 브리프가 '이미 씀'으로 막히지 않게
-        new = merge(payload, parts, data_date=str(day))
+        new = merge({**payload, "ai": _ai(payload)}, parts, data_date=str(day))
         with conn.cursor() as cur:
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
         conn.commit()
-        n = _insert_scores(conn, score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
-                                            model=env.get("BRIEF_MODEL")))
-        out(f"뉴스 점수 장부: {n}줄 추가")
-        if n:
+        rows = score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
+                          model=env.get("BRIEF_MODEL"))
+        n = _add_scores(conn, rows, day, out)
+        if n is None:
+            problems.append("ledger")
+        out(f"뉴스 점수 장부: {n or 0}줄 추가")
+        if rows and n is not None:      # 걸러서 0줄이어도 장부는 정상이다
             try:
                 backfill_scores(conn, out)      # 장부가 생기기 전에 쌓인 날을 한 번 옮긴다(이미 있는 날은 건너뜀)
             except Exception as e:  # noqa: BLE001
                 conn.rollback()
                 out(f"뉴스 점수 장부: 옛 기록 옮기기 실패({type(e).__name__})")
+    if not main_done(new or {}, day):
+        problems.append("main 없음")
     return status
+
+
+def chosen_parts(names, env) -> set[str]:
+    """이번 실행에서 AI에게 맡긴 부분. 예약 실행은 전부, 수동 실행은 이벤트 JSON의 inputs.parts로 brief.yml과 같은 규칙으로 고른다
+    (쉼표로 나눔, 이름이 같거나 '고른 이름-'으로 시작, 빈칸이면 전부). 이벤트를 읽지 못하면 전부로 본다(빠진 출력을 놓치지 않는 쪽)."""
+    want: list[str] = []
+    if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        try:
+            raw = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())["inputs"]["parts"]
+            want = [w.strip() for w in raw.split(",") if w.strip()]
+        except Exception:  # noqa: BLE001 — 파일 없음·깨진 JSON·글자가 아닌 값 모두 '전부'
+            want = []
+    return {a for a in names if not want or any(a == w or a.startswith(w + "-") for w in want)}
+
+
+def save_exit(conn, d: Path, env=os.environ, out=print) -> int:
+    """저장하고 종료 코드를 정한다. 하나라도 문제면 1 — 출력에는 부분 이름과 종류만 쓴다(공개 로그). 통과한 부분은 이미 저장돼 있다."""
+    late: list[str] = []
+    st = save(conn, d, out, env, late)
+    chosen = chosen_parts(st, env)
+    bad = [f"{p} 출력 없음" if v == "출력 없음" else f"{p} 실패" for p, v in st.items()
+           if not v.startswith("ok") and (v != "출력 없음" or p in chosen)]
+    if (d / EVENTS_FAILED).exists():
+        bad.append("events 준비 실패")
+    bad += ["ledger 실패" if x == "ledger" else x for x in late]
+    if not any(v.startswith("ok") for v in st.values()):
+        bad.append("정상 부분 없음")
+    if bad:
+        out(f"브리프 일부 실패: {', '.join(bad)}")
+    return 1 if bad else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["prepare", "save", "backfill-scores", "score-counts", "score-eval"])
     ap.add_argument("--dir", default="brief-io")
-    ap.add_argument("--skip-if-done", action="store_true", help="이 날짜 데이터로 이미 썼으면 건너뜀(예약 실행)")
+    ap.add_argument("--skip-if-done", action="store_true", help="이 날짜의 main을 이미 썼으면 건너뜀, main만 비었으면 다시 씀(예약 실행)")
     ap.add_argument("--reason", default=None, help="score-eval: 잠금이 이미 있는데 다시 돌려야 할 때 사람이 적는 이유(장부에 남는다)")
     a = ap.parse_args()
     with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
@@ -463,8 +550,7 @@ def main() -> int:
         if a.cmd == "score-counts":
             counts(conn)
             return 0
-        st = save(conn, Path(a.dir))
-        return 0 if any(v.startswith("ok") for v in st.values()) else 1
+        return save_exit(conn, Path(a.dir))
 
 
 if __name__ == "__main__":
