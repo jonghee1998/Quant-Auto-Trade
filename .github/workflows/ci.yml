@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 jobs:
-  # 2026-12-22: 전체 파이썬 테스트(5.5~12분)를 pytest 작업 3개로 나눠 동시에 돈다. 필수 검사 이름 'test'는 맨 아래 모음 작업이 맡는다
+  # 2026-12-22: 전체 파이썬 테스트(5.5~12분)를 pytest 작업 여러 개(지금 6개)로 나눠 동시에 돈다. 필수 검사 이름 'test'는 맨 아래 모음 작업이 맡는다
   # (저장소 규칙의 필수 검사 목록은 그대로). checks = 타입·node 테스트·고른 파이썬 테스트·빌드.
   checks:
     runs-on: ubuntu-latest
@@ -56,7 +56,8 @@ jobs:
           python3 -m pytest -q $TESTS
       - run: npm run build
 
-  # 전체 파이썬 테스트를 3개로 나눠 동시에(tests/conftest.py PYTEST_SHARD, 이름 순 k번째 → k % 3). 셋을 합치면 전체(tests/test_shard.py).
+  # 전체 파이썬 테스트를 6개로 나눠 동시에(tests/conftest.py PYTEST_SHARD). 모두 합치면 전체(tests/test_shard.py).
+  # 2026-12-23: 3개 → 6개. 갈래 안 분배를 worksteal로 바꾼 뒤에도 가장 늦은 갈래 중간 309초(10번, 바꾸기 전 30번은 230초) — 갈래마다 CPU 4개가 꽉 차 있어 나누는 수를 늘림.
   # 데이터를 건드리지 않은 PR(full=false)은 설치·테스트를 건너뛰고 바로 끝난다.
   pytest:
     runs-on: ubuntu-latest
@@ -64,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,16 +109,16 @@ jobs:
       # --durations=20: 갈래마다 오래 걸린 테스트 20개를 남긴다(#667에서 갈래 1이 5분 44초, 3이 3분 25초 — 어디가 무거운지 보려고).
       # --dist worksteal(2026-12-23): 갈래 안에서 먼저 끝난 작업자가 남은 테스트를 가져가 무거운 테스트가 한 작업자에 줄 서지 않게
       # (기본 load는 처음에 연속된 묶음을 미리 나눠 줌). 12-23 성공 CI 31번: 가장 늦은 갈래 평균 238초, 가장 빠른 갈래 154초.
-      - name: 전체 파이썬 테스트 (3개 중 이 몫)
+      - name: 전체 파이썬 테스트 (6개 중 이 몫)
         if: steps.need.outputs.full != 'false'
         run: python3 -m pytest -q -n auto --dist worksteal tests --durations=20
         env:   # pytest 병렬 작업 4개가 각자 CPU 전부를 쓰는 수학 라이브러리 스레드로 서로 다투지 않게(2026-12-12)
-          PYTEST_SHARD: ${{ matrix.shard }}/3
+          PYTEST_SHARD: ${{ matrix.shard }}/6
           OMP_NUM_THREADS: '1'
           OPENBLAS_NUM_THREADS: '1'
           MKL_NUM_THREADS: '1'
 
-  # 필수 검사 'test': checks와 pytest 3개가 모두 통과해야 통과. 하나라도 실패·취소·건너뜀이면 실패.
+  # 필수 검사 'test': checks와 pytest 갈래가 모두 통과해야 통과. 하나라도 실패·취소·건너뜀이면 실패.
   test:
     needs: [checks, pytest]
     if: always()
