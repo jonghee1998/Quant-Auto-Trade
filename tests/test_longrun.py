@@ -154,3 +154,169 @@ def test_run_jst_saves(monkeypatch):
     st = Store()
     s = L.run(f, st, "jst", log=lambda *_: None, sleep=lambda s: None, today="2026-12-03")
     assert s["받음"] == ["jst"] and st.b["longrun/raw/2026-12-03/jst.xlsx"] == b"XLSX" and st.j["longrun/manifest.json"]["jst"]["rows"] == 2
+
+
+# ---------------------------------------------------------------- 덮어쓰기 보호(가짜 합성 값만)
+
+def snap(st: Store):
+    return (dict(st.b), {k: v.to_csv(index=False) for k, v in st.f.items()}, json.loads(json.dumps(st.j)))
+
+
+def quiet(**kw):
+    return dict(log=lambda *_: None, sleep=lambda s: None, **kw)
+
+
+def shiller_fetch():
+    return fake({L.SHILLER_HOME: Response(404, ""), L.SHILLER_YALE: Response(200, "", b"XLS")})
+
+
+def test_shiller_keeps_stored_when_shrunk(monkeypatch):
+    st = Store()
+    monkeypatch.setattr(L, "read_xls", lambda blob: sheet())
+    L.run(shiller_fetch(), st, "shiller", today="2026-12-03", **quiet())
+    before = snap(st)
+    monkeypatch.setattr(L, "read_xls", lambda blob: sheet().iloc[:-6])
+    s = L.run(shiller_fetch(), st, "shiller", today="2026-12-10", **quiet())
+    assert s["받음"] == [] and s["실패"] == ["shiller"] and s["덮지 않음"] == ["shiller"]
+    assert snap(st) == before and "longrun/raw/2026-12-10/ie_data.xls" not in st.b
+
+
+def jst_fetch():
+    return fake({L.JST_PAGES[0]: Response(200, '<a href="/d/JSTdatasetR6.xlsx">x</a>'), "https://www.macrohistory.net/d/": Response(200, "", b"XLSX")})
+
+
+def jst_raw(years: int, isos=("USA",)) -> pd.DataFrame:
+    return pd.DataFrame([{"year": 1900 + i, "iso": c, "eq_tr": 0.1} for c in isos for i in range(years)])
+
+
+def test_jst_keeps_stored_when_shrunk(monkeypatch):
+    st = Store()
+    monkeypatch.setattr(L, "read_jst", lambda blob, url: jst_raw(30, ("USA", "JPN")))
+    L.run(jst_fetch(), st, "jst", today="2026-12-03", **quiet())
+    before = snap(st)
+    for short in (jst_raw(30, ("USA",)), jst_raw(10, ("USA", "JPN"))):               # 나라 하나 빠짐 / 두 나라가 짧아짐
+        monkeypatch.setattr(L, "read_jst", lambda blob, url, _d=short: _d)
+        s = L.run(jst_fetch(), st, "jst", today="2026-12-10", **quiet())
+        assert s["받음"] == [] and s["실패"] == ["jst"] and s["덮지 않음"] == ["jst"]
+        assert snap(st) == before
+
+
+def fred_fetch(n_by_series: dict):
+    def one(url, params):
+        n = n_by_series[params["series_id"]]
+        obs = [{"date": f"{1919 + i // 12}-{i % 12 + 1:02d}-01", "value": "5.0"} for i in range(n)]
+        return Response(200, json.dumps({"observations": obs}))
+    return fake({L.FRED_URL: one})
+
+
+def test_fred_keeps_stored_when_shrunk():
+    st = Store()
+    full = dict.fromkeys(L.FRED_LONG, 60)
+    L.run(fred_fetch(full), st, "fred", api_key="가짜키", today="2026-12-03", **quiet())
+    before = snap(st)
+    logs = []
+    s = L.run(fred_fetch(dict.fromkeys(L.FRED_LONG, 20)), st, "fred", api_key="가짜키", today="2026-12-10", log=logs.append, sleep=lambda s: None)
+    assert s["받음"] == [] and set(s["실패"]) == set(L.FRED_LONG) == set(s["덮지 않음"])
+    assert snap(st) == before and any("AAA: 덮지 않음(" in x for x in logs)
+
+
+def test_fred_one_shrunk_others_saved():
+    st = Store()
+    L.run(fred_fetch(dict.fromkeys(L.FRED_LONG, 60)), st, "fred", api_key="가짜키", today="2026-12-03", **quiet())
+    s = L.run(fred_fetch({"AAA": 20, "BAA": 61, "TB3MS": 60, "GS10": 62}), st, "fred", api_key="가짜키", today="2026-12-10", **quiet())
+    assert s["덮지 않음"] == ["AAA"] and s["실패"] == ["AAA"] and s["받음"] == ["BAA", "TB3MS", "GS10"]
+    assert len(st.f["longrun/fred_AAA.parquet"]) == 60 and len(st.f["longrun/fred_BAA.parquet"]) == 61
+    assert st.j["longrun/manifest.json"]["fred_AAA"]["vintage"] == "2026-12-03" and st.j["longrun/manifest.json"]["fred_GS10"]["vintage"] == "2026-12-10"
+
+
+def test_fred_same_response_twice_saves_again():
+    st = Store()
+    f = fred_fetch(dict.fromkeys(L.FRED_LONG, 60))
+    L.run(f, st, "fred", api_key="가짜키", today="2026-12-03", **quiet())
+    s = L.run(f, st, "fred", api_key="가짜키", today="2026-12-10", **quiet())
+    assert s["받음"] == list(L.FRED_LONG) and s["실패"] == [] and "덮지 않음" not in s and "longrun/raw/2026-12-10/fred_AAA.csv" in st.b
+
+
+class BadRead(Store):
+    def get_frame(self, k):
+        raise OSError("읽기 실패")
+
+
+def test_longrun_get_frame_error_writes_nothing(monkeypatch):
+    monkeypatch.setattr(L, "read_xls", lambda blob: sheet())
+    monkeypatch.setattr(L, "read_jst", lambda blob, url: jst_raw(5))
+    for what, f, kw in (("shiller", shiller_fetch(), {}), ("jst", jst_fetch(), {}), ("fred", fred_fetch(dict.fromkeys(L.FRED_LONG, 5)), {"api_key": "가짜키"})):
+        st = BadRead()
+        with pytest.raises(OSError):
+            L.run(f, st, what, today="2026-12-03", **kw, **quiet())
+        assert st.b == {} and st.f == {} and st.j == {}
+
+
+def test_longrun_accepts_after_stored_removed(monkeypatch):
+    st = Store()
+    monkeypatch.setattr(L, "read_xls", lambda blob: sheet())
+    L.run(shiller_fetch(), st, "shiller", today="2026-12-03", **quiet())
+    del st.f["longrun/ie_data.parquet"]
+    del st.j["longrun/manifest.json"]["ie_data"]                                   # 사람이 저장본과 manifest 항목을 지움
+    monkeypatch.setattr(L, "read_xls", lambda blob: sheet().iloc[:-6])
+    s = L.run(shiller_fetch(), st, "shiller", today="2026-12-10", **quiet())
+    assert s["받음"] == ["shiller"] and "덮지 않음" not in s and st.j["longrun/manifest.json"]["ie_data"]["vintage"] == "2026-12-10"
+
+
+def test_main_exit_code_longrun(monkeypatch):
+    import sys
+
+    import quant.dl.store as S
+    import quant.ingest.http as H
+    monkeypatch.setattr(S, "configured", lambda *a, **k: True)
+    monkeypatch.setattr(S, "R2", lambda: Store())
+    monkeypatch.setattr(H, "requests_fetch", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["x", "--what", "fred"])
+    for res, code in (({"받음": ["AAA"], "실패": []}, 0), ({"받음": ["AAA"], "실패": ["BAA"], "덮지 않음": ["BAA"]}, 1)):
+        monkeypatch.setattr(L, "run", lambda *a, _r=res, **k: _r)
+        assert L.main() == code
+
+
+def sheet_n(n: int, e_blank_tail: int = 0) -> pd.DataFrame:
+    """sheet()와 같은 모양, n달. 이익(E)은 마지막 e_blank_tail달이 빈 칸."""
+    top = [["Stock, Bond, Price & Interest Data"] + [None] * 7, ["설명"] + [None] * 7, [None] * 8]
+    hdr = [["Date", "P", "D", "E", "CPI", "Date Fraction", "Rate GS10", "CAPE"]]
+    body = [[round(1871 + (i // 12) + (i % 12 + 1) / 100, 2), 4.0 + i * 0.1, 0.26, np.nan if i >= n - e_blank_tail else 0.4, 12.0, 1871.04, 5.3, "NA"]
+            for i in range(n)]
+    return pd.DataFrame(top + hdr + body)
+
+
+def test_shiller_keeps_when_one_series_end_pulled_back(monkeypatch):
+    st, logs = Store(), []
+    monkeypatch.setattr(L, "read_xls", lambda blob: sheet_n(120))
+    L.run(shiller_fetch(), st, "shiller", today="2026-12-03", **quiet())
+    before = snap(st)
+    old_rows = len(st.f["longrun/ie_data.parquet"])
+    short = L.parse_shiller(sheet_n(120, e_blank_tail=33))
+    assert len(short) >= 0.9 * old_rows and short["date"].max() == st.f["longrun/ie_data.parquet"]["date"].max()   # 줄·표 전체 기간은 그대로
+    monkeypatch.setattr(L, "read_xls", lambda blob: sheet_n(120, e_blank_tail=33))                              # E 열만 33달 일찍 끝남
+    s = L.run(shiller_fetch(), st, "shiller", today="2026-12-10", log=logs.append, sleep=lambda s: None)
+    assert s["덮지 않음"] == ["shiller"] and snap(st) == before
+    assert any("shiller: 덮지 않음(끝이 당겨진 묶음 1개)" in x for x in logs)
+
+
+def jst_raw2(n_iso: int = 20, drop_iso: bool = False, no_xrusd_for_first: bool = False) -> pd.DataFrame:
+    isos = [f"C{i:02d}" for i in range(n_iso)][: n_iso - 1 if drop_iso else n_iso]
+    rows = [{"year": 1900 + y, "iso": c, "eq_tr": 0.1, "xrusd": None if (no_xrusd_for_first and c == "C00") else 1.0} for c in isos for y in range(30)]
+    return pd.DataFrame(rows)
+
+
+def test_jst_keeps_when_one_country_or_one_series_of_a_country_missing(monkeypatch):
+    st = Store()
+    monkeypatch.setattr(L, "read_jst", lambda blob, url: jst_raw2())
+    L.run(jst_fetch(), st, "jst", today="2026-12-03", **quiet())
+    before = snap(st)
+    old = st.f["longrun/jst.parquet"]
+    for short_raw in (jst_raw2(drop_iso=True), jst_raw2(no_xrusd_for_first=True)):         # 나라 하나 빠짐 / 한 나라에서만 열 하나 빠짐
+        short = L.parse_jst(short_raw)
+        assert len(short) >= 0.9 * len(old) and short["date"].min() == old["date"].min() and short["date"].max() == old["date"].max()
+        monkeypatch.setattr(L, "read_jst", lambda blob, url, _d=short_raw: _d)
+        logs = []
+        s = L.run(jst_fetch(), st, "jst", today="2026-12-10", log=logs.append, sleep=lambda s: None)
+        assert s["덮지 않음"] == ["jst"] and snap(st) == before
+        assert any("jst: 덮지 않음(빠진 묶음" in x for x in logs)

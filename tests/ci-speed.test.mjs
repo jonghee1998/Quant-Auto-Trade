@@ -46,9 +46,11 @@ test('전체 파이썬 테스트는 pytest 작업 3개로 나눠 돌고, 셋 다
   assert.match(job, /fail-fast: false/, '하나가 실패해도 나머지 결과를 본다');
   const step = shardJob().find((s) => /run: python3 -m pytest/.test(s));
   assert.ok(step, '전체 파이썬 테스트 단계가 있어야 한다');
-  assert.match(step, /run: python3 -m pytest -q -n auto tests( --durations=\d+)?\s*$/m);   // 폴더·키워드로 좁히지 않는다(오래 걸린 테스트 목록만 더함, 2026-12-23)
+  assert.match(step, /run: python3 -m pytest -q -n auto --dist worksteal tests( --durations=\d+)?\s*$/m);   // 폴더·키워드로 좁히지 않는다(오래 걸린 테스트 목록만 더함, 2026-12-23)
   const args = /run: python3 -m pytest(.*)$/m.exec(step)[1];   // 'python3 -m pytest' 뒤의 인자만
   assert.doesNotMatch(args, /\s(-k|-m|-x|--deselect|--ignore|--lf|--sw)\b/);
+  // 2026-12-23: 갈래 안 분배는 worksteal — 기본 load로 돌아가면 무거운 테스트가 한 작업자에 줄 선다(가장 늦은 갈래 평균 238초 대 154초).
+  assert.match(args, /\s--dist worksteal\b/, '갈래 안 분배는 worksteal');
   assert.match(step, /PYTEST_SHARD: \$\{\{ matrix\.shard \}\}\/3/);
   assert.equal(cond(step), "steps.need.outputs.full != 'false'");
 });

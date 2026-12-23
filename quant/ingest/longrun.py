@@ -20,6 +20,7 @@ import time
 import pandas as pd
 
 from .http import Fetch, HttpError, get_bytes, get_json, get_text, redact
+from .keep import shrunk
 
 SHILLER_HOME = "https://shillerdata.com/"
 SHILLER_YALE = "http://www.econ.yale.edu/~shiller/data/ie_data.xls"
@@ -193,10 +194,15 @@ def _record(store, man: dict, name: str, blob: bytes, df: pd.DataFrame, today: s
     return man
 
 
+def _why_shrunk(store, name: str, df: pd.DataFrame, by) -> str | None:
+    """저장 직전 검사: 저장본(`_record`가 쓰는 longrun/<첫 점 앞>.parquet)보다 모자라면 이유. 읽기 예외는 그대로 올린다."""
+    return shrunk(store.get_frame(f"longrun/{name.split('.')[0]}.parquet"), df, by)
+
+
 def run(fetch: Fetch, store, what: str, *, api_key: str = "", log=print, sleep=time.sleep, today: str | None = None, probe: bool = False) -> dict:
     today = today or pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")
     man = (store.get_json("longrun/manifest.json", {}) or {}) if store is not None else {}
-    got, bad = [], []
+    got, bad, kept = [], [], []
     if what == "shiller":
         url, src = shiller_url(fetch, sleep, log if probe else None)
         try:
@@ -212,6 +218,10 @@ def run(fetch: Fetch, store, what: str, *, api_key: str = "", log=print, sleep=t
         span = f"{df['date'].min().date()}~{df['date'].max().date()}"
         log(f"shiller({src}): 줄 {len(df):,} · 열 {sorted(df['series'].unique())} · {span}")
         if not probe:
+            why = _why_shrunk(store, "ie_data.xls", df, ("series",))
+            if why:
+                log(f"shiller: 덮지 않음({why})")
+                return {"받음": [], "실패": ["shiller"], "덮지 않음": ["shiller"]}
             _record(store, man, "ie_data.xls", blob, df, today, src)
         got.append("shiller")
     elif what == "jst":
@@ -228,7 +238,12 @@ def run(fetch: Fetch, store, what: str, *, api_key: str = "", log=print, sleep=t
             return {"받음": [], "실패": ["jst"]}
         log(f"jst: 줄 {len(df):,} · 나라 {df['iso'].nunique()} · 열 {sorted(df['series'].unique())} · {df['date'].min().year}~{df['date'].max().year}")
         if not probe:
-            _record(store, man, "jst" + ("." + url.lower().split("?")[0].rsplit(".", 1)[-1]), blob, df, today, url.split("?")[0][:200])
+            jname = "jst" + ("." + url.lower().split("?")[0].rsplit(".", 1)[-1])
+            why = _why_shrunk(store, jname, df, ("iso", "series"))
+            if why:
+                log(f"jst: 덮지 않음({why})")
+                return {"받음": [], "실패": ["jst"], "덮지 않음": ["jst"]}
+            _record(store, man, jname, blob, df, today, url.split("?")[0][:200])
         got.append("jst")
     elif what == "fred":
         if not api_key:
@@ -247,6 +262,12 @@ def run(fetch: Fetch, store, what: str, *, api_key: str = "", log=print, sleep=t
                 continue
             log(f"{s}: 달 {len(df):,} · {df['date'].min().date()}~{df['date'].max().date()}")
             if not probe:
+                why = _why_shrunk(store, f"fred_{s}.csv", df, ("series",))
+                if why:
+                    bad.append(s)
+                    kept.append(s)
+                    log(f"{s}: 덮지 않음({why})")
+                    continue
                 blob = df.to_csv(index=False).encode()
                 _record(store, man, f"fred_{s}.csv", blob, df, today, "fred")
             got.append(s)
@@ -254,6 +275,8 @@ def run(fetch: Fetch, store, what: str, *, api_key: str = "", log=print, sleep=t
     else:
         raise ValueError(what)
     s = {"받음": got, "실패": bad}
+    if kept:
+        s["덮지 않음"] = kept
     log(f"longrun 요약: {s}")
     return s
 
@@ -281,7 +304,7 @@ def main() -> int:
             return 0
         store = R2()
     s = run(requests_fetch(), store, a.what, api_key=os.environ.get("FRED_API_KEY", ""), probe=a.probe)
-    return 0 if s["받음"] else 1
+    return 0 if s["받음"] and not s.get("덮지 않음") else 1
 
 
 if __name__ == "__main__":
