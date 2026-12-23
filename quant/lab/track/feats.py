@@ -364,6 +364,94 @@ def first_year_after(fs) -> int | None:
     return None if fs is None else int(pd.Timestamp(fs).year) + 1
 
 
+# ---------------------------------------------------------------- 통합 판(Fable 설계 #701): 원화 기준 특성·결정일 자격표
+# 공개 산출물(요약)에는 건수·날짜만 — 종목 코드·이름은 메모리 안에서만 쓴다.
+
+def krw_table(rets: pd.DataFrame, fx: pd.Series, kr_ret: pd.DataFrame | None = None) -> pd.DataFrame:
+    """미국 달력(rets: 날짜×자산 달러 일 수익, SPX 포함)에 맞춘 원화 일 수익표.
+    미국 자산 = (1+달러 수익)×(1+환율 변화)−1. 한국 자산(kr_ret: 자기 달력의 원화 일 수익, 상장 전 NaN)은 수준을 만들어 미국 달력으로 앞으로 채워
+    옮긴다 — 날 d의 값은 d까지의 한국 종가만 쓰고, 미국 날에 한국이 쉬면 수익 0. 환율이 비었거나 0 이하면 ValueError(만들지 않음)."""
+    idx = pd.DatetimeIndex(rets.index)
+    f = pd.Series(fx).reindex(idx).astype(float) if fx is not None and len(fx) else pd.Series(np.nan, index=idx)
+    if not len(f) or f.isna().any() or not (f > 0).all():
+        raise ValueError("원/달러 환율 없음")
+    fr = f.pct_change().fillna(0.0)
+    us = (1.0 + rets.astype(float)).mul(1.0 + fr, axis=0) - 1.0
+    if kr_ret is None or not kr_ret.shape[1]:
+        return us
+    kr_ret = kr_ret[kr_ret.index <= idx[-1]]
+    lvl = (1.0 + kr_ret.fillna(0.0)).cumprod().where(kr_ret.notna())
+    lvl = lvl.reindex(lvl.index.union(idx)).ffill().reindex(idx)
+    kr = lvl.pct_change(fill_method=None)
+    return pd.concat([us, kr.drop(columns=[c for c in kr.columns if c in us.columns])], axis=1)
+
+
+def krw_mr(table: pd.DataFrame, cols, d, mom_m: int = MOM_M, trend_m: int = TREND_M) -> pd.DataFrame:
+    """결정 날 d의 원화 기준 점수 재료: 날짜×자산 원화 수익표에서 m(앞 mom_m달, 결정 달 제외, 원화 수익 − 원화 SPX)와
+    r(trend_m달 평균 대비 위치, 원화 − 원화 SPX). 표에 없거나 자료가 모자라면 NaN. SPX 열 이름은 table에 있어야 한다."""
+    cols = [c for c in dict.fromkeys(cols) if c != SPX]
+    have = [c for c in cols if c in table.columns]
+    out = pd.DataFrame(np.nan, index=cols, columns=["m", "r"])
+    if have:
+        p = panel_for({"rets": table}, have, mom_m, trend_m)
+        out.loc[have, ["m", "r"]] = p.at(d).loc[have, ["m", "r"]].to_numpy(float)
+    return out
+
+
+def _pos_le(days: pd.DatetimeIndex, d) -> int:
+    return int(days.searchsorted(pd.Timestamp(d), side="right") - 1)
+
+
+def etf_eligible(etf: dict, d) -> list[str]:
+    """결정일 d의 한국 주식형 ETF 후보(d까지의 값만): 상장 1년 이상(처음 본 날 기준) · d에 거래 · 60거래일 거래대금 중앙값 5천만 원 이상 ·
+    레버리지·인버스·환헤지·채권·원자재·해외지수 이름 제외 · 코스피200 지수(K 후보와 같음) 제외 ·
+    같은 기초지수는 위 조건을 통과한 것 중 거래대금 중앙값 1위 하나(같으면 코드순). 기초지수가 비면 혼자 한 묶음."""
+    from quant.lab.track import kr as KR
+    days = pd.DatetimeIndex(etf["dates"])
+    i = _pos_le(days, d)
+    if i < 0:
+        return []
+    day = days[i]
+    med = etf["value"].iloc[max(i - KR.ETF_WIN + 1, 0):i + 1].median()
+    first = etf["first"]
+    cutoff = pd.Timestamp(day) - pd.DateOffset(years=KR.ETF_MIN_YEARS)
+    ok = etf["tradable"].iloc[i] & (med >= KR.ETF_MIN_VALUE) & (first <= cutoff)
+    names, idxn = etf["name"].iloc[i], etf["index_name"].iloc[i]
+    groups: dict[str, list] = {}
+    for c in ok.index[ok.to_numpy(bool)]:
+        n, ix = names.get(c), idxn.get(c)
+        if KR.excluded_etf(n, ix) or KR._norm(ix) in KR.K_INDEX_NAMES:
+            continue
+        key = KR._norm(ix) or f"#{c}"
+        groups.setdefault(key, []).append(c)
+    return sorted(min(g, key=lambda c: (-float(med[c]), str(c))) for g in groups.values())
+
+
+def stock_candidates(stock: dict, d, n: int = 200) -> list[str]:
+    """결정일 d의 한국 주식 후보: d까지 마지막 한국 거래일의 종가 시가총액 상위 n(보통주, 그날 종가 줄이 있는 상장폐지 예정 종목 포함, 거래정지 제외).
+    같은 시총이면 코드순. 시총 없음·0 이하는 뺀다."""
+    p = stock["panel"]
+    i = _pos_le(p.dates, d)
+    if i < 0:
+        return []
+    ok = p.traded.iloc[i] & p.listed.iloc[i] & p.common.reindex(p.codes).fillna(False)
+    mc = p.mcap.iloc[i].where(ok)
+    mc = mc[mc > 0].dropna()
+    order = sorted(mc.index, key=lambda c: (-float(mc[c]), str(c)))
+    return order[:n]
+
+
+def elig_table(etf: dict, stock: dict, days, n: int = 200) -> dict:
+    """결정일 → {'etf': [...], 'stock': [...]} 자격표. 후보가 생긴 날부터(그 전 날은 빈 목록)."""
+    return {pd.Timestamp(d): {"etf": etf_eligible(etf, d) if etf else [], "stock": stock_candidates(stock, d, n) if stock else []}
+            for d in days}
+
+
+def elig_summary(table: dict) -> list[dict]:
+    """공개해도 되는 요약: 결정일별 후보 수만(코드·이름 없음)."""
+    return [{"date": str(pd.Timestamp(d).date()), "etf": len(v["etf"]), "stock": len(v["stock"])} for d, v in sorted(table.items())]
+
+
 # ---------------------------------------------------------------- 학습 표본
 
 class Scaler:

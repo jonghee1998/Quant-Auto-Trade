@@ -1,0 +1,205 @@
+"""통합 판 1단계 미리 검수 지적 반영: 분배금(15차 규칙)·읽기 실패·폐지·상하한가·달력. 합성 값·가짜 종목·가짜 저장소만."""
+import numpy as np
+import pandas as pd
+import pytest
+from test_track_mix_data import (D0, D1, ETF_COLS, SPX, FS, etf_long, etf_store, load_etf, load_stock, px_long, px_store)
+
+from quant.lab.track import feats as FE
+from quant.lab.track import kr as KR
+
+
+# ---------------------------------------------------------------- K 지수 제외는 정확히 같을 때만 · 해외·채권 제외 표
+
+def test_k_index_exclusion_is_exact_not_prefix():
+    def tw(df):
+        df.loc[df["code"] == "900008", "index_name"] = "코스피 200 건설"       # 섹터 지수 → K와 다른 지수라 후보
+        df.loc[df["code"] == "900009", "index_name"] = "코스피 200 TR"         # K의 TR → 제외
+        df.loc[df["code"] == "900010", "index_name"] = "코스피 200"            # K 본지수 → 제외
+        df.loc[df["code"] == "900001", "index_name"] = "코스피 200 중소형주"
+        return df
+    assert FE.etf_eligible(load_etf(tw), D1) == ["900001", "900002", "900008"]     # 900001이 지수를 바꿔 900002와 다른 묶음이 됨
+
+
+EXCLUDED = [  # (이름, 기초지수, 제외해야 하나)
+    ("Brazil", "BNY Brazil Select ADR", True), ("라틴35", "BNY Latin America 35 ADR", True), ("멕시코(합성)", "MSCI Mexico", True),
+    ("러시아(합성)", "MSCI Russia", True), ("필리핀(합성)", "MSCI Philippines", True), ("이머징마켓(합성 H)", "MSCI EM", True),
+    ("심천ChiNext(합성)", "ChiNext Price Index", True), ("싱가포르리츠", "Singapore REIT", True), ("Japan", "JPX 400", True),
+    ("통안채1년", "KIS 통안채 1년", True), ("유동자금", "KIS 통안채 3개월", True), ("가짜ETF 레버리지", "가짜지수", True),
+    ("가짜 미국ETF", "S&P500 가짜", True), ("가짜ETF(합성 H)", "가짜지수", True),
+    ("가짜MSCI Korea", "MSCI Korea", False), ("가짜대형주", "가짜지수", False), ("가짜코스닥", "코스닥 150", False), ("가짜", "", False),
+]
+
+
+@pytest.mark.parametrize("name,index,want", EXCLUDED)
+def test_excluded_etf_table(name, index, want):
+    assert KR.excluded_etf(name, index) is want
+
+
+def test_foreign_etf_not_in_candidates():
+    def tw(df):
+        df.loc[df["code"] == "900008", ["name", "index_name"]] = ["라틴35", "BNY Latin America 35 ADR"]
+        df.loc[df["code"] == "900009", ["name", "index_name"]] = ["통안채1년", "KIS 통안채 1년"]
+        return df
+    assert FE.etf_eligible(load_etf(tw), D1) == ["900001", "900010"]
+
+
+# ---------------------------------------------------------------- 분배금(15차 규칙): 합성 ETF 한 개
+
+DAYS = pd.bdate_range("2012-01-02", "2013-12-31")
+K_EX = 300
+X = "900020"
+
+
+def _mini(close, nav, idx, idx_name="가짜지수20"):
+    rows = []
+    for i, d in enumerate(DAYS):
+        c = 100.0 + 0.1 * i
+        rows.append((d, "069500", "가짜대표200", c, c, np.nan, 1e10, "코스피 200", 1000.0 + i, 1e9, 1e6, 1e4))
+        nm = idx_name[i] if isinstance(idx_name, list) else idx_name
+        rows.append((d, X, "가짜ETF20", close[i], nav[i], np.nan, 1e10, nm, idx[i], 1e8, 1e6, 1e4))
+    e, bad = KR.kr_etf_load(None, etf_store(pd.DataFrame(rows, columns=ETF_COLS)))
+    assert bad == []
+    return e
+
+
+def _walk(seed=7, vol=0.015, drop_at=None, drop=0.03):
+    r = np.random.default_rng(seed).normal(0, vol, len(DAYS))
+    idx = 1000.0 * np.cumprod(1 + r)
+    rn = r.copy()
+    if drop_at is not None:
+        rn[drop_at] = r[drop_at] - drop
+    return r, idx, 100.0 * np.cumprod(1 + rn)
+
+
+def test_ex_dividend_day_is_added_back():
+    r, idx, nav = _walk(drop_at=K_EX)
+    e = _mini(nav.copy(), nav, idx)
+    assert e["div"][X].iloc[K_EX] == pytest.approx(0.03)
+    assert e["ret"][X].iloc[K_EX] == pytest.approx(r[K_EX])                            # 종가 −3%를 분배금으로 되돌려 지수 수익과 같다
+    assert e["div"][X].drop(DAYS[K_EX]).fillna(0).abs().max() < 1e-12                   # 다른 날은 분배 없음
+    assert bool(e["clean"][X].iloc[K_EX])
+
+
+def test_nav_only_missing_day_does_not_make_false_dividend():
+    r, idx, nav = _walk()
+    nav2 = nav.copy()
+    nav2[K_EX] = np.nan                                                                # NAV만 하루 빔(지수·종가는 있음)
+    e = _mini(nav.copy(), nav2, idx)
+    assert e["div"][X].fillna(0).abs().max() < 1e-12
+    assert e["ret"][X].iloc[K_EX + 1] == pytest.approx(nav[K_EX + 1] / nav[K_EX] - 1)
+
+
+def test_dividend_on_missing_close_day_carries_to_next_close_day():
+    r, idx, nav = _walk(drop_at=K_EX)
+    close = nav.copy()
+    close[K_EX] = np.nan                                                               # 분배락 날 종가가 빔
+    e = _mini(close, nav, idx)
+    assert e["ret"][X].iloc[K_EX] == 0.0 and not bool(e["tradable"][X].iloc[K_EX])
+    assert e["div"][X].iloc[K_EX + 1] == pytest.approx(0.03)
+    assert e["ret"][X].iloc[K_EX + 1] == pytest.approx(nav[K_EX + 1] / nav[K_EX - 1] - 1 + 0.03)
+
+
+def test_index_swap_day_is_not_compared():
+    r, idx, nav = _walk()
+    idx2 = idx.copy()
+    idx2[K_EX:] = idx[K_EX:] * 2.0                                                     # 기초지수 교체: 이름·수준이 바뀜(NAV·종가는 그대로)
+    names = ["가짜지수20"] * K_EX + ["가짜지수21"] * (len(DAYS) - K_EX)
+    e = _mini(nav.copy(), nav, idx2, idx_name=names)
+    assert e["div"][X].fillna(0).abs().max() < 1e-12
+    assert e["ret"][X].iloc[K_EX] == pytest.approx(nav[K_EX] / nav[K_EX - 1] - 1)
+
+
+def test_low_correlation_etf_gets_no_dividends():
+    r, idx, nav = _walk()
+    flat = np.full(len(DAYS), 100.0)                                                   # 종가·NAV는 안 움직이고 지수만 움직임
+    e = _mini(flat.copy(), flat, idx)
+    assert not e["clean"][X].any()
+    assert e["div"][X].fillna(0).abs().max() == 0.0 and e["ret"][X].abs().max() == 0.0
+
+
+# ---------------------------------------------------------------- 읽기 실패는 성공이 아님(빠진 해·달)
+
+def test_missing_year_file_or_month_in_list_is_not_loaded():
+    st = etf_store(etf_long())
+    del st.frames["kr/etf_all/2013.parquet"]
+    assert KR.kr_etf_load(None, st) == ({}, ["kr/etf_all/2013.parquet 없음"])
+    px = px_store(px_long())
+    del px.jsons["kr/px/manifest.json"]["2013-05"]
+    s, bad = KR.kr_stock_load(None, px)
+    assert s == {} and bad == ["kr/px/2013-05.parquet 목록에 없음"]
+    assert KR.kr_etf_load(None, FS(jsons={"kr/etf_all/manifest.json": {"2012-01-02": "x"}}))[0] == {}   # 값이 숫자가 아닌 목록
+
+
+# ---------------------------------------------------------------- 폐지·끊긴 줄·거래대금 0·휴장일 되풀이 줄
+
+def test_delisted_and_gapped_etf_lines():
+    def tw(df):
+        df = df[~((df["code"] == "900001") & (df["date"] > "2013-05-31"))]
+        return df[~((df["code"] == "900009") & df["date"].between("2013-04-15", "2013-04-19"))]
+    e = load_etf(tw)
+    assert "900001" in FE.etf_eligible(e, "2013-03-29") and "900002" not in FE.etf_eligible(e, "2013-03-29")
+    assert "900001" not in FE.etf_eligible(e, D0) and "900002" in FE.etf_eligible(e, D0)    # 폐지 뒤엔 같은 지수 2위가 이어받음
+    r = e["ret"]["900001"]
+    assert r.notna().all() and (r[r.index > "2013-05-31"] == 0).all() and (r[r.index <= "2013-05-31"] != 0).any()
+    g = e["ret"]["900009"]
+    assert (g["2013-04-15":"2013-04-19"] == 0).all()
+    assert "900009" not in FE.etf_eligible(e, "2013-04-17") and "900009" in FE.etf_eligible(e, "2013-04-22")
+
+
+def test_zero_value_on_decision_day_is_not_eligible():
+    def tw(df):
+        df.loc[(df["code"] == "900001") & (df["date"] == D1), "value"] = 0.0
+        return df
+    assert FE.etf_eligible(load_etf(tw), D1) == ["900002", "900008", "900009", "900010"]
+
+
+def test_repeated_holiday_line_is_dropped_from_calendar():
+    h = pd.Timestamp("2013-05-06")
+
+    def tw(df):
+        prev = df[df["date"] == pd.Timestamp("2013-05-03")].assign(date=h)            # 휴장일 줄 = 앞 날 값 되풀이
+        return pd.concat([df[df["date"] != h], prev], ignore_index=True)
+    assert h in load_etf()["dates"] and h not in load_etf(tw)["dates"]
+
+
+# ---------------------------------------------------------------- 상한가·하한가·거래정지 표시
+
+def test_limit_flags_for_etf_and_stock():
+    r, idx, nav = _walk()
+    close = nav.copy()
+    close[100:] *= 1.2                                                                 # 100일째 +20% 상한가
+    close[200:] *= 0.8                                                                 # 200일째 −20% 하한가
+    e = _mini(close, close.copy(), idx)
+    b, s = KR.etf_flags(e, DAYS[100])
+    assert not b[X] and s[X]
+    b, s = KR.etf_flags(e, DAYS[200])
+    assert b[X] and not s[X]
+    b, s = KR.etf_flags(e, DAYS[150])
+    assert b[X] and s[X]
+    t = pd.Timestamp("2012-06-04")
+
+    def tw(df):
+        for code, col, v in (("900100", "high", 0.2), ("900110", "low", -0.2)):
+            m = (df["code"] == code) & (df["date"] == t)
+            df.loc[m, ["ret", col]] = [v, df.loc[m, "close"].iloc[0]]
+        return df
+    st = load_stock(tw)
+    b, s = KR.stock_flags(st, t)
+    assert not b["900100"] and s["900100"] and b["900110"] and not s["900110"] and b["900120"] and s["900120"]
+    b, s = KR.stock_flags(st, D1)
+    assert not b["900150"] and not s["900150"]                                         # 거래정지는 둘 다 못 함
+    assert KR.limit_width("2015-06-12") == 0.145 and KR.limit_width("2015-06-15") == 0.295
+
+
+# ---------------------------------------------------------------- 한국만·미국만 쉬는 날
+
+def test_krw_table_merges_kr_only_trading_day_into_next_us_day():
+    us_days = pd.bdate_range("2012-01-02", "2012-01-13").drop(pd.Timestamp("2012-01-04"))   # 미국만 쉬는 날 01-04
+    kr_days = pd.bdate_range("2012-01-02", "2012-01-13").drop(pd.Timestamp("2012-01-09"))   # 한국만 쉬는 날 01-09
+    us = pd.DataFrame({SPX: 0.0}, index=us_days)
+    t = FE.krw_table(us, pd.Series(1000.0, index=us_days), pd.DataFrame({"K": 0.01}, index=kr_days))
+    assert t["K"]["2012-01-03"] == pytest.approx(0.01)
+    assert t["K"]["2012-01-05"] == pytest.approx(1.01 ** 2 - 1)                          # 01-04(미국 휴장) 수익이 01-05로 합쳐짐
+    assert t["K"]["2012-01-09"] == 0.0                                                   # 한국 휴장 → 수익 0
+    assert t["K"]["2012-01-10"] == pytest.approx(0.01)
+    assert np.isnan(t["K"].iloc[0])
