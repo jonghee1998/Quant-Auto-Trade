@@ -95,14 +95,17 @@ def _month_corr(a: pd.Series, b: pd.Series) -> tuple[float, int]:
 # ---------------------------------------------------------------- 통합 판(Fable 설계 #701): 한국 ETF·주식 읽기
 # 공개 산출물에는 건수·날짜만. 종목 코드·이름은 메모리 안에서만 쓰고 이름 목록(bad)에도 넣지 않는다.
 
-DIST_GAP = -0.001                # 분배락 날: NAV 수익이 기초지수 수익보다 0.1% 넘게 낮음(kodex_k 가격 기준과 같은 폭)
 ETF_WIN = 60                     # 거래대금 중앙값 창(거래일) — s2.WINDOW와 같음
 ETF_MIN_VALUE = 5e7              # 중앙값 5천만 원 이상 — s2.MIN_VALUE와 같음
 ETF_MIN_YEARS = 1                # 상장 1년 이상
 STOCK_TOP_N = 200
 ETF_EXCLUDE_WORDS = ("레버리지", "인버스", "2X", "3X", "(H)", "커버드",                       # 레버리지·인버스·환헤지·커버드콜
                      "합성H", "채권", "국채", "국고채", "회사채", "금리", "머니마켓", "KOFR", "MMF", "단기통안", "통안", "유동자금",   # 환헤지·주식형이 아닌 것
-                     "골드", "금현물", "은선물", "원유", "구리", "달러", "엔선물", "통화", "REIT", "리츠")
+                     "골드", "금현물", "은선물", "원유", "구리", "달러", "엔선물", "통화", "REIT", "리츠",
+                     "은행채", "금융채", "국공채", "특수채", "공사채", "단기채", "중기채", "장기채", "물가채", "종합채", "크레딧", "하이일드",   # 채권 표기
+                     "양도성예금", "CD금리", "CD91", "SOFR", "TDF", "TRF", "TARGETDATE", "혼합", "자산배분", "멀티에셋",                    # 단기금융·혼합형
+                     "농산물", "원자재", "상품선물")                                                                                        # 원자재
+DOMESTIC_PHRASES = ("코스닥글로벌", "S&PKOREA", "S&P코리아")   # 해외 낱말이 부분 글자로 들어 있어도 국내 종목 지수 — 해외 검사 전에 지운다(제외 낱말은 이 앞에서 따로 검사)
 FOREIGN_WORDS = ("미국", "나스닥", "NASDAQ", "S&P", "다우존스", "DOWJONES", "RUSSELL", "러셀", "PHLX", "필라델피아",
                  "중국", "차이나", "CHINA", "CHINEXT", "CSI", "항셍", "홍콩", "일본", "JAPAN", "JPX", "니케이", "NIKKEI", "TOPIX", "인도", "INDIA", "베트남", "VIETNAM",
                  "유럽", "EURO", "독일", "선진국", "신흥국", "이머징", "EMERGING", "MSCIEM", "MSCIACWI", "글로벌", "GLOBAL", "WORLD", "월드", "대만", "TAIWAN",
@@ -125,7 +128,17 @@ def excluded_etf(name, index_name) -> bool:
     n, i = _norm(name), _norm(index_name)
     if any(w.upper() in n or w.upper() in i for w in ETF_EXCLUDE_WORDS):
         return True
+    for ph in DOMESTIC_PHRASES:
+        n, i = n.replace(ph.upper(), ""), i.replace(ph.upper(), "")
     return any(w.upper() in n or w.upper() in i for w in FOREIGN_WORDS)
+
+
+def is_common_name(code, name) -> bool:
+    """보통주 판정(통합 판): 코드 끝자리 0 · 스팩·기업인수목적·리츠 이름 제외('메리츠'는 리츠가 아님) · 이름이 비면 단정 못 해 False."""
+    import re
+    if not isinstance(name, str) or not name.strip() or not str(code).endswith("0"):
+        return False
+    return re.search(r"스팩|기업인수목적|(?<!메)리츠", name) is None
 
 
 def kr_etf_load(conn, store):
@@ -263,7 +276,10 @@ def kr_stock_load(conn, store):
     if not len(p.dates):
         return {}, ["한국 주식 시장 줄 없음"]
     ret = fill_life(p.ret.astype(float).where(p.listed), p.listed)
-    return {"panel": p, "ret": ret, "dates": p.dates}, []
+    # 날짜×코드 이름표(앞으로 채움): 보통주 판정을 결정일까지의 이름으로 한다(Panel.common은 마지막 이름이라 미래 값이 섞임)
+    nm = px.drop_duplicates(["date", "code"], keep="last").pivot(index="date", columns="code", values="name")
+    nm = nm.reindex(index=p.dates.union(nm.index)).sort_index().ffill().reindex(index=p.dates, columns=p.codes)
+    return {"panel": p, "ret": ret, "dates": p.dates, "name": nm}, []
 
 
 def kr_load(conn, store):

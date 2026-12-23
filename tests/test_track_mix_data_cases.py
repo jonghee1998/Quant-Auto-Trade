@@ -27,6 +27,18 @@ EXCLUDED = [  # (이름, 기초지수, 제외해야 하나)
     ("통안채1년", "KIS 통안채 1년", True), ("유동자금", "KIS 통안채 3개월", True), ("가짜ETF 레버리지", "가짜지수", True),
     ("가짜 미국ETF", "S&P500 가짜", True), ("가짜ETF(합성 H)", "가짜지수", True),
     ("가짜MSCI Korea", "MSCI Korea", False), ("가짜대형주", "가짜지수", False), ("가짜코스닥", "코스닥 150", False), ("가짜", "", False),
+    # 채권·단기금융·혼합·원자재(주식형이 아닌 표기)
+    ("24-12 은행채(AA+이상)액티브", "KAP 24-12 은행채 총수익지수(AA+이상)", True), ("25-12 금융채(AA-이상)", "KIS 금융채 2512", True),
+    ("단기국공채액티브", "KIS 단기국공채 지수", True), ("중장기국공채액티브", "KIS 중장기국공채 지수", True),
+    ("특수채", "KIS 특수채 지수", True), ("단기채", "KIS 단기채 지수", True), ("공사채", "KIS 공사채 지수", True),
+    ("양도성예금증서", "KIS CD 91일", True), ("가짜 CD금리", "CD금리 지수", True),
+    ("TRF3070", "FnGuide TRF3070 지수", True), ("TDF2030액티브", "Target Date 2030 Index", True),
+    ("가짜 혼합형", "가짜지수", True), ("농산물선물", "가짜 농산물 지수", True),
+    # 국내를 가리키는 표기는 후보(해외 낱말이 부분 글자로 걸리지 않게), 레버리지·채권·환헤지는 그대로 제외
+    ("가짜 코스닥글로벌", "코스닥 글로벌 지수", False), ("가짜 S&P코리아로우볼", "S&P Korea Low Volatility Index", False),
+    ("가짜 S&P코리아", "S&P 코리아 지수", False),
+    ("가짜 코스닥글로벌 레버리지", "코스닥 글로벌 지수", True), ("가짜 S&P코리아 (H)", "S&P Korea Index", True),
+    ("가짜 코스닥글로벌 채권", "코스닥 글로벌 지수", True), ("가짜 미국 S&P Korea", "S&P Korea Index", True),
 ]
 
 
@@ -41,6 +53,58 @@ def test_foreign_etf_not_in_candidates():
         df.loc[df["code"] == "900009", ["name", "index_name"]] = ["통안채1년", "KIS 통안채 1년"]
         return df
     assert FE.etf_eligible(load_etf(tw), D1) == ["900001", "900010"]
+
+
+def test_same_index_tail_variants_keep_one():
+    for tail in ("가짜지수1 TR", "가짜지수1(TR)", "가짜지수1 지수", "가짜지수1(총수익)", "가짜지수1 PR", "가짜 지수1"):
+        def tw(df, tail=tail):
+            df.loc[df["code"] == "900002", "index_name"] = tail
+            return df
+        assert FE.etf_eligible(load_etf(tw), D1) == ["900001", "900008", "900009", "900010"], tail   # 900001이 거래대금 1위 하나만
+    def sector(df):
+        df.loc[df["code"] == "900001", "index_name"] = "코스피 200 건설"
+        df.loc[df["code"] == "900002", "index_name"] = "코스피 200 TR"      # K의 TR → 제외
+        return df
+    assert FE.etf_eligible(load_etf(sector), D1) == ["900001", "900008", "900009", "900010"]
+
+
+def _rename_stock(code, before, after, since):
+    def tw(df):
+        df = df.copy()
+        df["name"] = df["name"].astype(object)
+        m = df["code"] == code
+        df.loc[m & (df["date"] <= since), "name"] = before
+        df.loc[m & (df["date"] > since), "name"] = after
+        return df
+    return tw
+
+
+def test_name_change_after_d_does_not_change_candidates():
+    base = FE.stock_candidates(load_stock(), D0, 10)
+    assert "900100" in base
+    for after in ("가짜리츠", "가짜제1호스팩", "가짜기업인수목적"):                   # 보통 → 스팩·리츠: 결정일 뒤 이름은 D0 후보를 못 바꾼다
+        st = load_stock(_rename_stock("900100", "가짜종목A", after, D0))
+        assert FE.stock_candidates(st, D0, 10) == base, after
+        assert "900100" not in FE.stock_candidates(st, D1, 10)                       # 뒤 결정일엔 그 이름을 쓴다
+    st = load_stock(_rename_stock("900100", "가짜제1호스팩", "가짜합병기업", D0))     # 스팩 → 보통: D0엔 스팩이라 후보 아님
+    assert "900100" not in FE.stock_candidates(st, D0, 10)
+    assert "900100" in FE.stock_candidates(st, D1, 10)
+    st = load_stock(_rename_stock("900100", "가짜제1호스팩", "가짜합병기업", pd.Timestamp("2013-06-27")))   # 당일(D0) 이름 = 합병 이름 → 후보
+    assert "900100" in FE.stock_candidates(st, D0, 10)
+
+
+def test_meritz_is_common_but_real_reit_is_not():
+    for nm in ("메리츠금융지주", "메리츠화재", "메리츠증권"):
+        st = load_stock(_rename_stock("900100", nm, nm, D0))
+        assert FE.stock_candidates(st, D0, 1) == ["900100"], nm                      # 시총 1위 보통주가 후보 1위
+    for nm in ("가짜리츠", "롯데리츠", "가짜제3호스팩", "가짜기업인수목적3호"):
+        st = load_stock(_rename_stock("900100", nm, nm, D0))
+        assert "900100" not in FE.stock_candidates(st, D0, 10), nm
+
+
+def test_blank_name_stock_is_not_candidate():
+    st = load_stock(_rename_stock("900100", "", "", D0))
+    assert "900100" not in FE.stock_candidates(st, D0, 10)
 
 
 # ---------------------------------------------------------------- 분배금(15차 규칙): 합성 ETF 한 개

@@ -406,7 +406,9 @@ def etf_eligible(etf: dict, d) -> list[str]:
     """결정일 d의 한국 주식형 ETF 후보(d까지의 값만): 상장 1년 이상(처음 본 날 기준) · d에 거래 · 60거래일 거래대금 중앙값 5천만 원 이상 ·
     레버리지·인버스·환헤지·채권·원자재·해외지수 이름 제외 · 코스피200 지수(K 후보와 같음) 제외 ·
     같은 기초지수는 위 조건을 통과한 것 중 거래대금 중앙값 1위 하나(같으면 코드순). 기초지수가 비면 혼자 한 묶음."""
+    from quant.forecast import round15 as R15
     from quant.lab.track import kr as KR
+    K_KEYS = {R15.index_key(k) for k in KR.K_INDEX_NAMES}
     days = pd.DatetimeIndex(etf["dates"])
     i = _pos_le(days, d)
     if i < 0:
@@ -420,9 +422,10 @@ def etf_eligible(etf: dict, d) -> list[str]:
     groups: dict[str, list] = {}
     for c in ok.index[ok.to_numpy(bool)]:
         n, ix = names.get(c), idxn.get(c)
-        if KR.excluded_etf(n, ix) or KR._norm(ix) in KR.K_INDEX_NAMES:
+        key = R15.index_key(ix)                                  # TR·PR·총수익·'지수' 꼬리만 다른 같은 지수는 한 묶음
+        if KR.excluded_etf(n, ix) or key in K_KEYS:
             continue
-        key = KR._norm(ix) or f"#{c}"
+        key = key or f"#{c}"
         groups.setdefault(key, []).append(c)
     return sorted(min(g, key=lambda c: (-float(med[c]), str(c))) for g in groups.values())
 
@@ -430,11 +433,14 @@ def etf_eligible(etf: dict, d) -> list[str]:
 def stock_candidates(stock: dict, d, n: int = 200) -> list[str]:
     """결정일 d의 한국 주식 후보: d까지 마지막 한국 거래일의 종가 시가총액 상위 n(보통주, 그날 종가 줄이 있는 상장폐지 예정 종목 포함, 거래정지 제외).
     같은 시총이면 코드순. 시총 없음·0 이하는 뺀다."""
+    from quant.lab.track import kr as KR
     p = stock["panel"]
     i = _pos_le(p.dates, d)
     if i < 0:
         return []
-    ok = p.traded.iloc[i] & p.listed.iloc[i] & p.common.reindex(p.codes).fillna(False)
+    nm =stock["name"].iloc[i]
+    common = pd.Series([KR.is_common_name(c, nm.get(c)) for c in p.codes], index=p.codes)
+    ok = p.traded.iloc[i] & p.listed.iloc[i] & common
     mc = p.mcap.iloc[i].where(ok)
     mc = mc[mc > 0].dropna()
     order = sorted(mc.index, key=lambda c: (-float(mc[c]), str(c)))
