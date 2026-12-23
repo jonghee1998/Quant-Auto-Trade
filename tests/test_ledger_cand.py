@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from quant.forecast import ledger_cand as L
+from quant.forecast import live_guard as G
 from quant.forecast import round10 as R10
 
 
@@ -182,3 +183,121 @@ def test_holiday_repeat_rows_are_not_trading_days(monkeypatch):
     assert f"{L.ROOT}/2026-12-31.json" not in st.j and "2026-12-31" not in st.j[f"{L.ROOT}/index.json"]["days"]
     assert st.j[f"{L.ROOT}/2026-12-30.json"]["rules"]["C1_JAN"] == {"오늘": "TEST02", "내일": "TEST05"}
     assert st.j[f"{L.ROOT}/2027-01-04.json"]["rules"]["C1_JAN"]["오늘"] == "TEST05"
+
+
+def _k_drop(monkeypatch, last):
+    """K가 2026-11 중순에 40% 떨어진다 → 11월 결정은 0.8, 12월 결정은 0.2(정하면 K 몫이 반드시 바뀌는 자료)."""
+    kd = pd.bdate_range("2024-01-01", last)
+    k = pd.Series(np.linspace(300, 420, len(kd)), index=kd) * np.where(kd >= "2026-11-16", 0.6, 1.0)
+    monkeypatch.setattr(R10, "kodex_k", lambda idx, etf: (k, {}))
+
+
+def _b1(st, d):
+    return st.j[f"{L.ROOT}/{pd.Timestamp(d).date()}.json"]["rules"]["B1_TILT"]
+
+
+# 12월 달말 결정에 쓰는 달은 2026-11·2025-12. 각 달 마지막 한국 거래일(2026-11-30·2025-12-30)의 U는 그 앞 미국 날(2026-11-27·2025-12-29) 종가다.
+@pytest.mark.parametrize("gap", ["2026-11-27", "2025-12-29", "달력에 2025-12 없음"])
+def test_tilt_pending_when_us_close_missing_in_decision_months(monkeypatch, gap):
+    days = _days("2026-12-03", "2026-12-30")
+    _k_drop(monkeypatch, days[-1])
+    ok, st = St(), St()
+    L.record(_inputs(days), [NAMES, NAMES], ok, log=lambda *_: None)
+    assert _b1(ok, "2026-12-30")["내일 K 몫"] == 0.2 and not _b1(ok, "2026-12-30")["결정 미룸"]
+    inp = _inputs(days)
+    if gap.startswith("달력"):
+        inp.idx = inp.idx[inp.idx["date"].dt.strftime("%Y-%m") != "2025-12"]
+    else:
+        inp.spy = inp.spy.drop(pd.Timestamp(gap))                              # 뒤 날 값은 있다(수집 구멍)
+    L.record(inp, [NAMES, NAMES], st, log=lambda *_: None)
+    r = _b1(st, "2026-12-30")
+    assert r["결정 미룸"] is True and r["오늘 K 몫"] == r["내일 K 몫"] == 0.8
+    assert not r["내일 맞춤"] and not r["늦게 정함"] and r["12-1 차이"] is None
+    assert st.j[f"{L.ROOT}/index.json"]["state"]["B1_TILT"]["정한 달"] == "2026-11"
+
+
+def test_non_decision_days_written_even_if_us_late(monkeypatch):
+    days = _days("2026-12-03", "2026-12-29")                                    # 달 마지막 거래일(12-30) 전까지
+    _k_drop(monkeypatch, days[-1])
+    ok, st = St(), St()
+    L.record(_inputs(days), [NAMES, NAMES], ok, log=lambda *_: None)
+    inp = _inputs(days)
+    inp.spy = inp.spy[inp.spy.index <= "2026-12-04"]
+    s = L.record(inp, [NAMES, NAMES], st, log=lambda *_: None)
+    assert s["적음"] == len(days) - 1 and s["마지막 날"] == "2026-12-29" and "결정 미룸" not in s
+    assert not any(_b1(st, d)["결정 미룸"] for d in days[1:])
+    assert all(_b1(st, d) == _b1(ok, d) for d in days[1:])
+
+
+def test_summary_shows_pending_month_until_decided(monkeypatch):
+    days = _days("2026-12-03", "2027-01-08")
+    _k_drop(monkeypatch, days[-1])
+
+    def go(st, upto, hole):
+        inp, logs = _inputs(days), []
+        inp.etf = inp.etf[inp.etf["date"] <= pd.Timestamp(upto)]                # 같은 시세, ETF 날만 upto까지
+        if hole:
+            inp.spy = inp.spy.drop(pd.Timestamp("2026-11-27"))
+        return L.record(inp, [NAMES, NAMES], st, log=logs.append), logs
+
+    st, line = St(), "후보 장부: 2026-12 결정 미룸 유지"
+    s0, _ = go(st, "2026-12-30", True)
+    assert _b1(st, "2026-12-30")["결정 미룸"] and "결정 미룸" not in s0           # 달말 당일: 정한 달(11월) = 마지막 날 달 − 1 → 아직 밀린 것이 아니다
+    s1, log1 = go(st, "2027-01-06", True)
+    assert s1["적음"] == 3 and s1["결정 미룸"] == "2026-12" and log1.count(line) == 1
+    s2, log2 = go(st, "2027-01-06", True)
+    assert s2["적음"] == 0 and s2["결정 미룸"] == "2026-12" and log2.count(line) == 1   # 새로 적은 날이 없어도 표시가 이어진다
+    assert not any("TEST0" in x or "K 몫" in x or "0.8" in x or "0.2" in x for x in log1 + log2)
+    s3, log3 = go(st, "2027-01-08", False)                                      # 자료가 옴
+    assert _b1(st, "2027-01-07")["늦게 정함"] and _b1(st, "2027-01-07")["내일 K 몫"] == 0.2
+    assert s3["적음"] == 2 and "결정 미룸" not in s3 and not any("결정 미룸" in x for x in log3)
+    s4, log4 = go(St(), "2027-01-08", False)                                    # 미룸 없는 정상 자료
+    assert s4["마지막 날"] == "2027-01-08" and "결정 미룸" not in s4 and not any("결정 미룸" in x for x in log4)
+    assert set(st.j[f"{L.ROOT}/index.json"]) == {"version", "start", "days", "picks", "state"}   # index 모양 그대로
+
+
+def test_exit_code_follows_pending_decision(monkeypatch):
+    """미룸이 남은 실행은 새로 적은 날이 없어도 종료 코드 1, 자료가 와서 늦게 정한 실행은 0."""
+    days = _days("2026-12-03", "2027-01-08")
+    _k_drop(monkeypatch, days[-1])
+    st = St()
+
+    def go(upto, hole):
+        inp = _inputs(days)
+        inp.etf = inp.etf[inp.etf["date"] <= pd.Timestamp(upto)]
+        if hole:
+            inp.spy = inp.spy.drop(pd.Timestamp("2026-11-27"))
+        s = L.record(inp, [NAMES, NAMES], st, log=lambda *_: None)
+        return s, G.exit_code(s, L.START, pd.Timestamp(upto) + pd.Timedelta(days=1), log=lambda *_: None)
+
+    s1, c1 = go("2027-01-06", True)
+    assert s1["적음"] > 0 and s1["결정 미룸"] == "2026-12" and c1 == 1
+    s2, c2 = go("2027-01-06", True)
+    assert s2["적음"] == 0 and s2["결정 미룸"] == "2026-12" and c2 == 1
+    s3, c3 = go("2027-01-08", False)
+    assert _b1(st, "2027-01-07")["늦게 정함"] and s3["적음"] == 2 and c3 == 0
+
+
+def test_cand_record_without_state_reports_reason(monkeypatch):
+    """상태 없는 기록을 만나면 앞서 되살린 날의 index만 저장하고 '이유'를 돌려준다(그 뒤 날은 적지 않는다)."""
+    days = _days("2026-12-03", "2026-12-14")
+    _k_full(monkeypatch, days[-1])
+    st, inp = St(), _inputs(days)
+    early = _inputs(days)
+    early.etf = early.etf[early.etf["date"] <= pd.Timestamp("2026-12-08")]
+    L.record(early, [NAMES, NAMES], st, log=lambda *_: None)
+    del st.j[f"{L.ROOT}/index.json"], st.j[f"{L.ROOT}/2026-12-08.json"]["state_after"]
+    files = dict(st.j)
+    s = L.record(inp, [NAMES, NAMES], st, log=lambda *_: None)
+    assert s["이유"] == "기록에 상태 없음" and s["적음"] == 0 and s["마지막 날"] == "2026-12-07"
+    assert st.j[f"{L.ROOT}/index.json"]["days"] == ["2026-12-04", "2026-12-07"]
+    assert {k: v for k, v in st.j.items() if not k.endswith("index.json")} == files
+
+
+def test_pending_month_without_state_or_days():
+    st = {"B1_TILT": {"K 몫": 0.5, "정한 달": "2026-10"}}
+    assert L.pending_month({"state": st, "days": ["2026-12-04"]}) == "2026-11"
+    assert L.pending_month({"state": st, "days": ["2026-11-30"]}) is None         # 정한 달 = 마지막 날 달 − 1
+    for ix in ({}, {"state": st}, {"state": st, "days": []}, {"days": ["2026-12-04"]}, {"state": {}, "days": ["2026-12-04"]},
+               {"state": None, "days": None}):
+        assert L.pending_month(ix) is None

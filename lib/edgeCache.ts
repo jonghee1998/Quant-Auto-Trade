@@ -7,7 +7,7 @@ import { memo } from './memo';
 export const SHARED_TTL_MS = 600_000;
 
 // 담는 값의 타입(MarketData·Detail·EventData·Filing)을 바꾸면 SHAPE를 올린다 — 배포 직후 옛 모양이 새 화면에 섞이지 않게.
-const SHAPE = 'v1';
+const SHAPE = 'v2';
 const cacheUrl = (key: string) => `http://cache.local/quant-auto-trade/${SHAPE}/${encodeURIComponent(key)}`;
 
 type Stamped<T> = { at: number; value: T };

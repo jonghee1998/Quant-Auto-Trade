@@ -32,6 +32,24 @@ export function tone(v: Num): 'up' | 'down' | 'flat' {
   return v > 0 ? 'up' : 'down';
 }
 
+/** '왜 올랐나' 제목: 오르면 up, 내리면 down, 0·빈 값·NaN은 flat(움직였다고만 말함). */
+export function whyTitle(v: Num, up: string, down: string, flat: string): string {
+  if (!ok(v) || v === 0) return flat;
+  return v > 0 ? up : down;
+}
+
+/** 종목 상세의 기준일: 그 종목의 마지막 시세 날짜(YYYY-MM-DD)가 있으면 그것, 없으면 date, 둘 다 없으면 —. */
+export function asOfText(asOf: unknown, date: string | undefined): string {
+  if (typeof asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(asOf)) return asOf;
+  return date || '—';
+}
+
+/** '조금 불안' 표시: VIX 20 이상·VKOSPI 25 이상이고 오늘 변화가 있을 때만(변화 없음 = 새 값 대기 = 멈춘 값). */
+export function isWarnLevel(id: string, value: Num, change: Num): boolean {
+  if (!ok(value) || !ok(change)) return false;
+  return (id === 'vix' && value >= 20) || (id === 'vkospi' && value >= 25);
+}
+
 /** 오늘 변화가 평소 하루 움직임(표준편차) 대비 큰지: |z| ≥ 2 → 큰 움직임. */
 export function moveLabel(change: Num, dailyStd: Num): '평소 수준' | '큰 움직임' | '—' {
   if (!ok(change) || !ok(dailyStd) || dailyStd <= 0) return '—';

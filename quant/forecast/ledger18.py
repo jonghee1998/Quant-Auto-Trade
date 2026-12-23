@@ -22,6 +22,7 @@ import pandas as pd
 
 from . import round10 as R10
 from . import round18 as R18
+from .live_guard import exit_code
 
 VERSION = "v1"
 ROOT = f"ledger/r18/{VERSION}"
@@ -142,7 +143,7 @@ def record(k: R18.KData, store, *, sha: str = "", log=print) -> dict:
 def load_k(store) -> R18.KData | None:
     """kr/etf_all(2026-12-02까지) + kr/etf(그 뒤 미국 주식 ETF 매일), 한국 달력. 분배 대리 없음(종가만)."""
     from quant.kr import krx_index as KI
-    etf = pd.concat([KI.load(store, "etf_all"), KI.load(store, "etf")], ignore_index=True)
+    etf = pd.concat([KI.load(store, "etf_all", strict=True), KI.load(store, "etf", strict=True)], ignore_index=True)
     if etf.empty:
         return None
     etf["date"] = pd.to_datetime(etf["date"])
@@ -150,7 +151,7 @@ def load_k(store) -> R18.KData | None:
     for c in ("volume",):
         if c not in etf:
             etf[c] = np.nan
-    cal = R10.kr_calendar(KI.load(store, "idx"), etf)
+    cal = R10.kr_calendar(KI.load(store, "idx", strict=True), etf)
     end = pd.Timestamp.today().normalize()
     return R18.build_k(etf, cal, {}, end=end)
 
@@ -158,16 +159,19 @@ def load_k(store) -> R18.KData | None:
 def main() -> int:
     from quant.dl.store import R2, configured
     if not configured():
-        print("R2 키 없음 → 건너뜀")
-        return 0
-    store = R2()
-    k = load_k(store)
-    if k is None:
-        print("18차 K1 장부: ETF 자료 없음 → 건너뜀")
-        return 0
-    sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
-    record(k, store, sha=sha)
-    return 0
+        print("18차 K1 장부: R2 키 없음 → 장부를 적지 못함")
+        return 1
+    try:
+        store = R2()
+        k = load_k(store)
+        if k is None:
+            print("18차 K1 장부: ETF 자료 없음 → 장부를 적지 못함")
+            return 1
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        return exit_code(record(k, store, sha=sha), START)
+    except Exception as e:  # noqa: BLE001 — 메시지에 종목 코드·자료 이름이 들어갈 수 있어 종류 이름만 찍는다
+        print(f"18차 K1 장부: 실패({type(e).__name__})")
+        return 1
 
 
 if __name__ == "__main__":

@@ -52,3 +52,40 @@ test('좁은 칸용 짧은 이름', async () => {
   assert.equal(shortName('VIX (불안 지수)'), 'VIX');
   assert.equal(shortName('미국'), '미국');
 });
+
+test('whyTitle: 올랐으면 up, 내렸으면 down, 0·빈 값·NaN은 flat', async () => {
+  const { whyTitle } = await import('../lib/format.ts');
+  assert.equal(whyTitle(1.2, 'U', 'D', 'F'), 'U');
+  assert.equal(whyTitle(-0.1, 'U', 'D', 'F'), 'D');
+  for (const v of [0, null, undefined, NaN]) assert.equal(whyTitle(v, 'U', 'D', 'F'), 'F');
+});
+
+test('asOfText: 종목 날짜가 있으면 그것, 아니면 date, 둘 다 없으면 —', async () => {
+  const { asOfText } = await import('../lib/format.ts');
+  assert.equal(asOfText('2026-01-05', '2026-01-06'), '2026-01-05');
+  assert.equal(asOfText(undefined, '2026-01-06'), '2026-01-06');
+  assert.equal(asOfText(123, '2026-01-06'), '2026-01-06');
+  assert.equal(asOfText('엉뚱', '2026-01-06'), '2026-01-06');
+  assert.equal(asOfText(undefined, undefined), '—');
+});
+
+test('isWarnLevel: 새 값 대기(change 없음)·기준 미만·다른 지표는 false', async () => {
+  const { isWarnLevel } = await import('../lib/format.ts');
+  assert.equal(isWarnLevel('vix', 25, 0.5), true);
+  assert.equal(isWarnLevel('vix', 25, null), false);
+  assert.equal(isWarnLevel('vix', 19.9, 0.5), false);
+  assert.equal(isWarnLevel('vkospi', 25, -1), true);
+  assert.equal(isWarnLevel('vkospi', 25, null), false);
+  assert.equal(isWarnLevel('vkospi', 24, 1), false);
+  assert.equal(isWarnLevel('spx', 99, 1), false);
+  assert.equal(isWarnLevel('vix', null, 1), false);
+});
+
+test('화면 원문: 새 판단 함수를 쓰고 옛 식이 없다', async () => {
+  const fs = await import('node:fs');
+  const r = (p) => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
+  const stock = r('app/stock/[code]/page.tsx'), ind = r('app/indicator/[id]/page.tsx'), home = r('app/page.tsx');
+  for (const s of [stock, ind]) { assert.ok(!s.includes('?? 0) >= 0 ?')); assert.ok(s.includes('whyTitle(')); }
+  assert.ok(stock.includes('asOfText(det?.asOf, det?.date)'));
+  assert.ok(home.includes('isWarnLevel(') && !home.includes('(q.value ?? 0) >= 20'));
+});
