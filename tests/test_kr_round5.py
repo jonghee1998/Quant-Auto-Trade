@@ -249,11 +249,18 @@ class FakeLedgerDb:
         elif "like" in q:
             pre = args[0].replace("!_", "_").rstrip("%")
             self._out = sorted({(r["strategy"],) for r in self.rows if r["strategy"].startswith(pre)})
+        elif q.startswith("select count(*)"):                           # DbRegistry.trials()
+            self._out = [(sum(1 for r in self.rows if r["strategy"] == args[0] and not r.get("final", False)),)]
+        elif q.startswith("select exists"):                             # DbRegistry.has_final()
+            self._out = [(any(r["strategy"] == args[0] and r.get("final", False) for r in self.rows),)]
         else:                                                           # DbRegistry.all()
             self._out = [(r["strategy"], "", "{}", r.get("period", "oos"), "", "", "{}", r.get("final", False), 1, None) for r in self.rows]
 
     def fetchall(self):
         return self._out
+
+    def fetchone(self):
+        return self._out[0]
 
     def commit(self):
         self.commits += 1
