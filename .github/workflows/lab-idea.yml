@@ -60,6 +60,9 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         if: steps.gate.outputs.run == 'true'
         continue-on-error: true
+        env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 읽은 내용을 1시간 대신 5분만 보관(값이 싸짐, 답은 같음). tests/workflow-ai-cost.test.mjs가 지킴
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -80,7 +83,22 @@ jobs:
           claude_args: >-
             --max-turns 30
             ${{ steps.gate.outputs.args }}
+            --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
+      - name: AI 사용량 기록 (lab-idea-review)
+        id: tokens
+        if: always() && steps.gate.outputs.run == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-idea-review "$RUNNER_TEMP/claude-execution-output.json"
+      - name: AI 사용량 올리기
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Post review
         if: steps.gate.outputs.run == 'true'
         env:
@@ -146,6 +164,9 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         if: steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
         continue-on-error: true
+        env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 읽은 내용을 1시간 대신 5분만 보관(값이 싸짐, 답은 같음). tests/workflow-ai-cost.test.mjs가 지킴
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -159,7 +180,22 @@ jobs:
           claude_args: >-
             --max-turns 30
             ${{ steps.gate.outputs.args }}
+            --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
+      - name: AI 사용량 기록 (lab-idea-plan)
+        id: tokens
+        if: always() && steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-idea-plan "$RUNNER_TEMP/claude-execution-output.json"
+      - name: AI 사용량 올리기
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Open plan Issue (owner token)
         if: steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
         env:
@@ -208,6 +244,9 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         if: steps.gate.outputs.run == 'true'
         continue-on-error: true
+        env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 읽은 내용을 1시간 대신 5분만 보관(값이 싸짐, 답은 같음). tests/workflow-ai-cost.test.mjs가 지킴
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -218,7 +257,22 @@ jobs:
           claude_args: >-
             --max-turns 30
             ${{ steps.gate.outputs.args }}
+            --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
+      - name: AI 사용량 기록 (lab-idea-auto)
+        id: tokens
+        if: always() && steps.gate.outputs.run == 'true'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-idea-auto "$RUNNER_TEMP/claude-execution-output.json"
+      - name: AI 사용량 올리기
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Open idea Issues (owner token → review runs)
         if: steps.gate.outputs.run == 'true'
         env:
