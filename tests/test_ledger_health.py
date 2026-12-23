@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from quant.forecast import ledger10, ledger16, ledger18, ledger_cand
 from quant.forecast import ledger_health as H
@@ -313,20 +314,47 @@ def test_monthly_overdue_exception_hidden(monkeypatch):
     assert code == 1 and "SECRET-TEXT" not in text and "kr 점검 실패 (ValueError)" in text
 
 
-def test_run_missing_year_parquet_fails_calendar(monkeypatch):
-    patch_starts(monkeypatch)
+class FrameSt(St):
+    """합성 parquet(가짜 줄)을 주되 gone 에 든 보관 이름의 해 파일만 없다."""
+    def __init__(self, files, gone=()):
+        super().__init__(files)
+        self.gone = set(gone)
+
+    def get_frame(self, k):
+        what = k.split("/")[1]
+        if what in self.gone:
+            return None
+        n = len(CAL)
+        if what == "idx":
+            return pd.DataFrame({"date": list(CAL), "code": "TEST01", "close": 1.0})
+        return pd.DataFrame({"date": list(CAL), "code": "069500", "name": "가짜종목A",
+                             "close": [100.0 + i for i in range(n)], "value": 1000.0})
+
+
+def _cal_store():
     j = kr_store(rec=("2027-01", "2027-02", "2027-03"))
     for w in ("idx", "etf_all", "etf"):
-        j[f"kr/{w}/manifest.json"] = {"2027-01": 5}   # 목록에는 있는데 parquet 없음
+        j[f"kr/{w}/manifest.json"] = {"2027-01": 5}   # 목록에는 있는데 parquet 은 gone 이 정함
+    return j
 
-    class NoFrame(St):
-        def get_frame(self, k):
-            return None
 
+@pytest.mark.parametrize("gone", [("idx",), ("etf",), ("etf_all",), ("idx", "etf_all", "etf")])
+def test_run_missing_year_parquet_fails_calendar(monkeypatch, gone):
+    patch_starts(monkeypatch)
     out = []
-    code = H.run(NoFrame(j), TODAY, log=out.append)
+    code = H.run(FrameSt(_cal_store(), gone), TODAY, log=out.append)
     assert code == 1 and "달력 만들기 실패 (RuntimeError)" in out[0]
     assert out[-1].startswith("kr ok") and len(out) == 2
+
+
+def test_run_calendar_ok_when_all_year_parquets_present(monkeypatch):
+    patch_starts(monkeypatch)
+    j = _cal_store()
+    j.update(full_store())
+    out = []
+    code = H.run(FrameSt(j), TODAY, log=out.append)
+    assert code == 0 and not any("달력 만들기 실패" in ln for ln in out)
+    assert any(" ok " in ln for ln in out[:4])
 
 
 def test_monthly_ignores_non_month_keys(monkeypatch):
