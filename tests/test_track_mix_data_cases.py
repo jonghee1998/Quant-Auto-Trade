@@ -39,12 +39,84 @@ EXCLUDED = [  # (이름, 기초지수, 제외해야 하나)
     ("가짜 S&P코리아", "S&P 코리아 지수", False),
     ("가짜 코스닥글로벌 레버리지", "코스닥 글로벌 지수", True), ("가짜 S&P코리아 (H)", "S&P Korea Index", True),
     ("가짜 코스닥글로벌 채권", "코스닥 글로벌 지수", True), ("가짜 미국 S&P Korea", "S&P Korea Index", True),
+    ("가짜", "KOSDAQ Global Index", False), ("가짜", "S&P Global Index", True), ("가짜", "가짜 글로벌 지수", True),
+    # '커뮤니케이션' 안의 '니케이'
+    ("가짜 200 커뮤니케이션서비스", "코스피 200 커뮤니케이션서비스", False), ("가짜", "코스닥 150 커뮤니케이션서비스", False),
+    ("가짜 니케이225", "가짜지수", True), ("가짜", "니케이 225", True), ("가짜", "Nikkei 225", True),
+    ("가짜 미국 커뮤니케이션", "가짜지수", True), ("가짜 커뮤니케이션", "니케이 커뮤니케이션", True),
+    # 지수 회사 이름: 한국 표시가 있으면 국내, 없거나 해외 지수 번호·'한국 제외'면 해외
+    ("가짜", "Dow Jones Korea Titans 30", False), ("가짜 다우존스코리아", "Dow Jones Sustainability Korea Index", False),
+    ("가짜 탄소효율", "KRX/S&P 탄소효율 지수", False), ("가짜 S&P로우볼", "S&P Korea Low Volatility Index", False),
+    ("가짜", "Dow Jones Index Korea", False), ("가짜", "S&P Index-Korea", False), ("가짜 파인애플", "가짜지수", False), ("가짜 애플밸류체인", "가짜지수", True),
+    ("가짜", "가짜 금융 채널", False), ("가짜", "가짜 특수 채널", False),
+    ("가짜", "FTSE Russell Korea", False), ("가짜", "Dow Jones U.S. Dividend 100", True), ("가짜 다우존스30", "가짜지수", True),
+    ("가짜 한국", "S&P 500", True), ("가짜", "KRX S&P 500", True), ("가짜 코리아", "S&P Select Sector", True), ("가짜 한국", "러셀 2000", True),
+    ("가짜", "S&P Developed Ex-Korea LargeMidCap", True), ("가짜", "S&P Developed ex Korea", True), ("가짜", "S&P 선진 한국 제외", True),
+    ("가짜", "KRX CSI 한중 반도체", True), ("가짜", "Dow Jones Asia Select Korea", True),
+    ("가짜 중국소비테마", "FnGuide 중국내수테마 지수", False), ("가짜 중국소비", "CSI 300", True), ("가짜 중국소비테마", "가짜 차이나 지수", True),
+    # 공백을 지우면 다른 낱말이 되는 국내 이름 ↔ 그 낱말의 진짜 뜻
+    ("가짜", "가짜 유통 화장품", False), ("가짜", "가짜 교통 화물", False), ("가짜", "가짜 통화 지수", True),
+    ("가짜", "가짜 교통 안전", False), ("가짜", "KIS 통안 1년", True),
+    ("가짜", "가짜 병원 유통", False), ("가짜", "가짜 자원 유틸리티", False), ("가짜 원유선물", "WTI 원유", True),
+    ("가짜 메리츠그룹", "가짜 메리츠그룹 지수", False), ("가짜 부동산리츠", "가짜지수", True),
+    ("가짜 아시아나그룹", "가짜 Asiana 지수", False), ("가짜 아시아", "가짜지수", True), ("가짜", "Asia Select", True),
+    ("가짜", "가짜 할인 도소매", False), ("가짜 인도", "가짜지수", True), ("가짜", "가짜 Neuro Bio", False), ("가짜", "EURO STOXX 50", True),
+    ("가짜", "Solactive Pan European Select", True), ("가짜", "Hang Seng Index", True), ("가짜 엔비디아밸류체인", "가짜지수", True),
+    ("가짜", "가짜 종합 채널", False), ("가짜", "KIS 종합채 지수", True),
+    # '채권' 글자가 없는 채권 표기
+    ("가짜 전단채", "가짜지수", True), ("가짜 우량단기사채", "가짜지수", True), ("가짜 국고30년", "가짜지수", True),
+    ("가짜 신종자본증권", "가짜지수", True), ("가짜 한국 고배당", "가짜 한국고배당 지수", False), ("가짜 한국 국고10년", "가짜지수", True),
 ]
 
 
 @pytest.mark.parametrize("name,index,want", EXCLUDED)
 def test_excluded_etf_table(name, index, want):
     assert KR.excluded_etf(name, index) is want
+
+
+SECTORS = {  # 공개된 국내 업종·규모·테마 지수 이름(지수 이름만 — 종목 아님)
+    "코스피 200": ("커뮤니케이션서비스", "건설", "중공업", "철강/소재", "에너지/화학", "정보기술", "금융", "생활소비재", "경기소비재", "산업재", "헬스케어",
+                "중소형주", "초대형제외 지수", "가치저변동성", "고배당지수", "동일가중지수", "ESG 지수"),
+    "코스닥 150": ("커뮤니케이션서비스", "소재", "산업재", "필수소비재", "자유소비재", "헬스케어", "금융", "정보기술", "바이오테크", "거버넌스"),
+    "KRX": ("자동차", "반도체", "헬스케어", "은행", "에너지화학", "철강", "방송통신", "미디어통신", "건설", "증권", "기계장비", "보험", "운송",
+            "경기소비재", "필수소비재", "정보기술", "유틸리티", "K콘텐츠", "미디어&엔터테인먼트", "300", "BBIG K-뉴딜", "2차전지 K-뉴딜",
+            "바이오 K-뉴딜", "인터넷 K-뉴딜", "게임 K-뉴딜", "기후변화 솔루션지수"),
+    "코스피": ("100", "50", "대형주", "중형주", "배당성장 50", "고배당 50", "우선주 지수", "음식료·담배", "섬유·의류", "종이·목재", "화학", "제약",
+             "비금속", "금속", "기계·장비", "전기·전자", "의료·정밀기기", "운송장비·부품", "유통", "전기·가스", "건설", "운송·창고", "통신", "금융",
+             "증권", "보험", "일반서비스", "부동산", "IT 서비스", "오락·문화"),
+}
+
+
+def test_domestic_sector_index_names_are_not_excluded():
+    names = [f"{fam} {s}" for fam, ss in SECTORS.items() for s in ss]
+    assert [n for n in names if KR.excluded_etf(f"가짜 {n}", n)] == []
+    assert [n for n in names if KR.excluded_etf("가짜", n.replace("코스피", "KOSPI").replace("코스닥", "KOSDAQ"))] == []
+    assert [n for n in names if not KR.excluded_etf(f"가짜 {n} 레버리지", n) or not KR.excluded_etf(f"가짜 미국 {n}", n)] == []
+
+
+def test_excluded_etf_blank_inputs():
+    for blank in ("", "   ", None, float("nan")):
+        assert KR.excluded_etf(blank, blank) is False
+        assert KR.excluded_etf(blank, "니케이 225") is True and KR.excluded_etf("가짜 미국", blank) is True
+
+
+def test_communication_sector_etf_stays_candidate():
+    def tw(df):
+        df.loc[df["code"] == "900009", ["name", "index_name"]] = ["가짜 200 커뮤니케이션서비스", "코스피 200 커뮤니케이션서비스"]
+        return df
+    assert FE.etf_eligible(load_etf(tw), D1) == ["900001", "900008", "900009", "900010"]
+
+
+def test_etf_name_change_after_d_does_not_change_candidates():
+    old, new = ["가짜 업종", "코스피 200 커뮤니케이션서비스"], ["가짜 니케이225", "니케이 225"]
+    for before, after, at_d0, at_d1 in ((old, new, True, False), (new, old, False, True)):
+        def tw(df, before=before, after=after):
+            m = df["code"] == "900009"
+            df.loc[m & (df["date"] <= D0), ["name", "index_name"]] = before
+            df.loc[m & (df["date"] > D0), ["name", "index_name"]] = after
+            return df
+        e = load_etf(tw)
+        assert ("900009" in FE.etf_eligible(e, D0)) is at_d0 and ("900009" in FE.etf_eligible(e, D1)) is at_d1
 
 
 def test_foreign_etf_not_in_candidates():

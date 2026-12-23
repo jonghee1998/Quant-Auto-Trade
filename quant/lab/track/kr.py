@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -104,13 +106,27 @@ ETF_EXCLUDE_WORDS = ("레버리지", "인버스", "2X", "3X", "(H)", "커버드"
                      "골드", "금현물", "은선물", "원유", "구리", "달러", "엔선물", "통화", "REIT", "리츠",
                      "은행채", "금융채", "국공채", "특수채", "공사채", "단기채", "중기채", "장기채", "물가채", "종합채", "크레딧", "하이일드",   # 채권 표기
                      "양도성예금", "CD금리", "CD91", "SOFR", "TDF", "TRF", "TARGETDATE", "혼합", "자산배분", "멀티에셋",                    # 단기금융·혼합형
-                     "농산물", "원자재", "상품선물")                                                                                        # 원자재
-DOMESTIC_PHRASES = ("코스닥글로벌", "S&PKOREA", "S&P코리아")   # 해외 낱말이 부분 글자로 들어 있어도 국내 종목 지수 — 해외 검사 전에 지운다(제외 낱말은 이 앞에서 따로 검사)
-FOREIGN_WORDS = ("미국", "나스닥", "NASDAQ", "S&P", "다우존스", "DOWJONES", "RUSSELL", "러셀", "PHLX", "필라델피아",
-                 "중국", "차이나", "CHINA", "CHINEXT", "CSI", "항셍", "홍콩", "일본", "JAPAN", "JPX", "니케이", "NIKKEI", "TOPIX", "인도", "INDIA", "베트남", "VIETNAM",
-                 "유럽", "EURO", "독일", "선진국", "신흥국", "이머징", "EMERGING", "MSCIEM", "MSCIACWI", "글로벌", "GLOBAL", "WORLD", "월드", "대만", "TAIWAN",
+                     "농산물", "원자재", "상품선물",                                                                                        # 원자재
+                     "전단채", "사채", "국고", "신종자본")                                                                                   # '채권' 글자가 없는 채권 표기
+BRAND_WORDS = ("S&P", "다우존스", "DOWJONES", "RUSSELL", "러셀")   # 지수 회사 이름: 한국 표시(KOREA_RE)가 있으면 국내 지수, 없으면 해외 지수
+FOREIGN_WORDS = ("미국", "나스닥", "NASDAQ", "PHLX", "필라델피아",
+                 "중국", "차이나", "CHINA", "CHINEXT", "CSI", "항셍", "HANGSENG", "홍콩", "HONGKONG", "일본", "JAPAN", "JPX", "니케이", "NIKKEI", "TOPIX", "인도", "INDIA", "베트남", "VIETNAM",
+                 "유럽", "EURO", "독일", "GERMANY", "선진국", "신흥국", "이머징", "EMERGING", "MSCIEM", "MSCIACWI", "글로벌", "GLOBAL", "WORLD", "월드", "대만", "TAIWAN",
                  "브라질", "BRAZIL", "라틴", "LATIN", "멕시코", "MEXICO", "러시아", "RUSSIA", "필리핀", "PHILIPPINES", "싱가포르", "SINGAPORE", "심천",
-                 "인도네시아", "INDONESIA", "터키", "TURKEY", "동남아", "아시아", "ADR")
+                 "인도네시아", "INDONESIA", "터키", "TURKEY", "동남아", "아시아", "ASIA", "ADR",
+                 "엔비디아", "테슬라", "애플", "구글", "마이크로소프트", "버크셔", "TSMC")   # 해외 기업 묶음(밸류체인 등)
+# 공백을 지운 글자열에서 부분 글자로 찾으므로, 국내 이름의 일부가 될 수 있는 낱말은 앞뒤 글자를 같이 본다(낱말 → 정규식)
+WORD_GUARD = {
+    "니케이": "(?<!커뮤)니케이",                                                                              # 커뮤니케이션
+    "글로벌": "(?<!코스닥)(?<!KOSDAQ)글로벌", "GLOBAL": "(?<!코스닥)(?<!KOSDAQ)GLOBAL",                        # 코스닥 글로벌(국내 지수)
+    "아시아": "아시아(?!나)", "ASIA": "ASIA(?!NA)", "인도": "(?<!할)인도", "EURO": "(?<!N)EURO|EUROP",        # 아시아나 · 할인 도소매 · NEURO
+    "애플": "(?<!파인)애플",
+    "리츠": "(?<!메)리츠", "통화": "(?<![유교])통화", "통안": "(?<![유교])통안", "원유": "원유(?![통틸])",     # 메리츠 · 유통 화장품 · 교통 안전 · 병원 유통·자원 유틸리티
+    "국고": "국고(?!배당)", "금융채": "금융채(?!널)", "특수채": "특수채(?!널)", "종합채": "종합채(?!널)",      # 한국 고배당 · 종합 채널
+}
+BRAND_RE = re.compile(r"(?:" + "|".join(BRAND_WORDS) + r")(?!\d{3})")          # S&P500·러셀2000처럼 번호가 붙으면 한국 표시가 있어도 해외
+KOREA_RE = re.compile(r"(?<!(?<!IND)EX)(?<!(?<!IND)EX-)KOREA|(?:코리아|한국)(?!제외)|KRX|코스피|코스닥|KOSPI|KOSDAQ")   # ex-Korea·한국 제외는 한국 표시가 아님(Index Korea는 맞음)
+DOMESTIC_THEME_RE = re.compile("중국(?:내수|소비)테마")                          # FnGuide 중국내수테마: 중국 소비로 돈 버는 국내 상장 종목 지수
 K_INDEX_NAMES = frozenset({"코스피200", "코스피200TR"})   # 코스피200 본지수와 그 TR은 K 후보와 같아 뺀다. '코스피 200 건설' 같은 섹터·규모 지수는 다른 지수라 후보
 
 
@@ -124,18 +140,29 @@ def fill_life(ret: pd.DataFrame, started: pd.DataFrame | None = None) -> pd.Data
     return ret.fillna(0.0).where(st)
 
 
+def _words_re(words) -> re.Pattern:
+    return re.compile("|".join(WORD_GUARD.get(w, re.escape(w)) for w in words))
+
+
+_EXCLUDE_RE, _FOREIGN_RE = _words_re(ETF_EXCLUDE_WORDS), _words_re(FOREIGN_WORDS + BRAND_WORDS)
+
+
 def excluded_etf(name, index_name) -> bool:
+    """한국 주식형이 아닌 ETF인가(이름·기초지수 글자로 판정). 지수 회사 이름은 기초지수에 한국 표시가 있으면 둘 다 국내로 보고,
+    한국 표시가 ETF 이름에만 있으면 이름 안의 것만 국내로 본다(기초지수는 해외 S&P 지수일 수 있어서)."""
     n, i = _norm(name), _norm(index_name)
-    if any(w.upper() in n or w.upper() in i for w in ETF_EXCLUDE_WORDS):
+    if _EXCLUDE_RE.search(n) or _EXCLUDE_RE.search(i):
         return True
-    for ph in DOMESTIC_PHRASES:
-        n, i = n.replace(ph.upper(), ""), i.replace(ph.upper(), "")
-    return any(w.upper() in n or w.upper() in i for w in FOREIGN_WORDS)
+    k_index = KOREA_RE.search(i) is not None
+    if k_index:
+        i = BRAND_RE.sub("|", i)
+    if k_index or KOREA_RE.search(n):
+        n = BRAND_RE.sub("|", n)
+    return any(_FOREIGN_RE.search(DOMESTIC_THEME_RE.sub("|", s)) for s in (n, i))
 
 
 def is_common_name(code, name) -> bool:
     """보통주 판정(통합 판): 코드 끝자리 0 · 스팩·기업인수목적·리츠 이름 제외('메리츠'는 리츠가 아님) · 이름이 비면 단정 못 해 False."""
-    import re
     if not isinstance(name, str) or not name.strip() or not str(code).endswith("0"):
         return False
     return re.search(r"스팩|기업인수목적|(?<!메)리츠", name) is None

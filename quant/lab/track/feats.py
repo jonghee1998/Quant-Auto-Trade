@@ -438,7 +438,7 @@ def stock_candidates(stock: dict, d, n: int = 200) -> list[str]:
     i = _pos_le(p.dates, d)
     if i < 0:
         return []
-    nm =stock["name"].iloc[i]
+    nm = stock["name"].iloc[i]
     common = pd.Series([KR.is_common_name(c, nm.get(c)) for c in p.codes], index=p.codes)
     ok = p.traded.iloc[i] & p.listed.iloc[i] & common
     mc = p.mcap.iloc[i].where(ok)
