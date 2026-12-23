@@ -108,7 +108,8 @@ def report(table, *, n_trials: int | None = None) -> dict:
     rows = [r for r in (table or []) if isinstance(r, dict)]
     diffs = [r["diff"] for r in rows if _num(r.get("diff"))]
     out = {"n": len(rows), "wins": sum(1 for d in diffs if d > 0), "median": None, "worst_year": None, "worst": None,
-           "mdd_worst": None, "swaps_per_year": None, "dsr": None, "dsr_bar": None}
+           "mdd_worst": None, "swaps_per_year": None, "dsr": None, "dsr_bar": None,
+           "dsr_overlap": None, "dsr_bar_overlap": None}
     if not rows:
         return out
     if diffs:
@@ -121,5 +122,14 @@ def report(table, *, n_trials: int | None = None) -> dict:
     if n_trials is not None and len(diffs) > 2:
         out["dsr"] = safe(dsr_cells({"t": pd.Series(diffs, dtype=float)}, {"t": "t"}, n_trials)["t"])
         out["dsr_bar"] = safe(dsr_bar(n_trials, len(diffs) * R.WINDOW_YEARS))
+    # 겹침 감안(보고만): 3년씩 1년 밀어 겹치므로 독립 표본은 구간 수 / WINDOW_YEARS개. 3개 미만(구간 9개 미만)이면 모름.
+    # 평균·표준편차·왜도·첨도는 전체 diffs로 구하고 표본 수 T만 줄인다. 기존 dsr을 넘지 않게 min(보수적).
+    n_eff = len(diffs) // R.WINDOW_YEARS
+    if n_trials is not None and n_eff >= 3:
+        ov = safe(dsr_cells({"t": pd.Series(diffs, dtype=float)}, {"t": "t"}, n_trials, t_eff=n_eff)["t"])
+        if ov is not None and out["dsr"] is not None:
+            ov = min(ov, out["dsr"])
+        out["dsr_overlap"] = ov
+        out["dsr_bar_overlap"] = safe(dsr_bar(n_trials, n_eff * R.WINDOW_YEARS))
     return out
 

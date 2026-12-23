@@ -39,6 +39,15 @@ def diffs_by_year(table) -> dict:
     return {int(r["year"]): float(r["diff"]) for r in (table or []) if isinstance(r, dict) and _fin(r.get("diff"))}
 
 
+def since_year(d: dict, year: int = 1985):
+    """보고만: 시작 해 ≥ year 구간만의 {'mean','nw_t','n'}. 그런 구간이 없거나 전부가 그렇다면(비교할 앞 구간이 없음, 확인 구간) None."""
+    ys = sorted(y for y in d if y >= year)
+    if not ys or len(ys) == len(d):
+        return None
+    v = [d[y] for y in ys]
+    return {"mean": float(sum(v) / len(v)), "nw_t": newey_west_t(v), "n": len(v)}
+
+
 def paired(mine: dict, other: dict):
     """같은 시작 해끼리의 (내 diff − 상대 diff): {'n', 'mean', 't'}. 겹치는 해가 없으면 None."""
     ys = sorted(set(mine) & set(other or {}))
@@ -77,7 +86,7 @@ def extras(table, *, no_drop=None, equal_hold=None, pair=None, common=None, tax_
     """보고만 묶음. table = 판의 구간표. no_drop/equal_hold = 같은 시작 해끼리 비교용 구간표(없으면 None).
     tax_matched = vs_tax_matched() 결과(못 만들었으면 None — 키는 남긴다). 인자를 안 주면 키를 만들지 않는다."""
     d = diffs_by_year(table)
-    out = {"nw_t": newey_west_t(list(d.values())), "n_windows": len(d)}
+    out = {"nw_t": newey_west_t(list(d.values())), "n_windows": len(d), "since1985": since_year(d)}
     if no_drop is not None:
         dd = diffs_by_year(no_drop)
         out["no_drop_mean"] = float(sum(dd.values()) / len(dd)) if dd else None
