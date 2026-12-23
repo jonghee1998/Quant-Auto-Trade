@@ -1,5 +1,5 @@
 import 'server-only';
-import { memo } from './memo';
+import { shared } from './edgeCache';
 import {
   FILINGS_COVERED_SQL, FILINGS_DAYS, FILINGS_LIMIT, RECENT_FILINGS_SQL, decideFilings, filingsSource, sinceIso, toFilings,
   type Filing, type FilingRow,
@@ -9,7 +9,7 @@ export type { Filing } from './filingsView';
 
 /** 종목의 최근 공시(최근 FILINGS_DAYS일·FILINGS_LIMIT건). 수집 기록이 없거나 DB를 못 읽으면 null — 화면은 '연결 중'. */
 export function getFilings(market: 'KR' | 'US', code: string): Promise<Filing[] | null> {
-  return memo(`filings:${market}:${code}`, 300_000, () => readFilings(market, code), (v) => v !== null);
+  return shared(`filings:${market}:${code}`, 300_000, () => readFilings(market, code), (v) => v !== null);
 }
 
 async function readFilings(market: string, code: string): Promise<Filing[] | null> {
