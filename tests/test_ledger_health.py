@@ -214,7 +214,7 @@ def test_run_log_has_no_state_or_exception_text(monkeypatch):
 def test_main_unconfigured(monkeypatch):
     import quant.dl.store as S
     monkeypatch.setattr(S, "configured", lambda: False)
-    assert H.main() == 0
+    assert H.main() == 1
 
 
 # ---- 한국 월 장부(kr/ledger/v1) 점검 ----
@@ -278,7 +278,55 @@ def test_monthly_extra_before_start():
 
 def test_monthly_no_manifest(monkeypatch):
     code, kl, _ = kr_go(kr_store(data=None), monkeypatch)
-    assert code == 0 and kl[0].startswith("kr ok") and "0/0달" in kl[0]
+    assert code == 1 and "시세 목록 없음" in kl[0]
+    for bad in ([], {}, {"abc": 1, "2027-1": 1}):
+        j = kr_store()
+        j["kr/px/manifest.json"] = bad
+        code, kl, _ = kr_go(j, monkeypatch)
+        assert code == 1 and "시세 목록 없음" in kl[0]
+
+
+def _od(today, monkeypatch, data=("2027-01", "2027-02"), **kw):
+    patch_starts(monkeypatch)
+    out = []
+    code = H.run(St(kr_store(data=data, rec=())), pd.Timestamp(today), cal=CAL, log=out.append)
+    return code, out
+
+
+def test_monthly_overdue_boundary(monkeypatch):
+    # 시작 달 2027-01 의 다음 달 시세가 없어 '적을 차례'가 아니다. 월말 01-31 + 20일 = 02-20
+    code, out = _od("2027-02-20", monkeypatch, data=("2027-01",))
+    assert code == 0 and "오래 밀린 달" not in out[-1]
+    code, out = _od("2027-02-21", monkeypatch, data=("2027-01",))
+    assert code == 1 and "오래 밀린 달 2027-01" in out[-1]
+
+
+def test_monthly_overdue_exception_hidden(monkeypatch):
+    import quant.kr.ledger as KL
+
+    def boom(store, today=None):
+        raise ValueError("SECRET-TEXT")
+
+    monkeypatch.setattr(KL, "overdue", boom)
+    code, out = _od("2027-02-26", monkeypatch)
+    text = "\n".join(out)
+    assert code == 1 and "SECRET-TEXT" not in text and "kr 점검 실패 (ValueError)" in text
+
+
+def test_run_missing_year_parquet_fails_calendar(monkeypatch):
+    patch_starts(monkeypatch)
+    j = kr_store(rec=("2027-01", "2027-02", "2027-03"))
+    for w in ("idx", "etf_all", "etf"):
+        j[f"kr/{w}/manifest.json"] = {"2027-01": 5}   # 목록에는 있는데 parquet 없음
+
+    class NoFrame(St):
+        def get_frame(self, k):
+            return None
+
+    out = []
+    code = H.run(NoFrame(j), TODAY, log=out.append)
+    assert code == 1 and "달력 만들기 실패 (RuntimeError)" in out[0]
+    assert out[-1].startswith("kr ok") and len(out) == 2
 
 
 def test_monthly_ignores_non_month_keys(monkeypatch):
