@@ -197,6 +197,7 @@ class _Acct:
                 net -= tx
             if len(hh.trades) > ntr:
                 self._mark()
+                hh.trades[-1]["left"] = b.q.get(t, 0.0)           # 보고만: 판 뒤 남은 수량(0이면 전량 매도, >0이면 일부 매도)
             return net
         t0 = b.taxes
         hh.sell(b, t, amt or 0.0, row, rate, d, qty=qty)
@@ -204,6 +205,7 @@ class _Acct:
         self._tx(self._cls(t), self._tk(t), b.taxes - t0)       # ②는 팔 때 15.4%, ①은 0(연말·청산에서)
         if len(hh.trades) > ntr:
             self._mark()
+            hh.trades[-1]["left"] = b.q.get(t, 0.0)
         return b.cash - before
 
     def buy(self, t, amt, row, rate, d) -> None:

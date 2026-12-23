@@ -89,6 +89,26 @@ def pair_reading(mean) -> str:
     return "한국 넣은 쪽이 낫다" if mean > 0 else "한국 뺀 쪽이 낫다"
 
 
+PAIR_WORDS = {   # 짝 상대와 무엇을 비교했나 → (이긴 쪽 문장 앞뒤 이름: 짝 차이 > 0 쪽, < 0 쪽, 밴드 안 문장)
+    "stock": ("한국 주식 넣은 쪽(상대: 한국 주식 뺀 RULE_5)이 낫다", "한국 주식 뺀 쪽(RULE_5)이 낫다", "한국 주식을 넣어도 손해도 이득도 없음"),
+    "gate": ("시장 관문을 둔 쪽이 낫다(상대: 관문 없는 RULE_6)", "관문 없는 쪽(RULE_6)이 낫다", "시장 관문이 있어도 없어도 차이 없음"),
+    "stop": ("주식 손절을 끈 쪽이 낫다(상대: 손절을 둔 RULE_6)", "주식 손절을 둔 쪽(RULE_6)이 낫다", "주식 손절 유무 차이 없음"),
+}
+
+
+def pair_reading_kind(kind, mean) -> str:
+    """보고만: 짝 차이 평균 → 문장. kind = 'kr'(한국 넣은 − 뺀, 한국 뺀 판과 비교하는 RULE_5·9 — 기존 pair_reading 문장),
+    'stock'(RULE_6: 한국 주식 넣음), 'gate'(RULE_7: 시장 관문), 'stop'(RULE_8: 주식 손절 끔). 모르는 kind·모름은 '모름'."""
+    if kind == "kr":
+        return pair_reading(mean)
+    words = PAIR_WORDS.get(kind)
+    if words is None or not _fin(mean):
+        return "모름"
+    if abs(mean) <= PAIR_BAND:
+        return words[2]
+    return words[0] if mean > 0 else words[1]
+
+
 def vs_tax_matched(table, harvest):
     """보고만: 구간마다 (전략 연율 − 세금 맞춘 기준 연율). paired와 같은 모양 {'n','mean','t','nw_t','wins'}.
     table = 구간표(year·strat), harvest = {시작 해: 세금 맞춘 기준 연율}. 둘 다 유한한 해만 쓰고 해 오름차순. 없으면 None."""

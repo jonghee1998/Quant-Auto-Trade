@@ -36,7 +36,7 @@
   - 판이 둘 이상이면 전체 상태가 '통과'여도 다른 판이 측정 실패일 수 있다. 이때도 종료 코드 3이며 통과한 판의 결과는 그대로 유효하다.
 - 관문: `ids=TK_GATES`(시도 0, 장부 기록·잠금 없음)는 자료 파일·SHA, 2025-07 뒤 0줄, 탐색 구간 수, ETF 첫 날, 흔들기 검사, 시간 관문(판 하나 150분 초과는 실행 불가)을 재어 `track-gates.md`·`.json`과 R2 `lab/track/gates.json`에 쓴다. 관문이 필요한(`gated`) 테스트의 탐색·확인은 거기서 통과한 테스트만, 관문을 잰 코드 지문(gates.json의 `sha` 자리, 커밋 번호는 `commit`)이 지금과 같을 때만 돈다. 다른 id와 함께 쓰지 않는다. 테스트마다 `oos_data`는 확인 단계가 잠그기 전에 보는 자료 점검의 미리 보고다: `us`는 빈 날·값 없음·잘린 구간의 이름 목록, `kr`은 한국 자료의 건수(이름 없음). 비어 있지 않으면 log와 md 줄에 `확인 때 자료 대기: …`가 붙는다. 통과 여부(`pass`)에는 넣지 않으므로 탐색을 막지 않는다 — 확인을 돌리기 전에 자료를 채우라는 뜻이다. `oos_data`가 아예 없는 테스트는 점검 전에 자료 대기·관문 오류로 끝났거나 재료 예측을 읽지 않는 ETC_5라서 모름이다(문제없음이 아님).
 - 예측 저장: ML·DL의 해마다 결정일 점수는 R2 `lab/track/cache/<id>/<판>-<조절값 해시>/<해>.parquet`에 코드 지문·자료 지문·조절값 키와 함께 저장돼, 끊긴 뒤 같은 키로 다시 돌리면 이어서 돈다(키가 다르면 다시 학습). ETC_5는 재료(ML_2·DL_4)가 자기 disc.json·oos.json에 적어 둔 저장 키·예측 해로 그 저장을 읽고(자료 지문이 테스트마다 달라 ETC_5 자신의 키로는 못 읽음), 두 재료가 모두 예측한 해의 구간만 돈다. 재료가 없거나 중간에 모자라면 그 판은 자료 대기 — 장부 기록 0·disc.json에 합치지 않음(다음에 다시 돌 수 있음), 확인 단계는 잠그기 전에 대기.
-- 장부 구간(`experiments.period`): 일반 실험 dev·valid·holdout·oos, 새 기준 트랙 탐색 `disc`·미국 확인(잠금 포함) `oos_us`·한국 확인 `oos_kr`. 다른 값은 DB 제약(마이그레이션 0013)이 막으므로 새 값을 쓰려면 마이그레이션을 먼저 더한다(`tests/test_track_periods.py`가 대조).
+- 장부 구간(`experiments.period`): 일반 실험 dev·valid·holdout·oos, 새 기준 트랙 탐색 `disc`·미국 확인(잠금 포함) `oos_us`·한국 확인 `oos_kr`·통합 바구니 판 확인(잠금 포함, `mixrun.py`) `oos_mix`. 다른 값은 DB 제약(마이그레이션 0013·0014)이 막으므로 새 값을 쓰려면 마이그레이션을 먼저 더한다(`tests/test_track_periods.py`가 run.py·mixrun.py를 대조).
 - 월 실험 계획 상한: 변수 `LAB_MONTHLY_PLANS`(기본 10). 시도 수는 `experiments` 표에 쌓이고 우연 보정(DSR)에 쓰인다.
 - 홀드아웃(최종)은 `lab-run`으로 돌리지 않는다. 사람이 따로 승인한다.
 - 등록 전략: `quant/strategies/__init__.py`의 `REGISTRY` (지금: trend_filter, sector_momentum, buy_and_hold).

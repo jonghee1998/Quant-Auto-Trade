@@ -772,9 +772,9 @@ def align_kr_dividends(kd: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFram
     return out.fillna(0.0)
 
 
-def _period(stage, first_year):
-    """이 단계의 구간들이 쓰는 기간 (첫 시작 해 1월 1일, 마지막 구간 끝 해 12월 31일). 시작 해가 없으면 None."""
-    ys = W3.start_years(stage, first_year)
+def _period(stage, first_year, years=None):
+    """이 단계의 구간들이 쓰는 기간 (첫 시작 해 1월 1일, 마지막 구간 끝 해 12월 31일). 시작 해가 없으면 None. years = 시작 해 목록을 직접 정함(통합 판 테스트용)."""
+    ys = list(years) if years is not None else W3.start_years(stage, first_year)
     return (pd.Timestamp(ys[0], 1, 1), pd.Timestamp(ys[-1] + R.WINDOW_YEARS - 1, 12, 31)) if ys else None
 
 
@@ -782,11 +782,11 @@ def _finite_mask(s: pd.Series) -> np.ndarray:
     return np.isfinite(pd.to_numeric(s, errors="coerce").to_numpy(dtype=float))
 
 
-def data_gaps(book, cols, first_year, stage) -> list[str]:
+def data_gaps(book, cols, first_year, stage, years=None) -> list[str]:
     """장부 수익표에서 확인 구간 안의 빈 날(NaN·inf) → ['이름(빈 날 N일)', …](없으면 []). cols = {열 이름: 보여 줄 이름}.
     SPX는 기간 안 모든 날, 다른 열은 표에서 처음 유한한 날(상장)부터 기간 끝까지 본다. 유한 값이 없거나 표에 없는 열은 '이름(값 없음)'.
     수익률 값은 돌려주지 않는다."""
-    per = _period(stage, first_year)
+    per = _period(stage, first_year, years)
     if per is None:
         return []
     inside = np.asarray((book.index >= per[0]) & (book.index <= per[1]))
@@ -805,20 +805,21 @@ def data_gaps(book, cols, first_year, stage) -> list[str]:
     return out
 
 
-def window_gaps(index, first_year, stage) -> list[str]:
+def window_gaps(index, first_year, stage, years=None) -> list[str]:
     """필요한 시작 해 가운데 장부(book.window_bounds)가 조용히 빼는 해의 수 → ['구간 k개 잘림(날짜 모자람)'](없으면 []).
-    빈 값이 아니라 없는 줄을 잡는다. 인자는 _table이 구간표를 만들 때와 같다."""
-    k = sum(1 for y in W3.start_years(stage, first_year) if not B.window_bounds(index, [y], us_calendar=(stage == "oos_us")))
+    빈 값이 아니라 없는 줄을 잡는다. 인자는 _table이 구간표를 만들 때와 같다(통합 판 oos_mix도 미국 거래일 달력)."""
+    ys = list(years) if years is not None else W3.start_years(stage, first_year)
+    k = sum(1 for y in ys if not B.window_bounds(index, [y], us_calendar=(stage in ("oos_us", "oos_mix"))))
     return [f"구간 {k}개 잘림(날짜 모자람)"] if k else []
 
 
 KR_MAX_GAP = pd.Timedelta(days=14)      # 한국 원본 표에서 이웃한 유한 날의 간격이 이보다 길면 휴장이 아니라 구멍
 
 
-def kr_raw_gaps(kr, first_year) -> list[str]:
+def kr_raw_gaps(kr, first_year, stage="oos_kr", years=None) -> list[str]:
     """align_kr_returns로 맞추기 전 한국 원본 표의 늦은 시작·중간 구멍·끝 잘림 → 걸린 열마다 한 항목(이름이 있으므로 공개하지 않는 목록용).
     맞춘 뒤에는 중간 구멍이 수익 0으로 채워져 보이지 않는다. 구멍은 구간으로 자르지 않고 열 전체에서 찾는다(한쪽 끝이 구간 밖이어도 걸림)."""
-    per = _period("oos_kr", first_year)
+    per = _period(stage, first_year, years)
     if per is None:
         return []
     if not isinstance(kr.index, pd.DatetimeIndex) or kr.index.hasnans:

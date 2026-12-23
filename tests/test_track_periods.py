@@ -11,6 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "quant/lab/track/run.py"
 ONESHOT = ROOT / "quant/kr/oneshot.py"
+MIXRUN = ROOT / "quant/lab/track/mixrun.py"
 CHECK = re.compile(r"add constraint experiments_period_check\s+check \(period in \(([^)]*)\)\)")
 FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -77,6 +78,23 @@ def test_track_periods_are_allowed_by_db_check():
     assert {"disc", "oos_us", "oos_kr"} <= results and "oos_us" in locks              # 못 모았는데 통과하는 일을 막는다
     allowed = list(period_migrations().values())[-1]
     assert results | locks <= allowed, f"DB 제약에 없는 period: {sorted((results | locks) - allowed)}"
+
+
+def test_mixrun_ledger_and_lock_periods_are_allowed():
+    """통합 바구니 판 실행기(mixrun.py)의 장부 줄·잠금 period도 DB 제약 안에 있다(run.py만 읽어 놓쳤던 것)."""
+    mix = MIXRUN.read_text(encoding="utf-8")
+    run = RUN.read_text(encoding="utf-8")
+    results = ledger_periods(mix)
+    locks = ledger_periods(ONESHOT.read_text(encoding="utf-8"), callers=(run, mix))      # 잠금 줄: mixrun.py가 acquire에 넘기는 값도 따라간다
+    assert results == {"oos_mix"} and "oos_mix" in locks and "oos_us" in locks         # 못 모았는데 통과하는 일을 막는다
+    allowed = list(period_migrations().values())[-1]
+    assert results | locks <= allowed, f"DB 제약에 없는 period: {sorted((results | locks) - allowed)}"
+
+
+def test_0014_adds_oos_mix_keeps_old_values():
+    migs = period_migrations()
+    assert migs["0014_experiments_oos_mix.sql"] == migs["0013_experiments_track_periods.sql"] | {"oos_mix"}
+    assert list(migs)[-1] == "0014_experiments_oos_mix.sql"
 
 
 def test_0013_check_list_keeps_old_values_and_adds_track_periods():

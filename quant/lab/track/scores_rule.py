@@ -188,6 +188,37 @@ def rule7(d, data, knobs, model) -> dict:
 rule8 = rule6              # RULE_8은 점수가 RULE_6과 같고 주식 묶음 손절만 끈다(장부 쪽 stock_stop=False)
 
 
+# ---- 후보 목록(기준용): 결정일 자격표의 후보 전체 — 전략 점수로 걸러지기 전. 무작위 점수 맞수·후보 고루 들기가 같은 후보를 쓴다.
+# 반환 = 그날 점수를 낼 수 있는(m·r 유한) 후보 이름 목록(SPX 포함). 결정일 d까지의 값만.
+
+def etf_pool(d, data, knobs) -> list:
+    return [k for k, v in _out(etf_part(d, data, knobs)).items() if k == SPX or np.isfinite(v)]
+
+
+def stock_pool(d, data, knobs) -> list:
+    """결정일 자격 주식(상위 200) 가운데 m·r이 있는 것 — SPX 점수보다 높은지는 보지 않는다."""
+    p = _mix_panel(data, knobs)
+    codes = [c for c in _elig(data, d)["stock"] if c in p.cols]
+    if not codes:
+        return []
+    f = _mr(p, d, codes)
+    return [str(c) for c in f.index[np.isfinite(f["m"].to_numpy(float)) & np.isfinite(f["r"].to_numpy(float))]]
+
+
+def pool_rule5(d, data, knobs) -> list:
+    return etf_pool(d, data, knobs)
+
+
+def pool_rule6(d, data, knobs) -> list:
+    return [*etf_pool(d, data, knobs), *stock_pool(d, data, knobs)]
+
+
+def pool_rule7(d, data, knobs) -> list:
+    """시장 관문: 그 결정일 코스피200 점수가 SPX보다 높을 때만 한국 주식이 후보."""
+    e = etf_part(d, data, knobs)
+    return [*etf_pool(d, data, knobs), *(stock_pool(d, data, knobs) if market_open(e) else [])]
+
+
 def v_rank(f: pd.DataFrame) -> pd.Series:
     """v 순위: v가 있는 것끼리 백분위, 코스피200(v 없음)은 가운데 0.5. 그 밖의 v 없음은 NaN(모르면 고르지 않음)."""
     rk = f["v"].rank(pct=True)
@@ -207,6 +238,11 @@ def b6_part(d, data, knobs, with_kr=True) -> pd.Series:
 
 def rule9(d, data, knobs, model) -> dict:
     return _out(b6_part(d, data, knobs))
+
+
+def pool_rule9(d, data, knobs) -> list:
+    """RULE_9 후보: 점수를 낼 수 있는(v·m·r) B6 ETF와 코스피200(v 없음 → 가운데 순위)."""
+    return [k for k, v in _out(b6_part(d, data, knobs)).items() if k == SPX or np.isfinite(v)]
 
 
 def rule9_nokr(d, data, knobs, model) -> dict:

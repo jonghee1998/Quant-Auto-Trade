@@ -240,7 +240,7 @@ def kr_etf_load(conn, store):
     tradable = have & (value.fillna(0.0) > 0)
     lim = pd.Series(np.where(ret.index < P.LIMIT_CHANGE, P.LIMIT_OLD, P.LIMIT_NEW), index=ret.index)
     up, dn_ = rc.ge(lim, axis=0), rc.le(-lim, axis=0)
-    return {"ret": ret, "div": div, "clean": clean, "value": value.fillna(0.0), "tradable": tradable,
+    return {"ret": ret, "div": div, "clean": clean, "value": value.fillna(0.0), "tradable": tradable, "close": close,      # close: 보고만(소수점 매수 점검)
             "buy_ok": tradable & ~up, "sell_ok": tradable & ~dn_,                 # 상한가로 끝난 날은 못 사고, 하한가로 끝난 날은 못 판다(등락률로 판단)
             "name": dn, "index_name": ix, "first": close.apply(lambda s: s.first_valid_index()), "dates": ret.index}, []
 
