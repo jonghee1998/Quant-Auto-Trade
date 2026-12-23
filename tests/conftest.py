@@ -91,6 +91,17 @@ def shard_keep(nodeids, spec, weights=None):
     return {nid for nid, k in owner.items() if k == i - 1}
 
 
+def pytest_make_parametrize_id(config, val, argname):
+    """바이트 값은 테스트 이름에 넣지 않고 인자 이름을 쓴다(겹치면 pytest가 번호를 붙임).
+
+    ZIP 바이트에는 만든 시각이 들어 있어, xdist 작업마다 이름이 달라 'Different tests were collected'로 실패했다(2026-12-23).
+    바이트가 아닌 값은 None을 돌려 pytest 기본 이름을 그대로 쓴다. 손으로 적은 ids는 이 훅보다 우선한다.
+    """
+    if isinstance(val, (bytes, bytearray)):
+        return argname
+    return None
+
+
 def pytest_collection_modifyitems(config, items):
     spec = os.environ.get(SHARD_ENV)
     try:
