@@ -34,15 +34,18 @@ test('CI의 Python 준비 단계는 모두 pip 캐시를 쓴다', () => {
 
 // 2026-12-18 (엔진 2.102.0): 화면·문서만 바꾼 스텝의 파이썬 테스트는 pytest만 설치해 돌린다(전체 설치 45~50초 절약).
 // 대신 데이터를 건드린 스텝(full)은 여전히 전체 설치 뒤 전체 테스트를 돌려야 한다 — 그게 약해지지 않게 지킨다.
-// 2026-12-22: 작업을 checks(타입·node·고른 파이썬·빌드) / pytest(전체 파이썬 3개로 나눔) / test(필수 검사 이름, 둘을 모음)로 나눴다.
+// 2026-12-22: 작업을 checks(타입·node·고른 파이썬·빌드) / pytest(전체 파이썬 나눔) / test(필수 검사 이름, 둘을 모음)로 나눴다.
 const jobOf = (name) => { const yml = read('.github/workflows/ci.yml'); const m = new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [a-z][a-z-]*:\\n|$)`).exec(yml); assert.ok(m, `${name} 작업이 있어야 한다`); return m[1]; };
 const testJob = () => stepsOf(jobOf('checks'));
 const shardJob = () => stepsOf(jobOf('pytest'));
 const cond = (s) => (s.match(/\bif:\s*(.+)/) || [])[1]?.trim();
 
-test('전체 파이썬 테스트는 pytest 작업 3개로 나눠 돌고, 셋 다 tests 전체를 대상으로 병렬(-n auto)', () => {
+test('전체 파이썬 테스트는 pytest 작업 6개로 나눠 돌고, 모두 tests 전체를 대상으로 병렬(-n auto)', () => {
   const job = jobOf('pytest');
-  assert.match(job, /shard: \[1, 2, 3\]/);
+  // 갈래 목록과 PYTEST_SHARD의 나누는 수가 어긋나면 일부 테스트를 아무도 안 돈다 — 1부터 n까지 빠짐없이, 같은 n.
+  const shards = JSON.parse(/shard: (\[[\d, ]+\])/.exec(job)[1]);
+  assert.ok(shards.length >= 6, '3개로 되돌리면 가장 늦은 갈래가 중간 309초(2026-12-23)');
+  assert.deepEqual(shards, Array.from({ length: shards.length }, (_, i) => i + 1));
   assert.match(job, /fail-fast: false/, '하나가 실패해도 나머지 결과를 본다');
   const step = shardJob().find((s) => /run: python3 -m pytest/.test(s));
   assert.ok(step, '전체 파이썬 테스트 단계가 있어야 한다');
@@ -51,7 +54,7 @@ test('전체 파이썬 테스트는 pytest 작업 3개로 나눠 돌고, 셋 다
   assert.doesNotMatch(args, /\s(-k|-m|-x|--deselect|--ignore|--lf|--sw)\b/);
   // 2026-12-23: 갈래 안 분배는 worksteal — 기본 load로 돌아가면 무거운 테스트가 한 작업자에 줄 선다(가장 늦은 갈래 평균 238초 대 154초).
   assert.match(args, /\s--dist worksteal\b/, '갈래 안 분배는 worksteal');
-  assert.match(step, /PYTEST_SHARD: \$\{\{ matrix\.shard \}\}\/3/);
+  assert.equal(/PYTEST_SHARD: \$\{\{ matrix\.shard \}\}\/(\d+)/.exec(step)?.[1], String(shards.length));
   assert.equal(cond(step), "steps.need.outputs.full != 'false'");
 });
 
