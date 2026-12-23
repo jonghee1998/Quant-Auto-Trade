@@ -14,11 +14,11 @@ from quant.kr.ledger import ROOT as KR_ROOT, shift_ym
 
 # 장부 이름 → (ROOT, START, MAX_CATCHUP, mode). 값은 장부 모듈 상수를 그대로 쓴다.
 # mode 근거:
-#  r10  'tail': ledger10.py todo_days 가 days[-MAX_CATCHUP:] (뒤쪽 30일)만 적어 오래된 빈 날은 건너뜀
-#  cand 'head': ledger_cand.py todo_days 가 days[:MAX_CATCHUP] (앞쪽 30일)
+#  r10·cand 'head': ledger10.py·ledger_cand.py todo_days 가 days[:MAX_CATCHUP] (앞쪽 30일)
 #  r16·r18 'head': 앞에서부터 새로 30건을 적고 멈춘 뒤 다음 실행에서 이어 감
+#  ('tail' = 뒤쪽 30일만 적어 오래된 빈 날을 건너뛰는 방식. 지금 쓰는 장부는 없고 check_one의 처리만 남겨 둔다)
 LEDGERS = {
-    "r10": (ledger10.ROOT, ledger10.START, ledger10.MAX_CATCHUP, "tail"),
+    "r10": (ledger10.ROOT, ledger10.START, ledger10.MAX_CATCHUP, "head"),
     "cand": (ledger_cand.ROOT, ledger_cand.START, ledger_cand.MAX_CATCHUP, "head"),
     "r16": (ledger16.ROOT, ledger16.START, ledger16.MAX_CATCHUP, "head"),
     "r18": (ledger18.ROOT, ledger18.START, ledger18.MAX_CATCHUP, "head"),

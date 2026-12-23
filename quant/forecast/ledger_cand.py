@@ -15,7 +15,8 @@ ETF 고르기(돌리기 전에 정함): KRX 목록 두 날(2025-11-28·2026-11-3
 자료: R2 `kr/etf`(KRX 일별 — 미국 주식 ETF는 2026-12-03부터 모두 남김), K·U는 10차 길(`round10.load_inputs`, K = KODEX 200 NAV + 분배금, U = SPY × 원/달러).
 저장: R2 `ledger/cand/v1/<날>.json`(한 번 적은 날은 덮어쓰지 않음) + `index.json`. 금액·수량 없음. 공개 로그에는 날짜·건수만.
 날마다 기록에 '뒤 상태'(state_after)를 같이 적는다 — 실행이 기록 뒤·index 전에 멈춰도 다음 실행이 그 기록에서 고른 ETF와 상태를 되살린다.
-B1 달말 결정에 쓸 K·U 달말 값이 모자라면 결정을 미루고(정한 달 그대로) 다음 기록 날에 '늦게 정함'으로 다시 정한다.
+B1 달말 결정에 쓸 K·U 달말 값이 모자라거나 그 달말의 미국 종가·환율이 아직 안 왔으면(live_guard.us_ready) 결정을 미루고(정한 달 그대로)
+다음 기록 날에 '늦게 정함'으로 다시 정한다. 미룸이 남아 있으면 실행 요약의 '결정 미룸'에 아직 못 정한 달 이름을 넣는다.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ import pandas as pd
 from quant import dbconn
 
 from . import round10 as R10
+from .live_guard import us_ready
 
 VERSION = "v1"
 ROOT = f"ledger/cand/{VERSION}"
@@ -110,6 +112,26 @@ def ku_levels(inp: R10.Inputs, end: pd.Timestamp) -> tuple[pd.Series, pd.Series]
     return month_end_levels(k, end), month_end_levels(u, end)
 
 
+def tilt_us_ready(inp: R10.Inputs, cal: pd.DatetimeIndex, due: pd.Period) -> bool:
+    """due 달말 결정에 쓰는 두 달(due−1·due−12)의 U 달말 값에 필요한 미국 자료가 모두 왔는지. 그 달 거래일이 달력에 없으면 False."""
+    months = cal.to_period("M")
+    for m in (due - 1, due - 12):
+        x = cal[months == m]
+        if not len(x) or not us_ready(inp.spy, inp.fx, x.max())[0]:
+            return False
+    return True
+
+
+def pending_month(index: dict) -> str | None:
+    """아직 못 정한 B1 달말 결정의 달 이름: 마지막 상태의 '정한 달'이 마지막 기록 날 달 − 1보다 앞이면 그 다음 달, 아니면 None."""
+    decided = ((index.get("state") or {}).get("B1_TILT") or {}).get("정한 달")
+    days = index.get("days")
+    if not decided or not days:
+        return None
+    decided = pd.Period(decided, "M")
+    return str(decided + 1) if decided < pd.Timestamp(days[-1]).to_period("M") - 1 else None
+
+
 def todo_days(cal: pd.DatetimeIndex, done: list[str]) -> list[pd.Timestamp]:
     last = max((pd.Timestamp(d) for d in done), default=START - pd.Timedelta(days=1))
     days = cal[(cal > last) & (cal >= START)]
@@ -162,8 +184,8 @@ def record(inp: R10.Inputs, names: list[pd.DataFrame] | None, store, *, sha: str
         if due is None and decided < month - 1:                            # 그 달 마지막 날이 휴장이었거나 자료가 늦었으면 다음 기록 날에 늦게
             due, late = month - 1, True
         if due is not None and decided < due:
-            tgt, diff = tilt_target(kl, ul, due)
-            if tgt is None:                                                # 자료가 모자람 → 정한 달을 그대로 두어 다음 기록 날에 다시 정한다
+            tgt, diff = tilt_target(kl, ul, due) if tilt_us_ready(inp, cal, due) else (None, None)
+            if tgt is None:                                                # 자료가 모자람(미국 시세·환율 늦음 포함) → 정한 달을 그대로 두어 다음 기록 날에 다시 정한다
                 pending, late = True, False
             else:
                 decided = due
@@ -188,6 +210,10 @@ def record(inp: R10.Inputs, names: list[pd.DataFrame] | None, store, *, sha: str
     index = {"version": VERSION, "start": str(START.date()), "days": sorted(set(done)), "picks": picks, "state": state}
     store.put_json(idx_path, index)
     s = {"적음": wrote, "적은 날 수(전체)": len(index["days"]), "마지막 날": index["days"][-1] if index["days"] else None}
+    behind = pending_month(index)
+    if behind:                                                             # 기록은 계속 나아가 날짜 밀림으로는 안 보인다 → 요약에 달 이름만 드러낸다
+        s["결정 미룸"] = behind
+        log(f"후보 장부: {behind} 결정 미룸 유지")
     log(f"후보 장부(주문 없음) 요약: {s}")                                  # 신호·ETF 코드는 로그에 안 찍는다(R2에만)
     return s
 
