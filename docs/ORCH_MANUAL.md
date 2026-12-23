@@ -69,7 +69,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4, 18차 실시간 줄 K1의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
 
-엔진 밖에서 Claude를 직접 부르는 워크플로(`brief`·`lab-fable`·`lab-idea`)는 단계마다 `CLAUDE_CODE_PROMPT_CACHE_TTL: 5m`·`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'`·`--tools`(허용한 도구와 Agent만)를 넣고, 바로 다음 단계에서 엔진 `tokens.mjs`로 사용량을 남깁니다(아티팩트 `orch-tokens_brief-write_…`·`orch-tokens_lab-…`). 빠지면 `tests/workflow-ai-cost.test.mjs`가 실패합니다.
+엔진 밖에서 Claude를 직접 부르는 워크플로(`brief`·`lab-fable`·`lab-idea`)는 단계마다 `CLAUDE_CODE_PROMPT_CACHE_TTL: 5m`·`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'`·`--tools`(허용한 도구와 Agent만)를 넣고, 바로 다음 두 단계에서 엔진 `tokens.mjs`로 사용량을 기록하고 올립니다(아티팩트 `orch-tokens_brief-write_…`·`orch-tokens_lab-…`). 빠지면 `tests/workflow-ai-cost.test.mjs`가 실패합니다.
 
 ## 보안 헤더 (2026-12-12)
 

@@ -1,54 +1,98 @@
-// 엔진 밖에서 Claude를 직접 부르는 워크플로(brief·lab-*)가 사용량을 아끼는 설정과 기록을 빠뜨리지 않게 하는 검사.
-// 계기(2026-12-23): 엔진은 읽은 내용을 5분만 보관하게 바꿔 약 25%를 아꼈는데, 이 워크플로들은 빠져 있었고 사용량 기록에도 안 잡혔다.
+// 엔진 밖에서 Claude를 직접 부르는 워크플로(brief·lab-*)가 토큰 절약 설정과 사용량 기록을 빠뜨리지 않게 하는 검사.
+// 계기(2026-12-23): 엔진은 프롬프트 캐시 유지 시간(TTL)을 5분으로 바꿔 약 25%를 아꼈는데, 이 워크플로들은 빠져 있었고 사용량 기록에도 안 잡혔다.
+// 모양을 하나로 정해 글자 그대로 비교한다. 다르게 적은 Claude 단계는 '정해진 모양이 아님'으로 실패한다(YAML로 같은 뜻이어도 이 모양으로 맞춘다).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 
 const DIR = '.github/workflows/';
-/** 글 → claude-code-action 단계마다 { step, next }(다음 단계 글). */
-export function claudeSteps(yml) {
-  const steps = yml.split(/^(?=      - )/m);
-  return steps.flatMap((step, i) => (/uses: anthropics\/claude-code-action@/.test(step) && !/^\s*#/.test(step) ? [{ step, next: steps[i + 1] ?? '' }] : []));
-}
-export function costProblems({ step, next }) {
-  const tools = /^ +--tools "([^"]+)"$/m.exec(step)?.[1], allowed = /^ +--allowedTools "([^"]+)"$/m.exec(step)?.[1];
-  const cond = (s) => /^        if: (.*)$/m.exec(s)?.[1] ?? '';
-  const out = [];
-  if (!/^          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m(\s|$)/m.test(step)) out.push('CLAUDE_CODE_PROMPT_CACHE_TTL: 5m 없음');
-  if (!/^          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'$/m.test(step)) out.push('CLAUDE_CODE_DISABLE_BUNDLED_SKILLS 없음');
-  if (!tools) out.push('--tools 없음(안 쓰는 도구 설명까지 매번 읽음)');
-  // Agent(보조 AI에게 읽기 맡기기)는 전에도 허락 없이 쓰던 도구라 남겨 둔다. 그 밖에는 허용 목록과 같아야 한다.
-  else if (tools.replace(/,Agent$/, '') !== allowed) out.push('--tools와 --allowedTools가 다름');
-  if (!/^        run: node "\$RUNNER_TEMP\/orch\/tokens\.mjs" [a-z-]+ "\$RUNNER_TEMP\/claude-execution-output\.json"$/m.test(next)) out.push('바로 다음에 사용량 기록 단계 없음');
-  else if (cond(next) !== (cond(step) ? `always() && ${cond(step)}` : 'always()')) out.push('사용량 기록 단계의 조건이 다름');
+const files = () => readdirSync(DIR).filter((f) => /\.ya?ml$/.test(f)).map((f) => [f, readFileSync(DIR + f, 'utf8')]);
+/** 줄 전체 주석과 줄 끝 주석을 뺀 글. */
+const plain = (yml) => yml.split('\n').filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s+#.*$/, '')).join('\n');
+
+const ENV = `        env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
+        with:
+`;
+const record = (role, cond) => `      - name: AI 사용량 기록 (${role})
+        id: tokens
+        if: always()${cond ? ` && ${cond}` : ''}
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" ${role} "$RUNNER_TEMP/claude-execution-output.json"
+      - name: AI 사용량 올리기
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: \${{ steps.tokens.outputs.artifact }}
+          path: \${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
+`;
+
+/** 워크플로 글 → 문제 목록(없으면 빈 배열). */
+export function costProblems(yml) {
+  const text = plain(yml), out = [];
+  const mentions = text.match(/claude-code-(?:base-)?action/g)?.length ?? 0;
+  let seen = 0;
+  for (const job of text.split(/^(?=  [\w-]+:\s*$)/m)) {
+    const parts = job.split(/^(?=      - )/m);
+    parts.forEach((step, i) => {
+      if (!step.startsWith('      - uses: anthropics/claude-code-action@v1\n')) return;
+      seen++;
+      if (!step.includes(ENV)) out.push('env에 토큰 절약 설정 두 줄이 없음');
+      const tools = /^ +--tools "([^"]+)"$/m.exec(step)?.[1], allowed = /^ +--allowedTools "([^"]+)"$/m.exec(step)?.[1];
+      // Agent(보조 AI에게 읽기 맡기기)는 허락 없이 쓰던 도구라 남긴다. 그 밖에는 허용 목록과 같아야 한다.
+      if (!allowed || tools !== `${allowed},Agent`) out.push('--tools가 허용 목록 + Agent가 아님');
+      const next = `${parts[i + 1] ?? ''}${parts[i + 2] ?? ''}`, role = /^      - name: AI 사용량 기록 \(([a-z-]+)\)$/m.exec(next)?.[1];
+      const cond = /^        if: (.*)$/m.exec(step)?.[1] ?? '';
+      if (!role || !next.startsWith(record(role, cond))) out.push('바로 다음의 사용량 기록·올리기 단계가 정해진 모양이 아님');
+      if (!parts.slice(0, i).some((s) => /^      - uses: jonghee1998\/ai-orchestrator\/\.github\/actions\/orch-engine@engine-stable$/m.test(s))) out.push('같은 작업에서 엔진을 먼저 받지 않음');
+    });
+  }
+  if (seen !== mentions) out.push(`정해진 모양이 아닌 Claude 단계 ${mentions - seen}개`);
   return out;
 }
 
-test('Claude를 직접 부르는 모든 워크플로 단계에 사용량 설정과 기록이 있다', () => {
-  const found = readdirSync(DIR).filter((f) => /\.ya?ml$/.test(f)).flatMap((f) => claudeSteps(readFileSync(DIR + f, 'utf8')).map((s, i) => [`${f} ${i + 1}번째`, costProblems(s)]));
-  assert.ok(found.length >= 6, `Claude 단계를 못 찾음(${found.length}개)`);
-  assert.deepEqual(found.filter(([, p]) => p.length), []);
-});
-
-test('기록 단계가 쓰는 엔진 스크립트를 같은 작업에서 먼저 받는다', () => {
-  for (const f of readdirSync(DIR).filter((x) => /\.ya?ml$/.test(x))) {
-    for (const job of readFileSync(DIR + f, 'utf8').split(/^(?=  [\w-]+:$)/m).filter((j) => /orch\/tokens\.mjs/.test(j))) {
-      const at = job.indexOf('/actions/orch-engine@engine-stable');
-      assert.ok(at > 0 && at < job.indexOf('claude-code-action@'), f);
-    }
-  }
+test('Claude를 직접 부르는 모든 워크플로에 토큰 절약 설정과 사용량 기록이 있다', () => {
+  assert.deepEqual(files().map(([f, y]) => [f, costProblems(y)]).filter(([, p]) => p.length), []);
+  const n = files().reduce((s, [, y]) => s + (plain(y).match(/claude-code-action@v1/g)?.length ?? 0), 0);
+  assert.ok(n >= 6, `Claude 단계를 못 찾음(${n}개)`);
 });
 
 test('빠뜨린 모양을 실제로 잡는다', () => {
-  const [ok] = claudeSteps(readFileSync(`${DIR}lab-fable.yml`, 'utf8'));
+  const ok = readFileSync(`${DIR}lab-fable.yml`, 'utf8');
   assert.deepEqual(costProblems(ok), []);
-  const cut = (re, to = '') => { const step = ok.step.replace(re, to); assert.notEqual(step, ok.step); return costProblems({ ...ok, step }); };
-  assert.match(cut(/ +CLAUDE_CODE_PROMPT_CACHE_TTL.*\n/).join(), /PROMPT_CACHE_TTL/);
-  assert.match(cut('PROMPT_CACHE_TTL: 5m', 'PROMPT_CACHE_TTL: 1h').join(), /PROMPT_CACHE_TTL/);
-  assert.match(cut(/ +CLAUDE_CODE_DISABLE_BUNDLED_SKILLS.*\n/).join(), /BUNDLED_SKILLS/);
-  assert.match(cut(/ +--tools .*\n/).join(), /--tools 없음/);
-  assert.match(cut('--tools "Read,', '--tools "Bash,Read,').join(), /다름/);
-  assert.match(costProblems({ ...ok, next: '      - name: 다른 단계\n        run: echo\n' }).join(), /기록 단계 없음/);
-  assert.match(costProblems({ ...ok, next: ok.next.replace(/if: .*/, 'if: always()') }).join(), /조건이 다름/);
-  assert.equal(claudeSteps('      # - uses: anthropics/claude-code-action@v1\n      - run: echo\n').length, 0);
+  const bad = (from, to, want) => { const y = ok.replace(from, to); assert.notEqual(y, ok, String(from)); assert.match(costProblems(y).join(), want, String(from)); };
+  bad(/ +CLAUDE_CODE_PROMPT_CACHE_TTL.*\n/, '', /절약 설정/);
+  bad('PROMPT_CACHE_TTL: 5m', 'PROMPT_CACHE_TTL: 1h', /절약 설정/);
+  bad(/ +CLAUDE_CODE_DISABLE_BUNDLED_SKILLS.*\n/, '', /절약 설정/);
+  bad(/        env:\n(          CLAUDE_CODE_PROMPT.*\n.*\n)        with:\n/, '        with:\n$1', /절약 설정/);   // env가 아니라 with 아래
+  bad(/ +--tools .*\n/, '', /--tools/);
+  bad('--tools "Read,', '--tools "Bash,Read,', /--tools/);
+  bad(',Agent"', '"', /--tools/);
+  bad(/      - name: AI 사용량 올리기\n(?:        .*\n)+/, '', /기록·올리기/);
+  bad('        id: tokens\n', '', /기록·올리기/);
+  bad(/(id: tokens\n.*\n)        continue-on-error: true\n/, '$1', /기록·올리기/);
+  bad(/if: always\(\) && steps\.gate\.outputs\.run == 'true'/, 'if: always()', /기록·올리기/);
+  bad('      - uses: anthropics/claude-code-action@v1', '      - uses: "anthropics/claude-code-action@v1"', /정해진 모양이 아닌 Claude 단계 1개/);
+  bad('anthropics/claude-code-action@v1', 'anthropics/claude-code-base-action@v1', /정해진 모양이 아닌 Claude 단계 1개/);
+  assert.deepEqual(costProblems('jobs:\n  a:\n    steps:\n      # - uses: anthropics/claude-code-action@v1\n      - run: echo\n'), []);
+});
+
+test('기록 단계가 쓰는 엔진은 같은 작업에서 먼저 받아야 한다', () => {
+  const ok = readFileSync(`${DIR}lab-fable.yml`, 'utf8'), ENGINE = /^      - uses: jonghee1998\/ai-orchestrator\/\.github\/actions\/orch-engine@engine-stable.*\n/gm;
+  const jobs = ok.match(ENGINE).length;
+  assert.ok(jobs >= 2);
+  for (let k = 0; k < jobs; k++) {   // 작업마다 그 작업의 엔진 받기만 없애거나 주석으로 바꾼다 — 다른 작업의 것으로 통과하면 안 된다
+    for (const to of [() => '', (m) => m.replace('      - ', '      # - ')]) {
+      let i = 0;
+      assert.match(costProblems(ok.replace(ENGINE, (m) => (i++ === k ? to(m) : m))).join(), /엔진을 먼저/, `${k + 1}번째`);
+      i = 0;
+      assert.match(costProblems(ok.replace(/^  (\w[\w-]*):$/gm, '  $1:   # 작업').replace(ENGINE, (m) => (i++ === k ? to(m) : m))).join(), /엔진을 먼저/, `작업 이름 뒤 주석 ${k + 1}번째`);
+    }
+  }
+  const [line] = ok.match(ENGINE), late = ok.replace(line, '').replace('      - name: Post\n', `${line}      - name: Post\n`);
+  assert.match(costProblems(late).join(), /엔진을 먼저/, '뒤에 받음');
 });
