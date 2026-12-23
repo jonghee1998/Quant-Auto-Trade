@@ -437,6 +437,55 @@ def fund_refreshed(store, t: pd.Timestamp) -> tuple[bool, str]:
     return True, ""
 
 
+FUND_GRACE_DAYS = 10                                         # 분기보고서 제출 마감 뒤 여유
+FUND_DUE = {"Q1": (5, 15), "Q2": (8, 14), "Q3": (11, 14)}   # 분기보고서 제출 마감(월, 일)
+FY_REQUIRED = (3, 28)                                      # 사업보고서(FY)는 다음 해 이 날짜 이하의 신호일부터 요구한다
+
+
+def _fund_required_from(year: int, tag: str) -> date:
+    if tag == "FY":
+        return date(year + 1, *FY_REQUIRED)
+    return date(year, *FUND_DUE[tag]) + timedelta(days=FUND_GRACE_DAYS)
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def fund_gaps(store, t: pd.Timestamp) -> list[str]:
+    """신호일 t로 적기 전에 있어야 하는데 빠진 재무 보고서 이름(예: 2026Q3)을 해·보고서 순서로 돌려준다. 읽기만 한다(읽기 예외는 그대로 올린다).
+
+    검사 범위: max(FUND_FIRST_YEAR, y−2)~y해의 kr/fund/manifest-<해>.json. y−3 이전 해는 종목 고르기의 최근 4분기·1년 전 분기에
+    쓰이지 않아 보지 않는다. 있어야 하는 날: Q1 5/25·Q2 8/24·Q3 11/24(제출 마감 + FUND_GRACE_DAYS) 이후 신호일, FY는 다음 해 3/28 이후
+    신호일(위험: 3월 마지막 며칠에 접수된 FY는 3월 말 신호 때 아직 없을 수 있다 — 그때는 적지 않고 실패하며, 파일이 들어오면 다음 실행이 적는다).
+    요구 날짜 뒤: manifest 항목이 없거나 dict가 아니거나 rows가 0 이하·숫자가 아니면 빠짐. 요구 날짜 전: 항목이 없거나 rows가 정수 0이면 정상,
+    항목이 있는데 모양을 모르면(dict 아님·rows가 정수 아님·음수) 빠짐. 어느 때든 rows가 0보다 크면 parquet이 있고 비어 있지 않아야 한다."""
+    d, y, gaps = t.date(), t.year, []
+    for yr in range(max(FUND_FIRST_YEAR, y - 2), y + 1):
+        man = store.get_json(f"kr/fund/manifest-{yr}.json", None)
+        for tag in FUND_TAGS:
+            name, due = f"{yr}{tag}", d >= _fund_required_from(yr, tag)
+            if man is not None and not isinstance(man, dict):
+                gaps.append(name)
+                continue
+            if man is None or name not in man:
+                if due:
+                    gaps.append(name)
+                continue
+            ent = man[name]
+            rows = ent.get("rows") if isinstance(ent, dict) else None
+            if not isinstance(ent, dict) or (not (isinstance(rows, (int, float)) and not isinstance(rows, bool)) if due else not _is_int(rows)) or rows < 0:
+                gaps.append(name)
+            elif rows == 0:
+                if due:
+                    gaps.append(name)
+            else:
+                df = store.get_frame(f"kr/fund/{name}.parquet")
+                if df is None or not len(df):
+                    gaps.append(name)
+    return gaps
+
+
 def _sessions_of(month: str) -> list[date]:
     """그 달의 예정 거래일(휴장일 달력). 달력 지원 범위 밖이면 빈 목록 — 모르는 것으로 본다."""
     try:
@@ -499,6 +548,10 @@ def record_due(store, today: date | None = None, log=print, limit: int = 2, comm
         if not ok:
             log(f"장부: {month} — {why}(기다림)")
             break
+        miss = fund_gaps(store, in_m[-1])                              # 장부는 덮어쓸 수 없다 — 재무 파일이 빠진 채 적으면 영구히 틀린다
+        if miss:
+            log(f"장부: {month} — 재무 파일 빠짐 {' '.join(miss)}")
+            raise LedgerError(f"재무 파일 빠짐 {len(miss)}개")
         fund = P.load_fund(store, fund_names(today))
         fund = fund[fund["concept"] != "net_income"] if len(fund) and "concept" in fund else fund   # v1은 순이익 없는 자료로 검증됐다(G0) — 자료가 고쳐져도 장부는 그대로(사람 결정 (가), 판정 #216)
         res = record_month(store, px, fund, month, start_month=start["start_month"], commit=commit)
