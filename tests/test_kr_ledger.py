@@ -266,6 +266,11 @@ class Disk(G.MemoryStore):
             self.frames[f"kr/px/{m}.parquet"] = g.assign(date=g["date"].dt.strftime("%Y-%m-%d"))
         self.json["kr/px/manifest.json"] = {m[6:13]: {"rows": 1, "asked_through": "2027-06-30"} for m in self.frames}
         self.frames["kr/fund/2015FY.parquet"] = fund
+        one = fund.head(1).assign(code="TEST01", concept="assets")                # 시세에 없는 코드 한 줄짜리 가짜 재무
+        for y in range(2024, 2028):
+            self.json[f"kr/fund/manifest-{y}.json"] = {f"{y}{t}": {"rows": 1} for t in G.FUND_TAGS}
+            for t in G.FUND_TAGS:
+                self.frames[f"kr/fund/{y}{t}.parquet"] = one.copy()
 
 
 def test_record_due_waits_for_each_condition_then_writes_in_order(live):
@@ -418,6 +423,160 @@ def test_record_due_wait_logs_carry_no_codes(live):
     assert len(logs) == 2 and WAIT_END in logs[0] and WAIT_EXEC in logs[1]
     text = "\n".join(logs)
     assert not CODE.search(text) and "가짜종목" not in text
+
+
+# ------------------------------------------------------------------ 재무 파일 빠짐 검사(fund_gaps, run #728 Step 2)
+def fund_store(first=2024, last=2027):
+    """해마다 보고서 네 개(rows 1)와 한 줄짜리 표가 다 있는 가짜 보관소."""
+    st = G.MemoryStore()
+    for y in range(first, last + 1):
+        st.json[f"kr/fund/manifest-{y}.json"] = {f"{y}{t}": {"rows": 1} for t in G.FUND_TAGS}
+        for t in G.FUND_TAGS:
+            st.frames[f"kr/fund/{y}{t}.parquet"] = pd.DataFrame({"code": ["TEST01"]})
+    return st
+
+
+T_END = pd.Timestamp("2026-12-30")
+
+
+def test_fund_gaps_case_table():
+    assert G.fund_gaps(fund_store(), T_END) == []
+    st = fund_store()
+    del st.json["kr/fund/manifest-2026.json"]["2026Q3"]
+    assert G.fund_gaps(st, T_END) == ["2026Q3"]
+    for rows in (0, -1, "3", "", "  ", True, False, None):
+        st = fund_store()
+        st.json["kr/fund/manifest-2026.json"]["2026Q3"] = {"rows": rows}
+        assert G.fund_gaps(st, T_END) == ["2026Q3"], rows
+    st = fund_store()
+    st.json["kr/fund/manifest-2026.json"]["2026Q3"] = {}                      # rows 칸이 없다
+    assert G.fund_gaps(st, T_END) == ["2026Q3"]
+    st.json["kr/fund/manifest-2026.json"]["2026Q3"] = "ok"                     # 항목이 dict가 아니다
+    assert G.fund_gaps(st, T_END) == ["2026Q3"]
+    st = fund_store()
+    del st.json["kr/fund/manifest-2026.json"]                                 # manifest가 통째로 없다: 요구 전인 FY는 정상
+    assert G.fund_gaps(st, T_END) == ["2026Q1", "2026Q2", "2026Q3"]
+    st.json["kr/fund/manifest-2026.json"] = []                                # 목록: 요구 전 FY까지 빠짐
+    assert G.fund_gaps(st, T_END) == ["2026Q1", "2026Q2", "2026Q3", "2026FY"]
+    st = fund_store()
+    st.json["kr/fund/manifest-2025.json"] = {}                                # 해·보고서 순서로
+    del st.json["kr/fund/manifest-2026.json"]["2026Q2"]
+    assert G.fund_gaps(st, T_END) == ["2025Q1", "2025Q2", "2025Q3", "2025FY", "2026Q2"]
+
+
+@pytest.mark.parametrize("name, signals, ok_before", [
+    ("2026Q1", ("2026-05-24", "2026-05-25", "2026-05-29"), "2026-05-24"),
+    ("2026Q2", ("2026-08-23", "2026-08-24", "2026-08-31"), "2026-08-23"),
+    ("2026Q3", ("2026-11-23", "2026-11-24", "2026-11-30"), "2026-11-23"),
+    ("2026FY", ("2027-03-27", "2027-03-28", "2027-03-31"), "2027-03-27"),
+])
+def test_fund_gaps_due_date_boundaries(name, signals, ok_before):
+    st = fund_store()
+    del st.json["kr/fund/manifest-2026.json"][name]
+    for s in signals:
+        assert G.fund_gaps(st, pd.Timestamp(s)) == ([] if s == ok_before else [name]), s
+
+
+@pytest.mark.parametrize("entry, bad", [
+    ("missing", False), ({"rows": 0}, False), ({"rows": 1}, False),
+    ("x", True), (["a"], True), ({"rows": "3"}, True), ({"rows": ""}, True), ({"rows": "  "}, True), ({"rows": True}, True),
+    ({"rows": None}, True), ({}, True), ({"rows": -1}, True), ({"rows": 10**18}, False),
+])
+def test_fund_gaps_before_due_shape_rules(entry, bad):
+    st = fund_store()
+    man = st.json["kr/fund/manifest-2026.json"]
+    if entry == "missing":
+        del man["2026Q2"]
+    else:
+        man["2026Q2"] = entry
+    assert G.fund_gaps(st, pd.Timestamp("2026-05-24")) == (["2026Q2"] if bad else [])      # Q2는 8/24부터 요구
+
+
+def test_fund_gaps_before_due_needs_parquet_when_rows_positive():
+    t = pd.Timestamp("2026-05-24")
+    st = fund_store()
+    st.json["kr/fund/manifest-2026.json"]["2026Q2"] = {"rows": 2}
+    assert G.fund_gaps(st, t) == []
+    del st.frames["kr/fund/2026Q2.parquet"]
+    assert G.fund_gaps(st, t) == ["2026Q2"]
+    st.frames["kr/fund/2026Q2.parquet"] = pd.DataFrame({"code": []})
+    assert G.fund_gaps(st, t) == ["2026Q2"]
+    st.json["kr/fund/manifest-2026.json"]["2026Q2"] = {"rows": 0}                          # rows 0이면 표가 없어도 정상
+    del st.frames["kr/fund/2026Q2.parquet"]
+    assert G.fund_gaps(st, t) == []
+
+
+def test_fund_gaps_ignores_years_before_y_minus_2():
+    st = fund_store(first=2024, last=2026)
+    assert G.fund_gaps(st, T_END) == []
+    st.json["kr/fund/manifest-2024.json"] = {}                                              # y−2는 검사한다
+    assert G.fund_gaps(st, T_END) == ["2024Q1", "2024Q2", "2024Q3", "2024FY"]
+    st2 = fund_store(first=2025, last=2027)                                                 # 2027 신호일: 2024 파일이 없어도 정상
+    assert G.fund_gaps(st2, pd.Timestamp("2027-04-30")) == []
+
+
+def test_fund_gaps_first_year_floor():
+    st = G.MemoryStore()                                                                    # 2016년 신호일: 2015·2016만 본다(2014 없음)
+    for y in (2015, 2016):
+        st.json[f"kr/fund/manifest-{y}.json"] = {f"{y}{t}": {"rows": 1} for t in G.FUND_TAGS}
+        for t in G.FUND_TAGS:
+            st.frames[f"kr/fund/{y}{t}.parquet"] = pd.DataFrame({"code": ["TEST01"]})
+    assert G.fund_gaps(st, pd.Timestamp("2016-01-29")) == []
+
+
+def gap_store(live, drop=("2026Q3",)):
+    st, written = due_store(live[0], live[1], "2026-12", {})
+    for n in drop:
+        del st.frames[f"kr/fund/{n}.parquet"]                                               # manifest rows는 1 그대로
+    return st, written
+
+
+def test_record_due_refuses_to_write_with_missing_fund_file(live, monkeypatch):
+    st, written = gap_store(live)
+    loaded = []
+    real = P.load_fund
+    monkeypatch.setattr(P, "load_fund", lambda *a, **k: loaded.append(1) or real(*a, **k))
+    logs = []
+    with pytest.raises(G.LedgerError):
+        G.record_due(st, today=date(2027, 6, 25), log=logs.append)
+    assert loaded == [] and written() == []
+    assert [k for k in [*st.json, *st.frames] if k.startswith(G.ROOT)] == [f"{G.ROOT}/start.json"]
+    assert logs == ["장부: 2026-12 — 재무 파일 빠짐 2026Q3"] and not CODE.search(str(logs))
+    st.frames["kr/fund/2026Q3.parquet"] = fund_store().frames["kr/fund/2026Q3.parquet"]     # 파일을 넣고 다시 부른다
+    out = G.record_due(st, today=date(2027, 6, 25), log=logs.append, limit=1)
+    assert [r["month"] for r in out if r["wrote"]] == ["2026-12"]
+
+
+def test_ledger_hook_returns_false_on_missing_fund_file(live):
+    st, written = gap_store(live)
+    logs = []
+    assert BF.ledger_hook(st, log=logs.append) is False
+    assert written() == [] and logs == ["장부: 2026-12 — 재무 파일 빠짐 2026Q3", "장부: 실패(LedgerError) — 다음 실행에서 다시 시도"]
+
+
+def test_record_due_checks_fund_gaps_only_after_price_and_marker(live, monkeypatch):
+    monkeypatch.setattr(G, "fund_gaps", lambda *a: pytest.fail("재무 파일은 시세·갱신 표시 뒤에 본다"))
+    st, written = due_store(live[0], live[1], "2027-01", {"2027-01": "2027-01-30"})       # 시세 확정 전
+    assert G.record_due(st, today=date(2027, 6, 25), log=QUIET) == [] and written() == []
+    st, written = due_store(live[0], live[1], "2026-12", {})                               # 재무 갱신 표시 없음
+    del st.json["kr/fund/refreshed-2026.json"]
+    logs = []
+    assert G.record_due(st, today=date(2027, 6, 25), log=logs.append) == [] and written() == [] and "갱신" in logs[-1]
+
+
+def test_record_due_fund_read_error_propagates_without_writing(live):
+    class Broken(Disk):
+        def get_json(self, name, default=None):
+            if name == "kr/fund/manifest-2026.json":
+                raise OSError("가짜 읽기 오류")
+            return super().get_json(name, default)
+
+    st = Broken(live[0], live[1])
+    st.json[f"{G.ROOT}/start.json"] = {"start_month": "2026-12"}
+    st.json["kr/fund/refreshed-2026.json"] = {"at": "2027-06-20"}
+    with pytest.raises(OSError):
+        G.record_due(st, today=date(2027, 6, 25), log=QUIET)
+    assert [k for k in [*st.json, *st.frames] if k.startswith(G.ROOT)] == [f"{G.ROOT}/start.json"]
 
 
 # ------------------------------------------------------------------ 끊긴 달 이어 적기·빠진 시세·오래 밀린 달 (run #693 Step 2)

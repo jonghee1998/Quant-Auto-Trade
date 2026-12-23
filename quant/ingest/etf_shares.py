@@ -21,6 +21,7 @@ from datetime import date
 import pandas as pd
 
 from .http import Fetch, HttpError, get_bytes
+from .keep import shrunk
 
 SSGA = ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "SPY", "DIA", "MDY",
         "KBE", "KRE", "KIE", "XAR", "XBI", "XES", "XHB", "XHE", "XHS", "XME", "XOP", "XPH", "XRT", "XSD", "XSW", "XTL", "XTN",
@@ -135,9 +136,23 @@ def probe(fetch: Fetch, tickers: list[str], log=print) -> dict:
     return out
 
 
+def _shares_shrunk(old: pd.DataFrame | None, new: pd.DataFrame) -> str | None:
+    """좌수·NAV·순자산마다 '값이 있는 줄'끼리 비교한다(날짜는 같고 값만 빈 칸이 된 응답도 잡기 위해).
+    저장본의 nav·순자산 열이 원래 전부 비어 있으면 그 열은 검사하지 않는다."""
+    if old is None or len(old) == 0:
+        return None
+    for col, label in (("shares", "좌수"), ("nav", "NAV"), ("net_assets", "순자산")):
+        if col not in old or not old[col].notna().any():
+            continue
+        why = shrunk(old[old[col].notna()], new[new[col].notna()])
+        if why:
+            return f"{label} {why}"
+    return None
+
+
 def run(fetch: Fetch, store, tickers: list[str], *, log=print, sleep=time.sleep) -> dict:
     man = store.get_json(f"{ROOT}/manifest.json", {}) or {}
-    ok, bad = 0, []
+    ok, bad, kept = 0, [], []
     for t in tickers:
         src = source_of(t)
         try:
@@ -149,15 +164,23 @@ def run(fetch: Fetch, store, tickers: list[str], *, log=print, sleep=time.sleep)
             bad.append(t)
             log(f"{t}: 실패 {type(e).__name__}")
             continue
+        why = _shares_shrunk(store.get_frame(f"{ROOT}/{src}/{t}.parquet"), df)         # 읽기 예외는 그대로 올린다(try 밖)
+        if why:
+            bad.append(t)
+            kept.append(t)
+            log(f"{t}: 덮지 않음({why})")
+            continue
         store.put(f"{ROOT}/raw/{src}/{t}.{kind}", b)
         store.put_frame(f"{ROOT}/{src}/{t}.parquet", df)
         man[t] = {"src": src, "rows": int(len(df)), "first": str(df["date"].min().date()) if len(df) else None,
                   "last": str(df["date"].max().date()) if len(df) else None, "sha256": hashlib.sha256(b).hexdigest(), "url_idx": i,
                   "fetched_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")}
+        store.put_json(f"{ROOT}/manifest.json", man)                                   # 티커마다 저장 직후(중간에 예외가 나도 서로 맞게)
         ok += 1
         sleep(0.5)
-    store.put_json(f"{ROOT}/manifest.json", man)
     s = {"받음": ok, "실패": bad, "전체": len(man)}
+    if kept:
+        s["덮지 않음"] = kept
     log(f"etf_shares 요약: {s}")
     return s
 
@@ -166,7 +189,7 @@ def run_px(fetch: Fetch, store, tickers: list[str], token: str, *, end: date | N
     """Tiingo 일별 가격 → `us/etf_shares/px/<티커>.parquet`(date·close·adj_close·volume). 빈 응답은 실패로 세고 이전 저장본을 덮지 않는다."""
     from .sources import tiingo_daily
     man = store.get_json(f"{PX_ROOT}/manifest.json", {}) or {}
-    ok, bad = 0, []
+    ok, bad, kept = 0, [], []
     for t in tickers:
         try:
             rows = tiingo_daily(fetch, t, PX_START, end or date.today(), token)
@@ -180,13 +203,21 @@ def run_px(fetch: Fetch, store, tickers: list[str], token: str, *, end: date | N
             bad.append(t)
             log(f"{t}: 가격 실패 {type(e).__name__}")
             continue
+        why = shrunk(store.get_frame(f"{PX_ROOT}/{t}.parquet"), out)                  # 읽기 예외는 그대로 올린다(try 밖)
+        if why:
+            bad.append(t)
+            kept.append(t)
+            log(f"{t}: 덮지 않음({why})")
+            continue
         store.put_frame(f"{PX_ROOT}/{t}.parquet", out)
         man[t] = {"rows": int(len(out)), "first": str(out["date"].min().date()), "last": str(out["date"].max().date()),
                   "fetched_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")}
+        store.put_json(f"{PX_ROOT}/manifest.json", man)                                # 티커마다 저장 직후
         ok += 1
         sleep(1.0)
-    store.put_json(f"{PX_ROOT}/manifest.json", man)
     s = {"받음": ok, "실패": bad, "전체": len(man)}
+    if kept:
+        s["덮지 않음"] = kept
     log(f"etf_shares 가격 요약: {s}")
     return s
 
@@ -221,10 +252,10 @@ def main() -> int:
             return 1
         tickers = px_extra() if a.px == "extra" else [x.strip().upper() for x in a.px.split(",") if re.fullmatch(r"[A-Za-z]{2,6}", x.strip())]
         s = run_px(requests_fetch(), R2(), tickers, token)
-        return 0 if s["받음"] else 1
+        return 0 if s["받음"] and not s.get("덮지 않음") else 1
     tickers = SSGA + PROSHARES if a.all else [x.strip().upper() for x in a.tickers.split(",") if re.fullmatch(r"[A-Za-z]{2,6}", x.strip())]
     s = run(requests_fetch(), R2(), tickers)
-    return 0 if s["받음"] else 1
+    return 0 if s["받음"] and not s.get("덮지 않음") else 1
 
 
 if __name__ == "__main__":
