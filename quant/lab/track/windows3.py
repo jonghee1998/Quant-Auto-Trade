@@ -18,7 +18,9 @@ def start_years(stage: str, first_year: int) -> list[int]:
         return list(range(max(R.US_CONFIRM_FIRST_YEAR, first), R.US_CONFIRM_LAST_START_YEAR + 1))
     if stage == "oos_kr":
         return list(range(max(R.KR_CONFIRM_FIRST_YEAR, first), R.US_CONFIRM_LAST_START_YEAR + 1))
-    raise ValueError(f"stage는 disc·oos_us·oos_kr 중 하나: {stage!r}")
+    if stage == "oos_mix":                        # 통합 바구니 판(#701): 2003~2022, 끝 ≤ 2025-06-30
+        return list(range(max(R.MIX_FIRST_YEAR, first), R.US_CONFIRM_LAST_START_YEAR + 1))
+    raise ValueError(f"stage는 disc·oos_us·oos_kr·oos_mix 중 하나: {stage!r}")
 
 
 def harvest_bench(rets, fx, div_yield, years, *, costs=None, us_calendar: bool = False) -> dict:
