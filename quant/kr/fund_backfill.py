@@ -19,6 +19,7 @@ from quant.ingest.http import Fetch, HttpError, get_json, requests_fetch
 
 FIRST_YEAR = 2015
 CORP_COLS = ["code", "corp_code", "induty_code", "corp_cls", "acc_mt"]
+CORP_FILES = ["kr/corp.parquet"] + [f"kr/corp/{i}.parquet" for i in range(8)]      # 회사 개황 파일 전부(뒤에 있을수록 같은 등급에서 이긴다)
 
 
 def company(fetch: Fetch, key: str, corp_code: str) -> dict | None:
@@ -39,6 +40,46 @@ def _empty(v) -> bool:
 def blank_profile(row) -> bool:
     """induty_code·corp_cls·acc_mt가 모두 None·NaN·빈 문자열이면 True(예전 오류로 굳은 빈 줄일 수 있다)."""
     return all(_empty(row.get(k)) for k in ("induty_code", "corp_cls", "acc_mt"))
+
+
+def _corp_rows(store) -> pd.DataFrame:
+    """회사 개황 파일 전부를 파일 순서대로 붙인 줄(파일마다 code 하나에 한 줄 — 그 파일의 마지막 줄)과 등급 `_grade`:
+    2 = 업종 코드 있음, 1 = 시장 구분·결산월만 있음, 0 = 빈 줄. 없는 파일·0줄 파일·code 열이 없는 파일만 건너뛰고 읽기 예외는 그대로 올린다. 없는 값은 None으로 맞춘다."""
+    parts = []
+    for name in CORP_FILES:
+        df = store.get_frame(name)
+        if df is None or not len(df) or "code" not in df:
+            continue
+        df = df.reindex(columns=CORP_COLS).astype(object)
+        df = df.where(df.notna(), None)
+        df["code"] = df["code"].astype(str)
+        df = df.drop_duplicates("code", keep="last")
+        parts.append(df.assign(_grade=[2 if not _empty(r["induty_code"]) else 0 if blank_profile(r) else 1 for r in df.to_dict("records")]))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=CORP_COLS + ["_grade"])
+
+
+def _corp_pick(rows: pd.DataFrame) -> pd.DataFrame:
+    """회사마다 등급이 가장 높은 줄(같으면 뒤 파일). 줄 순서는 고른 줄이 있던 자리(파일 순서 → 파일 안 순서)."""
+    return rows.sort_values("_grade", kind="stable").drop_duplicates("code", keep="last").sort_index()
+
+
+def corp_merged(store) -> pd.DataFrame:
+    """회사 개황 파일들을 회사(code)마다 한 줄로 합친다 — 읽는 곳은 모두 이것을 쓴다. 업종 코드 있는 줄 > 다른 칸만 채워진 줄 > 빈 줄, 같으면 뒤 파일."""
+    return _corp_pick(_corp_rows(store))[CORP_COLS].reset_index(drop=True)
+
+
+def corp_overlap(store) -> dict:
+    """여러 파일에 겹친 회사 점검(읽기만, 건수만). overlap: 두 파일 이상에 있는 회사, differ: 그중 세 칸 값이 파일마다 다른 회사,
+    blank_wins: 옛 규칙(붙여서 마지막 줄)이 고른 줄의 등급이 새 규칙보다 낮은 회사, sector_changed: 두 규칙의 업종 코드가 다른 회사."""
+    rows = _corp_rows(store)
+    for k in ("induty_code", "corp_cls", "acc_mt"):
+        rows[k] = ["" if _empty(v) else str(v).strip() for v in rows[k]]
+    by = rows.groupby("code")
+    differ = (by[["induty_code", "corp_cls", "acc_mt"]].nunique() > 1).any(axis=1)
+    old = rows.drop_duplicates("code", keep="last").set_index("code")
+    new = _corp_pick(rows).set_index("code").reindex(old.index)
+    return {"overlap": int((by.size() > 1).sum()), "differ": int(differ.sum()),
+            "blank_wins": int((old["_grade"] < new["_grade"]).sum()), "sector_changed": int((old["induty_code"] != new["induty_code"]).sum())}
 
 
 def corp_table(fetch: Fetch, store, key: str, codes: dict[str, str], limit: int, log=print, sleep=time.sleep, shard: tuple[int, int] = (0, 1)) -> dict:
@@ -232,6 +273,12 @@ def main() -> int:
         mark_refreshed(store, res, date.today(), a.year, refresh=not a.no_refresh)
         bad = bool(res.get("stopped"))
     if a.companies:                                                      # 재무가 멈춰도 개황은 이어서 시도한다
+        try:
+            o = corp_overlap(store)
+            print(f"회사 개황 겹침 점검: 여러 파일에 있는 회사 {o['overlap']}곳 · 값이 다른 회사 {o['differ']}곳 · "
+                  f"옛 규칙이면 빈 줄이 이긴 회사 {o['blank_wins']}곳 · 옛 규칙과 업종 코드가 다른 회사 {o['sector_changed']}곳")
+        except Exception as e:  # noqa: BLE001 — 점검일 뿐이라 받기를 막지 않는다. 종류만 남긴다
+            print(f"회사 개황 겹침 점검 못함({type(e).__name__})")
         i, n = (int(x) for x in a.shard.split("/"))
         res = corp_table(fetch, store, key, codes, a.companies, shard=(i, n))
         print("개황:", res)
