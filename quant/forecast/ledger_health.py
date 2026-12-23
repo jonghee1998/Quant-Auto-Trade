@@ -14,11 +14,11 @@ from quant.kr.ledger import ROOT as KR_ROOT, shift_ym
 
 # 장부 이름 → (ROOT, START, MAX_CATCHUP, mode). 값은 장부 모듈 상수를 그대로 쓴다.
 # mode 근거:
-#  r10  'tail': ledger10.py todo_days 가 days[-MAX_CATCHUP:] (뒤쪽 30일)만 적어 오래된 빈 날은 건너뜀
-#  cand 'head': ledger_cand.py todo_days 가 days[:MAX_CATCHUP] (앞쪽 30일)
+#  r10·cand 'head': ledger10.py·ledger_cand.py todo_days 가 days[:MAX_CATCHUP] (앞쪽 30일)
 #  r16·r18 'head': 앞에서부터 새로 30건을 적고 멈춘 뒤 다음 실행에서 이어 감
+#  ('tail' = 뒤쪽 30일만 적어 오래된 빈 날을 건너뛰는 방식. 지금 쓰는 장부는 없고 check_one의 처리만 남겨 둔다)
 LEDGERS = {
-    "r10": (ledger10.ROOT, ledger10.START, ledger10.MAX_CATCHUP, "tail"),
+    "r10": (ledger10.ROOT, ledger10.START, ledger10.MAX_CATCHUP, "head"),
     "cand": (ledger_cand.ROOT, ledger_cand.START, ledger_cand.MAX_CATCHUP, "head"),
     "r16": (ledger16.ROOT, ledger16.START, ledger16.MAX_CATCHUP, "head"),
     "r18": (ledger18.ROOT, ledger18.START, ledger18.MAX_CATCHUP, "head"),
@@ -160,7 +160,7 @@ def summarize_monthly(r) -> str:
     )
 
 
-def _run_monthly(store, log) -> int:
+def _run_monthly(store, log, today=None) -> int:
     try:
         start = store.get_json(f"{KR_ROOT}/start.json", None)
         sm = start.get("start_month") if isinstance(start, dict) and start else None
@@ -168,8 +168,11 @@ def _run_monthly(store, log) -> int:
             r = check_monthly(None, [], [])
             log(summarize_monthly(r))
             return 0
-        man = store.get_json("kr/px/manifest.json", {}) or {}
-        data = [k for k in man if isinstance(k, str) and len(k) == 7]
+        man = store.get_json("kr/px/manifest.json", None)
+        data = [k for k in man if isinstance(k, str) and len(k) == 7] if isinstance(man, dict) else []
+        if not data:
+            log("kr 시세 목록 없음")
+            return 1
         dset = set(data)
         rec, m = [], sm
         while shift_ym(m, 1) in dset:
@@ -184,6 +187,11 @@ def _run_monthly(store, log) -> int:
             code = 1
         elif r["missing"]:
             line += " 경고(자료·재무 갱신 기다림·다음 실행이 채울 수 있음)"
+        from quant.kr.ledger import overdue
+        late = overdue(store, pd.Timestamp(today).date() if today is not None else None)
+        if late:
+            line += f" 오래 밀린 달 {late}"
+            code = 1
         log(line)
         return code
     except Exception as e:  # noqa: BLE001
@@ -195,11 +203,11 @@ def _build_cal(store) -> pd.DatetimeIndex:
     """ledger16.load_prices 와 같은 방법의 KRX 합집합 달력."""
     from quant.forecast import round10 as R10
     from quant.kr import krx_index as KI
-    etf = pd.concat([KI.load(store, "etf_all"), KI.load(store, "etf")], ignore_index=True)
+    etf = pd.concat([KI.load(store, "etf_all", strict=True), KI.load(store, "etf", strict=True)], ignore_index=True)
     if len(etf):
         etf["date"] = pd.to_datetime(etf["date"])
         etf = etf.drop_duplicates(["date", "code"], keep="last")
-    return R10.kr_calendar(KI.load(store, "idx"), etf)
+    return R10.kr_calendar(KI.load(store, "idx", strict=True), etf)
 
 
 def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5) -> int:
@@ -239,7 +247,7 @@ def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5) -> int:
         except Exception as e:  # noqa: BLE001
             log(f"{name} 점검 실패 ({type(e).__name__})")
             code = 1
-    if _run_monthly(store, log):
+    if _run_monthly(store, log, today):
         code = 1
     return code
 
@@ -247,8 +255,8 @@ def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5) -> int:
 def main() -> int:
     from quant.dl.store import R2, configured
     if not configured():
-        print("장부 점검: R2 키 없음 → 건너뜀")
-        return 0
+        print("장부 점검: R2 키 없음 → 점검하지 못함")
+        return 1
     today = pd.Timestamp.now(tz="Asia/Seoul").tz_localize(None).normalize()
     return run(R2(), today)
 

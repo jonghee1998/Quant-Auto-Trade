@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from quant.forecast import ledger10, ledger16, ledger18, ledger_cand
 from quant.forecast import ledger_health as H
@@ -115,8 +116,7 @@ def test_ledgers_match_modules():
     mods = {"r10": ledger10, "cand": ledger_cand, "r16": ledger16, "r18": ledger18}
     for k, m in mods.items():
         assert H.LEDGERS[k][:3] == (m.ROOT, m.START, m.MAX_CATCHUP)
-    assert H.LEDGERS["r10"][3] == "tail"
-    assert all(H.LEDGERS[k][3] == "head" for k in ("cand", "r16", "r18"))
+    assert set(H.LEDGERS) == set(mods) and all(H.LEDGERS[k][3] == "head" for k in mods)
 
 
 # ---- run / main (가짜 저장소·합성 달력) ----
@@ -215,7 +215,7 @@ def test_run_log_has_no_state_or_exception_text(monkeypatch):
 def test_main_unconfigured(monkeypatch):
     import quant.dl.store as S
     monkeypatch.setattr(S, "configured", lambda: False)
-    assert H.main() == 0
+    assert H.main() == 1
 
 
 # ---- 한국 월 장부(kr/ledger/v1) 점검 ----
@@ -279,7 +279,82 @@ def test_monthly_extra_before_start():
 
 def test_monthly_no_manifest(monkeypatch):
     code, kl, _ = kr_go(kr_store(data=None), monkeypatch)
-    assert code == 0 and kl[0].startswith("kr ok") and "0/0달" in kl[0]
+    assert code == 1 and "시세 목록 없음" in kl[0]
+    for bad in ([], {}, {"abc": 1, "2027-1": 1}):
+        j = kr_store()
+        j["kr/px/manifest.json"] = bad
+        code, kl, _ = kr_go(j, monkeypatch)
+        assert code == 1 and "시세 목록 없음" in kl[0]
+
+
+def _od(today, monkeypatch, data=("2027-01", "2027-02"), **kw):
+    patch_starts(monkeypatch)
+    out = []
+    code = H.run(St(kr_store(data=data, rec=())), pd.Timestamp(today), cal=CAL, log=out.append)
+    return code, out
+
+
+def test_monthly_overdue_boundary(monkeypatch):
+    # 시작 달 2027-01 의 다음 달 시세가 없어 '적을 차례'가 아니다. 월말 01-31 + 20일 = 02-20
+    code, out = _od("2027-02-20", monkeypatch, data=("2027-01",))
+    assert code == 0 and "오래 밀린 달" not in out[-1]
+    code, out = _od("2027-02-21", monkeypatch, data=("2027-01",))
+    assert code == 1 and "오래 밀린 달 2027-01" in out[-1]
+
+
+def test_monthly_overdue_exception_hidden(monkeypatch):
+    import quant.kr.ledger as KL
+
+    def boom(store, today=None):
+        raise ValueError("SECRET-TEXT")
+
+    monkeypatch.setattr(KL, "overdue", boom)
+    code, out = _od("2027-02-26", monkeypatch)
+    text = "\n".join(out)
+    assert code == 1 and "SECRET-TEXT" not in text and "kr 점검 실패 (ValueError)" in text
+
+
+class FrameSt(St):
+    """합성 parquet(가짜 줄)을 주되 gone 에 든 보관 이름의 해 파일만 없다."""
+    def __init__(self, files, gone=()):
+        super().__init__(files)
+        self.gone = set(gone)
+
+    def get_frame(self, k):
+        what = k.split("/")[1]
+        if what in self.gone:
+            return None
+        n = len(CAL)
+        if what == "idx":
+            return pd.DataFrame({"date": list(CAL), "code": "TEST01", "close": 1.0})
+        return pd.DataFrame({"date": list(CAL), "code": "069500", "name": "가짜종목A",
+                             "close": [100.0 + i for i in range(n)], "value": 1000.0})
+
+
+def _cal_store():
+    j = kr_store(rec=("2027-01", "2027-02", "2027-03"))
+    for w in ("idx", "etf_all", "etf"):
+        j[f"kr/{w}/manifest.json"] = {"2027-01": 5}   # 목록에는 있는데 parquet 은 gone 이 정함
+    return j
+
+
+@pytest.mark.parametrize("gone", [("idx",), ("etf",), ("etf_all",), ("idx", "etf_all", "etf")])
+def test_run_missing_year_parquet_fails_calendar(monkeypatch, gone):
+    patch_starts(monkeypatch)
+    out = []
+    code = H.run(FrameSt(_cal_store(), gone), TODAY, log=out.append)
+    assert code == 1 and "달력 만들기 실패 (RuntimeError)" in out[0]
+    assert out[-1].startswith("kr ok") and len(out) == 2
+
+
+def test_run_calendar_ok_when_all_year_parquets_present(monkeypatch):
+    patch_starts(monkeypatch)
+    j = _cal_store()
+    j.update(full_store())
+    out = []
+    code = H.run(FrameSt(j), TODAY, log=out.append)
+    assert code == 0 and not any("달력 만들기 실패" in ln for ln in out)
+    assert any(" ok " in ln for ln in out[:4])
 
 
 def test_monthly_ignores_non_month_keys(monkeypatch):

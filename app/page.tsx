@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { Connecting, TabBar, MarketSeg, Read, Signed } from '../components/ui';
 import AccountLink from '../components/AccountLink';
 import { getMarket } from '../lib/source';
-import { num, pct, moveLabel, quoteDigits, sentences, shortName, tone } from '../lib/format';
+import { num, pct, isWarnLevel, moveLabel, quoteDigits, sentences, shortName, tone } from '../lib/format';
 import HotNews from './HotNews';
 
 export const dynamic = 'force-dynamic'; // 배포 때 만든 화면을 재사용하지 않고 요청마다 DB에서 읽는다
@@ -97,7 +97,7 @@ export default async function Today() {
       <section className="card" style={{ paddingTop: 4, paddingBottom: 4 }}>
         {QUOTES.filter((q) => !q.searchOnly).map((q) => { // 구리처럼 트렌드 검색으로만 보는 지표는 목록에서 뺀다
           const big = moveLabel(q.change, q.dailyStd) === '큰 움직임';
-          const warn = (q.id === 'vix' && (q.value ?? 0) >= 20) || (q.id === 'vkospi' && (q.value ?? 0) >= 25);
+          const warn = isWarnLevel(q.id, q.value, q.change);
           return (
             <Link key={q.id} href={`/indicator/${q.id}`} className="quote">
               <span style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>

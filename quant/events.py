@@ -47,15 +47,19 @@ def is_stock(grp: str | None) -> bool:
     return bool(grp) and bool(STOCK_GROUP.match(grp))
 
 
-def load_favorites(conn) -> set[str]:
-    """누구든 즐겨찾기한 종목(지표 Q: 제외). 표가 없거나(로그인 전 DB) 못 읽으면 빈 집합 — 상세 계산은 그대로 간다."""
+def load_favorites(conn) -> set[str] | None:
+    """누구든 즐겨찾기한 종목(지표 Q: 제외). 표가 없으면(로그인 전 DB) 빈 집합, 그 밖에 못 읽으면 None(모름 — 없음으로 치지 않는다)."""
     try:
         with conn.cursor() as cur:
             cur.execute("select distinct item from favorites where item !~ '^Q:'")
             return {r[0] for r in cur.fetchall() if is_stock(r[0])}
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        no_table = type(e).__name__ == "UndefinedTable"
+    try:
         conn.rollback()
-        return set()
+    except Exception:  # noqa: BLE001 — 끊긴 연결에서는 되돌리기도 예외. 끊겼는지는 부른 쪽이 본다
+        pass
+    return set() if no_table else None
 
 
 # 금리처럼 '몇 % 올랐다'가 어색한 지표는 변동률 대신 차이(%p)로 본다 — change·after1w·after4w가 %p

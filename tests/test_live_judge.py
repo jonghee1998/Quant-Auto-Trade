@@ -544,6 +544,41 @@ def test_main_without_r2_keys(monkeypatch, capsys):
     assert 'R2 키 없음' in capsys.readouterr().out
 
 
+def test_main_year_file_missing_leaves_no_judge_file(monkeypatch):
+    """판정 파일은 한 번만 쓰는 기록 → 목록에는 있는 해의 parquet이 없으면 RuntimeError로 끝나고 아무것도 쓰지 않는다."""
+    from quant.dl import store as S
+    ds = pd.bdate_range('2027-01-04', periods=6)
+    etf = pd.DataFrame([{'date': d, 'code': c, 'close': 100.0 + i, 'value': 1e6 + i} for i, d in enumerate(ds) for c in [*FAKE.values(), '069500']])
+
+    def filled():
+        st = MemStore()
+        st.frames, st.puts = {}, []
+        for what in ('idx', 'etf', 'etf_all'):
+            st.j[f'kr/{what}/manifest.json'] = {str(d.date()): 1 for d in ds}
+            st.frames[f'kr/{what}/2027.parquet'] = etf[['date']].drop_duplicates() if what == 'idx' else etf
+        st.j[f'{J.LC.ROOT}/index.json'] = {'days': [], 'picks': FAKE}
+        st.get_frame = st.frames.get
+        st.put_json = lambda k, v: st.puts.append(k)
+        return st
+
+    monkeypatch.setattr(J, 'stage', lambda as_of: '보고만')
+    monkeypatch.setattr(S, 'configured', lambda: True)
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    ok = filled()
+    assert list(J._etf_prices(ok, FAKE).index) == list(ds)
+    monkeypatch.setattr(S, 'R2', lambda: ok)
+    assert J.main() == 0 and len(ok.puts) == 1                             # 자료가 다 있으면 판정 파일 하나
+    for what in ('idx', 'etf', 'etf_all'):
+        st = filled()
+        del st.frames[f'kr/{what}/2027.parquet']
+        with pytest.raises(RuntimeError):
+            J._etf_prices(st, FAKE)
+        monkeypatch.setattr(S, 'R2', lambda: st)
+        with pytest.raises(RuntimeError):
+            J.main()
+        assert st.puts == []
+
+
 def test_dbconn_import_only_inside_main():
     import ast
     import pathlib

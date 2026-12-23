@@ -9,7 +9,7 @@ import WatchHint from '../../../components/WatchHint';
 import { getEvents } from '../../../lib/events';
 import { buildMarks } from '../../../lib/eventMarks';
 import { sparkPoints } from '../../../lib/spark';
-import { num, pct, pp, sentences, tone } from '../../../lib/format';
+import { asOfText, num, pct, pp, sentences, tone, whyTitle } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
 
@@ -58,7 +58,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
         <>
           <section className="card dark brief">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="sub">{(item?.r[0] ?? 0) >= 0 ? '왜 올랐나' : '왜 내렸나'}</span>
+              <span className="sub">{whyTitle(item?.r[0], '왜 올랐나', '왜 내렸나', '왜 움직였나')}</span>
               <span className={`tag ${why.confidence === '높음' ? 'ok' : why.confidence === '낮음' ? 'warn' : ''}`}>AI 해석, 확신 {why.confidence}</span>
             </div>
             <p className="lead" style={{ marginTop: 8, fontSize: 18, fontWeight: 600, lineHeight: 1.45, letterSpacing: '-0.01em' }}>{whyFirst}</p>
@@ -87,7 +87,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
             <Stat label="최대 낙폭(1년)" value={st.mdd == null ? '—' : `${st.mdd}%`} hint="1년 고점에서 가장 많이 빠진 폭" />
             <Stat label="변동성(1년)" value={st.vol == null ? '—' : `연 ${st.vol}%`} hint="클수록 출렁임이 커요. S&P 500은 15~20%" />
             <Stat label="베타" value={st.beta == null ? '—' : String(st.beta)} hint={`${item.market === 'KR' ? '코스피' : 'S&P 500'}가 1% 움직일 때의 평균 움직임`} />
-            <Stat label="데이터" value={`${st.days}거래일`} hint={`${det?.date ?? ''} 기준`} />
+            <Stat label="데이터" value={`${st.days}거래일`} hint={`${asOfText(det?.asOf, det?.date)} 기준`} />
           </div>
         </EventFlow>
       ) : <Connecting reason="1년 흐름·위험은 다음 수집 뒤 채워져요" />)}
