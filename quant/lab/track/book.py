@@ -529,6 +529,15 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
             for x in sp:
                 x["q"] *= f
 
+    def open_rec(s, j, a):
+        """tradable을 쓸 때만: 같은 칸·같은 자산의 아직 안 팔린 손절 기록을 이어 쓴다(정지로 밀린 손절 1번 = 기록 1건)."""
+        if not masked:
+            return None
+        for r in reversed(stops):
+            if r["sold"] is None and (r["sleeve"], r["slot"], r["asset"]) == (s, j, a) and slots[s][j]["asset"] == a:
+                return r
+        return None
+
     def queue(op, i):
         """체결 대기열에 넣는다(체결일 = 결정 다음 날 + delay). delay>0이면 같은 칸의 옛 대기를 새 결정이 덮는다."""
         nonlocal pending
@@ -608,20 +617,25 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
                     sl = ss[j]
                     if sl["wait"]:                                  # 사려고 기다리는 칸: 새 결정이 대기 목표를 대신한다
                         if t != sl["wait"]["to"]:                   # 목표가 바뀌면 그 돈으로 새 목표를 다음 거래일에 산다
-                            sl["wait"] = {"to": t, "amt": sl["wait"]["amt"], "due": i + 1}
+                            sl["wait"] = {"to": t, "amt": sl["wait"]["amt"], "due": i + 1 + delay}
                         continue
                     if t != held[j]:
-                        rec = {"date": d, "asset": held[j], "sleeve": s, "slot": j, "sold": None} if held[j] in stopped else None
-                        if rec:
-                            stops.append(rec)
+                        rec = None
+                        if held[j] in stopped:
+                            rec = open_rec(s, j, held[j])
+                            if rec is None:
+                                rec = {"date": d, "asset": held[j], "sleeve": s, "slot": j, "sold": None}
+                                stops.append(rec)
                         queue({"sleeve": s, "slot": j, "to": t, "rec": rec}, i)
         else:
             for s, j, a in flagged:
                 if (delay > 0 or masked) and any((p["sleeve"], p["slot"]) == (s, j) for p in pending):
                     continue                          # 늦춘 체결 대기 중인 칸은 다시 손절 표시하지 않는다
                 stopped.add(a)
-                rec = {"date": d, "asset": a, "sleeve": s, "slot": j, "sold": None}
-                stops.append(rec)
+                rec = open_rec(s, j, a)
+                if rec is None:
+                    rec = {"date": d, "asset": a, "sleeve": s, "slot": j, "sold": None}
+                    stops.append(rec)
                 queue({"sleeve": s, "slot": j, "to": None, "stop": True, "from": a, "rec": rec}, i)
         if d in yl:
             acct.year_end(row, rt, d, [sl["wait"] for ss in slots.values() for sl in ss if sl["wait"]])

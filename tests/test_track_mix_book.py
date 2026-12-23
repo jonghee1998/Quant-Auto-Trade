@@ -292,3 +292,66 @@ def test_costs_exact_for_kr_and_foreign_assets():
     assert gain_run["taxes_by_class"]["foreign"] == pytest.approx(exp)
     quiet = run(rets, lambda d, held=(): {"SPX": 0.0, "KE": -1.0}, 1, 0)       # 한국 ETF를 한 번도 안 든 구간
     assert quiet["taxes_by_kind"].get("kr_etf", 0.0) == 0.0
+
+
+# ---- 수정 1/2회차: delay>0과 매수 대기 겹침 · 정지 중 손절 1건 ----
+def bday(day, k):
+    """IDX에서 day보다 k거래일 뒤 날짜."""
+    return IDX[IDX.get_loc(D(day)) + k]
+
+
+def test_delay_wait_target_change_first_day_halt():
+    res = run(frame(["KE", "E1"]), flip("KE", "E1", "2010-01-29"), 1, 0, delay=5, tradable=mask(buy=[("KE", "2010-01-04", "2010-02-15")]))
+    assert dates(res, "buy", "E1") == [bday("2010-01-29", 6)] == [D("2010-02-08")]
+
+
+def test_delay_wait_target_change_lag_wait():
+    rets = frame(["E1", "KE", "KE2"], {("2010-03-23", "E1"): -0.2})
+    def dec(d, held=()):
+        late = d >= D("2010-03-31")
+        return {"SPX": 0.0, "E1": -1.0 if late else 1.0, "KE": -1.0 if late else 0.5, "KE2": 1.0 if late else 0.1}
+    res = run(rets, dec, 1, 0, delay=5, kr_buy_lag=1, tradable=mask())
+    assert dates(res, "sell", "E1") == [D("2010-03-31")]
+    assert dates(res, "buy", "KE") == [] and dates(res, "buy", "KE2") == [bday("2010-03-31", 6)] == [D("2010-04-08")]
+
+
+def test_delay_wait_target_change_buy_halt():
+    res = run(frame(["KE", "E2"]), flip("KE", "E2", "2010-04-30"), 1, 0, delay=5, tradable=mask(buy=[("KE", "2010-01-04", "2010-05-20")]))
+    assert dates(res, "buy", "KE") == [] and dates(res, "buy", "E2") == [bday("2010-04-30", 6)] == [D("2010-05-10")]
+
+
+def test_delay_wait_target_change_stock_sleeve():
+    res = run(frame(["KS", "KS2"]), flip("KS", "KS2", "2010-04-30"), 0, 1, delay=5, tradable=mask(buy=[("KS", "2010-01-04", "2010-05-20")]))
+    assert dates(res, "buy", "KS") == [] and dates(res, "buy", "KS2") == [D("2010-05-10")]
+
+
+def test_long_sell_halt_stop_recorded_once_monthly():
+    rets = frame(["E1", "KS"], {("2010-02-10", "KS"): -0.2})
+    res = run(rets, lambda d, held=(): {"SPX": 0.0, "E1": 1.0, "KS": 1.0}, 1, 1, tradable=mask(sell=[("KS", "2010-02-11", "2010-08-16")]))
+    assert len(res["stops"]) == 1
+    assert dates(res, "sell", "KS") == [D("2010-08-17")] and res["stops"][0]["sold"] == D("2010-08-17")
+    again = frame(["E1", "KS"], {("2010-02-10", "KS"): -0.2, ("2010-11-01", "KS"): -0.2})        # 팔린 뒤 다시 든 같은 자산의 새 손절은 새 기록
+    def dec(d, held=()):
+        return {"SPX": 0.0, "E1": 1.0, "KS": 1.0 if d >= D("2010-09-30") else -1.0}
+    assert len(run(again, dec, 1, 1, tradable=mask(sell=[("KS", "2010-02-11", "2010-02-16")]))["stops"]) >= 1
+
+
+def test_long_sell_halt_stop_recorded_once_etf_monthly_quarterly():
+    rets = frame(["E1", "KE"], {("2010-02-10", "KE"): -0.2})
+    tr = mask(sell=[("KE", "2010-02-11", "2011-02-16")])
+    for rebal in ("M", "Q"):
+        res = run(rets, lambda d, held=(): {"SPX": 0.0, "E1": 0.5, "KE": 1.0}, 1, 0, rebal=rebal, tradable=tr)
+        assert len(res["stops"]) == 1, rebal
+        assert res["stops"][0]["sold"] == D("2011-02-17") == dates(res, "sell", "KE")[0]
+
+
+def test_stop_first_flagged_on_rebalance_day_halted_over_next_rebalance():
+    rets = frame(["E1", "KE"], {("2010-02-26", "KE"): -0.2})
+    res = run(rets, lambda d, held=(): {"SPX": 0.0, "E1": 0.5, "KE": 1.0}, 1, 0, tradable=mask(sell=[("KE", "2010-03-01", "2010-04-05")]))
+    assert len(res["stops"]) == 1 and res["stops"][0]["sold"] == D("2010-04-06")
+
+
+def test_delay_only_stops_unchanged_without_tradable():
+    rets = frame(["E1", "KE"], {("2010-03-25", "E1"): -0.2})        # tradable 없음: 옛 동작(교체일이 옛 대기를 취소하고 다시 기록) 그대로
+    res = run(rets, lambda d, held=(): {"SPX": 0.0, "E1": 1.0, "KE": 0.5}, 1, 0, delay=5)
+    assert len(res["stops"]) == 2
