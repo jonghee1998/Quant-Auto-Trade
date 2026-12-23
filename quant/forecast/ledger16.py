@@ -23,6 +23,7 @@ import pandas as pd
 from . import ledger_cand as LC
 from . import ml16 as ML
 from . import round10 as R10
+from .live_guard import exit_code
 
 VERSION = "v1"
 ROOT = f"ledger/r16/{VERSION}"
@@ -148,7 +149,7 @@ def record(px: pd.DataFrame, codes: dict[str, str], model: dict | None, model_sh
     cal = px.index                                                          # 거래일 달력 그대로(ETF 자료가 늦은 날도 빼지 않고, U가 없으면 거기서 기다림 — Codex #332)
     last = max((pd.Timestamp(x) for x in done), default=START - pd.Timedelta(days=1))
     days = list(cal[(cal > last) & (cal >= START)])
-    wrote = 0
+    wrote, reason = 0, None
     for d in days:
         if wrote >= MAX_CATCHUP:                                             # 새로 적는 날만 센다(이미 적힌 날을 되살리는 것은 세지 않음)
             break
@@ -157,6 +158,7 @@ def record(px: pd.DataFrame, codes: dict[str, str], model: dict | None, model_sh
         if old is not None:                                                  # 지난 실행이 적고 index 전에 멈춤 → 뒤 상태를 되살린다
             if not old.get("state_after"):
                 log(f"16차 장부: {d.date()} 기록에 상태가 없음 → 멈춤")
+                reason = "기록에 상태 없음"
                 break
             if old.get("model_sha") != model_sha or old.get("codes") != codes:  # 되살리는 기록도 얼린 모델·그릇이 같아야 한다(Codex #332)
                 log(f"16차 장부: {d.date()} 기록의 모델 해시·그릇이 지금과 다름 → 멈춤")
@@ -219,6 +221,8 @@ def record(px: pd.DataFrame, codes: dict[str, str], model: dict | None, model_sh
     index = {"version": VERSION, "start": str(START.date()), "days": sorted(set(done)), "codes": codes, "model_sha": model_sha, "state": state}
     store.put_json(idx_path, index)
     s = {"적음": wrote, "적은 날 수(전체)": len(index["days"]), "마지막 날": index["days"][-1] if index["days"] else None}
+    if reason:
+        s["이유"] = reason
     log(f"16차 장부(주문 없음) 요약: {s}")
     return s
 
@@ -231,27 +235,30 @@ def load_prices(store) -> tuple[pd.DataFrame | None, dict | None]:
     if not all(picks.get(v) for v in SLEEVE_OF.values()):
         return None, None
     codes = {s: picks[r] for s, r in SLEEVE_OF.items()}
-    etf = pd.concat([KI.load(store, "etf_all"), KI.load(store, "etf")], ignore_index=True)
+    etf = pd.concat([KI.load(store, "etf_all", strict=True), KI.load(store, "etf", strict=True)], ignore_index=True)
     etf["date"] = pd.to_datetime(etf["date"])
     etf = etf.drop_duplicates(["date", "code"], keep="last")
-    cal = R10.kr_calendar(KI.load(store, "idx"), etf)
+    cal = R10.kr_calendar(KI.load(store, "idx", strict=True), etf)
     return closes(etf, codes, cal), codes
 
 
 def main() -> int:
     from quant.dl.store import R2, configured
     if not configured():
-        print("R2 키 없음 → 건너뜀")
-        return 0
-    store = R2()
-    px, codes = load_prices(store)
-    if px is None:
-        print("16차 장부: 후보 장부가 아직 ETF를 고르지 않음 → 건너뜀")
-        return 0
-    model, h = ML.load_model(store)
-    sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
-    record(px, codes, model, h, store, sha=sha)
-    return 0
+        print("16차 장부: R2 키 없음 → 장부를 적지 못함")
+        return 1
+    try:
+        store = R2()
+        px, codes = load_prices(store)
+        if px is None:
+            print("16차 장부: 후보 장부가 아직 ETF를 고르지 않음 → 장부를 적지 못함")
+            return 1
+        model, h = ML.load_model(store)
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        return exit_code(record(px, codes, model, h, store, sha=sha), START)
+    except Exception as e:  # noqa: BLE001 — 메시지에 종목 코드·자료 이름이 들어갈 수 있어 종류 이름만 찍는다
+        print(f"16차 장부: 실패({type(e).__name__})")
+        return 1
 
 
 if __name__ == "__main__":

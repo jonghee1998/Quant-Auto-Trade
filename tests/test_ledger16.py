@@ -87,6 +87,18 @@ def test_record_once_catchup_and_restore():
     assert st.j[f"{L.ROOT}/{k}.json"]["lines"] == clean.j[f"{L.ROOT}/{k}.json"]["lines"]    # 되살린 상태로 이어 적어도 같다
 
 
+def test_record_without_state_reports_reason():
+    """상태 없는 기록을 만나면 앞서 되살린 날의 index만 저장하고 '이유'를 돌려준다(그 뒤 날은 적지 않는다)."""
+    st, days = St(), ["2026-12-07", "2026-12-08", "2026-12-09"]
+    L.record(prices(end=days[-1]), CODES, fake_model(), "h1", st, log=lambda *_: None)
+    del st.j[f"{L.ROOT}/index.json"], st.j[f"{L.ROOT}/{days[2]}.json"]["state_after"]
+    before = {k: v for k, v in st.j.items()}
+    s = L.record(prices(end="2026-12-15"), CODES, fake_model(), "h1", st, log=lambda *_: None)
+    assert s["이유"] == "기록에 상태 없음" and s["적음"] == 0 and s["마지막 날"] == days[1]
+    assert st.j[f"{L.ROOT}/index.json"]["days"] == days[:2]
+    assert {k: v for k, v in st.j.items() if not k.endswith("index.json")} == before
+
+
 def test_model_hash_and_codes_must_match():
     px = prices()
     st = St()

@@ -473,14 +473,15 @@ def run(store, prices: dict | None, as_of, log=print) -> dict:
 
 
 def _etf_prices(store, picks: dict) -> pd.DataFrame | None:
-    """ledger16.load_prices와 같은 자료 길(kr/etf_all + kr/etf, (date, code) 중복은 마지막), 열은 etf_table."""
+    """ledger16.load_prices와 같은 자료 길(kr/etf_all + kr/etf, (date, code) 중복은 마지막), 열은 etf_table.
+    목록에는 있는 해의 파일이 없으면 RuntimeError — 판정 파일은 한 번만 쓰므로 빠진 자료로 판정하지 않는다."""
     from quant.kr import krx_index as KI
     if not picks:
         return None
-    etf = pd.concat([KI.load(store, 'etf_all'), KI.load(store, 'etf')], ignore_index=True)
+    etf = pd.concat([KI.load(store, 'etf_all', strict=True), KI.load(store, 'etf', strict=True)], ignore_index=True)
     etf['date'] = pd.to_datetime(etf['date'])
     etf = etf.drop_duplicates(['date', 'code'], keep='last')
-    cal = R10.kr_calendar(KI.load(store, 'idx'), etf)
+    cal = R10.kr_calendar(KI.load(store, 'idx', strict=True), etf)
     return etf_table(etf, cal, picks)
 
 
