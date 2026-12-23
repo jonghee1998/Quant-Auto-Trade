@@ -5,7 +5,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 
 @dataclass(frozen=True)
@@ -120,17 +120,22 @@ def get_text(fetch: Fetch, url: str, params=None, headers=None, *, source: str,
 
 
 def get_bytes(fetch: Fetch, url: str, params=None, headers=None, *, source: str,
-              retries: int = 2, sleep: Callable[[float], None] = time.sleep) -> bytes:
-    return _get(fetch, url, params, headers, source=source, retries=retries, sleep=sleep).content
+              retries: int = 2, sleep: Callable[[float], None] = time.sleep,
+              waits: Sequence[float] | None = None) -> bytes:
+    return _get(fetch, url, params, headers, source=source, retries=retries, sleep=sleep, waits=waits).content
 
 
-def _get(fetch: Fetch, url: str, params, headers, *, source: str, retries: int, sleep: Callable[[float], None]):
+def _get(fetch: Fetch, url: str, params, headers, *, source: str, retries: int, sleep: Callable[[float], None],
+         waits: Sequence[float] | None = None):
+    # waits가 주어지면 재시도 횟수=len(waits), attempt번째 쉼=waits[attempt] (retries는 무시). None이면 기존 규칙.
+    if waits is not None:
+        retries = len(waits)
     for attempt in range(retries + 1):
         r = fetch(url, params, headers)
         if r.status == 200:
             return r
         if (r.status in (NETWORK_ERROR, 429) or r.status >= 500) and attempt < retries:
-            sleep(2.0 * (attempt + 1))
+            sleep(waits[attempt] if waits is not None else 2.0 * (attempt + 1))
             continue
         if r.status == NETWORK_ERROR:
             raise HttpError(f"{source}: 연결 실패({r.text[:40]})")
