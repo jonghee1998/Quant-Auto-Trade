@@ -962,3 +962,365 @@ def test_fund_backfill_main_exit_code_matches_stopped(monkeypatch, fund_stop, co
     monkeypatch.setenv("OPENDART_KEY", "가짜키")
     assert FB.main() == want
     assert corp_args == [(1, 6)]                                                     # 재무가 멈춰도 개황은 시도한다
+
+
+# ------------------------------------------------------------------ 모자란 응답은 저장된 파일을 덮지 않고 갱신 표시도 남기지 않는다 (run #732 Step 1)
+ACCTS5 = ("매출액", "영업이익", "당기순이익", "자본총계", "자산총계")
+CORPS = [f"{i:08d}" for i in range(1, 102)]                      # 100곳 + 1곳 두 묶음
+_ALL = set(range(1, 11))
+
+
+def _corp(k):
+    return f"{k:08d}" if k <= 9 else f"{101:08d}"                  # 가짜 TEST01~09는 첫 묶음, TEST10은 두 번째 묶음
+
+
+CODES = {f"TEST{k:02d}": _corp(k) for k in _ALL}
+
+
+def _items(ks, accts, reprt="11013", amount="1,000", cum=True, quarter=True):
+    out = []
+    for k in sorted(ks):
+        for a in accts:
+            it = _good_item(f"TEST{k:02d}", a)
+            it["thstrm_amount"] = (amount.get(k, "1,000") if isinstance(amount, dict) else amount) if quarter else ""
+            if reprt == "11014":
+                it["thstrm_dt"] = "2019.07.01 ~ 2019.09.30"
+                if cum:
+                    it["thstrm_add_amount"] = "3,000"
+            out.append(it)
+    return out
+
+
+def _serve(ks, accts=("매출액",), only=("11013",), drop=(), asked=None, **kw):
+    def fetch(url, params=None, headers=None):
+        if asked is not None:
+            asked.append(params["reprt_code"])
+        want = set(params["corp_code"].split(","))
+        items = []
+        if params["reprt_code"] in only:
+            items = [it for it in _items([k for k in ks if _corp(k) in want], accts, params["reprt_code"], **kw)
+                     if (int(it["stock_code"][4:]), it["account_nm"]) not in drop]
+        return Response(200, json.dumps({"status": "000", "list": items} if items else {"status": "013"}))
+    return fetch
+
+
+def _seed(ks, accts=("매출액",), reprt="11013"):
+    from quant.ingest import dart as D
+    st = FakeStore()
+    df = pd.DataFrame(D.to_rows(_items(ks, accts, reprt), reprt, 2019))
+    name = "2019" + D.REPORTS[reprt][0]
+    st.files[f"kr/fund/{name}.parquet"] = df.copy()
+    st.json["kr/fund/manifest-2019.json"] = {name: {"rows": len(df), "codes": int(df["code"].nunique())}}
+    return st, df, name
+
+
+def _fund(st, fetch, limit=1, codes=CODES, logs=None):
+    from quant.kr import fund_backfill as FB
+    return FB.fund_files(fetch, st, "가짜키", CORPS, date(2019, 6, 1), limit=limit, years=[2019], refresh=True, codes=codes,
+                         log=(logs.append if logs is not None else (lambda s: None)), sleep=lambda s: None)
+
+
+def _assert_blocked(st, df, name, out, man=None):
+    from quant.kr import fund_backfill as FB
+    pd.testing.assert_frame_equal(st.files[f"kr/fund/{name}.parquet"], df)
+    if man is not None:
+        assert st.json["kr/fund/manifest-2019.json"][name] == man
+    assert out["stopped"] is True and out["left"] >= 1
+    assert FB.mark_refreshed(st, out, date(2019, 6, 1), 0, refresh=True) == []
+    assert not any(k.startswith("kr/fund/refreshed-") for k in st.json)
+
+
+@pytest.mark.parametrize("present", [set(range(1, 10)), {10}])
+def test_block_partial_013_keeps_saved(present):
+    st, df, name = _seed(_ALL)
+    man = dict(st.json["kr/fund/manifest-2019.json"][name])
+    asked = []
+    out = _fund(st, _serve(present, asked=asked))
+    _assert_blocked(st, df, name, out, man)
+    assert out["done"] == 0 and len(asked) == (2 if present == set(range(1, 10)) else 1)       # 막힌 묶음 뒤는 더 묻지 않는다
+
+
+@pytest.mark.parametrize("codes", [CODES, None])
+def test_block_all_013_with_saved_rows(codes):
+    st, df, name = _seed(_ALL)
+    man = dict(st.json["kr/fund/manifest-2019.json"][name])
+    out = _fund(st, _serve(set()), codes=codes)
+    _assert_blocked(st, df, name, out, man)
+
+
+def test_block_all_013_manifest_only():
+    from quant.kr import fund_backfill as FB
+    st = FakeStore()
+    st.json["kr/fund/manifest-2019.json"] = {"2019Q1": {"rows": 7, "codes": 7}}
+    out = _fund(st, _serve(set()))
+    assert not st.files and st.json["kr/fund/manifest-2019.json"] == {"2019Q1": {"rows": 7, "codes": 7}}
+    assert out["stopped"] is True and out["left"] >= 1
+    assert FB.mark_refreshed(st, out, date(2019, 6, 1), 0, refresh=True) == [] and not any(k.startswith("kr/fund/refreshed-") for k in st.json)
+
+
+def test_all_013_without_saved_is_normal():
+    st = FakeStore()
+    out = _fund(st, _serve(set()), limit=4)
+    assert out["stopped"] is False and out["done"] == 4 and out["left"] == 0
+    assert st.json["kr/fund/manifest-2019.json"]["2019Q1"] == {"rows": 0, "codes": 0} and not st.files
+
+
+def test_one_lost_company_kept_with_old_rows():
+    st, old, name = _seed(_ALL)
+    out = _fund(st, _serve(_ALL - {3}, amount="2,000"))
+    assert out["stopped"] is False and out["done"] == 1
+    df = st.files[f"kr/fund/{name}.parquet"]
+    assert sorted(df["code"]) == [f"TEST{k:02d}" for k in sorted(_ALL)]
+    assert df.set_index("code")["value"].to_dict() == {f"TEST{k:02d}": (1000.0 if k == 3 else 2000.0) for k in _ALL}
+    assert st.json["kr/fund/manifest-2019.json"][name] == {"rows": 10, "codes": 10, "kept": 1}
+
+
+def test_two_lost_companies_blocked():
+    st, df, name = _seed(_ALL)
+    man = dict(st.json["kr/fund/manifest-2019.json"][name])
+    out = _fund(st, _serve(_ALL - {3, 4}, amount="2,000"))
+    _assert_blocked(st, df, name, out, man)
+
+
+def test_changed_company_has_no_old_rows():
+    st, old, name = _seed(_ALL)
+    out = _fund(st, _serve(_ALL, amount={5: "9,000"}))
+    df = st.files[f"kr/fund/{name}.parquet"]
+    assert out["stopped"] is False and len(df) == 10 and df["code"].is_unique
+    assert df.set_index("code").loc["TEST05", "value"] == 9000.0
+    assert st.json["kr/fund/manifest-2019.json"][name] == {"rows": 10, "codes": 10}              # kept 키 없음
+
+
+def test_block_continues_but_http_error_stops():
+    st, df, name = _seed(_ALL)
+    asked = []
+    out = _fund(st, _serve(_ALL, only=("11012", "11014", "11011"), asked=asked), limit=4)       # 첫 보고서만 모두 013
+    _assert_blocked(st, df, name, out)
+    assert out["done"] == 3 and {"11012", "11014", "11011"} <= set(asked)
+    assert st.json["kr/fund/manifest-2019.json"]["2019Q2"]["rows"] == 10
+
+    st, df, name = _seed(_ALL)
+    asked = []
+
+    def fetch(url, params=None, headers=None):
+        asked.append(params["reprt_code"])
+        return Response(200, json.dumps({"status": "020"}))
+    out = _fund(st, fetch, limit=4)
+    assert out["stopped"] is True and out["done"] == 0 and set(asked) == {"11013"}
+    pd.testing.assert_frame_equal(st.files[f"kr/fund/{name}.parquet"], df)
+
+
+def test_get_frame_error_propagates_before_any_call():
+    class Boom(FakeStore):
+        def get_frame(self, name):
+            raise RuntimeError("읽기 실패")
+    asked = []
+    with pytest.raises(RuntimeError):
+        _fund(Boom(), _serve(_ALL, asked=asked))
+    assert asked == []
+
+
+def test_rerun_same_response_same_table():
+    st, _, name = _seed(_ALL)
+    fetch = _serve(_ALL - {3}, amount="2,000")
+    _fund(st, fetch)
+    first, man = st.files[f"kr/fund/{name}.parquet"].copy(), dict(st.json["kr/fund/manifest-2019.json"][name])
+    out = _fund(st, fetch)
+    assert out["stopped"] is False
+    pd.testing.assert_frame_equal(st.files[f"kr/fund/{name}.parquet"], first)
+    assert st.json["kr/fund/manifest-2019.json"][name] == man
+
+
+def test_new_companies_only_not_blocked():
+    st, _, name = _seed(set(range(1, 6)))
+    out = _fund(st, _serve(_ALL))
+    assert out["stopped"] is False and len(st.files[f"kr/fund/{name}.parquet"]) == 10
+    assert st.json["kr/fund/manifest-2019.json"][name] == {"rows": 10, "codes": 10}
+
+
+def test_key_ratio_boundary():
+    two = ("매출액", "영업이익")
+    ks = set(range(1, 6))                                                  # 5곳 × 2계정 = 옛 열쇠 10개
+    st, df, name = _seed(ks, two)
+    out = _fund(st, _serve(ks, two, drop={(1, "영업이익")}))               # 9개 = 정확히 90%
+    assert out["stopped"] is False and len(st.files[f"kr/fund/{name}.parquet"]) == 9
+    st, df, name = _seed(ks, two)
+    out = _fund(st, _serve(ks, two, drop={(1, "영업이익"), (2, "영업이익")}))   # 8개
+    _assert_blocked(st, df, name, out)
+
+
+def test_missing_account_blocked():
+    two = ("매출액", "영업이익")
+    st, df, name = _seed(_ALL, two)
+    man = dict(st.json["kr/fund/manifest-2019.json"][name])
+    out = _fund(st, _serve(_ALL, ("매출액",)))                              # 회사는 같고 영업이익만 사라짐
+    _assert_blocked(st, df, name, out, man)
+
+
+@pytest.mark.parametrize("kw", [{"cum": False}, {"quarter": False}])
+def test_q3_cumulative_or_quarter_only_missing_blocked(kw):
+    two = ("매출액", "영업이익")
+    st, df, name = _seed(_ALL, two, "11014")
+    assert name == "2019Q3" and len(df) == 40
+    man = dict(st.json["kr/fund/manifest-2019.json"][name])
+    out = _fund(st, _serve(_ALL, two, only=("11014",), **kw), limit=4)
+    _assert_blocked(st, df, name, out, man)
+
+
+def test_group_check():
+    ks = set(range(1, 10))
+    st, df, name = _seed(_ALL, ACCTS5)                                     # 10곳 × 5계정 = 50 열쇠
+    out = _fund(st, _serve(_ALL, ACCTS5, drop={(1, "영업이익"), (2, "영업이익")}))   # 전체 48/50 = 96%, 영업이익 묶음 8/10
+    _assert_blocked(st, df, name, out)
+    st, df, name = _seed(_ALL, ACCTS5)
+    out = _fund(st, _serve(_ALL, ACCTS5, drop={(1, "영업이익")}))            # 영업이익 묶음 9/10 = 90%
+    assert out["stopped"] is False and len(st.files[f"kr/fund/{name}.parquet"]) == 49
+    st, df, name = _seed(ks, ACCTS5)                                       # 9곳: 묶음마다 옛 열쇠 9개 → 묶음별로 보지 않음
+    out = _fund(st, _serve(ks, ACCTS5, drop={(1, "영업이익"), (2, "영업이익"), (3, "영업이익")}))   # 전체 42/45
+    assert out["stopped"] is False and len(st.files[f"kr/fund/{name}.parquet"]) == 42
+
+
+@pytest.mark.parametrize("present,blocked", [(set(range(1, 9)), True), (set(range(1, 10)), False)])
+def test_manifest_basis_codes_threshold(present, blocked):
+    st = FakeStore()                                                       # 회사 10곳 기준, 첫 묶음만 오고 두 번째는 013
+    st.json["kr/fund/manifest-2019.json"] = {"2019Q1": {"rows": 10, "codes": 10}}
+    out = _fund(st, _serve(present))
+    assert out["stopped"] is blocked and (("kr/fund/2019Q1.parquet" in st.files) is not blocked)
+    assert st.json["kr/fund/manifest-2019.json"]["2019Q1"] == ({"rows": 10, "codes": 10} if blocked else {"rows": len(present), "codes": len(present)})
+
+
+@pytest.mark.parametrize("rows,blocked", [(51, True), (50, False)])
+def test_manifest_basis_rows_threshold(rows, blocked):
+    ks = set(range(1, 10))                                                 # 새 표 9곳 × 5계정 = 45줄
+    st = FakeStore()
+    st.json["kr/fund/manifest-2019.json"] = {"2019Q1": {"rows": rows, "codes": 9}}
+    out = _fund(st, _serve(ks, ACCTS5))
+    assert out["stopped"] is blocked and (("kr/fund/2019Q1.parquet" in st.files) is not blocked)
+    assert st.json["kr/fund/manifest-2019.json"]["2019Q1"] == ({"rows": rows, "codes": 9} if blocked else {"rows": 45, "codes": 9})
+
+
+@pytest.mark.parametrize("ent", [[1, 2], 5, {"rows": "x"}, {"rows": True}, {"rows": 5}, {"rows": 5, "codes": "10"}, {"rows": 5, "codes": 0}, {"rows": 5, "codes": True}, None])
+@pytest.mark.parametrize("present", [set(), set(range(1, 10))])
+def test_unknown_manifest_shape_counts_as_saved(ent, present):
+    st = FakeStore()
+    st.json["kr/fund/manifest-2019.json"] = {"2019Q1": ent}
+    out = _fund(st, _serve(present))                                       # 예외 없이
+    assert out["stopped"] is True and not st.files and st.json["kr/fund/manifest-2019.json"] == {"2019Q1": ent}
+
+
+def test_priority_zero_rows_breaks_but_zero_items_continues():
+    unknown = {"status": "000", "list": [_good_item(code="TEST01", name="모르는 계정 이름")]}
+    st, df, name = _seed(_ALL)
+    asked = []
+
+    def fetch(url, params=None, headers=None):
+        asked.append(params["reprt_code"])
+        return Response(200, json.dumps(unknown))
+    out = _fund(st, fetch, limit=4)
+    assert out["stopped"] is True and out["done"] == 0 and set(asked) == {"11013"}               # 항목은 있는데 읽은 줄 0 → break
+    st, df, name = _seed(_ALL)
+    asked = []
+    out = _fund(st, _serve(set(), asked=asked), limit=4)
+    assert out["stopped"] is True and out["done"] == 3 and "11012" in asked                      # 항목 0개 → 막고 다음 보고서는 묻는다
+    pd.testing.assert_frame_equal(st.files[f"kr/fund/{name}.parquet"], df)
+
+
+def test_block_log_has_no_codes():
+    st, df, name = _seed(_ALL)
+    logs = []
+    _fund(st, _serve(set(range(1, 10))), logs=logs)
+    _fund(st, _serve(set()), logs=logs)
+    text = "\n".join(logs)
+    assert logs and "TEST" not in text and "00000" not in text and "가짜" not in text
+
+
+def test_main_passes_codes_to_fund_files(monkeypatch):
+    from quant.kr import fund_backfill as FB
+    seen = {}
+    monkeypatch.setattr("sys.argv", ["fund_backfill", "--reports", "3", "--companies", "0"])
+    monkeypatch.setattr(FB, "requests_fetch", lambda: None)
+    monkeypatch.setattr(FB, "R2", lambda: FakeStore())
+    monkeypatch.setattr(FB, "configured", lambda: True)
+    monkeypatch.setattr(FB.D, "corp_codes", lambda fetch, key: {"TEST01": "00000001", "TEST02": "00000002"})
+    monkeypatch.setattr(FB, "fund_files", lambda *a, **k: seen.update(k) or {"done": 1, "left": 1, "stopped": False})
+    monkeypatch.delenv("GITHUB_WORKFLOW", raising=False)
+    monkeypatch.setenv("OPENDART_KEY", "가짜키")
+    assert FB.main() == 0
+    assert seen["codes"] == {"TEST01": "00000001", "TEST02": "00000002"}
+
+
+# ------------------------------------------------------------------ 미리 검수 지적 보완
+def _items_map(m, reprt="11013"):
+    return [it for k, accts in sorted(m.items()) for it in _items([k], accts, reprt)]
+
+
+def _serve_map(m):
+    def fetch(url, params=None, headers=None):
+        want = set(params["corp_code"].split(","))
+        items = _items_map({k: a for k, a in m.items() if _corp(k) in want})
+        return Response(200, json.dumps({"status": "000", "list": items} if items else {"status": "013"}))
+    return fetch
+
+
+def _seed_map(m):
+    from quant.ingest import dart as D
+    st = FakeStore()
+    df = pd.DataFrame(D.to_rows(_items_map(m), "11013", 2019))
+    st.files["kr/fund/2019Q1.parquet"] = df.copy()
+    st.json["kr/fund/manifest-2019.json"] = {"2019Q1": {"rows": len(df), "codes": int(df["code"].nunique())}}
+    return st, df
+
+
+@pytest.mark.parametrize("codes", [CODES, None])
+def test_unreadable_batch_then_013_batch_breaks_first(codes):
+    unknown = {"status": "000", "list": [_good_item(code="TEST01", name="모르는 계정 이름")]}
+    st, df, name = _seed(_ALL)
+    asked = []
+
+    def fetch(url, params=None, headers=None):
+        asked.append(params["reprt_code"])
+        return Response(200, json.dumps(unknown if "00000001" in params["corp_code"].split(",") else {"status": "013"}))
+    out = _fund(st, fetch, limit=4, codes=codes)
+    assert out["stopped"] is True and out["done"] == 0 and set(asked) == {"11013"}              # 읽지 못하는 묶음이 먼저 → break
+    pd.testing.assert_frame_equal(st.files[f"kr/fund/{name}.parquet"], df)
+
+
+def test_new_keys_counted_not_overlap():
+    two = ("매출액", "영업이익")
+    # ① 전체: 회사 5곳·옛 열쇠 10개, 새 열쇠도 10개(2곳은 영업이익 대신 당기순이익)
+    old = {k: two for k in range(1, 6)}
+    new = {k: (("매출액", "당기순이익") if k <= 2 else two) for k in range(1, 6)}
+    st, df = _seed_map(old)
+    assert _fund(st, _serve_map(new))["stopped"] is False and len(st.files["kr/fund/2019Q1.parquet"]) == 10
+    # ② ③ 묶음별: 공통 회사 12곳, 영업이익 옛 TEST01~10 → 새 TEST03~12(10개) / TEST03~11(9개, 정확히 90%)
+    for new_ops, rows in ((range(3, 13), 22), (range(3, 12), 21)):
+        old = {k: (("매출액", "영업이익") if k <= 10 else ("매출액",)) for k in range(1, 13)}
+        new = {k: (("매출액", "영업이익") if k in new_ops else ("매출액",)) for k in range(1, 13)}
+        st, df = _seed_map(old)
+        assert _fund(st, _serve_map(new))["stopped"] is False and len(st.files["kr/fund/2019Q1.parquet"]) == rows
+
+
+def test_e_company_count_check_alone_blocks():
+    st = FakeStore()
+    st.json["kr/fund/manifest-2019.json"] = {"2019Q1": {"rows": 8, "codes": 10}}
+    out = _fund(st, _serve(set(range(1, 9))))                              # 새 표 8곳·8줄: 줄 수는 통과, 회사 수 8 < 9
+    assert out["stopped"] is True and not st.files and st.json["kr/fund/manifest-2019.json"] == {"2019Q1": {"rows": 8, "codes": 10}}
+
+
+@pytest.mark.parametrize("ent", [None, {"rows": 0, "codes": 0}])
+def test_saved_table_without_manifest_rows_blocks_all_013(ent):
+    st, df, name = _seed(_ALL)
+    st.json["kr/fund/manifest-2019.json"] = {} if ent is None else {"2019Q1": ent}
+    before = dict(st.json["kr/fund/manifest-2019.json"])
+    out = _fund(st, _serve(set()), codes=None)
+    _assert_blocked(st, df, name, out)
+    assert st.json["kr/fund/manifest-2019.json"] == before                  # rows 0 기록이 생기지 않는다
+
+
+def test_d_counts_only_common_companies():
+    old = {k: (("매출액", "영업이익", "당기순이익", "자본총계", "자산총계") if k == 3 else ("매출액",)) for k in _ALL}
+    new = {k: ("매출액",) for k in _ALL - {3}}                              # 빠진 회사만 계정이 많다: 전체로 세면 9/14
+    st, df = _seed_map(old)
+    out = _fund(st, _serve_map(new))
+    assert out["stopped"] is False
+    assert st.json["kr/fund/manifest-2019.json"]["2019Q1"]["kept"] == 1 and len(st.files["kr/fund/2019Q1.parquet"]) == 14

@@ -106,9 +106,11 @@ jobs:
           echo "$HOME/.orch-venv/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$HOME/.orch-venv" >> "$GITHUB_ENV"
       # --durations=20: 갈래마다 오래 걸린 테스트 20개를 남긴다(#667에서 갈래 1이 5분 44초, 3이 3분 25초 — 어디가 무거운지 보려고).
+      # --dist worksteal(2026-12-23): 갈래 안에서 먼저 끝난 작업자가 남은 테스트를 가져가 무거운 테스트가 한 작업자에 줄 서지 않게
+      # (기본 load는 처음에 연속된 묶음을 미리 나눠 줌). 12-23 성공 CI 31번: 가장 늦은 갈래 평균 238초, 가장 빠른 갈래 154초.
       - name: 전체 파이썬 테스트 (3개 중 이 몫)
         if: steps.need.outputs.full != 'false'
-        run: python3 -m pytest -q -n auto tests --durations=20
+        run: python3 -m pytest -q -n auto --dist worksteal tests --durations=20
         env:   # pytest 병렬 작업 4개가 각자 CPU 전부를 쓰는 수학 라이브러리 스레드로 서로 다투지 않게(2026-12-12)
           PYTEST_SHARD: ${{ matrix.shard }}/3
           OMP_NUM_THREADS: '1'

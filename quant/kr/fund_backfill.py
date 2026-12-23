@@ -160,20 +160,88 @@ def fund_names(today: date) -> list[str]:
     return [f"{y}{D.REPORTS[r][0]}" for y in range(FIRST_YEAR, today.year + 1) for r in D.REPORTS]
 
 
+LOST_MAX = 0.10                                  # 저장된 회사·열쇠·줄 가운데 새 응답에서 사라져도 되는 몫(정확히 10%는 통과)
+_MISSING = object()
+GROUP_MIN = 10                                   # (concept, fiscal_period) 묶음을 따로 보는 최소 옛 열쇠 수
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _short(new: int, old: int) -> bool:
+    """새 값이 옛 값의 (1 − LOST_MAX)보다 모자라면 True(정확히 같으면 통과, 부동소수 오차는 반올림으로 막는다)."""
+    return new < round((1 - LOST_MAX) * old, 9)
+
+
+def _blocked(old, ent, df: pd.DataFrame, n_items: int, batch_hit: bool) -> str | None:
+    """모자란 응답이면 이유(건수 없는 고정 글), 아니면 None. 종목 코드·고유번호는 돌려주지 않는다."""
+    old_has = old is not None and len(old) > 0
+    known = ent is _MISSING or (isinstance(ent, dict) and _int(ent.get("rows")))
+    m_rows = ent["rows"] if known and ent is not _MISSING else 0
+    saved = old_has or not known or m_rows > 0
+    if batch_hit:
+        return "묶음 013인데 저장된 회사가 그 묶음에 있음"
+    if n_items == 0:
+        return "모든 묶음 013인데 저장된 줄이 있음" if saved else None
+    if old_has:
+        if not {"code", "concept", "fiscal_period"} <= set(old.columns):
+            return "저장된 표의 열을 알 수 없음"
+        oc, nc = set(old["code"].astype(str)), set(df["code"].astype(str))
+        if len(oc - nc) > round(LOST_MAX * len(oc), 9):
+            return "새 응답에서 사라진 회사가 10%를 넘음"
+        common = oc & nc
+        ok = set(map(tuple, old[old["code"].astype(str).isin(common)][["code", "concept", "fiscal_period"]].astype(str).values))
+        nk = set(map(tuple, df[df["code"].astype(str).isin(common)][["code", "concept", "fiscal_period"]].astype(str).values))
+        if _short(len(nk), len(ok)):
+            return "계정 열쇠가 10% 넘게 줄었음"
+        og, ng = {}, {}
+        for c, k, f in ok:
+            og[(k, f)] = og.get((k, f), 0) + 1
+        for c, k, f in nk:
+            ng[(k, f)] = ng.get((k, f), 0) + 1
+        if any(n >= GROUP_MIN and _short(ng.get(g, 0), n) for g, n in og.items()):
+            return "한 계정·기간의 열쇠가 10% 넘게 줄었음"
+    elif saved:
+        codes = ent.get("codes") if isinstance(ent, dict) else None
+        if not _int(codes) or codes <= 0:
+            return "저장 표가 없고 manifest 회사 수를 믿을 수 없음"
+        if _short(int(df["code"].nunique()), codes):
+            return "저장 표가 없고 회사 수가 manifest보다 10% 넘게 모자람"
+        if _int(ent.get("rows")) and ent["rows"] > 0 and _short(len(df), ent["rows"]):
+            return "저장 표가 없고 줄 수가 manifest보다 10% 넘게 모자람"
+    return None
+
+
 def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, limit: int, log=print, sleep=time.sleep, years: list[int] | None = None,
-               refresh: bool = True) -> dict:
+               refresh: bool = True, *, codes: dict[str, str] | None = None) -> dict:
     """연도·보고서마다 파일 하나, 기록은 연도마다(여러 작업이 연도별로 나란히 받아도 서로 덮어쓰지 않게).
-    받은 파일은 건너뛰되, refresh면 최근 2개 연도는 새 공시가 붙으므로 다시 받는다."""
+    받은 파일은 건너뛰되, refresh면 최근 2개 연도는 새 공시가 붙으므로 다시 받는다.
+    모자란 응답은 '막힘'이다 — 그 보고서의 parquet·manifest를 쓰지 않고 done을 늘리지 않으며 stopped로 두고 다음 보고서로 넘어간다:
+    (a) 묶음 하나가 013인데 저장된 표의 회사(codes: 종목코드→고유번호)가 그 묶음에 있다(codes가 None이면 건너뜀),
+    (b) 모든 묶음이 013인데 저장된 줄(표·manifest rows·모르는 모양)이 있다, (c) 저장된 회사 중 새 응답에 없는 회사가 LOST_MAX(10%) 초과,
+    (d) 양쪽에 있는 회사의 (회사, concept, fiscal_period) 열쇠가 전체 또는 (concept, fiscal_period) 묶음별(옛 열쇠 GROUP_MIN개 이상)로 90% 미만,
+    (e) 저장 표는 없는데 manifest rows가 0보다 크거나 항목 모양을 모르면, manifest의 회사 수를 믿을 수 없거나 새 표의 회사 수·줄 수가 manifest의 90% 미만.
+    막히지 않았는데 새 응답에 없는 회사는 옛 줄을 새 표 뒤에 붙여 두고 manifest에 'kept'(회사 수)를 적는다. 새 응답에 있는 회사는 새 줄만 쓴다.
+    HttpError·'항목은 있는데 읽은 줄 0'은 막힘 검사보다 먼저 멈추고 break한다. 저장된 표를 읽다 나는 예외는 그대로 올린다."""
     ys = years or list(range(FIRST_YEAR, today.year + 1))
     mans = {y: store.get_json(f"kr/fund/manifest-{y}.json", {}) or {} for y in ys}
     todo = [(y, r) for y in ys for r in D.REPORTS if f"{y}{D.REPORTS[r][0]}" not in mans[y] or (refresh and y >= today.year - 1)]
     done, stopped = 0, False
     for y, reprt in todo[:limit]:
         name = f"{y}{D.REPORTS[reprt][0]}"
-        rows, n_items = [], 0
+        old = store.get_frame(f"kr/fund/{name}.parquet")
+        old_corps = None
+        if codes is not None and old is not None and len(old) and "code" in old.columns:
+            old_corps = {codes[c] for c in set(old["code"].astype(str)) if c in codes}
+        rows, n_items, batch_hit = [], 0, False
         try:
             for i in range(0, len(corps), 100):
-                items = D.multi_accounts(fetch, key, corps[i:i + 100], y, reprt)
+                batch = corps[i:i + 100]
+                items = D.multi_accounts(fetch, key, batch, y, reprt)
+                if not items and old_corps and old_corps & set(batch):
+                    batch_hit = True                 # 저장된 회사가 있는 묶음이 비었다 — 남은 묶음은 더 묻지 않는다
+                    break
                 n_items += len(items)
                 rows += D.to_rows(items, reprt, y)
                 sleep(0.1)
@@ -181,14 +249,28 @@ def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, lim
             log(f"{name}: 실패({type(e).__name__}) — 멈춤, 다시 실행하면 이어서 한다")
             stopped = True
             break
-        if n_items and not rows:                 # 파일 단위 검사: 항목은 받았는데 하나도 못 읽으면 모르는 응답 — 저장하지 않고 멈춘다
+        if n_items and not rows:   # 파일 단위 검사: 항목은 받았는데 하나도 못 읽으면 모르는 응답 — 저장하지 않고 멈춘다
             log(f"{name}: 읽은 줄 0 — 멈춤, 다시 실행하면 이어서 한다")
             stopped = True
             break
         df = pd.DataFrame(rows)
+        ent = mans[y].get(name, _MISSING)
+        why = _blocked(old, ent, df, n_items, batch_hit)
+        if why:
+            log(f"{name}: 모자란 응답({why}) — 저장하지 않고 갱신 표시도 남기지 않음, 저장된 줄 {0 if old is None else len(old)} · 받은 줄 {len(df)}")
+            stopped = True
+            continue
+        kept = 0
+        if old is not None and len(old) and len(df):
+            lost = ~old["code"].astype(str).isin(set(df["code"].astype(str)))
+            kept = int(old.loc[lost, "code"].astype(str).nunique())
+            if kept:
+                df = pd.concat([df, old[lost]], ignore_index=True)
         if len(df):
             store.put_frame(f"kr/fund/{name}.parquet", df)
         mans[y][name] = {"rows": int(len(df)), "codes": int(df["code"].nunique()) if len(df) else 0}
+        if kept:
+            mans[y][name]["kept"] = kept
         store.put_json(f"kr/fund/manifest-{y}.json", mans[y])
         done += 1
         log(f"{name}: 회사 {mans[y][name]['codes']} · 줄 {mans[y][name]['rows']}")
@@ -288,7 +370,7 @@ def main() -> int:
     bad = False
     if a.reports:
         res = fund_files(fetch, store, key, [codes[c] for c in sorted(codes)], date.today(), a.reports, years=[a.year] if a.year else None,
-                         refresh=not a.no_refresh)
+                         refresh=not a.no_refresh, codes=codes)
         print("재무:", res)
         mark_refreshed(store, res, date.today(), a.year, refresh=not a.no_refresh)
         bad = bool(res.get("stopped"))
