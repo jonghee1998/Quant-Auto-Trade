@@ -43,6 +43,7 @@ jobs:
           YEAR: ${{ matrix.year }}
           EVENT: ${{ github.event_name }}
         run: |
+          set -o pipefail
           [[ "$REPORTS" =~ ^[0-9]+$ ]] || { echo "숫자만"; exit 1; }
           # 수동 실행은 빠진 것만 채우고, 예약 실행은 최근 2개 연도를 다시 받는다
           if [ "$EVENT" = "workflow_dispatch" ]; then NR="--no-refresh"; else NR=""; fi
@@ -72,5 +73,6 @@ jobs:
           COMPANIES: ${{ inputs.companies || '500' }}
           SHARD: ${{ matrix.shard }}
         run: |
+          set -o pipefail
           [[ "$COMPANIES" =~ ^[0-9]+$ ]] || { echo "숫자만"; exit 1; }
           python -u -m quant.kr.fund_backfill --reports 0 --companies "$COMPANIES" --shard "$SHARD/6" | tee -a "$GITHUB_STEP_SUMMARY"
