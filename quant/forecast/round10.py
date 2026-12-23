@@ -965,7 +965,7 @@ def load_inputs(conn, store) -> Inputs:
     from quant.kr import krx_index as KI
     from quant.lab.cli import load_prices
     from .run import load_macro
-    idx, etf = KI.load(store, "idx"), KI.load(store, "etf")
+    idx, etf = KI.load(store, "idx", strict=True), KI.load(store, "etf", strict=True)
     prices, fx = load_prices(conn)
     spy = prices["SPY"].dropna() if "SPY" in prices else pd.Series(dtype=float)
     rate, rinfo = first_release(load_macro(conn, ["IR3TIB01KRM156N"]).get("IR3TIB01KRM156N"))

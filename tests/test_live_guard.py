@@ -88,6 +88,76 @@ def test_year_outside_calendar():
         assert G.us_ready(s, s, d) == NO_CAL
 
 
+# ---------------------------------------------------------------- 밀린 거래일(behind)과 종료 코드(exit_code)
+START = "2026-12-07"
+
+
+def code(summary, today, start=START):
+    logs = []
+    return G.exit_code(summary, start, today, log=logs.append), logs
+
+
+def test_behind_without_records_counts_from_start():
+    assert G.behind(None, START, "2026-12-07") == 0                         # 시작일 자료는 다음 날 온다
+    assert G.behind(None, START, "2026-12-10") == 3                         # 7·8·9일
+    assert code({"적음": 0, "마지막 날": None}, "2026-12-14")[0] == 0       # 7~11일 = 5
+    assert code({"적음": 0, "마지막 날": None}, "2026-12-15")[0] == 1       # 6
+
+
+def test_exit_code_behind_boundary():
+    assert G.BEHIND_MAX == 5
+    s = {"적음": 1, "마지막 날": "2026-12-09"}
+    assert code(s, "2026-12-10") == (0, [])                                # 어제까지 적음
+    assert G.behind("2026-12-09", START, "2026-12-17") == 5 and code(s, "2026-12-17") == (0, [])
+    got, logs = code(s, "2026-12-18")
+    assert G.behind("2026-12-09", START, "2026-12-18") == 6 and got == 1
+    assert len(logs) == 1 and "6" in logs[0]
+
+
+def test_behind_skips_korean_holidays():
+    # 2027-02-06~09는 주말과 설날 연휴 → 다음 거래일은 10일
+    assert G.behind("2027-02-05", START, "2027-02-10") == 0
+    assert G.behind("2027-02-05", START, "2027-02-11") == 1
+
+
+def test_behind_outside_calendar_uses_weekdays():
+    assert G.behind("2027-12-30", START, "2028-01-05") == 3                 # 12-31·1-3·1-4(달력 밖이면 휴장일을 모른다)
+    assert code({"마지막 날": "2028-01-07"}, "2028-01-17")[0] == 0          # 평일 5
+    assert code({"마지막 날": "2028-01-07"}, "2028-01-18")[0] == 1          # 평일 6
+
+
+def test_behind_never_negative():
+    for today in ("2026-12-09", "2026-12-08"):
+        assert G.behind("2026-12-09", START, today) == 0
+    assert G.behind("2028-01-10", START, "2028-01-05") == 0
+
+
+def test_exit_code_reason_always_fails():
+    for today in ("2026-12-10", "2026-12-31"):
+        got, logs = code({"적음": 0, "이유": "기록에 상태 없음", "마지막 날": "2026-12-09"}, today)
+        assert got == 1 and len(logs) == 1 and "기록에 상태 없음" in logs[0]
+    assert code({"적음": 0, "이유": "K 없음"}, "2026-12-07")[0] == 1
+
+
+def test_exit_code_pending_month_is_failure():
+    s = {"적음": 1, "적은 날 수(전체)": 3, "마지막 날": "2027-01-06", "결정 미룸": "2026-12"}
+    got, logs = code(s, "2027-01-07")
+    assert got == 1 and len(logs) == 1
+    assert "2026-12" in logs[0] and "2027-01-06" not in logs[0]             # 달 이름만
+    del s["결정 미룸"]
+    assert code(s, "2027-01-07") == (0, [])
+
+
+def test_today_default_is_korean_date(monkeypatch):
+    at = lambda s: G.kst_today(pd.Timestamp(s, tz="UTC"))  # noqa: E731
+    assert at("2026-12-17 14:59") == pd.Timestamp("2026-12-17") and at("2026-12-17 15:00") == pd.Timestamp("2026-12-18")
+    assert G.kst_today() == G.kst_today(pd.Timestamp.now(tz="UTC"))
+    monkeypatch.setattr(G, "kst_today", lambda: pd.Timestamp("2026-12-18"))
+    assert G.exit_code({"마지막 날": "2026-12-09"}, START, log=lambda *_: None) == 1
+    monkeypatch.setattr(G, "kst_today", lambda: pd.Timestamp("2026-12-17"))
+    assert G.exit_code({"마지막 날": "2026-12-09"}, START, log=lambda *_: None) == 0
+
+
 @pytest.mark.parametrize("name", ["ledger10", "ledger_cand", "ledger16", "ledger18"])
 def test_ledger_versions_unchanged(name):
     import importlib

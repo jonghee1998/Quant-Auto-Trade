@@ -22,7 +22,7 @@ import pandas as pd
 from quant import dbconn
 
 from . import round10 as R10
-from .live_guard import us_ready
+from .live_guard import exit_code, us_ready
 
 VERSION = "v1"                       # 규칙·자료 길이 바뀌면 올린다 → 그날부터 새로 센다
 ROOT = f"ledger/r10/{VERSION}"
@@ -123,16 +123,19 @@ def record(inp: R10.Inputs, store, *, sha: str = "", log=print) -> dict:
 def main() -> int:
     from quant.dl.store import R2, configured
     if not configured():
-        print("R2 키 없음 → 건너뜀")
-        return 0
+        print("장부: R2 키 없음 → 장부를 적지 못함")
+        return 1
     if not os.environ.get("DATABASE_URL"):
-        print("DATABASE_URL 없음 → 건너뜀(SPY·환율·금리가 DB에 있다)")
-        return 0
-    sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
-    with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
-        inp = R10.load_inputs(conn, R2())
-    record(inp, R2(), sha=sha)
-    return 0
+        print("장부: DATABASE_URL 키 없음 → 장부를 적지 못함")
+        return 1
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
+            inp = R10.load_inputs(conn, R2())
+        return exit_code(record(inp, R2(), sha=sha), START)
+    except Exception as e:  # noqa: BLE001 — 메시지에 종목 코드·자료 이름이 들어갈 수 있어 종류 이름만 찍는다
+        print(f"장부: 실패({type(e).__name__})")
+        return 1
 
 
 if __name__ == "__main__":

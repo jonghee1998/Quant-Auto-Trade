@@ -29,7 +29,7 @@ import pandas as pd
 from quant import dbconn
 
 from . import round10 as R10
-from .live_guard import us_ready
+from .live_guard import exit_code, us_ready
 
 VERSION = "v1"
 ROOT = f"ledger/cand/{VERSION}"
@@ -151,13 +151,14 @@ def record(inp: R10.Inputs, names: list[pd.DataFrame] | None, store, *, sha: str
     state = index.get("state") or {}
     cal = R10.kr_calendar(inp.idx, etf)                                    # 휴장일에 앞 날을 되풀이한 ETF 줄은 거래일로 안 본다(10차 달력, Codex)
     cal = cal[cal <= etf["date"].max()]
-    wrote = 0
+    wrote, reason = 0, None
     for d in todo_days(cal, done):
         path = f"{ROOT}/{d.date()}.json"
         old = store.get_json(path, None)
         if old is not None:                                                  # 지난 실행이 이 날을 적고 index 전에 멈췄다 → 그 기록의 고른 ETF·뒤 상태를 되살린다
             if not old.get("state_after") or not old.get("picks"):
                 log(f"후보 장부: {d.date()} 기록에 상태가 없음 → 멈춤(덮어쓰지 않음)")
+                reason = "기록에 상태 없음"
                 break
             picks = picks or old["picks"]
             state = old["state_after"]
@@ -210,6 +211,8 @@ def record(inp: R10.Inputs, names: list[pd.DataFrame] | None, store, *, sha: str
     index = {"version": VERSION, "start": str(START.date()), "days": sorted(set(done)), "picks": picks, "state": state}
     store.put_json(idx_path, index)
     s = {"적음": wrote, "적은 날 수(전체)": len(index["days"]), "마지막 날": index["days"][-1] if index["days"] else None}
+    if reason:
+        s["이유"] = reason
     behind = pending_month(index)
     if behind:                                                             # 기록은 계속 나아가 날짜 밀림으로는 안 보인다 → 요약에 달 이름만 드러낸다
         s["결정 미룸"] = behind
@@ -221,18 +224,21 @@ def record(inp: R10.Inputs, names: list[pd.DataFrame] | None, store, *, sha: str
 def main() -> int:
     from quant.dl.store import R2, configured
     if not configured():
-        print("R2 키 없음 → 건너뜀")
-        return 0
+        print("후보 장부: R2 키 없음 → 장부를 적지 못함")
+        return 1
     if not os.environ.get("DATABASE_URL"):
-        print("DATABASE_URL 없음 → 건너뜀(SPY·환율이 DB에 있다)")
-        return 0
+        print("후보 장부: DATABASE_URL 키 없음 → 장부를 적지 못함")
+        return 1
     from quant.kr import krx_index as KI
-    sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
-    store = R2()
-    with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
-        inp = R10.load_inputs(conn, store)
-    record(inp, [KI.load_names(store, n) for n in NAMES], store, sha=sha)
-    return 0
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
+        store = R2()
+        with dbconn.connect(os.environ["DATABASE_URL"]) as conn:
+            inp = R10.load_inputs(conn, store)
+        return exit_code(record(inp, [KI.load_names(store, n) for n in NAMES], store, sha=sha), START)
+    except Exception as e:  # noqa: BLE001 — 메시지에 종목 코드·자료 이름이 들어갈 수 있어 종류 이름만 찍는다
+        print(f"후보 장부: 실패({type(e).__name__})")
+        return 1
 
 
 if __name__ == "__main__":

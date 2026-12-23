@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from quant.forecast import ledger_cand as L
+from quant.forecast import live_guard as G
 from quant.forecast import round10 as R10
 
 
@@ -253,6 +254,44 @@ def test_summary_shows_pending_month_until_decided(monkeypatch):
     s4, log4 = go(St(), "2027-01-08", False)                                    # 미룸 없는 정상 자료
     assert s4["마지막 날"] == "2027-01-08" and "결정 미룸" not in s4 and not any("결정 미룸" in x for x in log4)
     assert set(st.j[f"{L.ROOT}/index.json"]) == {"version", "start", "days", "picks", "state"}   # index 모양 그대로
+
+
+def test_exit_code_follows_pending_decision(monkeypatch):
+    """미룸이 남은 실행은 새로 적은 날이 없어도 종료 코드 1, 자료가 와서 늦게 정한 실행은 0."""
+    days = _days("2026-12-03", "2027-01-08")
+    _k_drop(monkeypatch, days[-1])
+    st = St()
+
+    def go(upto, hole):
+        inp = _inputs(days)
+        inp.etf = inp.etf[inp.etf["date"] <= pd.Timestamp(upto)]
+        if hole:
+            inp.spy = inp.spy.drop(pd.Timestamp("2026-11-27"))
+        s = L.record(inp, [NAMES, NAMES], st, log=lambda *_: None)
+        return s, G.exit_code(s, L.START, pd.Timestamp(upto) + pd.Timedelta(days=1), log=lambda *_: None)
+
+    s1, c1 = go("2027-01-06", True)
+    assert s1["적음"] > 0 and s1["결정 미룸"] == "2026-12" and c1 == 1
+    s2, c2 = go("2027-01-06", True)
+    assert s2["적음"] == 0 and s2["결정 미룸"] == "2026-12" and c2 == 1
+    s3, c3 = go("2027-01-08", False)
+    assert _b1(st, "2027-01-07")["늦게 정함"] and s3["적음"] == 2 and c3 == 0
+
+
+def test_cand_record_without_state_reports_reason(monkeypatch):
+    """상태 없는 기록을 만나면 앞서 되살린 날의 index만 저장하고 '이유'를 돌려준다(그 뒤 날은 적지 않는다)."""
+    days = _days("2026-12-03", "2026-12-14")
+    _k_full(monkeypatch, days[-1])
+    st, inp = St(), _inputs(days)
+    early = _inputs(days)
+    early.etf = early.etf[early.etf["date"] <= pd.Timestamp("2026-12-08")]
+    L.record(early, [NAMES, NAMES], st, log=lambda *_: None)
+    del st.j[f"{L.ROOT}/index.json"], st.j[f"{L.ROOT}/2026-12-08.json"]["state_after"]
+    files = dict(st.j)
+    s = L.record(inp, [NAMES, NAMES], st, log=lambda *_: None)
+    assert s["이유"] == "기록에 상태 없음" and s["적음"] == 0 and s["마지막 날"] == "2026-12-07"
+    assert st.j[f"{L.ROOT}/index.json"]["days"] == ["2026-12-04", "2026-12-07"]
+    assert {k: v for k, v in st.j.items() if not k.endswith("index.json")} == files
 
 
 def test_pending_month_without_state_or_days():
