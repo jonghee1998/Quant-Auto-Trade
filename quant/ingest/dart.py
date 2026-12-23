@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import io
 import xml.etree.ElementTree as ET
@@ -36,9 +37,12 @@ def concept_of(account_nm) -> str | None:
 FLOW = {"revenue", "op_income", "net_income"}  # 기간 값(손익). 나머지는 시점 값(재무상태)
 
 
-def corp_codes(fetch: Fetch, key: str) -> dict[str, str]:
-    """상장 종목코드(6자리) → 고유번호(8자리)."""
-    raw = get_bytes(fetch, f"{BASE}/corpCode.xml", {"crtfc_key": key}, source="opendart")
+CORP_WAITS = (5, 15, 30, 60)  # 초. 처음 1번 + 다시 4번. 주간 백필·정정공시 대조용(매일 수집은 (2, 4))
+
+
+def corp_codes(fetch: Fetch, key: str, *, sleep=time.sleep, waits=CORP_WAITS) -> dict[str, str]:
+    """상장 종목코드(6자리) → 고유번호(8자리). 연결 실패·429·5xx만 waits대로 쉬며 다시 받는다."""
+    raw = get_bytes(fetch, f"{BASE}/corpCode.xml", {"crtfc_key": key}, source="opendart", sleep=sleep, waits=waits)
     shape = "opendart: 회사 코드 파일 모양 이상"
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -233,7 +237,7 @@ def jobs(key: str, stock_codes: list[str], today: date, years: int = 3) -> list[
 
     def corps(f) -> list[str]:
         if "c" not in cache:
-            m = corp_codes(f, key)
+            m = corp_codes(f, key, waits=(2, 4))  # 매일 수집: 긴 규칙이면 작업 36개가 20분 예산을 다 씀
             found = [m[c] for c in stock_codes if c in m]
             if stock_codes and not found:  # 일부만 없는 것은 정상(우선주는 고유번호가 없다), 전부 없으면 모르는 응답
                 raise HttpError("opendart: 화면 종목의 고유번호 0곳")
