@@ -26,7 +26,7 @@ def _item(rno, code="TEST01", dt="20240102", title=TITLE_KR):
 
 
 def _ok(items, total=1):
-    return {"status": "000", "message": "정상", "total_page": total, "list": items}
+    return {"status": "000", "message": "정상", "total_page": total, "total_count": len(items) * total, "list": items}
 
 
 def _sub(form="8-K", day="2024-01-02"):
@@ -186,6 +186,25 @@ def test_us_no_cik_is_partial(monkeypatch):
     _assert_clean(text)
 
 
+def test_us_empty_company_list_is_failed():
+    conn = Conn()
+    s, text, _ = _run(Fake(tickers={}), conn, markets=("US",))
+    assert s["failed"] == 1 and s["ok"] == 0
+    [(src, status, rows, err)] = conn.finishes()
+    assert (src, status, rows) == ("sec_filings", "failed", 0)
+    assert conn.saved == []
+    _assert_clean(text + str(err))
+
+
+def test_us_mismatched_is_partial():
+    sub = _sub()
+    sub["filings"]["recent"]["accessionNumber"] = ["0000000001-24-000001", "0000000001-24-000002"]
+    conn = Conn()
+    _, text, _ = _run(Fake(sub=sub), conn, markets=("US",))
+    assert conn.finishes() == [("sec_filings", "partial", 1, "mismatched 1")]
+    _assert_clean(text)
+
+
 def test_kr_failure_does_not_block_us_and_hides_secrets():
     # HttpError 메시지(응답 앞부분)에 키·제목·종목 코드가 섞인 가짜 응답
     leaky = Response(401, f"bad key {FAKE_KEY} {TITLE_KR} TEST01 {FAKE_DB}")
@@ -301,3 +320,14 @@ def test_run_rejects_days_out_of_range():
         F.run({}, Fake(), days=0, out=lambda s: None)
     with pytest.raises(ValueError):
         F.run({}, Fake(), days=90, out=lambda s: None)
+
+
+def test_kr_truncated_list_recorded_failed_no_rows():
+    # 1쪽이 total_page 2·total_count 200인데 2쪽이 013: 잘린 목록은 failed로 남고 filings 표에는 한 줄도 넣지 않는다
+    page1 = dict(_ok([_item("R1")], 2), total_count=200)
+    conn = Conn()
+    s, text, _ = _run(Fake(dart={("A", 1): page1}), conn, markets=("KR",))
+    assert s["failed"] == 1 and s["ok"] == 0
+    assert conn.finishes() == [("opendart_filings", "failed", 0, "opendart 목록이 잘림")]
+    assert conn.saved == [] and not any(e[0] == "upsert" for e in conn.log)
+    _assert_clean(text)

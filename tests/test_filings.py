@@ -29,7 +29,7 @@ class DartFake:
 
 
 def _ok(items, total=1):
-    return {"status": "000", "message": "정상", "total_page": total, "list": items}
+    return {"status": "000", "message": "정상", "total_page": total, "total_count": len(items) * total, "list": items}
 
 
 D0, D1 = date(2024, 1, 1), date(2024, 1, 31)
@@ -185,6 +185,60 @@ def test_us_parallel_arrays_shortest():
     body = _recent(["A1", "A2"], ["2024-01-10", "2024-01-11"], ["10-Q", "10-Q"], ["합성 설명"])
     rows, _ = F.us_filings(SecFake({1: body}), UA, ["TEST"], U0, U1, cik_map={"TEST": 1}, sleep=NO_SLEEP)
     assert [r["receipt_no"] for r in rows] == ["A1"]
+
+
+def _us(body, **kw):
+    return F.us_filings(SecFake({1: body}), UA, ["TEST"], U0, U1, cik_map={"TEST": 1}, sleep=NO_SLEEP, **kw)
+
+
+@pytest.mark.parametrize("body", [
+    {"filings": None},
+    {"cik": "1"},
+    {"filings": {"recent": None}},
+    {"filings": {"recent": {"accessionNumber": ["A1"], "filingDate": ["2024-01-10"]}}},
+    {"filings": {"recent": {"accessionNumber": ["A1"], "filingDate": "2024-01-10", "form": ["10-Q"]}}},
+    {"filings": {"recent": {"accessionNumber": ["A1"], "filingDate": ["2024-01-10"], "form": ["10-Q"],
+                            "primaryDocDescription": "합성 설명"}}},
+])
+def test_us_unknown_shape_raises(body):
+    with pytest.raises(F.FilingsError) as ei:
+        _us(body)
+    assert str(ei.value) == "sec 응답 모양 이상"
+
+
+def test_us_empty_arrays_is_zero_rows():
+    rows, meta = _us(_recent([], [], []))
+    assert rows == [] and meta["mismatched"] == 0 and meta["dropped_no_receipt"] == 0
+
+
+def test_us_mismatched_lengths_counted():
+    rows, meta = _us(_recent(["A1", "A2"], ["2024-01-10"], ["10-Q", "10-Q"]))
+    assert [r["receipt_no"] for r in rows] == ["A1"] and meta["mismatched"] == 1
+    _, meta = _us(_recent(["A1"], ["2024-01-10"], ["10-Q"], ["합성 설명", "추가"]))
+    assert meta["mismatched"] == 1
+    _, meta = _us(_recent(["A1"], ["2024-01-10"], ["10-Q"], None))
+    assert meta["mismatched"] == 0
+
+
+def test_us_blank_receipt_counted():
+    rows, meta = _us(_recent(["", "  ", "A3"], ["2024-01-10"] * 3, ["10-Q"] * 3))
+    assert [r["receipt_no"] for r in rows] == ["A3"] and meta["dropped_no_receipt"] == 2
+
+
+def test_us_all_cik_missing_raises():
+    fake = SecFake({1: _recent([], [], [])})
+    with pytest.raises(F.FilingsError) as ei:
+        F.us_filings(fake, UA, ["NOPE", "NOPE2"], U0, U1, cik_map={"TEST": 1}, sleep=NO_SLEEP)
+    assert str(ei.value) == "sec CIK 0개" and fake.calls == []
+    rows, meta = F.us_filings(fake, UA, [], U0, U1, cik_map={"TEST": 1}, sleep=NO_SLEEP)
+    assert rows == [] and meta["calls"] == 0
+
+
+def test_docs_filings_section_mentions_mismatched():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parent.parent / "docs" / "DATA_SOURCES.md").read_text(encoding="utf-8")
+    section = text.split("## 공시 목록(filings)")[1].split("\n## ")[0]
+    assert "mismatched" in section and "dropped_no_receipt" in section and "회사 목록" in section
 
 
 def test_us_pause_between_tickers():

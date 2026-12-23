@@ -163,9 +163,9 @@ def test_revised_originals_and_leak_share():
 
 
 def test_dart_list_pages_and_handles_empty():
-    pages = {1: {"status": "000", "total_page": 2, "list": [{"corp_code": "00001", "rcept_no": "20240318000001", "rcept_dt": "20240318",
+    pages = {1: {"status": "000", "total_page": 2, "total_count": 2, "list": [{"corp_code": "00001", "rcept_no": "20240318000001", "rcept_dt": "20240318",
                                                             "report_nm": "사업보고서 (2023.12)"}]},
-             2: {"status": "000", "total_page": 2, "list": [{"corp_code": "00001", "rcept_no": "20240520000001", "rcept_dt": "20240520",
+             2: {"status": "000", "total_page": 2, "total_count": 2, "list": [{"corp_code": "00001", "rcept_no": "20240520000001", "rcept_dt": "20240520",
                                                             "report_nm": "[기재정정]사업보고서 (2023.12)"}]}}
     seen = []
 
@@ -267,7 +267,7 @@ def test_filings_cache_skips_received_years():
         def put_json(self, name, obj):
             self.json[name] = obj
 
-    page = {"status": "000", "total_page": 1, "list": [{"corp_code": "00001", "rcept_no": "20160318000001",
+    page = {"status": "000", "total_page": 1, "total_count": 1, "list": [{"corp_code": "00001", "rcept_no": "20160318000001",
                                                         "rcept_dt": "20160318", "report_nm": "사업보고서 (2015.12)"}]}
     calls = []
 
@@ -312,7 +312,7 @@ def _dart(listing, xbrl):
         p = dict(params or {})
         if url.endswith("list.json"):
             rows = [r for r in listing if p["bgn_de"] <= r["rcept_dt"] <= p["end_de"]]
-            return Response(200, json.dumps({"status": "000" if rows else "013", "total_page": 1, "list": rows}), b"")
+            return Response(200, json.dumps({"status": "000" if rows else "013", "total_page": 1, "total_count": len(rows), "list": rows}), b"")
         seen.append(p)
         return Response(200, "", xbrl(p))
     return fetch, seen
@@ -739,7 +739,7 @@ def test_filings_ask_all_corp_classes_so_delisted_companies_are_included():
         p = dict(params or {})
         seen.append(p)
         first = p["bgn_de"] == "20160101"
-        return Response(200, json.dumps({"status": "000" if first else "013", "total_page": 1, "list": listing if first else []}), b"")
+        return Response(200, json.dumps({"status": "000" if first else "013", "total_page": 1, "total_count": len(listing), "list": listing if first else []}), b"")
     rows = R.filings(fetch, "KEY", 2016, 2016, log=QUIET, sleep=NOSLEEP, keep={"00000001", "00000002"})
     assert all("corp_cls" not in p for p in seen)                        # 법인 구분을 걸지 않는다
     assert [r["corp"] for r in rows] == ["00000001", "00000002"]         # 사라진 회사는 남고, 종목코드가 없던 회사는 빠진다
