@@ -4,10 +4,10 @@ type Entry = { at: number; value: unknown };
 const store = new Map<string, Entry>();
 const MAX = 200;
 
-/** ttlMs 안에 읽은 값이 있으면 그대로, 없으면 load()로 읽는다. keep(value)가 false면(실패·빈 값) 기억하지 않는다. */
-export async function memo<T>(key: string, ttlMs: number, load: () => Promise<T>, keep: (v: T) => boolean = () => true, now: () => number = Date.now): Promise<T> {
+/** ttlMs 안에 읽은 값이 있으면 그대로, 없으면 load()로 읽는다. keep(value)가 false면(실패·빈 값) 기억하지 않는다. until(value) 시각부터는 ttlMs가 남아도 다시 읽는다. */
+export async function memo<T>(key: string, ttlMs: number, load: () => Promise<T>, keep: (v: T) => boolean = () => true, now: () => number = Date.now, until: (v: T) => number = () => Infinity): Promise<T> {
   const hit = store.get(key);
-  if (hit && now() - hit.at < ttlMs) return hit.value as T;
+  if (hit && now() - hit.at < ttlMs && now() < until(hit.value as T)) return hit.value as T;
   const value = await load();
   if (keep(value)) {
     if (store.size >= MAX && !store.has(key)) store.delete(store.keys().next().value as string); // 가장 오래된 것부터 버림
