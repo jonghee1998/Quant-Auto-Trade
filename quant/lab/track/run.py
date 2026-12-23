@@ -463,9 +463,15 @@ def _tax_matched(table, rets, fx, div, stage):
         return None, type(e).__name__
 
 
-def _ro_cols(ro) -> str:
-    """결과 md 보고만 두 열: 세금 맞춘 기준 대비·고루 들기 대비 평균(수익률 차이). 모르면 '모름'. 판정에 안 씀."""
+def _ro_cols(ro, rep=None) -> str:
+    """결과 md 보고만 열: 세금 맞춘 기준 대비·고루 들기 대비 평균(수익률 차이), 비용 검사, 겹침 감안 DSR(rep = V.report 결과)·1985년 이후 평균. 모르면 '모름'. 판정에 안 씀."""
     ro = ro or {}
+    rep = rep or {}
+    def _f(x):
+        return f"{x:.2f}" if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) else "모름"
+    s85 = ro.get("since1985")
+    tail = (f" · 겹침 감안 DSR(보고만) {_f(rep.get('dsr_overlap'))}(문턱 {_f(rep.get('dsr_bar_overlap'))})"
+            + " · 1985년 이후 평균(보고만) " + (f"{_pct(s85['mean'])}({s85['n']}구간)" if isinstance(s85, dict) and s85.get("mean") is not None else "모름"))
     def col(label, key):
         m = (ro.get(key) or {}).get("mean") if key in ro else None
         return f" · {label} " + (_pct(m) if m is not None else "모름")
@@ -474,7 +480,7 @@ def _ro_cols(ro) -> str:
         m = (cc.get(key) or {}).get("mean")
         return f"{label} " + (_pct(m) if m is not None else "모름")
     return (col("세금 맞춘 기준 대비(보고만)", "vs_tax_matched") + (col("고루 들기 대비(보고만)", "vs_equal_hold") if "vs_equal_hold" in ro else "")
-            + (" · 비용 검사 평균 차이(보고만) " + " / ".join(cost(l, k) for l, k in (("비용 2배", "x2"), ("1975-05 전 0.50%", "pre1975"), ("5거래일 늦춤", "delay5"))) if isinstance(cc, dict) else ""))
+            + (" · 비용 검사 평균 차이(보고만) " + " / ".join(cost(l, k) for l, k in (("비용 2배", "x2"), ("1975-05 전 0.50%", "pre1975"), ("5거래일 늦춤", "delay5"))) if isinstance(cc, dict) else "") + tail)
 
 
 COST_BUDGET = 3.0          # 비용 검사 전체가 기본 실행 시간의 이 배수를 넘기면 남은 검사는 건너뛴다
@@ -685,7 +691,7 @@ def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
         res[name] = done
         js = save(cell, name)
         lines.append(f"- {name}: 평균 차이 {_pct(mean)} · 구간 {rep['n']}개 중 {rep['wins']}개 이김 · 이웃 {len(nb)}개 중 {sum(1 for v in nb.values() if V._pos(v))}개 > 0 · 유망 {'예' if promising else '아니오'}"
-                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else "") + _ro_cols(ro)
+                     + (f" · 겹침 감안 t {ro['nw_t']:.2f}" if ro.get("nw_t") is not None else "") + (f" · 딱지 {', '.join(ro['badges'])}" if ro.get("badges") else "") + _ro_cols(ro, rep)
                      + (f" · 계산 오류({err})" if err is not None else "") + (f" · 이웃 계산 오류 {len(nb_err)}개" if nb_err else "")
                      + (f" · 보고만 계산 오류({', '.join(f'{k}: {v}' for k, v in ro['errors'].items())})" if ro.get("errors") else ""))
     if not res:                                        # 모든 판이 자료 대기 — disc.json을 건드리지 않는다
@@ -1004,7 +1010,7 @@ def _oos(conn, store, spec, sha, code, out, log) -> int:
                      "badges": list(spec.badges)}
         seen = {t: f"구간 {w['n']}/{'모름' if w['expected'] is None else w['expected']}" + (f" · 오류 {errors[t]}" if errors[t] is not None else "") for t, w in windows.items()}
         lines.append(f"- {name}: " + " · ".join(f"{OOS_LABEL[t]} {_pct(m)}" + (f"({seen[t]})" if t in seen else "") for t, m in (("", us_bowl), ("etf", us_etf), ("kr", kr_m)))
-                     + f" · 통과 {'예' if ok else '아니오'} · {status}" + _ro_cols(ro_bowl))
+                     + f" · 통과 {'예' if ok else '아니오'} · {status}" + _ro_cols(ro_bowl, res[name]["report"]))
         log(f"{name}: " + " · ".join(f"{OOS_LABEL[t]}({w})" for t, w in seen.items()) + f" · {status}")      # 수익률은 log에 쓰지 않는다
     passed = any(r["pass"] for r in res.values())
     states = [r["status"] for r in res.values()]
