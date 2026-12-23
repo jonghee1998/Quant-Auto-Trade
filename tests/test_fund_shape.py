@@ -146,7 +146,7 @@ def _corp(raw):
     _zip(),                                                                                                                # 파일 0개
     _zip(("CORPCODE.xml", '<?xml version="1.0" encoding="foo-bar"?><result></result>')),                                  # 모르는 인코딩
     _corrupt_deflate(),                                                                                                    # 압축 데이터가 깨짐
-])
+], ids=["no_listed", "empty_result", "broken_xml", "empty_file", "no_files", "unknown_encoding", "corrupt_deflate"])  # 고정 id: 압축 바이트에 시각이 들어 xdist 수집이 갈리지 않게
 def test_corp_codes_bad_files(raw):
     with pytest.raises(HttpError) as e:
         _corp(raw)

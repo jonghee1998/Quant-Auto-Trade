@@ -1,5 +1,5 @@
 import 'server-only';
-import { memo } from './memo';
+import { shared } from './edgeCache';
 import type { EventCandidate } from './eventMarks';
 
 export type Point = [string, number | null];
@@ -11,7 +11,7 @@ export type Detail = { date: string; chart: Point[]; stats?: PriceStats; fund?: 
 
 /** 상세 화면 값 한 줄(item_detail). 없거나 DB를 못 읽으면 null — 화면은 '데이터 연결 중'. */
 export function getDetail(key: string): Promise<Detail | null> {
-  return memo(`detail:${key}`, 300_000, () => readDetail(key), (v) => v !== null);
+  return shared(`detail:${key}`, 300_000, () => readDetail(key), (v) => v !== null);
 }
 
 async function readDetail(key: string): Promise<Detail | null> {
