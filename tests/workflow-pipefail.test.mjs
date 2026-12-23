@@ -533,7 +533,7 @@ test('지원하지 않음은 현재 결과로 고정', () => {
 
 // ── 실제 워크플로 ────────────────────────────────────────────
 // 워크플로를 고치는 PM PR이 같은 PR에서 이 목록을 비운다. 새 위반은 여기에 넣지 않고 워크플로를 고친다.
-const PENDING_PIPEFAIL = ['kr-backfill.yml:39', 'kr-fund-backfill.yml:49', 'kr-fund-backfill.yml:76'];
+const PENDING_PIPEFAIL = [];
 
 function realWorkflows() {
   const dir = new URL('../.github/workflows/', import.meta.url);

@@ -43,7 +43,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 - 이유: GitHub Actions 리눅스 러너는 shell을 적지 않으면 `bash -e`(pipefail 꺼짐)로 돌립니다. 이때 `python … | tee …`는 파이썬이 실패해도 tee의 성공이 결과가 되어 실행이 초록색으로 끝납니다. `shell: bash`는 `bash --noprofile --norc -eo pipefail`로 돌립니다. job·워크플로의 `defaults.run.shell`은 검사가 읽지 않으므로 그것만으로는 인정하지 않습니다.
 - 검사: `tests/workflow-pipefail.test.mjs`(인터넷 없음, 파일만 읽음). 지원하지 않는 형태는 그 파일 맨 위 주석에 있습니다.
-- 지금 어긋난 세 곳은 `kr-backfill.yml` 39줄, `kr-fund-backfill.yml` 49·76줄입니다. 보호 경로라 PM PR로 고치고, 그 PR에서 `PENDING_PIPEFAIL`을 함께 비웁니다. 고치기 전에는 두 수집의 초록색이 성공의 증거가 아닙니다.
+- 지금 어긋난 곳은 없습니다(`PENDING_PIPEFAIL`이 빈 목록). `kr-backfill.yml`과 `kr-fund-backfill.yml`은 2026-12-23 PM PR로 `set -o pipefail`을 넣어 고쳤습니다. 새로 어긋난 줄이 생기면 CI가 막습니다. `.github/`는 보호 경로라 PM PR로 고칩니다.
 
 ## 이 저장소 설정
 
