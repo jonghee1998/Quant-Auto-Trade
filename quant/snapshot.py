@@ -121,14 +121,19 @@ def pick_kr(rows: pd.DataFrame, n_stock: int = 300, n_etf: int = 100) -> tuple[p
     recent = rows[rows["date"] >= rows["date"].drop_duplicates().nlargest(20).min()]
     value = (recent["close"] * recent["volume"].fillna(0)).groupby(recent["code"]).mean()
     meta = rows.drop_duplicates("code", keep="last").set_index("code")
+    stocks, etfs = rank_kr(value, meta, n_stock, n_etf)
+    keep = set(stocks) | set(etfs) | {KR_BENCH, *KR_INDEX_CODES}
+    px = rows[rows["code"].isin(keep)].pivot(index="date", columns="code", values="close").sort_index()
+    return px, stocks, etfs
+
+
+def rank_kr(value: pd.Series, meta: pd.DataFrame, n_stock: int, n_etf: int) -> tuple[dict, dict]:
+    """코드별 평균 거래대금(value)과 이름·종류(meta, 인덱스=코드)에서 상위 주식·ETF(레버리지·인버스 ETF 제외)."""
     def top(kind: str, n: int) -> dict:
         codes = [c for c in value.sort_values(ascending=False).index if meta.at[c, "kind"] == kind
                  and not (kind == "etf" and any(w in str(meta.at[c, "name"]) for w in KR_EXCLUDE))][:n]
         return {c: meta.at[c, "name"] or c for c in codes}
-    stocks, etfs = top("stock", n_stock), top("etf", n_etf)
-    keep = set(stocks) | set(etfs) | {KR_BENCH, *KR_INDEX_CODES}
-    px = rows[rows["code"].isin(keep)].pivot(index="date", columns="code", values="close").sort_index()
-    return px, stocks, etfs
+    return top("stock", n_stock), top("etf", n_etf)
 
 
 KR_NEWS_SOURCES = {"naver", "google_news"}
@@ -268,6 +273,40 @@ def load_kr(conn, days: int = 200) -> pd.DataFrame:
         return pd.DataFrame(cur.fetchall(), columns=["code", "name", "kind", "date", "close", "volume"])
 
 
+_KR_WINDOW = "(p.date >= current_date - %s or (i.kind = 'index' and p.date >= current_date - 400))"
+
+
+def load_kr_picked(conn, days: int = 200, n_stock: int = 300, n_etf: int = 100) -> tuple[pd.DataFrame, dict, dict, dict]:
+    """load_kr + pick_kr와 같은 결과(종가 표, 주식 이름, ETF 이름)에 마지막 날 종류별 종목 수를 더해 돌려준다.
+    전 종목 200일 줄을 가져오지 않고, 거래대금 평균은 DB에서 코드당 한 줄로 계산해 고른 코드의 종가만 읽는다."""
+    with conn.cursor() as cur:
+        cur.execute(f"""select min(d), max(d) from (select distinct p.date as d from prices_daily p
+                        join instruments i on i.id = p.instrument_id
+                        where i.market = 'KR' and {_KR_WINDOW} order by d desc limit 20) t""", (days,))
+        lo, hi = cur.fetchone() or (None, None)
+        if lo is None:
+            return pd.DataFrame(), {}, {}, {}
+        cur.execute("""select i.code, i.name, i.kind, avg(p.close * p.adj_factor * coalesce(p.volume, 0)) from prices_daily p
+                       join instruments i on i.id = p.instrument_id
+                       where i.market = 'KR' and p.date >= %s group by i.code, i.name, i.kind""", (lo,))
+        recent = cur.fetchall()
+        cur.execute("""select i.kind, count(distinct i.code) from prices_daily p join instruments i on i.id = p.instrument_id
+                       where i.market = 'KR' and p.date = %s group by i.kind""", (hi,))
+        totals = {k: int(n) for k, n in cur.fetchall()}
+        meta = pd.DataFrame([(c, n, k) for c, n, k, _ in recent], columns=["code", "name", "kind"]).drop_duplicates("code", keep="last").set_index("code")
+        value = pd.Series({c: (float(v) if v is not None else float("nan")) for c, _, _, v in recent}, dtype=float).sort_index()
+        stocks, etfs = rank_kr(value,meta, n_stock, n_etf)
+        keep = sorted(set(stocks) | set(etfs) | {KR_BENCH, *KR_INDEX_CODES})
+        cur.execute(f"""select i.code, p.date, p.close * p.adj_factor from prices_daily p
+                        join instruments i on i.id = p.instrument_id
+                        where i.market = 'KR' and i.code = any(%s) and {_KR_WINDOW}""", (keep, days))
+        px = pd.DataFrame(cur.fetchall(), columns=["code", "date", "close"])
+    if px.empty:
+        return pd.DataFrame(), stocks, etfs, totals
+    px = px.assign(date=pd.to_datetime(px["date"])).pivot(index="date", columns="code", values="close").sort_index()
+    return px, stocks, etfs, totals
+
+
 def load_from_db(conn, days: int = 400) -> tuple[pd.DataFrame, dict, list[dict]]:
     with conn.cursor() as cur:
         cur.execute("""select i.code, p.date, p.close * p.adj_factor from prices_daily p join instruments i on i.id = p.instrument_id
@@ -312,12 +351,7 @@ def main() -> int:
             print("시세가 아직 없음 → 건너뜀")
             return 0
         day = us.index[-1].date()
-        kr_rows = load_kr(conn)
-        kr_px, kr_stocks, kr_etfs = pick_kr(kr_rows)
-        kr_totals = {}
-        if not kr_rows.empty:
-            last = kr_rows[kr_rows["date"] == kr_rows["date"].max()]
-            kr_totals = last.groupby("kind")["code"].nunique().to_dict()
+        kr_px, kr_stocks, kr_etfs, kr_totals = load_kr_picked(conn)
         payload = build_payload(us, macro, news, kr_px, kr_stocks, as_of=str(day), kr_etf_names=kr_etfs, kr_totals=kr_totals)
         save(conn, payload, day)
         print(f"daily_brief {day}: {payload['summary']}")
