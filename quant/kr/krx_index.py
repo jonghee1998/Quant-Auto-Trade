@@ -289,11 +289,20 @@ def run_all(fetch: Fetch, store, key: str, whats: list[str], calls: int, *, rech
     return 1 if bad else 0
 
 
-def load(store, what: str) -> pd.DataFrame:
-    """R2에 받아 둔 해마다 파일을 이어 붙인다(없으면 빈 표)."""
-    man = store.get_json(f"kr/{what}/manifest.json", {}) or {}
-    years = sorted({int(k[:4]) for k, v in man.items() if v})
-    parts = [f for y in years if (f := store.get_frame(f"kr/{what}/{y}.parquet")) is not None]
+def load(store, what: str, *, strict: bool = False) -> pd.DataFrame:
+    """R2에 받아 둔 해마다 파일을 이어 붙인다(없으면 빈 표). strict=True면 목록이 없거나 값이 있는 해의 파일이 없을 때 RuntimeError."""
+    raw_man = store.get_json(f"kr/{what}/manifest.json", {})
+    man = raw_man if isinstance(raw_man, dict) else {}
+    years = sorted({int(k[:4]) for k, v in man.items() if v and v > 0}) if strict else sorted({int(k[:4]) for k, v in man.items() if v})
+    if strict and not years:
+        raise RuntimeError(f"kr/{what}: 받은 목록 없음")
+    parts = []
+    for y in years:
+        f = store.get_frame(f"kr/{what}/{y}.parquet")
+        if strict and (f is None or not len(f)):
+            raise RuntimeError(f"kr/{what}/{y}.parquet 없음")
+        if f is not None:
+            parts.append(f)
     if not parts:
         return pd.DataFrame(columns=PARSE[what][1])
     df = pd.concat(parts, ignore_index=True)

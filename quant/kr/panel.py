@@ -18,8 +18,15 @@ LIMIT_CHANGE = pd.Timestamp("2015-06-15")   # 이날부터 가격제한폭 ±15%
 LIMIT_OLD, LIMIT_NEW = 0.145, 0.295
 
 
-def load_prices(store, months: list[str]) -> pd.DataFrame:
+def load_prices(store, months: list[str], *, strict: bool = False) -> pd.DataFrame:
+    """strict=True면 months가 비었거나 한 달이라도 표가 없거나 비면 RuntimeError(메시지에는 달 이름만)."""
+    if strict and not months:
+        raise RuntimeError("kr/px: 달 목록 없음")
     parts = [store.get_frame(f"kr/px/{m}.parquet") for m in months]
+    if strict:
+        for m, p in zip(months, parts):
+            if p is None or not len(p):
+                raise RuntimeError(f"kr/px/{m}.parquet 없음")
     df = pd.concat([p for p in parts if p is not None and len(p)], ignore_index=True)
     df["date"] = pd.to_datetime(df["date"])
     return df
