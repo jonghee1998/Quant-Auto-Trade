@@ -92,12 +92,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable   # AI 사용량 기록(tokens.mjs)
+        continue-on-error: true
       - uses: actions/download-artifact@v4
         with:
           name: brief-in
           path: brief-io/
       - uses: anthropics/claude-code-action@v1
         continue-on-error: true
+        env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m   # 프롬프트 캐시 유지 시간(TTL) 1시간 → 5분(비용만 줄고 답은 같음). tests/workflow-ai-cost.test.mjs가 지킴
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -110,7 +115,22 @@ jobs:
           claude_args: >-
             --max-turns 250
             ${{ needs.prepare.outputs.args }}
+            --tools "Read,Glob,Grep,Write,Edit,WebSearch,WebFetch,Agent"
             --allowedTools "Read,Glob,Grep,Write,Edit,WebSearch,WebFetch"
+      - name: AI 사용량 기록 (brief-write)
+        id: tokens
+        if: always()
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/tokens.mjs" brief-write "$RUNNER_TEMP/claude-execution-output.json"
+      - name: AI 사용량 올리기
+        if: always() && steps.tokens.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
