@@ -84,7 +84,7 @@ def ulcer_index(nav: pd.Series) -> float:
     return float(np.sqrt((dd ** 2).mean()))
 
 
-def deflated_sharpe(nav: pd.Series, n_trials: int, trial_sharpe_var: float | None = None) -> float:
+def deflated_sharpe(nav: pd.Series, n_trials: int, trial_sharpe_var: float | None = None, t_eff: int | None = None) -> float:
     """Deflated Sharpe Ratio (Bailey & López de Prado 2014): 시도 n번 중 최고가 우연일 가능성을 반영한 확률.
 
     0.95 이상이면 '운 아님'으로 본다. Sharpe는 기간(일) 단위로 계산한다.
@@ -94,6 +94,10 @@ def deflated_sharpe(nav: pd.Series, n_trials: int, trial_sharpe_var: float | Non
     t = len(r)
     if t < 3 or r.std() == 0 or n_trials < 1:
         return float("nan")
+    if t_eff is not None:   # 겹침 감안(보고만): 평균·표준편차·왜도·첨도는 전체 표본으로, 표본 수 T만 줄인다
+        if t_eff < 3:
+            return float("nan")
+        t = min(t, int(t_eff))
     sr = float(r.mean() / r.std())
     skew = float(r.skew())
     kurt = float(r.kurt()) + 3.0  # 초과첨도 → 첨도
