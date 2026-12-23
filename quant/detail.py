@@ -83,15 +83,21 @@ def fundamentals_view(rows: pd.DataFrame, price: float | None) -> dict:
         rows[c] = pd.to_datetime(rows[c])
     rows["len"] = (rows["period_end"] - rows["period_start"]).dt.days
     rows = rows.sort_values("filed_date").drop_duplicates(["concept", "period_start", "period_end"], keep="last")
+    rows["_calc"] = 0  # 1 = 연간−9개월로 계산한 줄
     # 4분기는 연간 보고서에만 있다 → 1년 − 같은 해 시작의 9개월 누적. 접수일은 연간 보고서 날짜(그 전엔 몰랐다)
     annual = rows[rows["len"].between(350, 380)]
     nine = rows[rows["len"].between(260, 280)]
     q4 = annual.merge(nine, on=["concept", "period_start"], suffixes=("", "_9"))
     if len(q4):
         q4 = q4.assign(period_start=q4["period_end_9"] + pd.Timedelta(days=1), value=q4["value"] - q4["value_9"])
-        q4 = q4.assign(len=(q4["period_end"] - q4["period_start"]).dt.days)[rows.columns]
+        q4 = q4.assign(len=(q4["period_end"] - q4["period_start"]).dt.days, _calc=1)[rows.columns]
         rows = pd.concat([rows, q4[q4["len"].between(80, 100)]], ignore_index=True)
         rows = rows.drop_duplicates(["concept", "period_start", "period_end"], keep="first")
+    # 끝 날짜가 같은 분기 줄은 하나만: 접수일이 늦은 줄, 같으면 직접 보고한 줄
+    isq = rows["len"].between(80, 100)
+    qrows = rows[isq].sort_values(["filed_date", "_calc"], ascending=[True, False], kind="stable")
+    qrows = qrows.drop_duplicates(["concept", "period_end"], keep="last")
+    rows = pd.concat([rows[~isq], qrows], ignore_index=True)
 
     def quarters(concept: str) -> pd.Series:
         q = rows[(rows["concept"] == concept) & rows["len"].between(80, 100)]
@@ -110,9 +116,13 @@ def fundamentals_view(rows: pd.DataFrame, price: float | None) -> dict:
     sh = rows[rows["concept"] == "shares"].sort_values("period_end")
     mcap = price * sh["value"].iloc[-1] if price and len(sh) and sh["value"].iloc[-1] > 0 else None
     last4 = ni.iloc[-4:]
-    if mcap and len(last4) == 4 and (last4.index[-1] - last4.index[0]).days <= 300 and last4.sum() > 0:
+    four = len(last4) == 4 and (last4.index[-1] - last4.index[0]).days <= 300
+    if mcap and four and last4.sum() > 0:
         out["per"] = _f(mcap / last4.sum(), 1)  # 시가총액 ÷ 최근 4분기 순이익
         out["perBasis"] = "최근 4분기 이익 기준"
+    elif four and last4.sum() <= 0:  # 최근 4분기 적자(0 이하): 예전 연간 흑자 EPS로 넘어가지 않는다
+        out["per"] = None
+        out["perBasis"] = "최근 4분기 적자"
     else:
         eps = rows[(rows["concept"] == "eps_diluted") & rows["len"].between(350, 380)].sort_values("period_end")
         if price and len(eps) and eps["value"].iloc[-1] > 0:

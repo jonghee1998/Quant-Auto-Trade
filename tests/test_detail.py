@@ -87,6 +87,62 @@ def test_per_from_market_cap_and_last_four_quarters():
     assert f["per"] == 10.0 and f["perBasis"] == "최근 4분기 이익 기준"  # 1000 / 100
 
 
+T = pd.Timestamp
+
+
+def _ni(end, val, start_gap=89, filed=None):
+    e = T(end)
+    return {"concept": "net_income", "period_start": e - pd.Timedelta(days=start_gap), "period_end": e, "value": val,
+            "filed_date": T(filed) if filed else e + pd.Timedelta(days=40)}
+
+
+def _shares():
+    return {"concept": "shares", "period_start": None, "period_end": T("2025-01-10"), "value": 10, "filed_date": T("2025-01-10")}
+
+
+def test_same_quarter_end_with_different_start_counts_once():
+    ends = ["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31"]
+    rows = [_ni(e, 25) for e in ends]
+    rows.append(_ni("2024-12-31", 999, start_gap=90, filed="2025-03-01"))  # 시작일 하루 다름, 접수일 늦음
+    rows.append({"concept": "revenue", "period_start": T("2024-10-01"), "period_end": T("2024-12-31"), "value": 100, "filed_date": T("2025-02-01")})
+    rows.append({"concept": "revenue", "period_start": T("2024-10-02"), "period_end": T("2024-12-31"), "value": 120, "filed_date": T("2025-03-01")})
+    rows.append(_shares())
+    f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
+    q = [x for x in f["quarters"] if x["end"] == "2024-12-31"]
+    assert len(q) == 1 and q[0]["revenue"] == 120
+    assert q[0]["netIncome"] == 999
+    # 접수일 늦은 줄만 쓰므로 합 = 25*3 + 999
+    assert f["per"] == round(1000 / 1074, 1)
+
+
+def test_same_end_same_filed_prefers_reported_over_computed():
+    rows = [
+        {"concept": "revenue", "period_start": T("2023-01-30"), "period_end": T("2023-10-29"), "value": 300, "filed_date": T("2023-11-20")},
+        {"concept": "revenue", "period_start": T("2023-01-30"), "period_end": T("2024-01-28"), "value": 420, "filed_date": T("2024-02-21")},
+        # 회사가 직접 보고한 4분기(시작일이 계산 줄과 다름), 접수일은 연간 보고서와 같다
+        {"concept": "revenue", "period_start": T("2023-10-31"), "period_end": T("2024-01-28"), "value": 125, "filed_date": T("2024-02-21")},
+    ]
+    q = DT.fundamentals_view(pd.DataFrame(rows), price=None)["quarters"]
+    assert [(x["end"], x["revenue"]) for x in q] == [("2024-01-28", 125)]
+
+
+def test_per_none_when_last_four_quarters_not_profitable():
+    for vals in ([-10, 5, 5, 0], [-10, -10, -10, -10]):
+        rows = [_ni(e, v) for e, v in zip(["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31"], vals)]
+        rows.append({"concept": "eps_diluted", "period_start": T("2023-01-01"), "period_end": T("2023-12-31"), "value": 5, "filed_date": T("2024-02-01")})
+        rows.append(_shares())
+        f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
+        assert f["per"] is None and f["perBasis"] == "최근 4분기 적자"
+
+
+def test_per_three_quarters_still_uses_annual_eps():
+    rows = [_ni(e, -10) for e in ["2024-06-30", "2024-09-30", "2024-12-31"]]
+    rows.append({"concept": "eps_diluted", "period_start": T("2023-01-01"), "period_end": T("2023-12-31"), "value": 5, "filed_date": T("2024-02-01")})
+    rows.append(_shares())
+    f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
+    assert f["per"] == 20.0 and f["perBasis"] == "2023 연간 이익 기준"
+
+
 def _walk(seed, n=400):
     return _s(100 + np.cumsum(np.random.default_rng(seed).normal(0, 1, n)))  # 합성 값
 
