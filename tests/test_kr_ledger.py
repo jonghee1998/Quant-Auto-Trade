@@ -1,7 +1,7 @@
 """주문 없는 장부(설계 #172) 테스트: 합성 시세·가짜 종목만, 인터넷·R2·DB 접속 없음."""
 import hashlib
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -418,6 +418,162 @@ def test_record_due_wait_logs_carry_no_codes(live):
     assert len(logs) == 2 and WAIT_END in logs[0] and WAIT_EXEC in logs[1]
     text = "\n".join(logs)
     assert not CODE.search(text) and "가짜종목" not in text
+
+
+# ------------------------------------------------------------------ 끊긴 달 이어 적기·빠진 시세·오래 밀린 달 (run #693 Step 2)
+class Cut(Disk):
+    """이름이 cut으로 끝나는 파일을 쓰려 하면 예외를 내는 보관소(기록 중 끊김). cut=None이면 정상이다."""
+
+    cut = None
+
+    def put_frame(self, name, df):
+        if self.cut and name.endswith(self.cut):
+            raise OSError("가짜 쓰기 오류")
+        super().put_frame(name, df)
+
+    def put_json(self, name, obj):
+        if self.cut and name.endswith(self.cut):
+            raise OSError("가짜 쓰기 오류")
+        super().put_json(name, obj)
+
+
+def cut_store(live, start_month="2026-12"):
+    st = Cut(live[0], live[1])
+    st.json[f"{G.ROOT}/start.json"] = {"start_month": start_month}
+    for y in (2026, 2027):
+        st.json[f"kr/fund/refreshed-{y}.json"] = {"at": "2027-06-20"}
+    return st
+
+
+def book(st):
+    """장부 파일만: (표, 요약). 요약에서 적은 시각은 뺀다."""
+    frames = {k: v for k, v in st.frames.items() if k.startswith(G.ROOT)}
+    return frames, {k: {a: b for a, b in v.items() if a != "written_at"} for k, v in st.json.items() if k.startswith(G.ROOT)}
+
+
+def assert_same_book(a, b):
+    (fa, ja), (fb, jb) = book(a), book(b)
+    assert set(fa) == set(fb) and ja == jb
+    for k in fa:
+        pd.testing.assert_frame_equal(fa[k], fb[k])
+
+
+@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("stale", [False, True], ids=["same", "stale"])
+@pytest.mark.parametrize("cut, left", [("events-2027-01.parquet", ["2027-01.parquet"]),
+                                       ("2027-01.json", ["2027-01.parquet", "events-2027-01.parquet"])], ids=["parquet", "parquet+events"])
+def test_interrupted_month_is_rewritten_like_an_uninterrupted_one(live, cut, left, stale, times):
+    """회귀: 요약 json 전에 끊기면 '이미 있다'로 그 달을 영영 못 적었다. 2027-01은 사라짐 확정(events)이 있는 달이다."""
+    today, whole, st, logs = date(2027, 6, 25), cut_store(live), cut_store(live), []
+    assert [r["month"] for r in G.record_due(whole, today=today, log=QUIET, limit=3)] == ["2026-12", "2027-01", "2027-02"]
+    st.cut = cut
+    for _ in range(times):
+        with pytest.raises(OSError):
+            G.record_due(st, today=today, log=QUIET, limit=3)
+        assert sorted(k[len(G.ROOT) + 1:] for k in book(st)[0] if "2027" in k) == left and f"{G.ROOT}/2027-01.json" not in st.json
+    if stale:                                                                      # 옛 조각이 이번 계산과 다르다
+        for name in left:
+            st.frames[f"{G.ROOT}/{name}"] = st.frames[f"{G.ROOT}/{name}"].head(1).assign(code="TEST01")
+    st.cut = None
+    out = G.record_due(st, today=today, log=logs.append, limit=2)
+    assert [(r["month"], r["wrote"], r.get("partial")) for r in out] == [("2027-01", True, True), ("2027-02", True, None)]
+    assert_same_book(st, whole)                                                    # 새로 계산한 표가 남고 다음 달도 같다
+    assert logs.count("장부: 2027-01 — 끊긴 기록을 다시 적음") == 1 and sum("끊긴 기록" in s for s in logs) == 1
+    assert not CODE.search("\n".join(logs)) and "TEST01" not in "\n".join(logs)
+
+
+def test_leftover_events_without_new_events_are_left_alone(live):
+    px, fund, _ = live
+    whole, st = G.MemoryStore(), G.MemoryStore()
+    old = pd.DataFrame({"code": ["TEST01"]})
+    st.put_frame(f"{G.ROOT}/events-2026-12.parquet", old)
+    assert "partial" not in G.record_month(whole, px, fund, "2026-12", start_month="2026-12")
+    assert G.record_month(st, px, fund, "2026-12", start_month="2026-12")["partial"] is True      # events만 남아도 조각이다
+    pd.testing.assert_frame_equal(st.frames.pop(f"{G.ROOT}/events-2026-12.parquet"), old)
+    assert_same_book(st, whole)
+    assert st.json[f"{G.ROOT}/2026-12.json"]["events"] == []
+
+
+def test_partial_rewrite_stops_if_another_run_finished_the_month(live):
+    """조각을 확인하는 사이 다른 실행이 그 달을 끝내면 그 표를 덮어쓰지 않는다."""
+    px, fund, _ = live
+    done = pd.DataFrame({"code": ["TEST01"]})
+
+    class Raced(G.MemoryStore):
+        def get_frame(self, name):
+            if name == f"{G.ROOT}/2026-12.parquet":
+                self.json[f"{G.ROOT}/2026-12.json"] = {"month": "2026-12"}
+            return super().get_frame(name)
+
+    st = Raced()
+    st.frames[f"{G.ROOT}/2026-12.parquet"] = done.copy()
+    with pytest.raises(G.LedgerError, match="덮어쓰지"):
+        G.record_month(st, px, fund, "2026-12", start_month="2026-12")
+    assert list(st.frames) == [f"{G.ROOT}/2026-12.parquet"] and st.json == {f"{G.ROOT}/2026-12.json": {"month": "2026-12"}}
+    pd.testing.assert_frame_equal(st.frames[f"{G.ROOT}/2026-12.parquet"], done)
+
+
+@pytest.mark.parametrize("gap", ["2025-06", "2027-03"])                            # 창 가운데 달 / 신호 달보다 뒤(사라짐 확정에 쓰는 구간)
+@pytest.mark.parametrize("kind, error, why", [("manifest", G.LedgerError, "시세 목록에 빠진 달 1개"), ("missing", RuntimeError, "parquet 없음"),
+                                              ("empty", RuntimeError, "parquet 없음")])
+def test_record_due_fails_on_price_gaps_without_writing(live, gap, kind, error, why):
+    st = cut_store(live)
+    name = f"kr/px/{gap}.parquet"
+    if kind == "manifest":
+        del st.json["kr/px/manifest.json"][gap]
+    elif kind == "missing":
+        del st.frames[name]
+    else:
+        st.frames[name] = st.frames[name].head(0)
+    before, logs = (set(st.frames), set(st.json)), []
+    with pytest.raises(error, match=why):
+        G.record_due(st, today=date(2027, 6, 25), log=logs.append)
+    assert BF.ledger_hook(st, log=logs.append) is False
+    assert (set(st.frames), set(st.json)) == before                                # 장부 파일이 하나도 생기지 않았다
+    assert logs == [f"장부: 실패({error.__name__}) — 다음 실행에서 다시 시도"] and not CODE.search(str(logs))
+
+
+def test_overdue_is_none_without_a_start_month():
+    st = G.MemoryStore()
+    assert G.overdue(st, today=date(2027, 6, 25)) is None
+    for start in ({}, {"passed_on": "2026-12-01"}, {"start_month": ""}, {"start_month": None}):
+        st.json[f"{G.ROOT}/start.json"] = start
+        assert G.overdue(st, today=date(2027, 6, 25)) is None
+    st.json[f"{G.ROOT}/start.json"] = {"start_month": "  "}                        # 읽을 수 없는 시작 달은 '밀린 달 없음'으로 치지 않는다
+    with pytest.raises(ValueError):
+        G.overdue(st, today=date(2027, 6, 25))
+
+
+@pytest.mark.parametrize("start, done, today, expected", [
+    ("2027-04", (), date(2027, 5, 20), None),                                      # 월말 + 20일
+    ("2027-04", (), date(2027, 5, 21), "2027-04"),                                 # 월말 + 21일
+    ("2027-04", (), date(2027, 4, 1), None),                                       # 아직 오지 않은 월말
+    ("2027-04", ("2027-04",), date(2027, 6, 20), None),                            # 앞 달이 적혀 있으면 다음 달(5/31) 기준
+    ("2027-04", ("2027-04",), date(2027, 6, 21), "2027-05"),
+    ("2027-04", ("2027-05",), date(2027, 6, 25), "2027-04"),                       # 처음 비어 있는 달을 돌려준다
+    ("2026-12", (), date(2027, 1, 20), None),                                      # 해 넘김
+    ("2026-12", (), date(2027, 1, 21), "2026-12"),
+    ("2026-12", ("2026-12",), date(2027, 2, 20), None),
+    ("2026-12", ("2026-12",), date(2027, 2, 21), "2027-01"),
+])
+def test_overdue_boundaries(start, done, today, expected):
+    st = G.MemoryStore()
+    st.json[f"{G.ROOT}/start.json"] = {"start_month": start}
+    for m in done:
+        st.json[f"{G.ROOT}/{m}.json"] = {"month": m}
+    assert G.OVERDUE_DAYS == 20 and G.overdue(st, today=today) == expected
+
+
+def test_overdue_uses_kst_today_by_default(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 5, 20, 15, 30, tzinfo=timezone.utc).astimezone(tz)   # UTC 5/20, KST 5/21
+
+    monkeypatch.setattr(G, "datetime", Clock)
+    st = G.MemoryStore()
+    st.json[f"{G.ROOT}/start.json"] = {"start_month": "2027-04"}
+    assert G.overdue(st) == "2027-04"
 
 
 def test_backfill_hook_swallows_ledger_failure():

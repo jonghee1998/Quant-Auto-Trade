@@ -11,7 +11,7 @@
 
 미래 데이터 금지: 종목 고르기에는 신호일까지의 시세와 접수일 < 신호일인 재무만 넘긴다. 체결은 다음 거래일 종가.
 사라진 종목: 앞날을 미리 알고 빼지 않는다. 줄이 없어지면 '못 파는 보유'로 두고, 20거래일 내리 줄이 없으면 사라짐으로 확정해 마지막 값의 50%만 건진다.
-저장: R2의 한 번만 쓰는 파일 `kr/ledger/<규칙 판>/<신호 달>.parquet`·`.json`(덮어쓰지 않는다). 종목 코드는 R2에만 두고 로그에는 건수만 남긴다.
+저장: R2의 한 번만 쓰는 파일 `kr/ledger/<규칙 판>/<신호 달>.parquet`·`.json`(덮어쓰지 않는다). `.json`을 마지막에 쓰며, 그것이 없는 달의 표는 끊긴 실행의 조각이라 다시 쓴다. 종목 코드는 R2에만 두고 로그에는 건수만 남긴다.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from quant.kr_calendar import kr_sessions
 
 from . import lab as L
 from . import panel as P
-from .backfill import SETTLE_DAYS, asked_through, month_end   # backfill은 이 모듈을 함수 안에서만 import한다(순환 없음)
+from .backfill import SETTLE_DAYS, asked_through, month_end, months as month_range   # backfill은 이 모듈을 함수 안에서만 import한다(순환 없음)
 from .experiments import FAM, UNIV
 
 PLAN_ISSUE: int | None = 172
@@ -41,6 +41,9 @@ DEV = ("2021-01-01", "2024-06-30")               # 재현 관문은 이 신호�
 LIVE_FLOOR = "2026-12"                           # 이 달 전의 신호일은 장부에 적지 않는다(봉인 2025-07~2026-11을 열지 않는다)
 POCKETS = {"PL_C1": ("R6", "R4"), "PL_BH": ("ALL",), "PL_CAP": ("ALL",)}
 SLOT_20M = 2e7 / 2 / TOP                         # '전체의 20%(2천만 원)'만 쓸 때 한 칸 금액 — 이보다 비싼 종목 수를 건수로 본다
+# 이 날수를 넘기면 밀린 달로 알린다: 평소 기록(신호일 뒤 3~9일)·시세 확정(월말 + 10일)·주간 재무 갱신을 넉넉히 덮고,
+# 평가 규칙의 '15거래일 넘게 늦은 달'이 되기 전에 알리려는 값
+OVERDUE_DAYS = 20
 KST = timezone(timedelta(hours=9))
 
 # 연도별 매도 거래세(코스피는 농어촌특별세 포함). 표에 없는 해는 마지막으로 아는 세율을 쓴다 — 법이 바뀌면 여기에 더한다(사실 갱신, 규칙 변경 아님)
@@ -365,7 +368,7 @@ def load_state(store, month: str) -> tuple[dict, pd.Timestamp]:
 
 def record_month(store, px: pd.DataFrame, fund: pd.DataFrame, month: str, *, start_month: str, mode: str = "live", asof: pd.Timestamp | None = None,
                  tax: float | None = None, commit: str = "") -> dict:
-    """신호 달 month를 적는다. 돌려주는 것은 건수뿐이다.
+    """신호 달 month를 적는다. 돌려주는 것은 건수뿐이다(끊긴 앞 실행의 조각을 바꿔 적었으면 'partial': True).
     mode="live": start_month(≥ LIVE_FLOOR) 이후만. mode="replay": 재현 관문 — 개발 구간 신호일까지만."""
     days = pd.DatetimeIndex(sorted(px["date"].unique()))
     in_m = days[(days.year == int(month[:4])) & (days.month == int(month[5:]))]
@@ -390,11 +393,16 @@ def record_month(store, px: pd.DataFrame, fund: pd.DataFrame, month: str, *, sta
     pxw = px[px["date"] <= asof]
     state, rows, summary, events = step(state, sel, pxw, e, asof, prev_exec, tax=tax)
     summary.update({"month": month, "written_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "commit": commit, "mode": mode})
-    write_once(store, f"{ROOT}/{month}.parquet", rows)
-    if len(events):
-        write_once(store, f"{ROOT}/events-{month}.parquet", events)
-    write_once(store, f"{ROOT}/{month}.json", summary)
-    return {"month": month, "wrote": True, "counts": counts(summary)}
+    f_rows, f_events = f"{ROOT}/{month}.parquet", f"{ROOT}/events-{month}.parquet"
+    partial = any(store.get_frame(n) is not None for n in (f_rows, f_events))   # 요약 json이 '적힌 달'의 표시다 — json 없이 남은 표는 끊긴 앞 실행의 조각
+    if partial and store.get_json(f"{ROOT}/{month}.json", None) is not None:   # 조각을 바꾸기 직전에 다시 본다(그 사이 다른 실행이 끝냈으면 그 표가 기록이다)
+        raise LedgerError(f"{month}: 이미 적었다 — 장부는 덮어쓰지 않는다")
+    put = store.put_frame if partial else (lambda name, df: write_once(store, name, df))
+    put(f_rows, rows)
+    if len(events):                                                      # 없으면 옛 events 조각은 그대로 둔다(요약 json의 events가 기준)
+        put(f_events, events)
+    write_once(store, f"{ROOT}/{month}.json", summary)                   # 늘 마지막에 쓴다
+    return {"month": month, "wrote": True, "counts": counts(summary), **({"partial": True} if partial else {})}
 
 
 def counts(s: dict) -> dict:
@@ -474,7 +482,10 @@ def record_due(store, today: date | None = None, log=print, limit: int = 2, comm
             log(f"장부: {month} — 다음 달 시세가 아직 없다")
             break
         months = [m for m in sorted(k for k in man if len(k) == 7) if shift_ym(month, -WINDOW_MONTHS) <= m]
-        px = P.load_prices(store, months)
+        gap = [m for m in month_range(date.fromisoformat(f"{months[0]}-01"), date.fromisoformat(f"{months[-1]}-01")) if m not in man]
+        if gap:                                                          # 가운데 달이 빠진 시세로 적으면 틀린 달이 영구히 남는다(첫 달이 창 시작보다 늦은 것은 허용)
+            raise LedgerError(f"시세 목록에 빠진 달 {len(gap)}개")
+        px = P.load_prices(store, months, strict=True)
         days = pd.DatetimeIndex(sorted(px["date"].unique()))
         in_m = days[(days.year == int(month[:4])) & (days.month == int(month[5:]))]
         if not len(in_m) or not len(days[days > in_m[-1]]):
@@ -492,11 +503,25 @@ def record_due(store, today: date | None = None, log=print, limit: int = 2, comm
         fund = fund[fund["concept"] != "net_income"] if len(fund) and "concept" in fund else fund   # v1은 순이익 없는 자료로 검증됐다(G0) — 자료가 고쳐져도 장부는 그대로(사람 결정 (가), 판정 #216)
         res = record_month(store, px, fund, month, start_month=start["start_month"], commit=commit)
         out.append(res)
+        if res.get("partial"):
+            log(f"장부: {month} — 끊긴 기록을 다시 적음")
         log(f"장부: {month} — " + (f"적음 {res['counts']}" if res["wrote"] else res["why"]))
         if not res["wrote"]:
             break
         month = shift_ym(month, 1)
     return out
+
+
+def overdue(store, today: date | None = None) -> str | None:
+    """처음 비어 있는 달의 월말에서 OVERDUE_DAYS일이 넘게 지났으면 그 달, 아니면 None. 시작 달이 정해지지 않았으면 None."""
+    start = store.get_json(f"{ROOT}/start.json", None)
+    month = start.get("start_month") if start else None
+    if not month:
+        return None
+    while store.get_json(f"{ROOT}/{month}.json", None) is not None:
+        month = shift_ym(month, 1)
+    today = today or datetime.now(KST).date()
+    return month if today > month_end(month) + timedelta(days=OVERDUE_DAYS) else None
 
 
 # ------------------------------------------------------------------ 시작 관문

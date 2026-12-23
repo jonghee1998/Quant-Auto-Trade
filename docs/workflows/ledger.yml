@@ -4,7 +4,8 @@ name: ledger
 # 16차 P2·P3·P4(설계 #331, 얼린 모델은 lab-kr R16_TRAIN이 한 번 만든 것)를 ledger/r16/v1/에 한국 거래일마다 한 번 적는다.
 # 18차 K1 장부(ledger/r18/v1/)도 같은 방식으로 적는다.
 # **주문 없음.** 로그에는 날짜·건수만.
-# 마지막 단계 '장부 빠진 날 점검'(quant.forecast.ledger_health)은 위 장부들과 한국 월 장부(kr/ledger/v1, 기록은 kr-backfill이 함)도 본다. 2026-12-23 PM PR로 .github/workflows/ledger.yml에 반영됨(네 장부 단계의 취소가 아니면 도는 조건도 같이) — 이 복사본과 실제 파일을 같게 유지한다.
+# 마지막 단계 '장부 빠진 날 점검'(quant.forecast.ledger_health)은 위 장부들과 한국 월 장부(kr/ledger/v1, 기록은 kr-backfill이 함)도 본다. 실제 .github/workflows/ledger.yml에도 같은 점검 단계가 있다(복사본은 그 기록).
+# 네 장부 단계의 if 조건(취소가 아니면 돈다)은 앞 장부나 KRX 받기가 실패해도 나머지 장부를 적기 위한 것이다.
 # 필요한 Secrets: KRX_API_KEY, DATABASE_URL, R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_ENDPOINT·R2_BUCKET
 run-name: "ledger"
 on:

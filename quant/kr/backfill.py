@@ -4,7 +4,7 @@
 2020-01부터 한 달에 파일 하나(R2 `kr/px/YYYY-MM.parquet`). 이번 달은 늘 다시 받고, 끝난 달은 월말 + 10일까지 물어본 기록(manifest의 asked_through)이
 생길 때까지 다시 받아 확정한다 — 확정된 달만 건너뛴다. 저장된 날이 새 응답에 없으면 덮어쓰지 않는다. 실패가 하나라도 있으면 종료 코드 1이다.
 가격은 수정 전 값이다. 액면분할·증자는 포털이 주는 등락률(fltRt, 기준가 대비)로 바로잡는다 → `ret`.
-필요한 Secrets: DATA_GO_KR_KEY, R2_*. 로그에는 건수만 남긴다(종목 이름·코드 없음).
+필요한 Secrets: DATA_GO_KR_KEY(없으면 시세만 건너뛰고 장부는 확인), R2_*(없으면 종료 코드 1). 로그에는 건수만 남긴다(종목 이름·코드 없음).
 """
 from __future__ import annotations
 
@@ -219,11 +219,14 @@ def run(fetch: Fetch, store, key: str, today: date, limit: int, log=print, sleep
 def ledger_hook(store, log=print) -> bool:
     """주문 없는 장부(설계 #172)를 이 작업에 얹는다 — `.github/`를 고치지 않고 평일마다 한 번 확인된다.
     적을 차례가 아니면 아무것도 읽지 않고 돌아온다. 장부가 실패해도 시세 백필 결과는 그대로다(로그에는 오류 종류만 남긴다).
-    예외를 잡았으면 False(종료 코드 1로 이어진다)."""
+    예외를 잡았거나 월말에서 20일이 넘도록 못 적은 달이 있으면 False(종료 코드 1로 이어진다). 그 안의 기다림은 정상이다."""
     try:
         from . import ledger
         ledger.record_due(store, log=log, commit=os.environ.get("GITHUB_SHA", "")[:7])
-        return True
+        late = ledger.overdue(store)
+        if late:
+            log(f"장부: {late} — 월말에서 {ledger.OVERDUE_DAYS}일이 넘도록 못 적음")
+        return not late
     except Exception as e:  # noqa: BLE001
         log(f"장부: 실패({type(e).__name__}) — 다음 실행에서 다시 시도")
         return False
@@ -233,14 +236,16 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--months", type=int, default=12, help="이번에 받을 달 수")
     a = ap.parse_args()
-    key = os.environ.get("DATA_GO_KR_KEY")
-    if not key or not configured():
-        print("DATA_GO_KR_KEY 또는 R2 키 없음 → 건너뜀")
-        return 0
-    store = R2()
-    out = run(requests_fetch(), store, key, date.today(), a.months)
-    ledger_ok = ledger_hook(store)                         # 시세가 실패해도 장부는 확인한다
-    return 1 if out["failed"] or not ledger_ok else 0
+    if not configured():                                   # 설정 없음을 성공으로 치지 않는다
+        print("R2 키 없음 → 장부를 적지 못함")
+        return 1
+    key, store, failed = os.environ.get("DATA_GO_KR_KEY"), R2(), False
+    if key:
+        failed = run(requests_fetch(), store, key, date.today(), a.months)["failed"]
+    else:
+        print("DATA_GO_KR_KEY 없음 → 시세 받기 건너뜀")
+    ledger_ok = ledger_hook(store)                         # 시세를 못 받았어도 장부는 확인한다
+    return 1 if failed or not ledger_ok else 0
 
 
 if __name__ == "__main__":
