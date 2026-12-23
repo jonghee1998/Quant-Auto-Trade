@@ -29,8 +29,11 @@ class R2:
     def get(self, name: str) -> bytes | None:
         try:
             return self.c.get_object(Bucket=self.bucket, Key=PREFIX + name)["Body"].read()
-        except Exception as e:  # noqa: BLE001 — 없는 파일
-            if "NoSuchKey" in type(e).__name__ or "NoSuchKey" in str(e) or "404" in str(e):
+        except Exception as e:  # noqa: BLE001 — boto3 ClientError 모양의 NoSuchKey·404 코드만 '없음'
+            resp = getattr(e, "response", None)
+            err = resp.get("Error") if isinstance(resp, dict) else None
+            code = err.get("Code") if isinstance(err, dict) else None
+            if code in ("NoSuchKey", "404"):
                 return None
             raise
 
@@ -39,7 +42,7 @@ class R2:
 
     def get_json(self, name: str, default=None):
         b = self.get(name)
-        return json.loads(b) if b else default
+        return default if b is None else json.loads(b)
 
     def put_frame(self, name: str, df: pd.DataFrame) -> None:
         buf = io.BytesIO()
@@ -48,4 +51,4 @@ class R2:
 
     def get_frame(self, name: str) -> pd.DataFrame | None:
         b = self.get(name)
-        return pd.read_parquet(io.BytesIO(b)) if b else None
+        return None if b is None else pd.read_parquet(io.BytesIO(b))
