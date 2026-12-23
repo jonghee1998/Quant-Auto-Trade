@@ -5,6 +5,8 @@ import math
 from datetime import date, datetime, timezone
 from typing import Iterable
 
+from quant.kr_calendar import kr_sessions
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -31,16 +33,20 @@ def upsert_instruments(conn, rows: Iterable[dict]) -> dict[tuple[str, str], int]
 
 
 def upsert_prices(conn, rows: list[dict]) -> int:
+    """한국 포털(data.go.kr) 줄은 저장돼 있던 수정계수를 지킨다: 최근 며칠을 매일 다시 받는데 받은 줄의 계수는 늘 1.0이라,
+    덮으면 refresh_kr_adj가 채운 값이 되돌아간다. 기준가(base_price)는 새 값이 있을 때만 바꾼다."""
     ids = upsert_instruments(conn, rows)
     with conn.cursor() as cur:
         cur.executemany(
-            """insert into prices_daily (instrument_id, date, open, high, low, close, adj_factor, volume, source)
-               values (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """insert into prices_daily (instrument_id, date, open, high, low, close, adj_factor, base_price, volume, source)
+               values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                on conflict (instrument_id, date) do update set open = excluded.open, high = excluded.high,
-                 low = excluded.low, close = excluded.close, adj_factor = excluded.adj_factor,
+                 low = excluded.low, close = excluded.close,
+                 adj_factor = case when excluded.source = 'data.go.kr' then prices_daily.adj_factor else excluded.adj_factor end,
+                 base_price = coalesce(excluded.base_price, prices_daily.base_price),
                  volume = excluded.volume, source = excluded.source""",
             [(ids[(r["market"], r["code"])], r["date"], r.get("open"), r.get("high"), r.get("low"), r["close"],
-              r.get("adj_factor", 1.0), r.get("volume"), r["source"]) for r in rows])
+              r.get("adj_factor", 1.0), r.get("base_price"), r.get("volume"), r["source"]) for r in rows])
     if any(r.get("shares") for r in rows):
         upsert_kr_shares(conn, rows)
     return len(rows)
@@ -109,6 +115,114 @@ def rescale_us_adj(conn, rows: list[dict]) -> int:
                        where instrument_id = (select id from instruments where market = 'US' and code = %s) and date < %s::date""",
                     (ratio, code, b))
         return cur.rowcount
+
+
+KR_ADJ_MIN = 0.0005                      # 기준가와 앞 종가의 차이가 이보다 커야 사건(분할·증자·감자·분배락)으로 본다
+KR_ADJ_LOW, KR_ADJ_HIGH = 0.01, 100.0    # 사건 비율이 이 밖이면 잘못된 값으로 보고 쓰지 않는다
+
+# 짝마다 '뒤 날 기준가 ÷ 앞 날 종가(수정 전)'가 1에서 벗어난 줄(step)과, 그 가운데 사건으로 쓰는 줄(ev).
+# 앞 날 종가가 0 이하이면 비율을 0으로 두어 '범위 밖'으로 센다.
+_KR_EVENTS = """
+    with pairs as (
+      select * from unnest(%(kinds)s::text[], %(prevs)s::date[], %(days)s::date[]) as t(kind, prev_day, this_day)
+    ), step as (
+      select c.instrument_id, i.kind, c.date, case when b.close > 0 then c.base_price / b.close else 0 end as ratio
+      from pairs t
+      join instruments i on i.market = 'KR' and i.kind = t.kind
+      join prices_daily c on c.instrument_id = i.id and c.date = t.this_day and c.source = 'data.go.kr' and c.base_price is not null
+      join prices_daily b on b.instrument_id = i.id and b.date = t.prev_day and b.source = 'data.go.kr'
+      where abs(c.base_price - b.close) > %(min)s * b.close
+    ), ev as (
+      select * from step where ratio >= %(low)s and ratio <= %(high)s
+    )"""
+
+
+def kr_day_pairs(days: Iterable[date]) -> list[tuple[date, date]]:
+    """바로 이웃한 (앞 날, 뒤 날) 가운데 사이에 빠진 거래일이 없는 짝만. 달력 밖 연도가 끼면 모르므로 뺀다."""
+    ordered = sorted(set(days))
+    pairs = []
+    for a, b in zip(ordered, ordered[1:]):
+        try:
+            between = [d for d in kr_sessions(a, b) if a < d < b]
+        except ValueError:
+            continue
+        if not between:
+            pairs.append((a, b))
+    return pairs
+
+
+def refresh_kr_adj(conn, min_rows: int = 100) -> dict[str, int]:
+    """한국 주식·ETF의 adj_factor를 저장된 기준가·종가에서 통째로 다시 계산한다. commit은 부르는 쪽이 한다(예외면 rollback).
+
+    사건 비율 = 그날 기준가 ÷ 앞 거래일 종가, 계수 = 그 줄보다 뒤에 있는 사건 비율의 곱(없으면 1).
+    늘 절대값을 새로 쓰므로 여러 번 돌려도, 날짜를 어떤 순서로 저장해도 결과가 같다.
+    모르는 것은 사건으로 만들지 않고 건수로 돌려준다(저장된 날 = 그 종류의 줄이 min_rows개 이상인 날):
+    unlinked 가장 늦은 날에 바로 앞 저장 날 줄만 없는 종목, no_base 가장 늦은 날 기준가가 없는 종목, odd 비율이 범위 밖인 줄,
+    broken 기준가가 있는 날인데 앞 저장 날과의 사이에 거래일이 빠졌거나 달력 밖이라 잇지 못한 짝.
+    화면 표시용이다: 뒤에 일어난 사건이 앞 날의 값을 바꾸므로 백테스트·신호 입력으로 쓰지 않는다."""
+    with conn.cursor() as cur:
+        cur.execute("set local statement_timeout = '60s'")
+        cur.execute("""select i.kind, p.date, count(*), count(p.base_price)
+                       from prices_daily p join instruments i on i.id = p.instrument_id
+                       where i.market = 'KR' and i.kind in ('stock', 'etf') and p.source = 'data.go.kr'
+                       group by i.kind, p.date having count(*) >= %s order by i.kind, p.date""", (min_rows,))
+        with_base: dict[str, dict[date, int]] = {}
+        no_base: dict[str, int] = {}             # 종류마다 가장 늦은 날의 값이 남는다(날짜 순)
+        for kind, day, n, n_base in cur.fetchall():
+            with_base.setdefault(kind, {})[day] = n_base
+            no_base[kind] = n - n_base
+
+        linked, broken, last = [], 0, []
+        for kind, days in with_base.items():
+            ordered = list(days)
+            pairs = kr_day_pairs(ordered)
+            linked += [(kind, a, b) for a, b in pairs]
+            broken += sum(days[b] > 0 for a, b in set(zip(ordered, ordered[1:])) - set(pairs))
+            last += [(kind, a, b) for a, b in zip(ordered[-2:], ordered[-1:])]
+        params = {**_pair_params(linked), "min": KR_ADJ_MIN, "low": KR_ADJ_LOW, "high": KR_ADJ_HIGH}
+
+        cur.execute(_KR_EVENTS + """
+            select (select count(*) from ev where kind = 'stock'), (select count(*) from ev where kind = 'etf'),
+                   (select count(*) from step) - (select count(*) from ev)""", params)
+        n_stock, n_etf, odd = cur.fetchone()
+
+        # seg: 사건과 사건 사이 구간 [from_day, to_day)의 계수 = to_day부터 뒤쪽 사건 비율을 모두 곱한 값
+        cur.execute(_KR_EVENTS + """, seg as (
+              select instrument_id, date as to_day, lag(date) over (partition by instrument_id order by date) as from_day,
+                     exp(sum(ln(ratio)) over (partition by instrument_id order by date desc)) as factor
+              from ev
+            ), target as (
+              select instrument_id from ev
+              union
+              select p.instrument_id from prices_daily p join instruments i on i.id = p.instrument_id
+              where i.market = 'KR' and i.kind in ('stock', 'etf') and p.source = 'data.go.kr' and p.adj_factor <> 1
+            ), want as (
+              select p.instrument_id, p.date, coalesce(s.factor, 1) as factor
+              from target t
+              join prices_daily p on p.instrument_id = t.instrument_id and p.source = 'data.go.kr'
+              left join seg s on s.instrument_id = p.instrument_id and p.date < s.to_day
+                              and (s.from_day is null or p.date >= s.from_day)
+            )
+            update prices_daily p set adj_factor = w.factor from want w
+            where p.instrument_id = w.instrument_id and p.date = w.date and abs(p.adj_factor - w.factor) > 1e-9 * w.factor""", params)
+        fixed = cur.rowcount
+
+        cur.execute("""select count(*) from unnest(%(kinds)s::text[], %(prevs)s::date[], %(days)s::date[]) as t(kind, prev_day, this_day)
+                       join instruments i on i.market = 'KR' and i.kind = t.kind
+                       join prices_daily p on p.instrument_id = i.id and p.date = t.this_day and p.source = 'data.go.kr'
+                       where p.base_price is not null
+                         and not exists (select 1 from prices_daily b where b.instrument_id = i.id and b.date = t.prev_day
+                                         and b.source = 'data.go.kr')
+                         and exists (select 1 from prices_daily e where e.instrument_id = i.id and e.date < t.prev_day
+                                     and e.source = 'data.go.kr')""", _pair_params(last))
+        unlinked = cur.fetchone()[0]
+        cur.execute("set local statement_timeout to default")
+    return {"events": n_stock + n_etf, "events_stock": n_stock, "events_etf": n_etf, "rows": fixed, "unlinked": unlinked,
+            "odd": odd, "broken": broken, "no_base": sum(no_base.values())}
+
+
+def _pair_params(pairs: list[tuple[str, date, date]]) -> dict[str, list]:
+    return {"kinds": [k for k, _, _ in pairs], "prevs": [a for _, a, _ in pairs], "days": [b for _, _, b in pairs]}
 
 
 def upsert_kr_shares(conn, rows: list[dict]) -> int:

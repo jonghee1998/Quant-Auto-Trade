@@ -258,9 +258,24 @@ def kr_service_key(key: str) -> str:
     return unquote(key) if "%" in key else key
 
 
+KR_BASE_TOL = 0.00015  # 등락률(fltRt)은 소수 둘째 자리까지라 반올림 오차만 허용한다
+
+
+def kr_base_price(close: float | None, vs: float | None, flt: float | None) -> float | None:
+    """기준가(그날 등락을 재는 바탕 가격) = 종가 − 전일 대비. 모르거나 등락률(%)과 맞지 않으면 None.
+    등락률 대조는 부호가 빠지거나 칸 뜻이 바뀐 응답을 거른다."""
+    if any(v is None or not math.isfinite(v) for v in (close, vs, flt)) or close <= 0:
+        return None
+    base = close - vs
+    if not math.isfinite(base) or base <= 0 or abs(close / base - 1 - flt / 100) > KR_BASE_TOL:
+        return None
+    return base
+
+
 def kr_daily(fetch: Fetch, kind: str, bas_dt: date, service_key: str, page_size: int = 1000,
              with_shares: bool = False) -> list[dict]:
-    """하루치 전 종목(페이지 반복). T+1 13시 이후 반영. with_shares: 상장주식수(lstgStCnt)도 담는다(PER·PBR용)."""
+    """하루치 전 종목(페이지 반복). T+1 13시 이후 반영. with_shares: 상장주식수(lstgStCnt)도 담는다(PER·PBR용).
+    base_price: 기준가(모르면 None). 수정계수는 저장한 뒤 store.refresh_kr_adj가 이 값으로 다시 계산한다."""
     service_key = kr_service_key(service_key)
     rows, page, total = [], 1, None
     while True:
@@ -277,7 +292,8 @@ def kr_daily(fetch: Fetch, kind: str, bas_dt: date, service_key: str, page_size:
             rows.append({"market": "KR", "code": it["srtnCd"], "name": it.get("itmsNm"), "kind": kind,
                          "date": f"{d[:4]}-{d[4:6]}-{d[6:]}", "open": _num(it.get("mkp")),
                          "high": _num(it.get("hipr")), "low": _num(it.get("lopr")), "close": close,
-                         "adj_factor": 1.0, "volume": _num(it.get("trqu")), "source": "data.go.kr",
+                         "adj_factor": 1.0, "base_price": kr_base_price(close, _num(it.get("vs")), _num(it.get("fltRt"))),
+                         "volume": _num(it.get("trqu")), "source": "data.go.kr",
                          **({"shares": _num(it.get("lstgStCnt"))} if with_shares and kind == "stock" else {})})
         if page * page_size >= total:
             return rows
