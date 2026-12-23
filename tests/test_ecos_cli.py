@@ -192,6 +192,27 @@ def test_ecos_error_keeps_code_only():
     _assert_clean(text + conn.text())
 
 
+def test_truncated_series_fails_alone_and_saves_nothing():
+    class Cut(Fake):
+        """KR_USDKRW만 둘째 묶음에서 INFO-200(목록이 잘림)."""
+
+        def __call__(self, url, params=None, headers=None):
+            if f"/{E.SERIES['KR_USDKRW'][0]}/" in url and "/kr/1001/" in url:
+                self.calls.append(url)
+                return Response(200, json.dumps(_none()))
+            return super().__call__(url, params, headers)
+
+    first_page = {"StatisticSearch": {"list_total_count": 1500, "row": [_day("20240110", VAL_B)] * 1000}}
+    conn = Conn()
+    s, text, _ = _run(Cut({"KR_USDKRW": first_page}), conn)
+    assert s["failed"] == 1 and s["ok"] == 3
+    fin = {d: (st, err) for d, st, _, err in conn.finishes()}
+    assert fin["macro:KR_USDKRW"] == ("failed", "목록이 잘림")
+    assert all(fin[f"macro:{n}"][0] == "success" for n in E.SERIES if n != "KR_USDKRW")
+    assert all(row[0] != "KR_USDKRW" for row in conn.saved)
+    _assert_clean(text + conn.text())
+
+
 def test_run_rejects_bad_args():
     with pytest.raises(ValueError):
         E.run({}, NoFetch(), days=0, out=lambda s: None)

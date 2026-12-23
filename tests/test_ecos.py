@@ -131,3 +131,104 @@ def test_key_is_encoded():
 
 def test_monthly_lookback_constant():
     assert ecos.MONTHLY_LOOKBACK == 3
+
+
+# ── Step 5: 못 읽은 쪽수·잘린 목록은 실패 ───────────────────────────────────────
+def r(day, v="1"):
+    return {"TIME": f"202401{day:02d}", "DATA_VALUE": v}
+
+
+def raw_ok(total, row="__none__"):
+    body = {"StatisticSearch": {"list_total_count": total}}
+    if row != "__none__":
+        body["StatisticSearch"]["row"] = row
+    return body
+
+
+@pytest.mark.parametrize("bad", ["__none__", None, "abc", -1, True, 1.5, "-1", "1.5", ""])
+def test_total_count_must_be_nonnegative_int(bad):
+    body = {"StatisticSearch": {"row": [r(2)]}}
+    if bad != "__none__":
+        body["StatisticSearch"]["list_total_count"] = bad
+    with pytest.raises(ecos.EcosError, match="^응답 형식$"):
+        run([body])
+    _, rows, _ = run([raw_ok("2", [r(2), r(3)])])
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize("row", ["__none__", None, []])
+def test_first_page_zero_total_is_empty_ok(row):
+    _, rows, meta = run([raw_ok(0, row)])
+    assert rows == [] and meta["rows"] == 0
+
+
+@pytest.mark.parametrize("row", ["__none__", None, [], {"TIME": "20240102"}, ["글자"], [r(2), "글자"]])
+def test_positive_total_requires_nonempty_dict_rows(row):
+    with pytest.raises(ecos.EcosError, match="^응답 형식$"):
+        run([raw_ok(1, row)])
+
+
+def _page(days, total):
+    return raw_ok(total, [r(d) for d in days])
+
+
+def test_second_page_info_200_is_truncated_list():
+    with pytest.raises(ecos.EcosError, match="^목록이 잘림$"):
+        run([_page([2, 3], 4), {"RESULT": {"CODE": "INFO-200", "MESSAGE": "x"}}], page_size=2)
+
+
+def test_second_page_zero_total_is_truncated_list():
+    p1 = raw_ok(1500, [r(2)] * 1000)
+    with pytest.raises(ecos.EcosError, match="^목록이 잘림$"):
+        run([p1, raw_ok(0)])
+
+
+def test_total_shrinking_is_truncated_list():
+    p1 = raw_ok(1500, [r(2)] * 1000)
+    with pytest.raises(ecos.EcosError, match="^목록이 잘림$"):
+        run([p1, raw_ok(1200, [r(3)])])
+
+
+def test_short_final_rows_is_truncated_list():
+    with pytest.raises(ecos.EcosError, match="^목록이 잘림$"):
+        run([_page([2, 3], 4), _page([4], 4)], page_size=2)
+
+
+def test_total_growing_is_ok():
+    p1 = raw_ok(1500, [r(2)] * 1000)
+    p2 = raw_ok(1600, [r(3)] * 600)
+    _, rows, meta = run([p1, p2])
+    assert meta["calls"] == 2 and not meta["truncated"] and len(rows) == 2
+
+
+def test_dropped_rows_still_count_as_received():
+    bad = [r(2, "-"), {"TIME": "2024-01-05", "DATA_VALUE": "1"}, r(3), r(3)]
+    _, rows, meta = run([raw_ok(4, bad)])
+    assert len(rows) == 1 and meta["dropped_bad_value"] == 1 and meta["duplicates"] == 1
+
+
+def test_max_calls_skips_row_count_check():
+    p = raw_ok(10, [r(2)])
+    _, _, meta = run([p, p], page_size=1, max_calls=2)
+    assert meta["truncated"] is True and meta["calls"] == 2
+
+
+def test_result_code_outside_shape_is_fixed_text():
+    long_code = f"긴 글 {KEY} http://ecos.bok.or.kr " * 3
+    for code in (long_code, "info-100", "ERROR-12345", "E-1", None, 7, "INFO-1\n"):
+        with pytest.raises(ecos.EcosError) as ei:
+            run([{"RESULT": {"CODE": code, "MESSAGE": "m"}}])
+        assert str(ei.value) == "ecos 코드 형식 밖"
+    with pytest.raises(ecos.EcosError, match="^ecos ERROR-300$"):
+        run([{"RESULT": {"CODE": "ERROR-300"}}])
+
+
+def test_docs_mention_truncation_and_handoff():
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parent.parent
+    src = (root / "docs/DATA_SOURCES.md").read_text(encoding="utf-8")
+    sec = src.split("## ECOS(한국은행)", 1)[1].split("\n## ", 1)[0]
+    assert "목록이 잘림" in sec
+    hand = (root / "docs/PM_HANDOFF.md").read_text(encoding="utf-8")
+    state = hand.split("## 현재 상태", 1)[1].split("\n## ", 1)[0]
+    assert any("ECOS" in ln and "TK_GATES" in ln for ln in state.splitlines())

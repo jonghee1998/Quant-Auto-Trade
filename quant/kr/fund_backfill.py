@@ -109,13 +109,19 @@ def fund_files(fetch: Fetch, store, key: str, corps: list[str], today: date, lim
     done, stopped = 0, False
     for y, reprt in todo[:limit]:
         name = f"{y}{D.REPORTS[reprt][0]}"
-        rows = []
+        rows, n_items = [], 0
         try:
             for i in range(0, len(corps), 100):
-                rows += D.to_rows(D.multi_accounts(fetch, key, corps[i:i + 100], y, reprt), reprt, y)
+                items = D.multi_accounts(fetch, key, corps[i:i + 100], y, reprt)
+                n_items += len(items)
+                rows += D.to_rows(items, reprt, y)
                 sleep(0.1)
         except HttpError as e:
             log(f"{name}: 실패({type(e).__name__}) — 멈춤, 다시 실행하면 이어서 한다")
+            stopped = True
+            break
+        if n_items and not rows:                 # 파일 단위 검사: 항목은 받았는데 하나도 못 읽으면 모르는 응답 — 저장하지 않고 멈춘다
+            log(f"{name}: 읽은 줄 0 — 멈춤, 다시 실행하면 이어서 한다")
             stopped = True
             break
         df = pd.DataFrame(rows)
