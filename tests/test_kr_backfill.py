@@ -886,3 +886,22 @@ def test_fund_backfill_main_zero_listed_writes_nothing(monkeypatch):
     with pytest.raises(HttpError):
         FB.main()
     assert not st.files and not st.json                                              # 갱신 표시·manifest 하나도 없음
+
+
+@pytest.mark.parametrize("fund_stop,corp_stop,want", [(False, False, 0), (True, False, 1), (False, True, 1), (True, True, 1)])
+def test_fund_backfill_main_exit_code_matches_stopped(monkeypatch, fund_stop, corp_stop, want):
+    """kr-fund-backfill.yml은 `python … | tee`를 set -o pipefail로 돌린다 — 단계 색은 main의 종료 코드다.
+    재무나 개황이 멈췄을(stopped) 때만 1이고, 다 끝냈거나 몫을 다 쓴 정상 실행은 0이라 주간 실행이 괜히 빨개지지 않는다."""
+    from quant.kr import fund_backfill as FB
+    st, corp_args = FakeStore(), []
+    monkeypatch.setattr("sys.argv", ["fund_backfill", "--reports", "3", "--companies", "5", "--year", "2024", "--shard", "1/6"])
+    monkeypatch.setattr(FB, "requests_fetch", lambda: None)
+    monkeypatch.setattr(FB, "R2", lambda: st)
+    monkeypatch.setattr(FB, "configured", lambda: True)
+    monkeypatch.setattr(FB.D, "corp_codes", lambda fetch, key: {"000001": "00000001"})
+    monkeypatch.setattr(FB, "fund_files", lambda *a, **k: {"done": 1, "left": 1, "stopped": fund_stop})
+    monkeypatch.setattr(FB, "corp_table", lambda *a, **k: corp_args.append(k["shard"]) or {"done": 1, "stopped": corp_stop})
+    monkeypatch.setenv("GITHUB_WORKFLOW", "kr-fund-backfill")
+    monkeypatch.setenv("OPENDART_KEY", "가짜키")
+    assert FB.main() == want
+    assert corp_args == [(1, 6)]                                                     # 재무가 멈춰도 개황은 시도한다
