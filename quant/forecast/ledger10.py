@@ -8,7 +8,8 @@
 - 신호: C1은 round10.simulate 그대로(5일 확인·10일 쉬기·여유 3%p). 그날 종가 뒤 결정은 다음 거래일 종가에 체결되므로 '내일 들 것'을 같이
   적는다 — 마지막 날 뒤에 같은 값의 가짜 하루를 붙여, 큐에 든 결정을 그 하루에 꺼낸다. B_8020은 한국 몫과 내일 다시 맞추는지, B_SPX는 늘 U.
 - 저장: R2 `ledger/r10/v1/<날>.json` — 한 번 적은 날은 덮어쓰지 않는다. 금액·수량 없음(규칙 이름과 비중만). 공개 로그에는 날짜·건수만(신호 값은 R2에만).
-- 빠진 날은 다음 실행에서 그날까지의 자료로 채운다(START 이후, 한 번에 최대 MAX_CATCHUP일). 그날 뒤 값은 쓰지 않는다.
+- 빠진 날은 다음 실행에서 그날까지의 자료로 채운다(START 이후, 앞쪽부터 한 번에 최대 MAX_CATCHUP일). 그날 뒤 값은 쓰지 않는다.
+- 그날에 필요한 미국 종가·환율이 아직 안 왔으면(live_guard.us_ready) 그날부터는 적지 않고 기다린다.
 실행: `python -m quant.forecast.ledger10`(워크플로 ledger, 매일). 평가는 12개월 이상 쌓인 뒤 따로(판정 #270).
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ import pandas as pd
 from quant import dbconn
 
 from . import round10 as R10
+from .live_guard import us_ready
 
 VERSION = "v1"                       # 규칙·자료 길이 바뀌면 올린다 → 그날부터 새로 센다
 ROOT = f"ledger/r10/{VERSION}"
@@ -76,10 +78,10 @@ def signals_on(inp: R10.Inputs, k: pd.Series, end: pd.Timestamp) -> dict:
 
 
 def todo_days(cal: pd.DatetimeIndex, done: list[str], today_last: pd.Timestamp) -> list[pd.Timestamp]:
-    """아직 안 적은 한국 거래일(START 이후, 마지막으로 적은 날 뒤, 자료 끝까지). 처음이면 자료 끝 하루만이 아니라 START부터."""
+    """아직 안 적은 한국 거래일(START 이후, 마지막으로 적은 날 뒤, 자료 끝까지)을 앞쪽부터 MAX_CATCHUP일. 처음이면 START부터."""
     last = max((pd.Timestamp(d) for d in done), default=START - pd.Timedelta(days=1))
     days = cal[(cal > last) & (cal >= START) & (cal <= today_last)]
-    return list(days[-MAX_CATCHUP:])
+    return list(days[:MAX_CATCHUP])
 
 
 def record(inp: R10.Inputs, store, *, sha: str = "", log=print) -> dict:
@@ -93,12 +95,17 @@ def record(inp: R10.Inputs, store, *, sha: str = "", log=print) -> dict:
     done = sorted(index.get("days", []))
     cal = pd.DatetimeIndex(k.index)
     days = todo_days(cal, done, cal.max())
-    wrote = 0
+    wrote, waiting = 0, None
     for d in days:
         path = f"{ROOT}/{d.date()}.json"
         if store.get_json(path, None) is not None:                         # 한 번 적은 날은 그대로
             done.append(str(d.date()))
             continue
+        ready, why = us_ready(inp.spy, inp.fx, d)
+        if not ready:                                                       # 옛 미국 값으로 적으면 고칠 수 없다 → 이 날과 뒤 날은 다음 실행에
+            waiting = str(d.date())
+            log(f"장부: {waiting} 기다림({why})")
+            break
         rec = signals_on(inp, k, d) | {"version": VERSION, "code": sha, "written_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
                                          "k_info": {kk: v for kk, v in (kinfo or {}).items() if isinstance(v, (str, int, float))}}
         store.put_json(path, rec)
@@ -107,6 +114,8 @@ def record(inp: R10.Inputs, store, *, sha: str = "", log=print) -> dict:
     index = {"version": VERSION, "start": str(START.date()), "days": sorted(set(done))}
     store.put_json(idx_path, index)
     s = {"적음": wrote, "적은 날 수(전체)": len(index["days"]), "마지막 날": index["days"][-1] if index["days"] else None}
+    if waiting:
+        s["기다림"] = waiting
     log(f"장부(주문 없음) 요약: {s}")                                       # 신호 값은 로그에 안 찍는다(R2에만)
     return s
 

@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from quant.forecast import ledger10 as L
 from quant.forecast import round10 as R10
@@ -56,13 +57,76 @@ def test_record_catches_up_write_once_and_no_values_in_log():
     inp = inputs()
     st, logs = Store(), []
     s = L.record(inp, st, sha="t", log=logs.append)
+    want = due_days(inp)
     days = st.j[f"{L.ROOT}/index.json"]["days"]
-    assert s["적음"] == len(days) == min(L.MAX_CATCHUP, len(days)) and days[0] >= "2026-12-02"
+    assert len(want) > L.MAX_CATCHUP == 30 == s["적음"] and days == want[:30]   # 앞쪽부터 30일
     first = st.j[f"{L.ROOT}/{days[0]}.json"]
     st.j[f"{L.ROOT}/{days[0]}.json"] = first | {"rules": {"표시": "그대로"}}
+    assert L.record(inp, st, sha="t", log=logs.append)["적음"] == len(want) - 30   # 둘째 실행은 나머지
+    assert st.j[f"{L.ROOT}/index.json"]["days"] == want
     assert L.record(inp, st, sha="t", log=logs.append)["적음"] == 0      # 다시 돌려도 새로 적을 날이 없다
     assert st.j[f"{L.ROOT}/{days[0]}.json"]["rules"] == {"표시": "그대로"}  # 덮어쓰지 않는다
     assert all("C1_RM12" not in x and "한국 몫" not in x for x in logs)   # 공개 로그에 신호 값 없음
+
+
+def due_days(inp):
+    """START 이후 K가 있는 한국 거래일(장부가 적어야 할 날 전부)."""
+    k = R10.kodex_k(inp.idx, inp.etf)[0].dropna()
+    return [str(d.date()) for d in k.index if d >= L.START]
+
+
+def day_files(st):
+    return sorted(p.split("/")[-1][:-5] for p in st.j if not p.endswith("index.json"))
+
+
+def test_backlog_over_forty_days_has_no_gap():
+    inp = inputs(end="2027-02-05")
+    want, st = due_days(inp), Store()
+    assert 40 < len(want) <= 60 and want[0] == "2026-12-02"
+    for _ in range(2):
+        L.record(inp, st, log=lambda *_: None)
+    assert st.j[f"{L.ROOT}/index.json"]["days"] == want == day_files(st)
+
+
+@pytest.mark.parametrize("hole", [False, True])
+def test_record_waits_for_us_close_then_matches_clean_run(hole):
+    """2026-12-09에 필요한 미국 2026-12-08 종가가 없으면(뒤 날 값이 있어도) 그날부터 안 적고, 자료가 오면 처음부터 있던 경우와 같게 적는다."""
+    inp = inputs(end="2026-12-11")
+    t = pd.Timestamp("2026-12-08")
+    spy = inp.spy.drop(t) if hole else inp.spy[inp.spy.index < t]
+    late = R10.Inputs(inp.idx, inp.etf, spy, inp.fx, inp.rate)
+    st, clean, logs = Store(), Store(), []
+    s = L.record(late, st, sha="t", log=logs.append)
+    before = ["2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08"]
+    assert s["기다림"] == "2026-12-09" and s["적음"] == 5
+    assert day_files(st) == before == st.j[f"{L.ROOT}/index.json"]["days"]
+    assert any("2026-12-09" in x and "미국 시세 늦음" in x for x in logs)
+    assert all("C1_RM12" not in x and "한국 몫" not in x for x in logs)
+    kept = {d: st.j[f"{L.ROOT}/{d}.json"] for d in before}
+
+    again = L.record(late, st, sha="t", log=logs.append)                    # 아직 안 왔으면 계속 기다린다
+    assert again["적음"] == 0 and again["기다림"] == "2026-12-09" and day_files(st) == before
+
+    s2 = L.record(inp, st, sha="t", log=logs.append)
+    L.record(inp, clean, sha="t", log=logs.append)
+    assert s2["적음"] == 3 and "기다림" not in s2 and day_files(st) == day_files(clean) == due_days(inp)
+    for d in ("2026-12-09", "2026-12-10", "2026-12-11"):
+        a, b = (x.j[f"{L.ROOT}/{d}.json"] for x in (st, clean))
+        assert {k: v for k, v in a.items() if k != "written_at"} == {k: v for k, v in b.items() if k != "written_at"}
+    assert all(st.j[f"{L.ROOT}/{d}.json"] == v for d, v in kept.items())    # 앞서 적은 날은 그대로
+
+
+def test_existing_day_files_kept_without_us_check():
+    """날 파일은 있는데 index가 없으면(지난 실행이 중간에 멈춤) 미국 시세가 늦어도 그대로 두고 index만 채운다."""
+    inp = inputs(end="2026-12-08")
+    st = Store()
+    L.record(inp, st, log=lambda *_: None)
+    files = {k: v for k, v in st.j.items() if not k.endswith("index.json")}
+    st.j = dict(files)
+    late = R10.Inputs(inp.idx, inp.etf, inp.spy[inp.spy.index < "2026-11-30"], inp.fx, inp.rate)
+    s = L.record(late, st, log=lambda *_: None)
+    assert s["적음"] == 0 and "기다림" not in s and st.j[f"{L.ROOT}/index.json"]["days"] == due_days(inp)
+    assert {k: v for k, v in st.j.items() if not k.endswith("index.json")} == files
 
 
 def test_record_skips_days_before_start():

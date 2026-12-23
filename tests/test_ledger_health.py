@@ -115,8 +115,7 @@ def test_ledgers_match_modules():
     mods = {"r10": ledger10, "cand": ledger_cand, "r16": ledger16, "r18": ledger18}
     for k, m in mods.items():
         assert H.LEDGERS[k][:3] == (m.ROOT, m.START, m.MAX_CATCHUP)
-    assert H.LEDGERS["r10"][3] == "tail"
-    assert all(H.LEDGERS[k][3] == "head" for k in ("cand", "r16", "r18"))
+    assert set(H.LEDGERS) == set(mods) and all(H.LEDGERS[k][3] == "head" for k in mods)
 
 
 # ---- run / main (가짜 저장소·합성 달력) ----
