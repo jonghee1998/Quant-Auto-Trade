@@ -83,15 +83,21 @@ def fundamentals_view(rows: pd.DataFrame, price: float | None) -> dict:
         rows[c] = pd.to_datetime(rows[c])
     rows["len"] = (rows["period_end"] - rows["period_start"]).dt.days
     rows = rows.sort_values("filed_date").drop_duplicates(["concept", "period_start", "period_end"], keep="last")
+    rows["_calc"] = 0  # 1 = 연간−9개월로 계산한 줄
     # 4분기는 연간 보고서에만 있다 → 1년 − 같은 해 시작의 9개월 누적. 접수일은 연간 보고서 날짜(그 전엔 몰랐다)
     annual = rows[rows["len"].between(350, 380)]
     nine = rows[rows["len"].between(260, 280)]
     q4 = annual.merge(nine, on=["concept", "period_start"], suffixes=("", "_9"))
     if len(q4):
         q4 = q4.assign(period_start=q4["period_end_9"] + pd.Timedelta(days=1), value=q4["value"] - q4["value_9"])
-        q4 = q4.assign(len=(q4["period_end"] - q4["period_start"]).dt.days)[rows.columns]
+        q4 = q4.assign(len=(q4["period_end"] - q4["period_start"]).dt.days, _calc=1)[rows.columns]
         rows = pd.concat([rows, q4[q4["len"].between(80, 100)]], ignore_index=True)
         rows = rows.drop_duplicates(["concept", "period_start", "period_end"], keep="first")
+    # 끝 날짜가 같은 분기 줄은 하나만: 접수일이 늦은 줄, 같으면 직접 보고한 줄
+    isq = rows["len"].between(80, 100)
+    qrows = rows[isq].sort_values(["filed_date", "_calc"], ascending=[True, False], kind="stable")
+    qrows = qrows.drop_duplicates(["concept", "period_end"], keep="last")
+    rows = pd.concat([rows[~isq], qrows], ignore_index=True)
 
     def quarters(concept: str) -> pd.Series:
         q = rows[(rows["concept"] == concept) & rows["len"].between(80, 100)]
@@ -110,9 +116,13 @@ def fundamentals_view(rows: pd.DataFrame, price: float | None) -> dict:
     sh = rows[rows["concept"] == "shares"].sort_values("period_end")
     mcap = price * sh["value"].iloc[-1] if price and len(sh) and sh["value"].iloc[-1] > 0 else None
     last4 = ni.iloc[-4:]
-    if mcap and len(last4) == 4 and (last4.index[-1] - last4.index[0]).days <= 300 and last4.sum() > 0:
+    four = len(last4) == 4 and (last4.index[-1] - last4.index[0]).days <= 300
+    if mcap and four and last4.sum() > 0:
         out["per"] = _f(mcap / last4.sum(), 1)  # 시가총액 ÷ 최근 4분기 순이익
         out["perBasis"] = "최근 4분기 이익 기준"
+    elif four and last4.sum() <= 0:  # 최근 4분기 적자(0 이하): 예전 연간 흑자 EPS로 넘어가지 않는다
+        out["per"] = None
+        out["perBasis"] = "최근 4분기 적자"
     else:
         eps = rows[(rows["concept"] == "eps_diluted") & rows["len"].between(350, 380)].sort_values("period_end")
         if price and len(eps) and eps["value"].iloc[-1] > 0:
@@ -308,44 +318,86 @@ def specific(qid: str, target: pd.Series, target_price: bool, macro: dict[str, p
 
 
 def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[str, pd.Series],
-          fundamentals: dict[str, pd.DataFrame], favorites: set[str] | None = None) -> dict[str, dict]:
+          fundamentals: dict[str, pd.DataFrame], favorites: set[str] | None = None, failed: list | None = None) -> dict[str, dict]:
     """상세 화면 값 전부. us·kr: 종가 표(열=코드), macro_long: 10년치 지표.
-    favorites: 누구든 즐겨찾기한 종목('US:AAPL' 꼴) — 그 종목만 주요 사건 후보를 고른다(묶음 = 종목 자신)."""
+    favorites: 누구든 즐겨찾기한 종목('US:AAPL' 꼴) — 그 종목만 주요 사건 후보를 고른다(묶음 = 종목 자신). None(못 읽음)이면 고르지 않는다.
+    failed: 계산이 예외이거나 JSON으로 못 쓰는 값(NaN)이 든 키를 (키, 예외 종류 이름)으로 더한다. 그 키는 결과에서 빠져 DB의 옛 줄이 남는다.
+    표에 없는 종목·지표는 실패가 아니라 건너뜀이다."""
     from .snapshot import QUOTE_DEFS
     out: dict[str, dict] = {}
+    failed = [] if failed is None else failed
+
+    def put(key: str, make, *args) -> None:
+        try:
+            d = make(*args)
+            json.dumps(d, ensure_ascii=False, allow_nan=False)
+        except Exception as e:  # noqa: BLE001 — 한 키의 실패가 나머지를 막지 않게
+            failed.append((key, type(e).__name__))
+            return
+        if d is not None:
+            out[key] = d
+
     bench = {"US": us.get("SPY"), "W": us.get("SPY"), "KR": kr.get("KOSPI") if "KOSPI" in kr else kr.get("069500")}
-    for u in payload.get("universe", []):
+
+    def stock(u: dict, key: str) -> dict | None:
         px = us if u["market"] in ("US", "W") else kr
         if u["code"] not in px:
-            continue
+            return None
         s = px[u["code"]]
-        d = {"chart": weekly_chart(s), "stats": price_stats(s, bench.get(u["market"]))}
+        d = {"asOf": _as_of(s), "chart": weekly_chart(s), "stats": price_stats(s, bench.get(u["market"]))}
         f = fundamentals.get((u["market"], u["code"])) if u.get("kind") == "주식" else None
         if f is not None and not f.empty:
             d["fund"] = fundamentals_view(f, _f(s.dropna().iloc[-1]))
-        key = f"{u['market']}:{u['code']}"
         if favorites and key in favorites:
             d["events"], d["group"] = EV.candidates(s), key   # 즐겨찾기 종목 주요 사건 후보(다음 날 아침 브리프가 설명)
-        out[key] = d
-    rel = related(macro_long)
+        return d
+
+    for u in payload.get("universe", []):
+        key = f"{u['market']}:{u['code']}"
+        put(key, stock, u, key)
+    try:
+        rel = related(macro_long)
+    except Exception as e:  # noqa: BLE001 — 지표 상세는 모두 이 값을 쓴다 → 지표 키 전부 실패, 종목은 그대로
+        failed.extend((f"Q:{q[0]}", type(e).__name__) for q in QUOTE_DEFS)
+        return out
     qseries = {qid: (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro_long.get(src))
                for qid, _n, kind, src in QUOTE_DEFS}
     qseries = {k: v for k, v in qseries.items() if v is not None}
-    for qid, _name, kind, src in QUOTE_DEFS:
-        s = (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro_long.get(src))
+
+    def indicator(qid: str, kind: str, src: str) -> dict | None:
+        s = qseries.get(qid)
         if s is None or s.dropna().empty:
-            continue
-        out[f"Q:{qid}"] = {"chart": weekly_chart(s), "level": level_stats(s), "related": [r for r in rel if r["id"] != src],
-                           "specific": specific(qid, s, _is_price(kind, src), macro_long, us, kr, qseries),
-                           "events": EV.candidates(s, diff=qid in EV.DIFF), "group": EV.GROUP.get(qid)}  # 주요 사건 후보(quant/events.py)
+            return None
+        return {"asOf": _as_of(s), "chart": weekly_chart(s), "level": level_stats(s), "related": [r for r in rel if r["id"] != src],
+                "specific": specific(qid, s, _is_price(kind, src), macro_long, us, kr, qseries),
+                "events": EV.candidates(s, diff=qid in EV.DIFF), "group": EV.GROUP.get(qid)}  # 주요 사건 후보(quant/events.py)
+
+    for qid, _name, kind, src in QUOTE_DEFS:
+        put(f"Q:{qid}", indicator, qid, kind, src)
     return out
 
 
-def save(conn, details: dict[str, dict], day: date) -> int:
+def _as_of(s: pd.Series) -> str | None:
+    """그 계열의 마지막 값 날짜(시장마다 다르다). item_detail.date 열은 화면 요약 날짜라 따로 담는다."""
+    s = s.dropna()
+    return s.index[-1].strftime("%Y-%m-%d") if len(s) else None
+
+
+# 즐겨찾기를 못 읽은 날: 종목 줄('Q:' 아님)에 있던 사건 후보(events·group)만 새 값에 이어 붙인다
+_KEEP_EVENTS = """excluded.data || case
+                 when left(item_detail.key, 2) <> 'Q:' and jsonb_typeof(item_detail.data) = 'object' and item_detail.data ? 'events'
+                 then jsonb_build_object('events', item_detail.data -> 'events')
+                      || case when item_detail.data ? 'group' then jsonb_build_object('group', item_detail.data -> 'group')
+                              else '{}'::jsonb end
+                 else '{}'::jsonb end"""
+
+
+def save(conn, details: dict[str, dict], day: date, keep_events: bool = False) -> int:
+    """day는 화면 요약 날짜(ingest/detail_check.py가 요약 날짜와 비교한다). keep_events=True면 종목의 옛 사건 후보를 남긴다."""
     with conn.cursor() as cur:
         cur.executemany(
-            """insert into item_detail (key, date, data) values (%s, %s, %s)
-               on conflict (key) do update set date = excluded.date, data = excluded.data""",
+            f"""insert into item_detail (key, date, data) values (%s, %s, %s)
+               on conflict (key) do update set date = excluded.date, data = {_KEEP_EVENTS if keep_events else 'excluded.data'}""",
             [(k, day, json.dumps(v, ensure_ascii=False)) for k, v in details.items()])
     conn.commit()
     return len(details)

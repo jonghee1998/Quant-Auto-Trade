@@ -2,8 +2,10 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from quant import detail as DT
+from quant.snapshot import QUOTE_DEFS
 
 
 def _s(vals, start="2023-01-02"):
@@ -83,6 +85,62 @@ def test_per_from_market_cap_and_last_four_quarters():
     rows.append({"concept": "shares", "period_start": None, "period_end": T("2025-01-10"), "value": 10, "filed_date": T("2025-01-10")})
     f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
     assert f["per"] == 10.0 and f["perBasis"] == "최근 4분기 이익 기준"  # 1000 / 100
+
+
+T = pd.Timestamp
+
+
+def _ni(end, val, start_gap=89, filed=None):
+    e = T(end)
+    return {"concept": "net_income", "period_start": e - pd.Timedelta(days=start_gap), "period_end": e, "value": val,
+            "filed_date": T(filed) if filed else e + pd.Timedelta(days=40)}
+
+
+def _shares():
+    return {"concept": "shares", "period_start": None, "period_end": T("2025-01-10"), "value": 10, "filed_date": T("2025-01-10")}
+
+
+def test_same_quarter_end_with_different_start_counts_once():
+    ends = ["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31"]
+    rows = [_ni(e, 25) for e in ends]
+    rows.append(_ni("2024-12-31", 999, start_gap=90, filed="2025-03-01"))  # 시작일 하루 다름, 접수일 늦음
+    rows.append({"concept": "revenue", "period_start": T("2024-10-01"), "period_end": T("2024-12-31"), "value": 100, "filed_date": T("2025-02-01")})
+    rows.append({"concept": "revenue", "period_start": T("2024-10-02"), "period_end": T("2024-12-31"), "value": 120, "filed_date": T("2025-03-01")})
+    rows.append(_shares())
+    f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
+    q = [x for x in f["quarters"] if x["end"] == "2024-12-31"]
+    assert len(q) == 1 and q[0]["revenue"] == 120
+    assert q[0]["netIncome"] == 999
+    # 접수일 늦은 줄만 쓰므로 합 = 25*3 + 999
+    assert f["per"] == round(1000 / 1074, 1)
+
+
+def test_same_end_same_filed_prefers_reported_over_computed():
+    rows = [
+        {"concept": "revenue", "period_start": T("2023-01-30"), "period_end": T("2023-10-29"), "value": 300, "filed_date": T("2023-11-20")},
+        {"concept": "revenue", "period_start": T("2023-01-30"), "period_end": T("2024-01-28"), "value": 420, "filed_date": T("2024-02-21")},
+        # 회사가 직접 보고한 4분기(시작일이 계산 줄과 다름), 접수일은 연간 보고서와 같다
+        {"concept": "revenue", "period_start": T("2023-10-31"), "period_end": T("2024-01-28"), "value": 125, "filed_date": T("2024-02-21")},
+    ]
+    q = DT.fundamentals_view(pd.DataFrame(rows), price=None)["quarters"]
+    assert [(x["end"], x["revenue"]) for x in q] == [("2024-01-28", 125)]
+
+
+def test_per_none_when_last_four_quarters_not_profitable():
+    for vals in ([-10, 5, 5, 0], [-10, -10, -10, -10]):
+        rows = [_ni(e, v) for e, v in zip(["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31"], vals)]
+        rows.append({"concept": "eps_diluted", "period_start": T("2023-01-01"), "period_end": T("2023-12-31"), "value": 5, "filed_date": T("2024-02-01")})
+        rows.append(_shares())
+        f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
+        assert f["per"] is None and f["perBasis"] == "최근 4분기 적자"
+
+
+def test_per_three_quarters_still_uses_annual_eps():
+    rows = [_ni(e, -10) for e in ["2024-06-30", "2024-09-30", "2024-12-31"]]
+    rows.append({"concept": "eps_diluted", "period_start": T("2023-01-01"), "period_end": T("2023-12-31"), "value": 5, "filed_date": T("2024-02-01")})
+    rows.append(_shares())
+    f = DT.fundamentals_view(pd.DataFrame(rows), price=100.0)
+    assert f["per"] == 20.0 and f["perBasis"] == "2023 연간 이익 기준"
 
 
 def _walk(seed, n=400):
@@ -240,3 +298,106 @@ def test_build_adds_event_candidates_only_for_favorited_stocks():
     assert "KR:NOTHERE" not in out
     assert "events" not in DT.build(payload, us, kr, {}, {})["US:XLK"]   # 즐겨찾기 없으면 예전 그대로
     json.dumps(out, allow_nan=False)
+
+
+# --- 키마다 나누기: 하나가 실패해도 나머지는 만든다. 자기 기준일(asOf) ---
+
+IDX = pd.bdate_range("2025-01-02", periods=300)
+STOCKS = [{"market": "US", "code": c} for c in ("TEST01", "TEST02", "TEST03", "NONE")]   # NONE은 표에 없음
+ALL_Q = {f"Q:{q[0]}" for q in QUOTE_DEFS}
+
+
+def _tables():
+    us = pd.DataFrame({c: np.linspace(100 + i, 130 + i, 300) for i, c in enumerate(["SPY", "QQQ", "TEST01", "TEST02", "TEST03"])}, index=IDX)
+    return us, pd.DataFrame({"KOSPI": np.linspace(2000, 2500, 300)}, index=IDX)
+
+
+def _fail_on(monkeypatch, name, code, make):
+    """DT의 name 함수를 code 종목(첫 값으로 가려냄)에서만 make()로 바꾼다."""
+    real, first = getattr(DT, name), _tables()[0][code].iloc[0]
+    monkeypatch.setattr(DT, name, lambda s, *a: make() if s.iloc[0] == first else real(s, *a))
+
+
+def _boom(*_a):
+    raise KeyError("US:TEST02 SECRET-TEXT")
+
+
+def test_build_one_stock_error_keeps_the_rest(monkeypatch):
+    _fail_on(monkeypatch, "price_stats", "TEST02", _boom)
+    failed = []
+    out = DT.build({"universe": STOCKS}, *_tables(), {}, {}, failed=failed)
+    assert set(out) == {"US:TEST01", "US:TEST03", "Q:spx", "Q:ndx", "Q:korea"}
+    assert failed == [("US:TEST02", "KeyError")]      # 원문 없이 종류 이름만. 표에 없는 종목·지표는 실패가 아니다
+
+
+def test_build_nan_value_is_a_failed_key(monkeypatch):
+    _fail_on(monkeypatch, "price_stats", "TEST02", lambda: {"vol": float("nan")})
+    failed = []
+    out = DT.build({"universe": STOCKS}, *_tables(), {}, {}, failed=failed)
+    assert "US:TEST02" not in out and {"US:TEST01", "US:TEST03", "Q:spx"} <= set(out)
+    assert failed == [("US:TEST02", "ValueError")]
+    json.dumps(out, allow_nan=False)
+
+
+def test_build_one_indicator_error_keeps_the_rest(monkeypatch):
+    _fail_on(monkeypatch, "level_stats", "QQQ", _boom)
+    failed = []
+    out = DT.build({"universe": STOCKS}, *_tables(), {}, {}, failed=failed)
+    assert set(out) == {"US:TEST01", "US:TEST02", "US:TEST03", "Q:spx", "Q:korea"} and failed == [("Q:ndx", "KeyError")]
+
+
+def test_build_related_error_fails_every_indicator_only(monkeypatch):
+    monkeypatch.setattr(DT, "related", _boom)
+    failed = []
+    out = DT.build({"universe": STOCKS}, *_tables(), {}, {}, failed=failed)
+    assert set(out) == {"US:TEST01", "US:TEST02", "US:TEST03"}
+    assert {k for k, _ in failed} == ALL_Q and len(failed) == len(ALL_Q) and {e for _, e in failed} == {"KeyError"}
+
+
+def test_build_without_failed_list_does_not_raise(monkeypatch):
+    _fail_on(monkeypatch, "price_stats", "TEST02", _boom)
+    monkeypatch.setattr(DT, "related", _boom)
+    assert set(DT.build({"universe": STOCKS}, *_tables(), {}, {})) == {"US:TEST01", "US:TEST03"}
+
+
+class SaveConn:
+    """executemany로 넘어온 줄을 모으는 가짜 연결."""
+
+    def __init__(self):
+        self.rows, self.commits = [], 0
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def executemany(self, _sql, rows):
+        self.rows += rows
+
+    def commit(self):
+        self.commits += 1
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_as_of_per_market_and_saved_date_is_day(keep):
+    us, kr = _tables()
+    kr = kr.assign(TEST01=np.linspace(10, 20, 300)).iloc[:-1]          # 한국은 하루 짧다
+    payload = {"universe": [{"market": "US", "code": "TEST01"}, {"market": "KR", "code": "TEST01"}]}
+    out = DT.build(payload, us, kr, {}, {})
+    want = {"US:TEST01": IDX[-1], "Q:spx": IDX[-1], "KR:TEST01": IDX[-2], "Q:korea": IDX[-2]}
+    assert {k: out[k]["asOf"] for k in want} == {k: d.strftime("%Y-%m-%d") for k, d in want.items()}
+    conn, day = SaveConn(), IDX[-1].date()
+    assert DT.save(conn, out, day, keep_events=keep) == len(out) and conn.commits == 1
+    assert {k: d for k, d, _ in conn.rows} == {k: day for k in out}   # date 열은 두 시장 모두 요약 날짜
+    assert {k: json.loads(v) for k, _, v in conn.rows} == out
+
+
+def test_as_of_is_last_day_with_value():
+    us, kr = _tables()
+    us.loc[IDX[-3]:, "TEST01"] = np.nan
+    out = DT.build({"universe": STOCKS}, us, kr, {}, {})
+    assert out["US:TEST01"]["asOf"] == IDX[-4].strftime("%Y-%m-%d") == out["US:TEST01"]["chart"][-1][0]
