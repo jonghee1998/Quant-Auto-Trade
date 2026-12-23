@@ -34,6 +34,7 @@ from quant.ingest.http import Fetch, HttpError, get_bytes
 
 from . import revisions as R
 from . import xbrl as X
+from .fund_backfill import corp_merged
 
 BASE = "https://opendart.fss.or.kr/api"
 REPRT = {"03": "11013", "06": "11012", "09": "11014", "12": "11011"}     # 12월 결산일 때 보고서 기간의 달 → 보고서 코드
@@ -419,13 +420,7 @@ def listed_by_month(store, year: int, codes: dict[str, str], alive: set | None =
 
 
 def sectors(store) -> dict[str, str]:
-    """회사 고유번호 → 업종 코드(KSIC). 회사 개황 표(`kr/corp.parquet`와 조각들)에서 읽는다. 없는 회사는 빠진다."""
-    out = {}
-    for name in ["kr/corp.parquet"] + [f"kr/corp/{i}.parquet" for i in range(8)]:
-        df = store.get_frame(name)
-        if df is None or not len(df) or "induty_code" not in df or "corp_code" not in df:
-            continue
-        for corp, ind in zip(df["corp_code"].astype(str), df["induty_code"]):
-            if isinstance(ind, str) and ind.strip():
-                out[corp] = ind.strip()
-    return out
+    """회사 고유번호 → 업종 코드(KSIC). 회사 개황 표(`fund_backfill.corp_merged`)에서 읽는다. 업종이나 고유번호가 없는 줄은 빠진다."""
+    df = corp_merged(store)
+    return {str(corp): ind.strip() for corp, ind in zip(df["corp_code"], df["induty_code"])
+            if corp is not None and isinstance(ind, str) and ind.strip()}

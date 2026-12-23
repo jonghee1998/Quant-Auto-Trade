@@ -29,12 +29,10 @@ def load_all(store, log=print):
     px = P.load_prices(store, months)
     from datetime import date
 
-    from .fund_backfill import fund_names
+    from .fund_backfill import corp_merged, fund_names
     fman = [n for n in fund_names(date.today())]
     fund = P.load_fund(store, fman)
-    parts = [store.get_frame("kr/corp.parquet")] + [store.get_frame(f"kr/corp/{i}.parquet") for i in range(8)]
-    parts = [c for c in parts if c is not None and len(c)]
-    corp = pd.concat(parts, ignore_index=True).drop_duplicates("code", keep="last") if parts else pd.DataFrame(columns=["code", "induty_code"])
+    corp = corp_merged(store)
     log(f"시세 {len(months)}달 · {len(px):,}줄, 재무 {len(fund):,}줄, 회사 개황 {len(corp):,}곳")
     return px, fund, corp, man, fman
 
