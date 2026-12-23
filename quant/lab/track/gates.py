@@ -141,6 +141,8 @@ def time_check(spec, score_data, clock=time.monotonic, limit=LIMIT_MIN) -> dict:
 
 
 def _one(conn, store, spec, clock) -> dict:
+    if spec.mix is not None:                             # 통합 바구니 판(#701)의 한국 자료 관문은 아직 없다 → 실패(실행 금지, gated=True)
+        return {"pass": False, "reasons": [f"{TR.WAIT}: 한국 자료 관문 미구현"]}
     rets, fx, div, meta, missing, extra = TR._load(conn, store, spec)
     t = {"pass": False, "reasons": [], "data_sha": {k: (v or "none")[:8] for k, v in (meta.get("sha") or {}).items()}}
     if missing:

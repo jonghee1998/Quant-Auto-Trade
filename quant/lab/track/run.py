@@ -591,6 +591,10 @@ def _at(sid, cell) -> str:
 
 def _disc(conn, store, spec, sha, code, out, log, only, todo) -> int:
     """only = 이번에 돌릴 판 집합(None이면 전부). todo = 이 실행 전체(여러 id)가 요청한 판 표기 목록 — 저장에 성공한 판만 여기서 뺀다."""
+    if spec.mix is not None:                          # 통합 바구니 판(#701)은 확인 한 번뿐 — 탐색이 없다
+        log(f"{spec.id}: 탐색 없음(확인 한 번뿐, period=valid) → 실행 안 함")
+        _write(out, f"track-{spec.id}-disc", f"# {spec.id} 탐색\n\n탐색 없음 — 확인 한 번뿐\n", {"id": spec.id, "status": "탐색 없음"})
+        return 0
     if conn is None:
         log(f"{spec.id}: DB 연결 없음 → 실행 안 함(모든 시도는 장부에 기록돼야 한다)")
         return 1
@@ -903,6 +907,9 @@ def _oos_wait(store, spec, out, log, us, kr) -> int:
 
 
 def _oos(conn, store, spec, sha, code, out, log) -> int:
+    if spec.mix is not None:                          # 통합 바구니 판(#701): 탐색 없이 확인만(mixrun)
+        from quant.lab.track import mixrun as MR
+        return MR.run_oos(conn, store, spec, sha, code, out, log)
     from quant.kr import oneshot
     if not _gate_ok(store, spec, log, code):
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n관문 미통과 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "관문 미통과", "pass": False})

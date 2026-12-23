@@ -57,6 +57,38 @@ def paired(mine: dict, other: dict):
     return {"n": len(d), "mean": float(sum(d) / len(d)), "t": newey_west_t(d)}
 
 
+def nonoverlap_t(d: dict, step: int = 3):
+    """보고만: 안 겹치는 구간(시작 해를 step년씩 건너뜀, #738 방식)의 평균 t = 평균 / (표준편차/√n). 표본이 3개 미만이거나 분산 0이면 None."""
+    ys = sorted(d)
+    v = [d[y] for y in ys[::step] if _fin(d[y])]
+    if len(v) < 3:
+        return None
+    a = np.asarray(v, dtype=float)
+    sd = float(a.std(ddof=1))
+    return float(a.mean() / (sd / math.sqrt(len(a)))) if sd > 0 else None
+
+
+def split_means(d: dict, cut: int = 2012) -> dict:
+    """보고만: 시작 해 < cut / ≥ cut 따로 평균과 구간 수(해당 구간이 없으면 None)."""
+    out = {}
+    for name, ys in (("early", [y for y in d if y < cut]), ("late", [y for y in d if y >= cut])):
+        v = [d[y] for y in ys if _fin(d[y])]
+        out[name] = {"mean": float(sum(v) / len(v)) if v else None, "n": len(v)}
+    return out
+
+
+PAIR_BAND = 0.003      # 짝 차이가 ±0.3%p 안이면 '한국 넣어도 손해도 이득도 없음'
+
+
+def pair_reading(mean) -> str:
+    """읽는 법(보고만): 짝 차이(넣은 − 뺀) 평균 → 문장. 모르면 '모름'."""
+    if not _fin(mean):
+        return "모름"
+    if abs(mean) <= PAIR_BAND:
+        return "한국 넣어도 손해도 이득도 없음 → 한국 뺀 판을 쓴다"
+    return "한국 넣은 쪽이 낫다" if mean > 0 else "한국 뺀 쪽이 낫다"
+
+
 def vs_tax_matched(table, harvest):
     """보고만: 구간마다 (전략 연율 − 세금 맞춘 기준 연율). paired와 같은 모양 {'n','mean','t','nw_t','wins'}.
     table = 구간표(year·strat), harvest = {시작 해: 세금 맞춘 기준 연율}. 둘 다 유한한 해만 쓰고 해 오름차순. 없으면 None."""

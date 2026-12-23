@@ -32,13 +32,15 @@ def harvest_bench(rets, fx, div_yield, years, *, costs=None, us_calendar: bool =
 
 def table(rets, fx, div_yield, years, decide, n_e, n_s, rebal, kind_of, *, costs=None,
           fee_gap: float = R.FEE_GAP, us_calendar: bool = False, closes_year_end: bool = False,
-          fee_before=None, delay: int = 0) -> list[dict]:
+          fee_before=None, delay: int = 0, run_kw: dict | None = None, collect: list | None = None) -> list[dict]:
     """구간마다 {year(시작 해), strat(전략 연율), bench(기준 연율), diff(차이), mdd(낙폭), swaps(교체 수)}.
     자료가 모자라 잘린 구간은 목록에서 빠진다(window_bounds). 읽기·계산 오류는 삼키지 않는다(모름은 실패)."""
     out = []
     for a, z in window_bounds(rets.index, years, us_calendar=us_calendar, closes_year_end=closes_year_end):
         extra = {"fee_before": fee_before, "delay": delay} if (fee_before is not None or delay) else {}      # 보고만 비용 검사일 때만(기본 호출은 예전과 같은 인자)
-        res = run_window(rets, fx, div_yield, a, z, decide, n_e, n_s, rebal, kind_of, costs=costs, fee_gap=fee_gap, **extra)
+        res = run_window(rets, fx, div_yield, a, z, decide, n_e, n_s, rebal, kind_of, costs=costs, fee_gap=fee_gap, **extra, **(run_kw or {}))
+        if collect is not None:                       # 보고만: 구간별 장부 결과(거래·손절·종류별 세금·비용)를 부른 쪽이 모은다
+            collect.append((int(a.year), a, z, res))
         strat = annualized(res["liq"])
         bench = annualized(bench_window(rets, fx, div_yield, a, z, costs=costs, **({"fee_before": fee_before} if fee_before is not None else {})))
         out.append({"year": int(a.year), "strat": strat, "bench": bench, "diff": strat - bench,

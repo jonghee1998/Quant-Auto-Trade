@@ -103,6 +103,29 @@ def judge_pass(spec_flags, promising, us_bowl, us_etf, kr) -> bool:
     return True
 
 
+MIX_RANDOM_TOP = 0.90      # 통합 판 통과 기준 3: 무작위 점수 맞수 평균 차이 분포의 상위 10% 선(90분위)
+
+
+def random_bar(means) -> float:
+    """무작위 맞수들의 (전략−기준) 평균 차이의 90분위(선형 보간). 하나라도 모르면(NaN·None) NaN — 선을 모르면 통과 아님."""
+    v = list(means or [])
+    if not v or not all(_num(x) for x in v):
+        return float("nan")
+    return float(np.quantile(np.asarray(v, dtype=float), MIX_RANDOM_TOP))
+
+
+def judge_mix(mean, pair, equal, bar, harvest, *, expect_negative_pair: bool = False) -> dict:
+    """통합 바구니 판(#701) 통과 기준 1~4(대표 판 하나, 넷 모두). 이 5개 테스트에만 쓴다 — 기존 14개 판정(judge_pass 등)은 그대로.
+    mean = 20개 구간 (전략−S&P 보유) 평균 · pair = 같은 시작 해끼리 짝 차이 평균(RULE_8은 < 0이 가설 맞음) ·
+    equal = 후보 고루 들기 대비 평균 · bar = 무작위 맞수 90분위 선(전략 평균이 이보다 높아야 함) · harvest = 세금 중립 기준 대비 평균.
+    정확히 0·NaN·None·'자료 대기'는 모두 통과 아님. → {'c1'..'c4', 'pass'}"""
+    c1 = _pos(mean)
+    c2 = _num(pair) and (pair < 0 if expect_negative_pair else pair > 0)
+    c3 = _pos(equal) and _num(bar) and _num(mean) and mean > bar
+    c4 = _pos(harvest)
+    return {"c1": bool(c1), "c2": bool(c2), "c3": bool(c3), "c4": bool(c4), "pass": bool(c1 and c2 and c3 and c4)}
+
+
 def report(table, *, n_trials: int | None = None) -> dict:
     """보고만(판정에 쓰지 않음): 이긴 구간 수/전체, 중앙값, 최악 구간(시작 해), 최악 낙폭, 연 교체 횟수, DSR(시도 수 n_trials)."""
     rows = [r for r in (table or []) if isinstance(r, dict)]

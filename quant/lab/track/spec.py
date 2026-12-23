@@ -49,6 +49,7 @@ class TestSpec:
     equal_hold: tuple | None = None                   # 보고만: 이 그릇들을 고루 든 기준(칸 수 = 그릇 수)
     pair_with: tuple = ()                             # 보고만: 짝 비교할 다른 테스트 id(같은 판·같은 시작 해끼리)
     badges: tuple = ()                                # 고정 딱지(예 '이미 본 구간')
+    mix: dict | None = None                           # 통합 바구니 판(#701) 설정(대표 판·짝 상대·한국 뺀 판·손절 끄기 등). None이면 기존 14개 테스트
 
     def __post_init__(self):
         V.check_spec(self.knobs)                      # 4개 이상이면 ValueError
@@ -90,3 +91,4 @@ def neighbors(spec: TestSpec, cell: tuple) -> list[dict]:
 
 
 from quant.lab.track import tests14  # noqa: E402,F401  (Fable 설계 #626 1차 테스트 등록 — REGISTRY가 만들어진 뒤에 불러온다)
+from quant.lab.track import tests_mix  # noqa: E402,F401  (Fable 설계 #701 통합 바구니 판 RULE_5~9 등록)

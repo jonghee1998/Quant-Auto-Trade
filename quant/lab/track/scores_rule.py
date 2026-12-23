@@ -92,6 +92,133 @@ def rule4(d, data, knobs, model) -> dict:
     return _out((f["m"].rank(pct=True) + f["r"].rank(pct=True)) / 2.0)
 
 
+# ---------------------------------------------------------------- 통합 바구니 판(Fable 설계 #701): RULE_5~9
+# 점수 자료(data): krw(원화 일 수익표, SPX=원화 S&P) · etf·stock(kr.py 읽기 결과) · mix_cols(모든 후보 열) · x_etf(RULE_9의 BE/ME, ETF 이름 열·6개월 늦춤).
+# 공개 산출물에는 건수·날짜만 — 종목 코드·이름은 메모리 안에서만 쓴다.
+
+US_SECTORS = ("XLP", "XLI", "XLE", "XLB", "XLK", "XLC", "XLU", "XLY", "XLV", "XLF")   # RULE_5~8의 미국 업종 ETF 10개
+B6_ETF5 = ("QQQ", "XLE", "XLF", "XLI", "SCHD")                                         # RULE_9의 B6 ETF 5개
+K = KR.K_COL
+MIX_KNOBS = {"mom_m": 11, "trend_m": 10}
+MIX_W_VAL = 1.0 / 3.0
+
+
+def _elig(data, d) -> dict:
+    """결정일 d의 {'etf': [...], 'stock': [...]}. data['elig']에 미리 만든 표가 있으면 그것, 없으면 계산해 data['_ec']에 담는다(같은 결정일은 한 번만)."""
+    d = pd.Timestamp(d)
+    tbl = data.get("elig")
+    if isinstance(tbl, dict) and d in tbl:
+        return tbl[d]
+    cache = data.setdefault("_ec", {}) if isinstance(data, dict) else {}
+    if d not in cache:
+        etf, stock = data.get("etf"), data.get("stock")
+        cache[d] = {"etf": FE.etf_eligible(etf, d) if etf else [], "stock": FE.stock_candidates(stock, d, 200) if stock else []}
+    return cache[d]
+
+
+def _mix_panel(data, knobs, with_x=False):
+    d = {"rets": data["krw"]}
+    if with_x:
+        d["x"] = data.get("x_etf")
+    cols = list(data.get("mix_cols") or [c for c in data["krw"].columns if c != SPX])
+    return FE.panel_for(d, cols, _knob(knobs, "mom_m", int), _knob(knobs, "trend_m", int))
+
+
+def _mr(p, d, cols) -> pd.DataFrame:
+    f = p.at(d)
+    return f.reindex(cols)[["m", "r"]]
+
+
+def _rank_avg(f: pd.DataFrame) -> pd.Series:
+    """(m순위 + r순위)/2 — 둘 중 하나라도 모르면 NaN."""
+    return (f["m"].rank(pct=True) + f["r"].rank(pct=True)) / 2.0
+
+
+def etf_part(d, data, knobs, with_kr=True) -> pd.Series:
+    """ETF 묶음 점수(SPX 포함, RULE_4와 같은 순위 평균). with_kr=False면 한국 뺀 판(미국 업종 10 + SPX)."""
+    p = _mix_panel(data, knobs)
+    cols = list(US_SECTORS)
+    if with_kr:
+        cols += [K, *_elig(data, d)["etf"]]
+    cols = [c for c in dict.fromkeys(cols) if c in p.cols]
+    f = pd.concat([_mr(p, d, cols), pd.DataFrame({"m": [0.0], "r": [0.0]}, index=[SPX])])        # SPX는 m=r=0(자기 자신 대비)
+    return _rank_avg(f)
+
+
+def rule5(d, data, knobs, model) -> dict:
+    return _out(etf_part(d, data, knobs))
+
+
+def rule5_nokr(d, data, knobs, model) -> dict:
+    """RULE_4형: 한국 뺀 판(미국 업종 10 + SPX)."""
+    return _out(etf_part(d, data, knobs, with_kr=False))
+
+
+def stock_part(d, data, knobs, spx_score) -> pd.Series:
+    """한국 주식 상위 200 점수: 주식끼리 (m순위 + r순위)/2, SPX 점수보다 높은 것만(나머지는 후보에서 뺌)."""
+    codes = [c for c in _elig(data, d)["stock"]]
+    p = _mix_panel(data, knobs)
+    codes = [c for c in codes if c in p.cols]
+    if not codes or not np.isfinite(spx_score):
+        return pd.Series(dtype=float)
+    s = _rank_avg(_mr(p, d, codes))
+    return s[np.isfinite(s) & (s > spx_score)]
+
+
+def market_open(etf_scores: pd.Series) -> bool:
+    """시장 관문: 코스피200 점수가 SPX보다 높을 때만(같거나 모르면 닫힘)."""
+    k, s = etf_scores.get(K, np.nan), etf_scores.get(SPX, np.nan)
+    return bool(np.isfinite(k) and np.isfinite(s) and k > s)
+
+
+def rule6(d, data, knobs, model) -> dict:
+    e = etf_part(d, data, knobs)
+    st = stock_part(d, data, knobs, float(e.get(SPX, np.nan)))
+    return {**_out(e), **_out(st)}
+
+
+def rule7(d, data, knobs, model) -> dict:
+    e = etf_part(d, data, knobs)
+    if not market_open(e):
+        return _out(e)                                                     # 관문 닫힘: 한국 주식 후보 0
+    st = stock_part(d, data, knobs, float(e.get(SPX, np.nan)))
+    return {**_out(e), **_out(st)}
+
+
+rule8 = rule6              # RULE_8은 점수가 RULE_6과 같고 주식 묶음 손절만 끈다(장부 쪽 stock_stop=False)
+
+
+def v_rank(f: pd.DataFrame) -> pd.Series:
+    """v 순위: v가 있는 것끼리 백분위, 코스피200(v 없음)은 가운데 0.5. 그 밖의 v 없음은 NaN(모르면 고르지 않음)."""
+    rk = f["v"].rank(pct=True)
+    if K in rk.index and not np.isfinite(f["v"].get(K, np.nan)):
+        rk[K] = 0.5
+    return rk
+
+
+def b6_part(d, data, knobs, with_kr=True) -> pd.Series:
+    p = _mix_panel(data, knobs, with_x=True)
+    cols = list(B6_ETF5) + ([K] if with_kr else [])
+    cols = [c for c in cols if c in p.cols]
+    f = p.at(d).reindex(cols + [SPX])[["v", "m", "r"]]                    # SPX 줄은 Panel이 v=m=r=0으로 채움
+    w = _knob(knobs, "w_val") if "w_val" in knobs else MIX_W_VAL
+    return w * v_rank(f) + (1.0 - w) / 2.0 * (f["m"].rank(pct=True) + f["r"].rank(pct=True))
+
+
+def rule9(d, data, knobs, model) -> dict:
+    return _out(b6_part(d, data, knobs))
+
+
+def rule9_nokr(d, data, knobs, model) -> dict:
+    """RULE_1형: 한국 뺀 판(B6 ETF 5개 + SPX)."""
+    return _out(b6_part(d, data, knobs, with_kr=False))
+
+
+def mix_kind(cols_kind: dict):
+    """열 이름 → 종류 함수. 알려진 열만(그 밖은 None)."""
+    return cols_kind.get
+
+
 def rule4_kind(c):
     """업종 열은 그릇, 한국 K는 국내 주식형 ETF. 그 밖(SPY 같은 ETF 가격 열)은 후보가 아님."""
     if c == KR.K_COL:
