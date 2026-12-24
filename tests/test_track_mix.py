@@ -747,17 +747,197 @@ def test_equal_hold_partial_sell_block_fills_only_shortfall():
     assert not [t for t in tr if t["ticker"] in ("UA", "UB", "UC") and t["side"] == "sell" and t["date"] > dec]
 
 
-def test_equal_hold_pending_buy_across_year_end_pays_tax_proportionally():
-    b = make_bundle(n_ke=4, ke_from="2002-01-02", us_drift=(0.003, 0.003, 0.003), k_drift=0.003)
-    dec = _leaving(b, 4, cut="2003-11-03")
-    assert dec.year == 2003 and dec.month == 11
-    ye = max(x for x in IDX if x.year == 2003)
-    _block(b, "UA", "buy", IDX[IDX.get_loc(dec) + 1], ts("2004-01-12"))              # 살 몫이 연말을 넘겨 대기
+# ---------------------------------------------------------------- 연말을 넘기는 대기 매매(고루 들기, 3회차)
+YE = max(x for x in IDX if x.year == 2003)
+
+
+def _mask(b, *blocks):
+    """blocks = (열 목록, 'buy'/'sell'/'both', 첫날, 끝날) 여러 개를 한 표에 막는다."""
+    tab = {s: pd.DataFrame(True, index=b.book.index, columns=b.book.columns) for s in ("buy", "sell")}
+    for cols, side, start, end in blocks:
+        for sd in (("buy", "sell") if side == "both" else (side,)):
+            tab[sd].loc[ts(start):ts(end), cols] = False
+    b.tradable = tab
+    return b
+
+
+def _members(b, which, cut, before, after):
+    """후보 목록을 cut 뒤 첫 결정일부터 before → after로 바꾼다(which = 'etf'/'stock')."""
+    el, c = (b.elig_etf if which == "etf" else b.elig_stock), ts(cut)
+    el.memo.clear()
+    el.fn = lambda x: before if x < c else after
+    return next(x for x in MD.decision_days(IDX) if x >= c)
+
+
+def _held(tr, until=None):
+    """매매 줄로 센 보유액과 남은 현금(수익 0·비용 0일 때만 맞다)."""
+    q, cash = {}, R.CAPITAL
+    for t in tr:
+        if until is not None and t["date"] > until:
+            continue
+        s = 1.0 if t["side"] == "buy" else -1.0
+        q[t["ticker"]] = q.get(t["ticker"], 0.0) + s * t["krw"]
+        cash -= s * t["krw"]
+    return {a: v for a, v in q.items() if abs(v) > 1.0}, cash
+
+
+@pytest.fixture
+def cash_log(monkeypatch):
+    """날마다 시작 때 현금과, 연말마다 (정산 앞 보유 수량·현금, 넘긴 대기 돈 합, 낸 세금, 정산 뒤 보유 수량·현금)을 적는다."""
+    log = {"cash": {}, "ye": {}}
+    div, ye = B._Acct.dividends, B._Acct.year_end
+
+    def dividends(self, prev_row, d, rate, y):
+        log["cash"][d] = self.b.cash
+        return div(self, prev_row, d, rate, y)
+
+    def year_end(self, row, rate, d, waits=()):
+        q0, c0, w0, t0 = dict(self.b.q), self.b.cash, sum(w["amt"] for w in waits), self.tax["foreign"]
+        ye(self, row, rate, d, waits)
+        log["ye"][d] = {"q0": q0, "cash0": c0, "waits": w0, "tax": self.tax["foreign"] - t0, "q1": dict(self.b.q), "cash1": self.b.cash,
+                        "sold": sum((q0[a] - self.b.q.get(a, 0.0)) * self.val(a, row, rate) for a in q0)}
+    monkeypatch.setattr(B._Acct, "dividends", dividends)
+    monkeypatch.setattr(B._Acct, "year_end", year_end)
+    return log
+
+
+@pytest.mark.parametrize("case", ["RULE_5 모두 막힘 월", "RULE_5 모두 막힘 분기", "RULE_5 하나만 막힘", "RULE_6 거래정지 주식 교체"])
+def test_equal_hold_blocked_sell_across_year_end_no_tax_no_sale(case, monkeypatch):
+    monkeypatch.setattr(R, "KR_SELL_TAX", 0.0)                                        # 비용 0 손 계산(한국 주식 거래세도 0)
+    until, tr = "2004-01-14", []
+    if case.startswith("RULE_5"):
+        n = 4 if "하나만" in case else 2
+        b = make_bundle(n_ke=n, ke_from="2002-01-02", flat=True)
+        q = "분기" in case
+        dec = _members(b, "etf", "2003-09-02" if q else "2003-11-03", [f"KE_{i}" for i in range(n)], [])
+        _mask(b, ([f"KE_{i}" for i in range(1 if n == 4 else n)], "sell", dec, until))
+        _eq(b, trace=tr, rebal="Q" if q else "M")
+        want = {a: R.CAPITAL / 4 for a in (*US, "K")}
+        stuck = {"KE_0"} if n == 4 else {"KE_0", "KE_1"}
+    else:
+        b = make_bundle(n_ks=5, ks_from="2002-01-02", flat=True)
+        dec = _members(b, "stock", "2003-09-02", ["KS_0", "KS_1", "KS_2", "KS_3"], ["KS_1", "KS_2", "KS_3", "KS_4"])
+        _mask(b, (["KS_0"], "both", dec, until))
+        _eq(b, sid="TK_RULE_6", trace=tr, rebal="Q")
+        want = {**{a: R.CAPITAL / 8 for a in (*US, "K")}, **{f"KS_{i}": R.CAPITAL / 8 for i in (1, 2, 3, 4)}}
+        stuck = {"KS_0"}
+    before, _ = _held(tr, YE)
+    assert stuck <= set(before)                                                       # 막힌 종목을 든 채 연말을 넘긴다
+    assert not [t for t in tr if t["date"] == YE]                                     # 낼 세금이 0이면 연말에 아무것도 팔지 않는다
+    assert min(t["date"] for t in tr if t["ticker"] in stuck and t["side"] == "sell") > ts(until)
+    got, cash = _held(tr)
+    assert got == pytest.approx(want) and cash == pytest.approx(0.0, abs=1.0)          # 풀린 뒤 모든 후보 1/N, 남는 현금 약 0
+
+
+def test_equal_hold_buy_blocked_with_costs_no_tax_no_year_end_sale(cash_log):
+    b = make_bundle(n_ke=4, ke_from="2002-01-02", flat=True)
+    dec = _members(b, "etf", "2003-11-03", [f"KE_{i}" for i in range(4)], [])
+    _mask(b, (["UA"], "buy", dec, "2004-01-14"))
     tr = []
-    _eq(b, trace=tr, costs=None, fee_gap=R.FEE_GAP)
-    assert [t for t in tr if t["side"] == "sell" and t["date"] == ye]                # 대기 돈을 비례로 내려 세금을 보유분에서도 마련
-    ua = [t for t in tr if t["ticker"] == "UA" and t["side"] == "buy" and t["date"] > ye]
-    assert ua and ua[0]["date"] >= ts("2004-01-12")
+    _eq(b, trace=tr, costs=None)
+    y = cash_log["ye"][YE]
+    assert y["tax"] == 0.0 and y["cash0"] > R.CAPITAL * 0.1                           # 세금 0, 살 돈을 현금으로 들고 연말을 넘긴다
+    assert y["waits"] == pytest.approx(y["cash0"], abs=0.01)                          # 대기 돈 = 실제로 든 현금(비용만큼 줄어든 돈)
+    assert not [t for t in tr if t["date"] == YE]
+    assert [t["krw"] for t in tr if t["ticker"] == "UA" and t["date"] > YE] == pytest.approx([y["cash0"]])
+
+
+def test_equal_hold_dividend_tax_while_buy_waits_shrinks_waiting_cash(cash_log):
+    b = make_bundle(n_ke=4, ke_from="2002-01-02", flat=True)
+    dec = _members(b, "etf", "2003-11-03", [f"KE_{i}" for i in range(4)], [])
+    b.div.loc[ts("2003-12-15"), "UB"] = 0.02                                          # 대기 중에 배당세가 현금에서 빠진다
+    _mask(b, (["UA", "UC"], "buy", dec, "2004-01-14"))
+    tr = []
+    _eq(b, trace=tr)
+    y = cash_log["ye"][YE]
+    assert 1000.0 < R.CAPITAL * 0.25 - y["cash0"] < R.CAPITAL * 0.01                   # 배당세만큼 줄어든 현금
+    assert y["waits"] == pytest.approx(y["cash0"], abs=0.01) and not [t for t in tr if t["date"] == YE]
+    late = {t["ticker"]: t["krw"] for t in tr if t["date"] > YE}
+    assert late == pytest.approx({"UA": y["cash0"] / 2, "UC": y["cash0"] / 2})         # 줄어든 돈을 고르게 나눠 산다
+
+
+def _assert_proportional_tax(y):
+    """연말에 마련한 돈(보유분 매도 + 현금 감소) = 낸 세금, 보유 종목과 현금이 모두 같은 비율로 준다."""
+    assert y["tax"] > 1000.0 and y["cash0"] > 1000.0
+    assert y["sold"] + y["cash0"] - y["cash1"] == pytest.approx(y["tax"], abs=1.0)
+    f = y["cash1"] / y["cash0"]
+    assert 0.0 < f < 1.0
+    assert {a: y["q1"][a] / v for a, v in y["q0"].items()} == pytest.approx({a: f for a in y["q0"]}, abs=1e-6)
+
+
+@pytest.mark.parametrize("sell_blocked", [False, True])
+def test_equal_hold_pending_buy_across_year_end_pays_tax_proportionally(cash_log, sell_blocked):
+    b = make_bundle(n_ke=6, ke_from="2002-01-02", us_drift=(0.005, 0.005, 0.005))       # 새 후보가 들어와 많이 오른 미국 ETF를 덜어 내 세금이 생긴다
+    dec = _members(b, "etf", "2003-11-03", ["KE_0", "KE_1"], [f"KE_{i}" for i in range(1, 6)])
+    assert (dec.year, dec.month) == (2003, 11)
+    until = ts("2004-01-14")
+    blocks = [(["KE_2", "KE_3"], "buy", dec, until)] + ([(["KE_0"], "sell", dec, until)] if sell_blocked else [])
+    _mask(b, *blocks)
+    tr = []
+    _eq(b, trace=tr)
+    y = cash_log["ye"][YE]
+    assert ("KE_0" in y["q0"]) == sell_blocked
+    assert y["waits"] == pytest.approx(y["cash0"], abs=0.01)                          # 아직 안 들어온 돈은 대기 돈으로 넘기지 않는다
+    _assert_proportional_tax(y)
+    assert {t["ticker"] for t in tr if t["side"] == "buy" and t["date"] > until} >= {"KE_2", "KE_3"}
+    free = IDX[IDX > until][2]
+    assert "KE_0" not in cash_log["ye"][max(x for x in IDX if x.year == 2004)]["q0"]
+    assert max(abs(c) for d, c in cash_log["cash"].items() if d >= free) < 1.0         # 풀린 뒤 남는 현금 약 0
+
+
+def test_equal_hold_new_plan_on_year_end_keeps_waiting_cash_proportional(cash_log):
+    b = make_bundle(n_ke=6, ke_from="2002-01-02", us_drift=(0.005, 0.005, 0.005))
+    b.elig_etf.memo.clear()
+    b.elig_etf.fn = lambda x: (["KE_0", "KE_1"] if x < ts("2003-11-03") else [f"KE_{i}" for i in range(1, 6)] if x < YE else [f"KE_{i}" for i in range(1, 5)])
+    _mask(b, (["KE_2", "KE_3"], "buy", "2003-11-03", "2004-01-14"))                   # 대기 중에 12월 말 결정에서 KE_5가 빠져 새 계획
+    tr = []
+    _eq(b, trace=tr)
+    _assert_proportional_tax(cash_log["ye"][YE])
+    assert [t for t in tr if t["ticker"] == "KE_5" and t["side"] == "sell" and t["date"] == IDX[IDX.get_loc(YE) + 1]]
+    assert max(abs(c) for d, c in cash_log["cash"].items() if d >= ts("2004-01-20")) < 1.0
+
+
+def test_equal_hold_unblock_order_does_not_change_result():
+    res = []
+    for sell_until, buy_until in (("2004-01-14", "2004-01-28"), ("2004-01-28", "2004-01-14")):
+        b = make_bundle(n_ke=2, ke_from="2002-01-02", flat=True)
+        dec = _members(b, "etf", "2003-11-03", ["KE_0", "KE_1"], [])
+        _mask(b, (["KE_0"], "sell", dec, sell_until), (["K"], "buy", dec, buy_until))
+        tr = []
+        _eq(b, trace=tr)
+        assert not [t for t in tr if t["date"] == YE]
+        res.append(_held(tr))
+    for got, cash in res:
+        assert got == pytest.approx({a: R.CAPITAL / 4 for a in (*US, "K")}) and cash == pytest.approx(0.0, abs=1.0)
+
+
+@pytest.mark.parametrize("stuck", [{"KE_0": ("2004-01-14", 0.30)}, {"KE_0": ("2004-01-14", -0.30)}, {"KE_0": ("2004-01-14", 1.50), "KE_1": ("2004-01-28", 0.0)}])
+def test_equal_hold_blocked_sell_price_change_leaves_no_cash(stuck, cash_log):
+    b = make_bundle(n_ke=4, ke_from="2002-01-02", flat=True)
+    dec = _members(b, "etf", "2003-11-03", [f"KE_{i}" for i in range(4)], [])
+    for a, (_, r) in stuck.items():
+        b.book.loc[ts("2003-12-15"), a] = r                                           # 막힌 동안 값이 크게 변한다
+    _mask(b, *[([a], "sell", dec, u) for a, (u, _) in stuck.items()])
+    tr = []
+    _eq(b, trace=tr)
+    assert not [t for t in tr if t["date"] == YE]
+    end = ts(max(u for u, _ in stuck.values()))
+    assert max(abs(c) for d, c in cash_log["cash"].items() if d > IDX[IDX > end][0]) < 1.0      # 판 돈을 모두 배분
+    got, _ = _held(tr)
+    assert max(got[a] for a in (*US, "K")) == pytest.approx(min(got[a] for a in (*US, "K")))     # 후보끼리 같은 몫
+
+
+def test_equal_hold_delayed_us_sale_funds_kr_next_day():
+    b = make_bundle(n_ke=1, ke_from="2004-01-02", flat=True)
+    dec = _first_dec(b)
+    until = IDX[IDX.get_loc(dec) + 4]
+    _mask(b, (US, "sell", dec, until))
+    tr = []
+    _eq(b, trace=tr)
+    us_sold = {t["date"] for t in tr if t["side"] == "sell" and t["ticker"] in US}
+    assert us_sold == {IDX[IDX.get_loc(dec) + 5]}
+    big = [t["date"] for t in tr if t["ticker"] == "KE_0" and t["side"] == "buy" and t["krw"] > R.CAPITAL * 0.1]
+    assert big == [IDX[IDX.get_loc(dec) + 6]]                                          # 전략 장부처럼 미국을 판 다음 거래일에 한국을 산다
 
 
 def test_docs_state_kr_candidate_eligibility():
@@ -765,7 +945,9 @@ def test_docs_state_kr_candidate_eligibility():
         t = (ROOT / f).read_text(encoding="utf-8")
         for s in ("상장 1년 이상", "5천만 원", "같은 기초지수", "환헤지", "시가총액 상위 200", "보통주", "상장폐지", "거래정지"):
             assert s in t, (f, s)
-    assert "매수 대기" in (ROOT / "docs/LAB_FORECAST.md").read_text(encoding="utf-8")
+    for f in ("docs/LAB_FORECAST.md", "docs/LAB.md"):
+        t = (ROOT / f).read_text(encoding="utf-8")
+        assert "매수 대기" in t and "실제로 든 현금" in t, f                          # 연말 세금에서 대기 돈으로 치는 것
 
 
 # ---------------------------------------------------------------- TK_RULE_4 차이: 한 쪽이 실패해도 항목은 남는다

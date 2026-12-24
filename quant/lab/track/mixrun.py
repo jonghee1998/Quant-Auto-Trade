@@ -151,61 +151,65 @@ def equal_hold_window(ctx, var, scorer, start, end, rebal, *, costs=None, fee_ga
 
     plan = None
 
-    def decide_plan(d, i, row, rt):
+    def decide_plan(d, i):
         nonlocal plan
         tw, key = targets(d)
         if key == decide_plan.last:
             return
         decide_plan.last = key
-        navv = acct.nav(row, rt)
-        sells_us = any(kinds.get(a) not in R.KR_MARKET_KINDS and acct.val(a, row, rt) * q > tw.get(a, 0.0) * navv + 1e-6 for a, q in bk.q.items())
-        plan = {"tw": tw, "sell_due": i + 1, "buy_due": i + 1, "lag_due": i + 2 if sells_us else i + 1, "sells": None, "buys": None}
+        plan = {"tw": tw, "due": i + 1, "lag_due": i + 1, "sells": None, "buys": None}
     decide_plan.last = None
 
     def execute(i, d, row, rt):
-        """계획의 매매를 종목마다 한 번씩만 낸다. 팔 종목·살 종목은 계획이 처음 실행되는 날 정하고(그날 값 기준),
-        못 사고파는 종목만 다음 가능한 날로 미룬다 — 이미 맞춘 종목은 다시 사고팔지 않는다."""
+        """계획의 매매를 낸다. 팔 종목·살 종목과 살 몫(share, 합 1)은 계획이 처음 실행되는 날 정하고(그날 값 기준), 못 사고파는 종목만 다음 가능한 날로 미룬다.
+        buys[a]['amt']는 '실제로 든 현금 중 a를 살 돈'이다 — 매도가 막혀 아직 안 들어온 돈은 넣지 않고, 판 돈이 들어오는 날 share대로 나눠 담는다.
+        그래서 amt의 합은 늘 현금과 같고(음수 현금이면 0), 매도가 모두 끝나면 판 돈이 남김없이 배분된다."""
         nonlocal plan
-        if plan is None or i < plan["sell_due"]:
+        if plan is None or i < plan["due"]:
             return
         tw = plan["tw"]
         if plan["sells"] is None:
             navv = acct.nav(row, rt)
             plan["sells"] = {a for a, q in bk.q.items() if acct.val(a, row, rt) * q > tw.get(a, 0.0) * navv * (1 + 1e-9) + 1e-6}
-            gaps0 = {a: w * navv - (acct.val(a, row, rt) * bk.q.get(a, 0.0)) for a, w in tw.items()}
-            plan["buys"] = {a: {"amt": g} for a, g in gaps0.items() if g > 1e-6 * max(navv, 1.0)}      # 살 몫(남은 돈) — 돈이 모자라 덜 산 몫은 대기로 남는다
+            gaps = {a: w * navv - (acct.val(a, row, rt) * bk.q.get(a, 0.0)) for a, w in tw.items()}
+            gaps = {a: g for a, g in gaps.items() if g > 1e-6 * max(navv, 1.0)}
+            plan["buys"] = {a: {"share": g / sum(gaps.values()), "amt": 0.0} for a, g in gaps.items()}
         for a in sorted(plan["sells"]):
-            if a not in bk.q or not can(a, d, "sell"):
+            if a in bk.q and not can(a, d, "sell"):
                 continue
-            want = tw.get(a, 0.0) * acct.nav(row, rt)
-            if want <= 0:
-                acct.sell(a, row, rt, d)
-            else:
-                acct.sell(a, row, rt, d, amt=acct.val(a, row, rt) * bk.q[a] - want)
+            over = acct.val(a, row, rt) * bk.q.get(a, 0.0) - tw.get(a, 0.0) * acct.nav(row, rt)
+            if a in bk.q and not over <= 0:                    # 막힌 동안 값이 내려 넘치지 않게 됐으면 팔 것이 없다(값 모름은 sell이 오류로 막는다)
+                acct.sell(a, row, rt, d, amt=over if tw.get(a, 0.0) > 0 else None)
+                if kinds.get(a) not in R.KR_MARKET_KINDS:
+                    plan["lag_due"] = i + 1                    # 미국을 판 날에는 한국을 사지 않는다(한국 매수는 다음 거래일)
             plan["sells"].discard(a)
-        navv = acct.nav(row, rt)
-        wait = plan["buys"]
-        tot, need = sum(w["amt"] for w in wait.values()), {}
+        wait, have = plan["buys"], max(0.0, bk.cash)
+        tot = sum(w["amt"] for w in wait.values())
+        for w in wait.values():
+            if have >= tot:
+                w["amt"] += w["share"] * (have - tot)          # 새로 들어온 돈을 살 몫대로
+            else:
+                w["amt"] *= have / tot                         # 배당세로 현금이 줄면 비례로
+        small = 1e-6 * max(acct.nav(row, rt), 1.0)
         for a in sorted(wait):
-            due = plan["lag_due"] if kinds.get(a) in R.KR_LAG_KINDS else plan["buy_due"]
-            if i >= due and np.isfinite(row[a]) and can(a, d, "buy"):
-                need[a] = wait[a]
-        if need and tot > 0:
-            k = max(0.0, min(1.0, bk.cash / tot))             # 아직 못 산 종목 몫의 돈은 남겨 둔다
-            for a, w in need.items():
-                c0 = bk.cash
-                acct.buy(a, w["amt"] * k, row, rt, d)
-                w["amt"] -= c0 - bk.cash                       # 돈이 모자라 덜 산 몫은 매도가 풀려 돈이 들어오면 채운다
-                if w["amt"] <= 1e-6 * max(navv, 1.0) or not plan["sells"]:
-                    del wait[a]                                # 팔 종목이 다 끝났으면 모자란 몫(비용으로 줄어든 돈)을 더 채울 돈이 없다
-        if not plan["sells"] and not plan["buys"]:
+            w = wait[a]
+            if w["amt"] > small and i >= (plan["lag_due"] if kinds.get(a) in R.KR_LAG_KINDS else plan["due"]) and np.isfinite(row[a]) and can(a, d, "buy"):
+                acct.buy(a, w["amt"], row, rt, d)
+                w["amt"] = 0.0
+        if not plan["sells"] and all(w["amt"] <= small for w in wait.values()):
             plan = None
+
+    def waiting():
+        """연말 정산에 넘길 대기 돈. 새 계획이 아직 실행 전(연말 결정일)이면 옛 대기에서 남은 현금 전부를 대기 돈으로 본다."""
+        if plan is None:
+            return []
+        return [{"amt": max(0.0, bk.cash)}] if plan["buys"] is None else list(plan["buys"].values())
 
     n = len(W)
     row0, rt0 = px.iloc[0], float(rate.iloc[0])
     tw0, key0 = targets(prior)
     decide_plan.last = key0
-    plan = {"tw": tw0, "sell_due": 0, "buy_due": 0, "lag_due": 0, "sells": None, "buys": None}
+    plan = {"tw": tw0, "due": 0, "lag_due": 0, "sells": None, "buys": None}
     execute(0, W[0], row0, rt0)
     for i in range(1, n):
         d, row, rt = W[i], px.iloc[i], float(rate.iloc[i])
@@ -214,9 +218,9 @@ def equal_hold_window(ctx, var, scorer, start, end, rebal, *, costs=None, fee_ga
             break
         execute(i, d, row, rt)
         if d in rebal_days:
-            decide_plan(d, i, row, rt)
+            decide_plan(d, i)
         if d in yl:
-            acct.year_end(row, rt, d, list(plan["buys"].values()) if plan and plan["buys"] else ())     # 못 산 몫의 돈은 보유분처럼 비례로만 줄인다(전략 장부와 같음)
+            acct.year_end(row, rt, d, waiting())           # 대기 돈(실제로 든 현금만)은 보유분처럼 비례로만 줄인다(전략 장부와 같음)
     liq = acct.liquidation(px.iloc[-1], float(rate.iloc[-1]), W[-1])
     if trace is not None:
         trace.extend(acct.hh.trades)
