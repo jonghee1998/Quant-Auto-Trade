@@ -172,8 +172,8 @@ def equal_hold_window(ctx, var, scorer, start, end, rebal, *, costs=None, fee_ga
         if plan["sells"] is None:
             navv = acct.nav(row, rt)
             plan["sells"] = {a for a, q in bk.q.items() if acct.val(a, row, rt) * q > tw.get(a, 0.0) * navv * (1 + 1e-9) + 1e-6}
-            plan["buys"] = {a for a, w in tw.items()
-                            if w * navv - (acct.val(a, row, rt) * bk.q.get(a, 0.0)) > 1e-6 * max(navv, 1.0)}
+            gaps0 = {a: w * navv - (acct.val(a, row, rt) * bk.q.get(a, 0.0)) for a, w in tw.items()}
+            plan["buys"] = {a: {"amt": g} for a, g in gaps0.items() if g > 1e-6 * max(navv, 1.0)}      # 살 몫(남은 돈) — 돈이 모자라 덜 산 몫은 대기로 남는다
         for a in sorted(plan["sells"]):
             if a not in bk.q or not can(a, d, "sell"):
                 continue
@@ -184,19 +184,20 @@ def equal_hold_window(ctx, var, scorer, start, end, rebal, *, costs=None, fee_ga
                 acct.sell(a, row, rt, d, amt=acct.val(a, row, rt) * bk.q[a] - want)
             plan["sells"].discard(a)
         navv = acct.nav(row, rt)
-        gaps = {a: tw[a] * navv - (acct.val(a, row, rt) * bk.q.get(a, 0.0)) for a in sorted(plan["buys"])}
-        gaps = {a: g for a, g in gaps.items() if g > 1e-6 * max(navv, 1.0)}
-        plan["buys"] = set(gaps)
-        tot, need = sum(gaps.values()), {}
-        for a, g in gaps.items():
+        wait = plan["buys"]
+        tot, need = sum(w["amt"] for w in wait.values()), {}
+        for a in sorted(wait):
             due = plan["lag_due"] if kinds.get(a) in R.KR_LAG_KINDS else plan["buy_due"]
             if i >= due and np.isfinite(row[a]) and can(a, d, "buy"):
-                need[a] = g
-        if need:
-            k = min(1.0, bk.cash / tot)                       # 아직 못 산 종목 몫의 돈은 남겨 둔다
-            for a, g in need.items():
-                acct.buy(a, g * k, row, rt, d)
-                plan["buys"].discard(a)
+                need[a] = wait[a]
+        if need and tot > 0:
+            k = max(0.0, min(1.0, bk.cash / tot))             # 아직 못 산 종목 몫의 돈은 남겨 둔다
+            for a, w in need.items():
+                c0 = bk.cash
+                acct.buy(a, w["amt"] * k, row, rt, d)
+                w["amt"] -= c0 - bk.cash                       # 돈이 모자라 덜 산 몫은 매도가 풀려 돈이 들어오면 채운다
+                if w["amt"] <= 1e-6 * max(navv, 1.0) or not plan["sells"]:
+                    del wait[a]                                # 팔 종목이 다 끝났으면 모자란 몫(비용으로 줄어든 돈)을 더 채울 돈이 없다
         if not plan["sells"] and not plan["buys"]:
             plan = None
 
@@ -215,7 +216,7 @@ def equal_hold_window(ctx, var, scorer, start, end, rebal, *, costs=None, fee_ga
         if d in rebal_days:
             decide_plan(d, i, row, rt)
         if d in yl:
-            acct.year_end(row, rt, d)
+            acct.year_end(row, rt, d, list(plan["buys"].values()) if plan and plan["buys"] else ())     # 못 산 몫의 돈은 보유분처럼 비례로만 줄인다(전략 장부와 같음)
     liq = acct.liquidation(px.iloc[-1], float(rate.iloc[-1]), W[-1])
     if trace is not None:
         trace.extend(acct.hh.trades)
@@ -553,8 +554,9 @@ def run_oos(conn, store, spec, sha, code, out, log, *, bundle=None, years=None, 
     ro, kr_eff, ro_err = {}, None, {}                  # 보고만 오류는 따로 — 판정·종료 코드에 안 쓴다
     if tabs.get(("main", info.rep)):
         ro = report_only(ctx, sid, info, info.main, info.rep, tabs[("main", info.rep)], ro_err)
-        if sid == "TK_RULE_5" and tabs.get(("partner", info.rep)):
-            kr_eff = rule4_kr_effect(ctx, tabs[("partner", info.rep)], info.rep)
+    if sid == "TK_RULE_5":                      # 본판 성패와 상관없이 항상 남긴다. 한국 뺀 판이 없으면 '모름(오류 종류)'
+        less = tabs.get(("partner", info.rep))
+        kr_eff = rule4_kr_effect(ctx, less, info.rep) if less else {"mean": None, "n": 0, "error": errors.get(f"partner_{info.rep}", "Missing")}
     status = mix_status(ev, errors)
     cells = {}
     for (role, rebal), rows in tabs.items():

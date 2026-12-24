@@ -688,3 +688,109 @@ def test_no_real_data_names_in_public_outputs(tmp_path):
     logs = []
     rc, conn, store = run_one("TK_RULE_6", tmp_path, b, log=logs.append)
     assert not re.search(r"KS_\d|KE_\d", json.dumps(store.puts, ensure_ascii=False, default=str) + " ".join(logs))
+
+
+# ---------------------------------------------------------------- 막힌 매도 뒤 매수 대기(고루 들기, 2회차)
+def _leaving(b, n, cut="2004-06-30"):
+    """한국 ETF n개가 cut 뒤 첫 결정일부터 후보에서 빠진다(자격 잃음)."""
+    names = [f"KE_{i}" for i in range(n)]
+    b.elig_etf.memo.clear()
+    c = ts(cut)
+    b.elig_etf.fn = lambda x: names if x < c else []
+    return next(x for x in MD.decision_days(IDX) if x >= c)
+
+
+def _block_cols(b, cols, side, start, end):
+    tab = {s: pd.DataFrame(True, index=b.book.index, columns=b.book.columns) for s in ("buy", "sell")}
+    for sd in ([side] if side != "both" else ["buy", "sell"]):
+        tab[sd].loc[ts(start):ts(end), cols] = False
+    b.tradable = tab
+    return b
+
+
+def _amt(tr, tk, side, after=None):
+    return sum(t["krw"] for t in tr if t["ticker"] == tk and t["side"] == side and (after is None or t["date"] > after))
+
+
+def test_equal_hold_blocked_sell_then_unblocked_funds_new_entrant():
+    b = make_bundle(n_ke=1, ke_from="2004-01-02", flat=True)
+    dec = _first_dec(b)
+    _block(b, "UA", "sell", IDX[IDX.get_loc(dec) + 1], IDX[IDX.get_loc(dec) + 2])
+    tr = []
+    _eq(b, trace=tr)
+    assert _amt(tr, "KE_0", "buy") == pytest.approx(R.CAPITAL * 0.20)              # 막힌 매도 몫만큼 늦게라도 채워 1/5
+    assert _amt(tr, "UA", "sell", dec) == pytest.approx(R.CAPITAL * 0.05)
+    assert sum(t["krw"] for t in tr if t["side"] == "buy") == pytest.approx(sum(t["krw"] for t in tr if t["side"] == "sell") + R.CAPITAL)   # 현금이 남지 않음(첫날 1억... 자본 전액 매수 + 판 돈 전부 재투자)
+
+
+def test_equal_hold_kr_closed_day_after_decision_all_reach_equal_weight():
+    b = make_bundle(n_ke=4, ke_from="2002-01-02", flat=True)
+    dec = _leaving(b, 4)
+    d1 = IDX[IDX.get_loc(dec) + 1]
+    _block_cols(b, ["K", "KE_0", "KE_1", "KE_2", "KE_3"], "both", d1, d1)           # 한국 휴장
+    tr = []
+    _eq(b, trace=tr)
+    for tk in ("UA", "UB", "UC", "K"):
+        assert _amt(tr, tk, "buy", dec) == pytest.approx(R.CAPITAL * 0.125), tk       # 1/8 → 1/4
+    assert sum(_amt(tr, f"KE_{i}", "sell", dec) for i in range(4)) == pytest.approx(R.CAPITAL * 0.5)
+
+
+def test_equal_hold_partial_sell_block_fills_only_shortfall():
+    b = make_bundle(n_ke=4, ke_from="2002-01-02", flat=True)
+    dec = _leaving(b, 4)
+    _block(b, "KE_0", "sell", IDX[IDX.get_loc(dec) + 1], IDX[IDX.get_loc(dec) + 3])   # 하나만 사흘 하한가
+    tr = []
+    _eq(b, trace=tr)
+    for tk in ("UA", "UB", "UC", "K"):
+        assert _amt(tr, tk, "buy", dec) == pytest.approx(R.CAPITAL * 0.125), tk
+        assert len([t for t in tr if t["ticker"] == tk and t["side"] == "buy" and t["date"] > dec]) <= 2     # 먼저 부분, 나중에 모자란 몫
+    assert not [t for t in tr if t["ticker"] in ("UA", "UB", "UC") and t["side"] == "sell" and t["date"] > dec]
+
+
+def test_equal_hold_pending_buy_across_year_end_pays_tax_proportionally():
+    b = make_bundle(n_ke=4, ke_from="2002-01-02", us_drift=(0.003, 0.003, 0.003), k_drift=0.003)
+    dec = _leaving(b, 4, cut="2003-11-03")
+    assert dec.year == 2003 and dec.month == 11
+    ye = max(x for x in IDX if x.year == 2003)
+    _block(b, "UA", "buy", IDX[IDX.get_loc(dec) + 1], ts("2004-01-12"))              # 살 몫이 연말을 넘겨 대기
+    tr = []
+    _eq(b, trace=tr, costs=None, fee_gap=R.FEE_GAP)
+    assert [t for t in tr if t["side"] == "sell" and t["date"] == ye]                # 대기 돈을 비례로 내려 세금을 보유분에서도 마련
+    ua = [t for t in tr if t["ticker"] == "UA" and t["side"] == "buy" and t["date"] > ye]
+    assert ua and ua[0]["date"] >= ts("2004-01-12")
+
+
+def test_docs_state_kr_candidate_eligibility():
+    for f in ("docs/LAB_FORECAST.md", "docs/DATA_SOURCES.md"):
+        t = (ROOT / f).read_text(encoding="utf-8")
+        for s in ("상장 1년 이상", "5천만 원", "같은 기초지수", "환헤지", "시가총액 상위 200", "보통주", "상장폐지", "거래정지"):
+            assert s in t, (f, s)
+    assert "매수 대기" in (ROOT / "docs/LAB_FORECAST.md").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- TK_RULE_4 차이: 한 쪽이 실패해도 항목은 남는다
+def _fail_for(monkeypatch, pred):
+    real = MX.strategy_rows
+
+    def boom(ctx, var, rebal, **kw):
+        if pred(var, kw):
+            raise RuntimeError("가짜 오류")
+        return real(ctx, var, rebal, **kw)
+    monkeypatch.setattr(MX, "strategy_rows", boom)
+
+
+def test_rule4_kr_effect_kept_when_partner_fails(tmp_path, monkeypatch):
+    _fail_for(monkeypatch, lambda v, kw: v == info("TK_RULE_5").partner)
+    rc, conn, store = run_one("TK_RULE_5", tmp_path, make_bundle(n_ke=2))
+    js = store.puts["lab/track/TK_RULE_5/oos.json"]
+    assert js["rule4_kr_effect"] == {"mean": None, "n": 0, "error": "RuntimeError"}
+    assert "TK_RULE_4 한국 판의 넣은 − 뺀 차이 모름(RuntimeError)" in (tmp_path / "track-TK_RULE_5-oos.md").read_text(encoding="utf-8")
+    assert len(conn.lines()) == 4 and rc == TR.CALC_ERROR                            # 종료 코드는 한국 뺀 판 오류(기존 규칙)로만 3
+
+
+def test_rule4_kr_effect_computed_when_main_fails(tmp_path, monkeypatch):
+    _fail_for(monkeypatch, lambda v, kw: v == info("TK_RULE_5").main)
+    rc, conn, store = run_one("TK_RULE_5", tmp_path, make_bundle(n_ke=2))
+    js = store.puts["lab/track/TK_RULE_5/oos.json"]
+    assert js["rule4_kr_effect"]["mean"] is not None and js["rule4_kr_effect"]["n"] == 2 and js["rule4_kr_effect"]["error"] is None
+    assert "TK_RULE_4 한국 판의 넣은 − 뺀 차이" in (tmp_path / "track-TK_RULE_5-oos.md").read_text(encoding="utf-8")
