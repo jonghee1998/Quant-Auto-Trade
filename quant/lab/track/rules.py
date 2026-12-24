@@ -37,6 +37,7 @@ DISC_LAST_START_YEAR = 1997         # 탐색: 1999-12-31 안에 끝나는 마지
 US_CONFIRM_FIRST_YEAR = 2000        # 미국 확인: 2000년 이후 시작
 US_CONFIRM_LAST_START_YEAR = 2022   # 2025-06-30 안에 끝나는 마지막 시작 해
 KR_CONFIRM_FIRST_YEAR = 2002        # 한국 확인: 한국 자료가 2001-06부터라 2002년 이후 시작
+MIX_FIRST_YEAR = 2003               # 통합 바구니 판(#701) 확인: 시작 해 2003~2022(1년씩 20개), 한국 후보는 자료가 생긴 날부터
 
 # 자산 종류 → 세금 종류
 KINDS = ("spx", "bowl", "us_stock", "us_etf", "kr_foreign_etf", "kr_etf", "kr_stock")
@@ -47,6 +48,8 @@ TAX_CLASS = {
 }
 KRW_KINDS = frozenset({"kr_foreign_etf", "kr_etf", "kr_stock"})      # 원화로 사고파는 자산
 KR_SELL_KINDS = frozenset({"kr_stock"})                              # 거래세는 한국 주식만
+KR_LAG_KINDS = frozenset({"kr_etf", "kr_stock"})                     # 미국을 팔아 이것을 살 때 매수를 하루 늦춘다(통합 판, kr_buy_lag=1)
+KR_MARKET_KINDS = frozenset({"kr_etf", "kr_stock", "kr_foreign_etf"})  # 한국 시장에서 거래하는 자산(이 사이 갈아타기는 늦추지 않는다)
 FEE_GAP_KINDS = frozenset({"bowl", "us_etf", "kr_foreign_etf", "kr_etf"})  # 보수 차이는 SPX가 아닌 그릇·ETF
 SLEEVE_OF_KIND = {"bowl": "etf", "us_etf": "etf", "kr_foreign_etf": "etf", "kr_etf": "etf",
                   "us_stock": "stock", "kr_stock": "stock"}          # 묶음: ETF(그릇 포함) / 주식

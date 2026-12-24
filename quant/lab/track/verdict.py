@@ -133,3 +133,32 @@ def report(table, *, n_trials: int | None = None) -> dict:
         out["dsr_bar_overlap"] = safe(dsr_bar(n_trials, n_eff * R.WINDOW_YEARS))
     return out
 
+
+# ---------------------------------------------------------------- 통합 바구니(#701) 통과 기준 2~4 — 이 5개 테스트(TK_RULE_5~9)만 쓴다. 기존 14개 판정(judge_pass)은 그대로.
+
+def judge_mix(*, mean_diff, pair_mean, eq_mean, rand_p90, tax_mean, n_windows, expected, negative: bool = False) -> dict:
+    """통합 판 통과 판정(대표 판 하나로, 넷 모두). 정확히 0·구간 0개·계산 오류(NaN·None)·자료 대기는 통과 아님.
+    1. mean_diff = 20개 구간 (전략 세후 연율 − S&P 보유 세후 연율) 평균 > 0.
+    2. pair_mean = 같은 시작 해끼리 짝 차이 평균 > 0 (negative=True인 RULE_8은 < 0이 가설 맞음).
+    3. eq_mean = 후보 고루 들기 대비 평균 > 0 이고, mean_diff가 무작위 점수 맞수의 상위 10% 선(rand_p90)보다 높다.
+    4. tax_mean = 세금 중립 기준(bench_window_harvest) 대비 평균 > 0.
+    n_windows는 expected(만들어야 하는 구간 수)와 같아야 하고 0개면 안 된다."""
+    ok_n = (isinstance(n_windows, int) and not isinstance(n_windows, bool) and isinstance(expected, int)
+            and not isinstance(expected, bool) and expected > 0 and n_windows == expected)
+    c1 = ok_n and _pos(mean_diff)
+    c2 = ok_n and ((_num(pair_mean) and pair_mean < 0) if negative else _pos(pair_mean))
+    c3 = ok_n and _pos(eq_mean) and _num(rand_p90) and _num(mean_diff) and mean_diff > rand_p90
+    c4 = ok_n and _pos(tax_mean)
+    flags = {"c1": bool(c1), "c2": bool(c2), "c3": bool(c3), "c4": bool(c4)}
+    return {**flags, "pass": all(flags.values())}
+
+
+def nonoverlap_t(diffs_by_year: dict):
+    """보고만(#738 방식): 3년 구간이 안 겹치게 시작 해를 3년 간격으로 골라 평균의 t값. 표본이 3개 미만이거나 모르는 값이 있으면 None."""
+    ys = sorted(diffs_by_year)[::R.WINDOW_YEARS]
+    v = [diffs_by_year[y] for y in ys]
+    if len(v) < 3 or not all(_num(x) for x in v):
+        return None
+    m = sum(v) / len(v)
+    sd = math.sqrt(sum((x - m) ** 2 for x in v) / (len(v) - 1))
+    return None if not sd > 0 else float(m / (sd / math.sqrt(len(v))))
