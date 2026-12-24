@@ -1,0 +1,50 @@
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-orchestrator.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
+name: orchestrator
+
+on:
+  issues:
+    types: [labeled, closed]
+  issue_comment:
+    types: [created, edited]          # Codex edits its single summary comment when a review completes
+  workflow_run:
+    workflows: [ci, claude-work, claude-review]
+    types: [completed]
+  # pull_request_target 없음: 공개 저장소에서는 2026-12-02부터 GitHub이 막아 startup_failure만 남김.
+  # 최종 PR 반영은 아래 push(main)가, 반영 없이 닫힘은 순찰(schedule)이 챙긴다.
+  push:
+    branches: [main]                # any merge to main wakes the watchdog (GitHub drops schedules for hours)
+  schedule:
+    - cron: "7,27,47 * * * *"         # watchdog: missed events, Codex nudge, idle timeout, final merge (off :00/:20/:40, which GitHub drops under load)
+  repository_dispatch:
+    types: [orch-patrol]            # 2.26.0: 허브 지킴이(keeper.yml)가 20분마다 깨움 — GitHub cron이 하루 72번 중 1~3번만 돌던 것 보강
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "평가할 PR 번호 (비우면 전체 watchdog)"
+        required: false
+        type: string
+      review_run:
+        description: "이 평가를 깨운 claude-review run id (지난 요청의 실패인지 가리는 데 씀)"
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-orchestrator.yml@engine-stable
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+    secrets:
+      BOT_PAT: ${{ secrets.BOT_PAT }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}   # 엔진은 값을 쓰지 않고 있음/없음만 봄(설정 점검 G5)
+      CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+    with:
+      check_secrets: true
+      engine_ref: engine-stable
+      pr: ${{ inputs.pr }}
+      review_run: ${{ inputs.review_run }}
