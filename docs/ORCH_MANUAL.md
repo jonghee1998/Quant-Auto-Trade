@@ -72,7 +72,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 엔진 밖에서 Claude를 직접 부르는 워크플로(`brief`·`lab-fable`·`lab-idea`)는 단계마다 `CLAUDE_CODE_PROMPT_CACHE_TTL: 5m`·`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'`·`--tools`(허용한 도구와 Agent만)를 넣고, 바로 다음 두 단계에서 엔진 `tokens.mjs`로 사용량을 기록하고 올립니다(아티팩트 `orch-tokens_brief-write_…`·`orch-tokens_lab-…`). 빠지면 `tests/workflow-ai-cost.test.mjs`가 실패합니다.
 
-`lab-fable`의 판정 글 끝에는 '테스트별 최종 판정' 표가 있고, 글을 올리기 전에 `scripts/lab_verdicts.py check`가 표를 확인합니다(틀리면 글은 올리고 실행을 실패로 끝냄). `ingest`는 수집·요약 뒤에 `scripts/lab_verdicts.py save`로 새 판정을 DB `lab_verdicts`에 넣어, 떨어진 테스트가 실험실 화면의 유망에서 빠집니다(하루 두 번, AI 없음, 권한은 그대로 `contents: read`). 표가 틀린 판정 Issue가 있으면 `ingest`의 마지막 단계만 실패하고, 그 Issue의 표를 고치면 풀립니다. 새 기준 트랙 결과가 없던 실행이라 표가 필요 없는데 글에 TK_ 이름이 있어 걸린 것이면, 글에서 TK_를 빼면 풀립니다. 이 연결이 끊기거나 판정 지시의 표를 읽는 코드가 못 읽게 되면 `tests/lab-verdict-workflow.test.mjs`·`tests/test_lab_verdict_prompt.py`가 실패합니다.
+`lab-fable`의 판정 글 끝에는 '테스트별 최종 판정' 표가 있고, 글을 올리기 전에 `scripts/lab_verdicts.py check`가 표를 확인합니다(틀리면 글은 올리고 실행을 실패로 끝냄). `ingest`는 수집·요약 뒤에 `scripts/lab_verdicts.py save`로 새 판정을 DB `lab_verdicts`에 넣어, 떨어진 테스트가 실험실 화면의 유망에서 빠집니다(하루 두 번, AI 없음, 권한은 그대로 `contents: read`). 표가 틀린 판정 Issue가 있으면 `ingest`의 마지막 단계만 실패하고, 그 Issue의 표를 고치면 풀립니다. 새 기준 트랙 결과가 없던 실행의 글은 표가 없고, 올릴 때 TK_ 글자를 빼므로 걸리지 않습니다. 이미 저장된 줄은 Issue를 고쳐도 바뀌지 않습니다. 이 연결이 끊기거나 판정 지시의 표를 읽는 코드가 못 읽게 되면 `tests/lab-verdict-workflow.test.mjs`·`tests/test_lab_verdict_prompt.py`가 실패합니다.
 
 ## 보안 헤더 (2026-12-12)
 

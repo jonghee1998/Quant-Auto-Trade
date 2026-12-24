@@ -88,7 +88,7 @@ def post_shell() -> str:
 
 
 def run_post(tmp_path, report: str | None, results: list[str]):
-    """Post 단계를 그대로 돌린다. gh는 불린 인자만 적는 가짜."""
+    """Post 단계를 그대로 돌려 (종료 코드, 올라간 글 또는 None). gh는 불린 인자만 적는 가짜."""
     (tmp_path / ".orch").mkdir()
     (tmp_path / "lab-results" / "901").mkdir(parents=True)
     for name in results:
@@ -103,29 +103,46 @@ def run_post(tmp_path, report: str | None, results: list[str]):
     env = {"PATH": f"{fake}:{os.environ['PATH']}", "GH_LOG": str(tmp_path / "gh.log"), "GITHUB_REPOSITORY": "fake/fake", "RUNS": "901", "LC_ALL": "C.UTF-8"}
     r = subprocess.run(["bash", "-e", "-c", post_shell()], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     log = tmp_path / "gh.log"
-    return r.returncode, "issue create" in (log.read_text(encoding="utf-8") if log.exists() else "")
+    if "issue create" not in (log.read_text(encoding="utf-8") if log.exists() else ""):
+        return r.returncode, None
+    return r.returncode, (tmp_path / ".orch" / "issue.md").read_text(encoding="utf-8")
+
+
+def saved(body: str):
+    """올라간 글을 저장(ingest의 save)이 읽은 결과: (판정이 들어가는 테스트, 문제)."""
+    rows, problem = LV.issue_rows({"number": 9001, "user": {"login": LV.AUTHOR}, "body": body, "created_at": "2020-03-02T00:00:00Z"}, set())
+    return [r[0] for r in rows], problem
 
 
 GOOD = "결론: 없음\n## 실험별 판정\n| TK_ML_1 | 탈락 | 짐 |\n"
+TOLD = GOOD + written_as_told(FABLE) + "\n"
+ONE, TWO, OLD, GATES = ["track-TK_ML_1-oos.json"], ["track-TK_ML_1-oos.json", "track-TK_ML_2-disc.json"], ["forecast-dev.json"], ["track-gates.json"]
 
 
-@pytest.mark.parametrize("report, results, want", [
-    (GOOD + written_as_told(FABLE) + "\n", ["track-TK_ML_1-oos.json"], (0, True)),                 # 지시대로
-    (GOOD, ["track-TK_ML_1-oos.json"], (1, True)),                                                 # 표 없음 — 글은 올리고 실패
-    (GOOD + LV.HEADING + "\n", ["track-TK_ML_1-oos.json"], (1, True)),                             # 제목만
-    ("결론: 없음\n", ["forecast-dev.json"], (0, True)),                                            # 옛 방식 실험
-    ("결론: TK_ML_1과 비교하면 짐\n", ["forecast-dev.json"], (1, True)),                           # 표 없이 TK_ 이름만 — save와 같은 답
-    (None, ["track-TK_ML_1-oos.json"], (1, False)),                                                # 판정을 못 씀
+@pytest.mark.parametrize("report, results, code, tests, clean", [
+    (TOLD, ONE, 0, ["TK_ML_1"], True),                                              # 지시대로
+    (TOLD, TWO, 1, ["TK_ML_1"], True),                                              # 한 테스트가 빠짐 — 적힌 줄은 저장되고, 빠진 것은 올릴 때 알린다
+    (TOLD, [], 1, ["TK_ML_1"], True),                                               # 결과를 못 받음 — 확인할 수 없어 실패, 글은 그대로
+    (GOOD, ONE, 1, [], False),                                                      # 표 없음
+    (GOOD + LV.HEADING + "\n", ONE, 1, [], False),                                  # 제목만
+    ("결론: 없음\n", OLD, 0, [], True),                                             # 옛 방식 실험
+    ("결론: TK_ML_1과 비교하면 짐\n## 다음 라운드\n- ids=TK_GATES\n", OLD, 0, [], True),    # 옛 방식 글에 나온 TK_ 이름
+    ("결론: TK_GATES 관문에서 TK_ML_1 통과\n", GATES, 0, [], True),                  # 관문만 돈 실행
 ])
-def test_post_step(tmp_path, report, results, want):
-    assert run_post(tmp_path, report, results) == want
+def test_post_step_and_save(tmp_path, report, results, code, tests, clean):
+    got, body = run_post(tmp_path, report, results)
+    assert got == code
+    assert body is not None, "확인에 걸려도 글은 올린다"
+    found, problem = saved(body)
+    assert (found, problem is None) == (tests, clean)
+    if got == 0:
+        assert problem is None, "올릴 때 통과한 글은 저장 때도 문제가 없다"
 
 
-@pytest.mark.parametrize("report", [GOOD + written_as_told(FABLE), GOOD, "결론: 없음\n", "결론: TK_ML_1과 비교하면 짐\n", GOOD + LV.HEADING])
-def test_post_and_save_agree(tmp_path, report):
-    """올릴 때 통과한 글은 저장 때도 문제가 없고, 그 반대도 같다."""
-    results = ["track-TK_ML_1-oos.json"] if "## 실험별 판정" in report else ["forecast-dev.json"]
-    code, _ = run_post(tmp_path, report, results)
-    item = {"number": 9001, "user": {"login": LV.AUTHOR}, "body": report, "created_at": "2020-03-02T00:00:00Z"}
-    _, problem = LV.issue_rows(item, set())
-    assert (code == 0) == (problem is None)
+def test_post_without_report(tmp_path):
+    assert run_post(tmp_path, None, ONE) == (1, None)
+
+
+def test_post_keeps_track_report_as_written(tmp_path):
+    _, body = run_post(tmp_path, TOLD, ONE)
+    assert body.endswith(TOLD)

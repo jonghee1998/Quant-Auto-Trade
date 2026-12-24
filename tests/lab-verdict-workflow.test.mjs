@@ -19,6 +19,10 @@ export function linkProblems(fable, ingest) {
   const post = judge.split(/^      - name: Post$/m)[1] ?? '';
   const at = ['bad=0; python3 scripts/lab_verdicts.py check .orch/LAB_JUDGE.md lab-results || bad=1', 'gh issue create ', 'if [ "$bad" != 0 ]; then'].map((s) => post.indexOf(s));
   if (at.some((i) => i < 0) || at[0] > at[1] || at[1] > at[2] || !/if \[ "\$bad" != 0 \]; then .*exit 1; fi/.test(post)) out.push('판정 글을 올리는 단계가 표를 확인하지 않음');
+  // 단계나 작업에 continue-on-error가 붙으면 실패가 초록으로 숨는다(AI·사용량 기록 단계의 것은 원래 있는 것이라 보지 않는다)
+  const jobHead = (yml, job) => yml.split(new RegExp(`^  ${job}:$`, 'm'))[1]?.split(/^    steps:$/m)[0] ?? 'continue-on-error';
+  if ([post, jobHead(fable, 'judge')].some((s) => s.includes('continue-on-error'))) out.push('판정 표 확인 실패를 숨김');
+  if (jobHead(ingest, 'ingest').includes('continue-on-error')) out.push('수집 작업의 실패를 숨김');
   const steps = ingest.split(/^(?=      - )/m);
   const find = (s) => steps.findIndex((x) => x.includes(s));
   const [migrate, collect, snap, save] = ['db/migrations/*.sql', 'python -m quant.ingest.run', 'python -m quant.snapshot', 'python scripts/lab_verdicts.py save'].map(find);
@@ -59,6 +63,9 @@ test('끊긴 모양을 실제로 잡는다', () => {
   bad(FABLE, cut(INGEST, '        if: ${{ !cancelled() }}\n        env:\n          DATABASE_URL: ${{ secrets.DATABASE_URL }}\n          GH_TOKEN', '        env:\n          DATABASE_URL: ${{ secrets.DATABASE_URL }}\n          GH_TOKEN'), /건너뜀/);
   bad(FABLE, cut(INGEST, '        run: python scripts/lab_verdicts.py save', '        continue-on-error: true\n        run: python scripts/lab_verdicts.py save'), /숨김/);
   bad(FABLE, cut(INGEST, 'python scripts/lab_verdicts.py save', 'python scripts/lab_verdicts.py save || true'), /숨김/);
+  bad(cut(FABLE, '      - name: Post\n', '      - name: Post\n        continue-on-error: true\n'), INGEST, /확인 실패를 숨김/);
+  bad(cut(FABLE, '  judge:\n', '  judge:\n    continue-on-error: true\n'), INGEST, /확인 실패를 숨김/);
+  bad(FABLE, cut(INGEST, '  ingest:\n', '  ingest:\n    continue-on-error: true\n'), /수집 작업의 실패를 숨김/);
   const step = INGEST.slice(INGEST.indexOf('      - name: 실험실 판정 기록'));
   bad(FABLE, cut(cut(INGEST, step), '      - name: Collect', `${step}      - name: Collect`), /뒤가 아님/);
 });
