@@ -55,3 +55,10 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m quant.snapshot
+      # 판정 Issue(lab:judgment)의 '테스트별 최종 판정' 표를 DB lab_verdicts에 넣는다 — 떨어진 실험은 실험실 화면의 유망에서 빠진다. AI 없음, 이미 있는 줄은 고치지 않는다.
+      - name: 실험실 판정 기록 (DB가 있을 때만)
+        if: ${{ !cancelled() }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/lab_verdicts.py save

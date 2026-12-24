@@ -80,6 +80,13 @@ jobs:
             - docs/LAB_RESULTS.md 판단에 동의/반대
             ## 다음 라운드
             - 가설 3~10개(우선순위, 왜), 검증 구간에 올릴 것, 홀드아웃은 아직인지
+            ## 테스트별 최종 판정
+            | 테스트 | 판정 | 이유 |
+            |---|---|---|
+            (이 표는 코드가 읽어 DB와 실험실 화면에 넣는다. 제목·머리줄·구분줄은 위 글자 그대로 쓰고, 그 아래에 lab-results/ 파일 이름에 있는 TK_ 테스트마다 정확히 한 줄: `| TK_ML_1 | 탈락 | 짧은 이유 |`.
+            테스트 칸은 백틱·굵게 없이 id만. 판정 칸은 후보·보류·탈락·판정 불가 중 하나만, 다른 글자·굵게 없이. 이유 칸은 비우지 않고, 막대 글자(|)는 쓰지 않는다.
+            위 '실험별 판정'과 같은 뜻이어야 한다. 한 테스트 안에서 판마다 갈리면 후보인 판이 있으면 후보, 없고 보류인 판이 있으면 보류, 모든 판이 탈락일 때만 탈락. 결과가 없거나 못 쟀으면 판정 불가.
+            표 뒤에는 아무것도 쓰지 않는다. lab-results/에 TK_ 결과가 하나도 없으면 이 제목과 표를 아예 쓰지 않는다)
           claude_args: >-
             --max-turns 80
             ${{ steps.gate.outputs.args }}
@@ -107,8 +114,12 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/labels" -f name=lab:judgment -f color=5319e7 -f description='Fable 실험 판정' >/dev/null 2>&1 || true
           if [ ! -s .orch/LAB_JUDGE.md ]; then echo "판정을 쓰지 못함(한도·오류)"; exit 1; fi
+          # 새 기준 트랙 결과가 없는 실행의 글에는 표가 없다. TK_ 글자가 남으면 저장(ingest의 save)이 '표 빠짐'으로 보므로 여기서 뺀다(TK_ML_1 → ML_1)
+          if [ -n "$(find lab-results -type f)" ] && [ -z "$(find lab-results -name 'track-TK_*-disc.json' -o -name 'track-TK_*-oos.json')" ]; then sed -i 's/TK_//g' .orch/LAB_JUDGE.md; fi
+          bad=0; python3 scripts/lab_verdicts.py check .orch/LAB_JUDGE.md lab-results || bad=1   # 확인에 걸려도 판정 글은 올리고, 끝에서 실패로 알린다
           { echo "### Fable 판정 · lab-forecast 실행 $RUNS"; echo; cat .orch/LAB_JUDGE.md; } > .orch/issue.md
           gh issue create --repo "$GITHUB_REPOSITORY" --title "실험실 판정 $(date -u +%F) · 실행 $RUNS" --label lab:judgment --body-file .orch/issue.md
+          if [ "$bad" != 0 ]; then echo "::error::판정 표 확인 실패 — 이유는 이 단계 로그의 앞쪽에 있다. 빠진 테스트는 위 Issue의 표에 줄을 더하고, 틀린 줄은 바로잡는다. 맞게 적힌 줄은 DB에 들어갈 수 있으니 바꾸지 않는다"; exit 1; fi
 
   design:
     if: github.event_name == 'workflow_dispatch' && inputs.task == 'design'
