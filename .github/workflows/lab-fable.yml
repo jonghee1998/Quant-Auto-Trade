@@ -82,9 +82,11 @@ jobs:
             - 가설 3~10개(우선순위, 왜), 검증 구간에 올릴 것, 홀드아웃은 아직인지
             ## 테스트별 최종 판정
             | 테스트 | 판정 | 이유 |
-            (이 표는 코드가 읽어 DB와 실험실 화면에 넣는다. lab-results/ 파일 이름에 있는 TK_ 테스트마다 정확히 한 줄: `| TK_ML_1 | 탈락 | 짧은 이유 |`.
-            판정 칸은 후보·보류·탈락·판정 불가 중 하나만, 다른 글자·굵게 없이. 위 '실험별 판정'과 같은 뜻이어야 한다. 한 테스트 안에서 판마다 갈리면
-            후보인 판이 있으면 후보, 없고 보류인 판이 있으면 보류, 모든 판이 탈락일 때만 탈락. 결과가 없거나 못 쟀으면 판정 불가. TK_ 결과가 없으면 이 표를 쓰지 않는다)
+            |---|---|---|
+            (이 표는 코드가 읽어 DB와 실험실 화면에 넣는다. 제목·머리줄·구분줄은 위 글자 그대로 쓰고, 그 아래에 lab-results/ 파일 이름에 있는 TK_ 테스트마다 정확히 한 줄: `| TK_ML_1 | 탈락 | 짧은 이유 |`.
+            테스트 칸은 백틱·굵게 없이 id만. 판정 칸은 후보·보류·탈락·판정 불가 중 하나만, 다른 글자·굵게 없이. 이유 칸은 비우지 않고, 막대 글자(|)는 쓰지 않는다.
+            위 '실험별 판정'과 같은 뜻이어야 한다. 한 테스트 안에서 판마다 갈리면 후보인 판이 있으면 후보, 없고 보류인 판이 있으면 보류, 모든 판이 탈락일 때만 탈락. 결과가 없거나 못 쟀으면 판정 불가.
+            표 뒤에는 아무것도 쓰지 않는다. lab-results/에 TK_ 결과가 하나도 없으면 이 제목과 표를 아예 쓰지 않고, 글 전체에서 테스트 이름의 TK_를 빼고 적는다(ML_1처럼))
           claude_args: >-
             --max-turns 80
             ${{ steps.gate.outputs.args }}
@@ -113,9 +115,11 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/labels" -f name=lab:judgment -f color=5319e7 -f description='Fable 실험 판정' >/dev/null 2>&1 || true
           if [ ! -s .orch/LAB_JUDGE.md ]; then echo "판정을 쓰지 못함(한도·오류)"; exit 1; fi
           bad=0; python3 scripts/lab_verdicts.py check .orch/LAB_JUDGE.md lab-results || bad=1   # 판정 글은 표가 틀려도 올리고, 끝에서 실패로 알린다
+          # 저장(ingest의 save)과 같은 답: 표 없이 TK_ 이름만 있는 글은 저장 때 문제로 본다
+          if grep -q 'TK_' .orch/LAB_JUDGE.md && ! grep -qE '^[[:space:]]*## 테스트별 최종 판정[[:space:]]*$' .orch/LAB_JUDGE.md; then echo "TK_ 이름이 있는데 판정 표가 없음"; bad=1; fi
           { echo "### Fable 판정 · lab-forecast 실행 $RUNS"; echo; cat .orch/LAB_JUDGE.md; } > .orch/issue.md
           gh issue create --repo "$GITHUB_REPOSITORY" --title "실험실 판정 $(date -u +%F) · 실행 $RUNS" --label lab:judgment --body-file .orch/issue.md
-          if [ "$bad" != 0 ]; then echo "::error::'테스트별 최종 판정' 표가 빠졌거나 틀려 DB에 기록되지 않는다 — 위 Issue의 표를 고친다"; exit 1; fi
+          if [ "$bad" != 0 ]; then echo "::error::'테스트별 최종 판정' 표가 빠졌거나 틀려 DB에 기록되지 않는다 — 위 Issue를 고친다(표를 바로잡거나, TK_ 결과가 없던 실행이면 글에서 TK_를 뺀다)"; exit 1; fi
 
   design:
     if: github.event_name == 'workflow_dispatch' && inputs.task == 'design'
