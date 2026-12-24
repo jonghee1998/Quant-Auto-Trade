@@ -20,8 +20,9 @@ export default async function Today() {
   const SIG = d.signals;
   const [HEAD, ...REST] = sentences(AI.today ? AI.today.what : SUMMARY); // 첫 문장만 크게, 나머지는 본문으로
   const TOP = QUOTES.filter((q) => q.change != null).slice(0, 3); // 브리핑 아래 한 줄: 맨 위 지표 3개의 오늘 변화
-  const state = briefState(d.asOf, Date.now());
-  const W = briefWords(state);
+  const nowMs = Date.now();
+  const state = briefState(d.asOf, nowMs);
+  const W = briefWords(state, d.asOf, nowMs);
   return (
     <main className="page">
       <div className="head">
@@ -115,7 +116,7 @@ export default async function Today() {
             </Link>
           );
         })}
-        <div className="muted" style={{ padding: '8px 0 10px', borderTop: '1px solid var(--line)' }}>{changeNote(state, QUOTES.filter((q) => !q.searchOnly && q.change != null).map((q) => quoteDay(q.date, d.asOf)))} 평소의 2배 넘게 움직이면 표시해요.</div>
+        <div className="muted" style={{ padding: '8px 0 10px', borderTop: '1px solid var(--line)' }}>{changeNote(state, QUOTES.filter((q) => !q.searchOnly && q.change != null).map((q) => quoteDay(q.date, d.asOf)), d.asOf, nowMs)} 평소의 2배 넘게 움직이면 표시해요.</div>
       </section>
       {AI.market && (
         <section className="card">
