@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { stoppedSources, buildSources } from '../lib/streak.ts';
-import { STALE_WEEKDAYS } from '../lib/briefAge.ts';
+import { STALE_WEEKDAYS, briefState } from '../lib/briefAge.ts';
 
 const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 
@@ -48,8 +48,19 @@ test('data 화면 원문: 멈춘 소스·화면 데이터 멈춤 표시', () => 
   assert.ok(at < page.indexOf('<h2>지표 최신 날짜</h2>'));
 });
 
+test('data 화면 원문: briefDate null도 확인 못 함 태그', () => {
+  const now = Date.UTC(2030, 0, 20, 12, 0, 0);
+  assert.equal(briefState(null, now), 'unknown');
+  assert.equal(briefState('', now), 'unknown');
+  assert.equal(briefState('2031-01-01', now), 'unknown');
+  assert.equal(briefState('2030-01-01', now), 'stale');
+  const page = read('../app/data/page.tsx');
+  assert.ok(!page.includes('s.briefDate && briefState'));
+});
+
 test('DATA_SOURCES 문서가 stoppedSources와 평일 수를 적는다', () => {
   const doc = read('../docs/DATA_SOURCES.md');
+  assert.ok(doc.includes('캐시(메모리 1분·공유 캐시 10분)에 담지 않고 화면이 요청마다 계산한다'));
   const from = doc.indexOf('## 수집 연속 판정');
   assert.ok(from >= 0);
   const rest = doc.slice(from + 3);
