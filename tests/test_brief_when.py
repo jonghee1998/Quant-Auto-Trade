@@ -278,12 +278,38 @@ def test_after_base_korean_quote_today_word():
     ev = [{"type": "뉴스", "label": "가짜통신: 합성 기사", "url": URL, "date": "2030-12-19"}]
     mk = lambda text, line="오른 이유": {"korea": {"line": line, "text": text, "date": "2030-12-19", "move": "up", "evidence": ev}}      # noqa: E731
     skipped: list = []
-    assert B._quote_why(mk("오늘 외국인이 샀어요"), inp, skipped) == {} and skipped == ["korea: 지난 값을 오늘이라 함"]
+    assert B._quote_why(mk("오늘 외국인이 샀어요"), inp, skipped) == {} and skipped == ["korea: '오늘'이라고 씀"]
     assert B._quote_why(mk("외국인이 샀어요", line="오늘 오른 이유"), inp, []) == {}                 # line에 있어도 버려진다
     assert set(B._quote_why(mk("12월 19일 외국인이 샀어요"), inp, [])) == {"korea"}              # 'M월 D일'로 쓰면 남는다
-    same = {**inp, "quotes": [{"id": "korea", "date": "2030-12-18", "change": 1.0}]}             # 기준일과 같으면 '오늘'이 있어도 남는다
+    same = {**inp, "quotes": [{"id": "korea", "date": "2030-12-18", "change": 1.0}]}             # 기준일과 같아도 글은 다음 날 아침에 읽히므로 버려진다
     out = {"korea": {**mk("오늘 외국인이 샀어요")["korea"], "date": "2030-12-18", "evidence": [{**ev[0], "date": "2030-12-18"}]}}
-    assert set(B._quote_why(out, same, [])) == {"korea"}
+    assert B._quote_why(out, same, []) == {}
+
+
+def test_today_word_is_rejected_even_on_the_base_day():
+    inp = {"date": "2030-12-18", "writtenOn": "2030-12-19", "quotes": [{"id": "korea", "date": "2030-12-18", "change": 1.0}], "news": []}
+    ev = [{"type": "뉴스", "label": "가짜통신: 합성 기사", "url": URL, "date": "2030-12-18"}]
+    mk = lambda text, line="오른 이유": {"korea": {"line": line, "text": text, "date": "2030-12-18", "move": "up", "evidence": ev}}      # noqa: E731
+    for out in (mk("오늘 외국인이 샀어요"), mk("외국인이 샀어요", line="오늘 오른 이유")):
+        skipped: list = []
+        assert B._quote_why(out, inp, skipped) == {} and skipped == ["korea: '오늘'이라고 씀"]
+    assert set(B._quote_why(mk("12월 18일 외국인이 샀어요"), inp, [])) == {"korea"}
+    assert set(B._quote_why(mk("어제 간밤 외국인이 샀어요"), inp, [])) == {"korea"}              # 다른 낱말(어제·간밤)은 검사하지 않는다
+
+
+def test_basis_of_ecb_only_for_usdkrw_with_ecb_source():
+    from quant.brief import when as W
+    ecb = W.basis_of({"id": "usdkrw", "source": "ecb"})
+    assert ecb.startswith("유럽중앙은행 기준환율로 계산한 원/달러") and "서울 외환시장 오후 3시 30분 종가" in ecb
+    plain = W.QUOTE_INFO["usdkrw"]["basis"]
+    for q in ({"id": "usdkrw"}, {"id": "usdkrw", "source": "fred"}, {"id": "usdkrw", "source": 5}, {"id": "usdkrw", "source": []},
+              {"id": "usdkrw", "source": None}, {"id": "usdkrw", "source": "ECB"}):
+        assert W.basis_of(q) == plain, q
+    assert W.basis_of({"id": "spx", "source": "ecb"}) == W.QUOTE_INFO["spx"]["basis"]
+    assert W.basis_of({"id": "nope", "source": "ecb"}) is None and W.basis_of(None) is None
+    from quant.brief.run import _with_basis
+    got = _with_basis([{"id": "usdkrw", "source": "ecb", "date": "2030-12-18"}, {"id": "usdkrw", "source": "fred"}, {"id": "spx", "source": "ecb"}, 5])
+    assert got[0]["basis"] == ecb and got[1]["basis"] == plain and got[2]["basis"] == W.QUOTE_INFO["spx"]["basis"] and got[3] == 5
 
 
 def test_evidence_label_dates():
@@ -385,6 +411,15 @@ def test_moved_with_all_quotes_and_waiting_values():
 
 
 # ---------------------------------------------------------------- docs/BRIEF.md
+def test_brief_md_says_events_and_today_rules():
+    text = (ROOT / "docs" / "BRIEF.md").read_text()
+    assert B.rules_version(text) == "e57d1c1570a4"                                          # '뉴스 점수' 절은 그대로
+    for phrase in ("다음 날 아침에 읽힌다", "이틀 뒤까지", "'오늘'·'어제'·'간밤'", "입력 `date`에 시장을 움직인", "사건 날 기사를 먼저", "원/달러는 보통 하루 안쪽"):
+        assert phrase in text, phrase
+    assert "오늘 시장을 움직인" not in text and "원/달러·달러 지수는 한 주 치가 한꺼번에" not in text
+    assert "값 날짜가 입력 `date`와 다르면(앞이든" not in text and "값 날짜가 입력 `date`와 다른데 `line`" not in text
+
+
 def test_brief_md_documents_the_checks():
     text = (ROOT / "docs" / "BRIEF.md").read_text()
     assert B.rules_version(text) == "e57d1c1570a4"

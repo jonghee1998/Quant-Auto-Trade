@@ -3,21 +3,26 @@
 후보 날짜는 숫자로 고른다(quant/events.py → item_detail Q:<지표>.events). 여기서는
 ① 아직 설명이 없는 후보만 골라 AI 입력을 만들고(build_input),
 ② AI가 쓴 설명을 검사해 market_events 줄로 바꾼다(check_events).
-같은 묶음(미국 증시·한국 증시·환율·구리·미국 금리와 달러·유가)에서 7일 안의 후보는 사건 하나로 찾는다.
+같은 묶음(미국 증시·한국 증시·환율·구리·미국 금리와 달러·유가)에서 대표 날짜 2일 안의 후보만 사건 하나로 묻는다(이미 있는 줄을
+고쳐 쓰는 사건에는 그 줄의 설명에만 기대던 후보가 7일 안이면 이틀보다 멀어도 함께 넣는다 — 새 결과에 말없이 깨지지 않게).
+설명이 그 사건의 것인지는 `row_fits` 하나로 정한다(lib/eventMarks.ts `rowFits`와 같은 규칙, 공용 예시 tests/fixtures/event_fit_cases.json):
+줄 날짜가 7일 안이고, 찾은 설명은 사건 날부터 이틀 뒤까지의 기사가 하나는 있어야 하고, 못 찾음은 찾아본 기간이 사건 구간을 덮어야 한다.
 이 기록은 화면 설명용이다. 백테스트·신호 입력으로 쓰지 않는다.
 """
 from __future__ import annotations
 
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from ..events import GROUP_NAME, is_stock
 from . import when as W
 from .core import KR_SOURCES, BriefError, _list, _s, _url, cluster_news
 
-NEAR = 7          # 같은 묶음에서 이 일수 안의 후보·기록은 같은 사건
+NEAR = 7          # 설명 줄 날짜와 후보 날짜가 이 일수 안이어야 그 설명을 붙일 수 있다
+GROUP_NEAR = 2  # 같은 묶음에서 대표 날짜와 이 일수 안인 후보만 사건 하나로 묻는다
+SOURCE_AFTER = 2  # 찾은 설명은 사건 구간 끝 이 일수 뒤까지의 기사가 하나는 있어야 한다
 RETRY_AFTER = 7   # 이유를 못 찾은 사건은 7일 뒤 한 번 더 찾는다
 MAX_TRIES = 2
 CAP = 15          # 하루에 찾는 사건 수(처음 며칠은 밀린 1년치를 나눠 찾는다)
@@ -40,10 +45,56 @@ def _d(v) -> date:
     return v if isinstance(v, date) else date.fromisoformat(str(v)[:10])
 
 
-def _covered(rows: list[dict], d: date, day: date) -> dict | None:
-    """d 근처(7일)의 기존 기록. 찾았거나, 못 찾았지만 다시 찾을 때가 아니면 '덮였다'."""
-    near = [r for r in rows if abs((_d(r["date"]) - d).days) <= NEAR]
-    return min(near, key=lambda r: abs((_d(r["date"]) - d).days)) if near else None
+def _ymd10(v: Any) -> date | None:
+    """날짜는 앞 10글자 'YYYY-MM-DD'만 읽는다. 못 읽으면 None."""
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    return W.ymd(v[:10]) if isinstance(v, str) else None
+
+
+def cand_span(cand: Any) -> tuple[date, date] | None:
+    """후보의 구간: [start가 있으면 start, 없으면 date ~ end가 있으면 end, 없으면 date]. 날짜를 못 읽으면 None."""
+    if not isinstance(cand, dict):
+        return None
+    d = _ymd10(cand.get("date"))
+    if d is None:
+        return None
+    return _ymd10(cand.get("start")) or d, _ymd10(cand.get("end")) or d
+
+
+def sources_fit(sources: Any, cand: Any) -> bool:
+    """근거 기사 목록(목록 또는 JSON 글자) 가운데 기사 날짜가 [구간 시작, 구간 끝 + 2일] 안인 것이 하나라도 있나.
+    목록이 아니거나 날짜를 하나도 못 읽으면 False(모름을 '맞음'으로 치지 않는다)."""
+    span, src = cand_span(cand), _loose(sources)
+    if span is None or not isinstance(src, list):
+        return False
+    lo, hi = span[0], span[1] + timedelta(days=SOURCE_AFTER)
+    return any((d := _ymd10(s.get("date"))) is not None and lo <= d <= hi for s in src if isinstance(s, dict))
+
+
+def row_fits(row: Any, cand: Any) -> bool:
+    """market_events 줄이 그 후보의 설명인가(화면 lib/eventMarks.ts rowFits와 같은 규칙).
+    줄 날짜가 후보 date와 NEAR(7일) 이내여야 한다. found: 사건 날부터 이틀 뒤까지의 기사가 하나는 있어야 한다.
+    none: 찾아본 기간(win_from~win_to)이 구간 전체를 덮어야 한다(기간이 없는 옛 줄은 7일 안이면 맞음)."""
+    span = cand_span(cand)
+    rd = _ymd10(row.get("date")) if isinstance(row, dict) else None
+    if span is None or rd is None or abs((rd - _ymd10(cand["date"])).days) > NEAR:
+        return False
+    if row.get("status") == "found":
+        return sources_fit(row.get("sources"), cand)
+    if row.get("status") == "none":
+        wf, wt = _ymd10(row.get("win_from")), _ymd10(row.get("win_to"))
+        return True if wf is None or wt is None else wf <= span[0] and span[1] <= wt
+    return False
+
+
+def _covered(rows: list[dict], cand: dict) -> dict | None:
+    """후보에 맞는 기존 줄(row_fits) 가운데 날짜가 가장 가까운 것, 같으면 목록에서 앞의 것."""
+    fit = [r for r in rows if row_fits(r, cand)]
+    d = _ymd10(cand["date"])
+    return min(fit, key=lambda r: abs((_ymd10(r["date"]) - d).days)) if fit else None
 
 
 def _due(row: dict, day: date) -> bool:
@@ -61,21 +112,23 @@ def _short(row: dict, e: dict, day: date) -> bool:
 
 
 def _group(cands: list[dict]) -> list[tuple[date, dict | None, list[dict]]]:
-    """같은 묶음 후보를 사건으로 묶는다. 대표 날짜(다시 찾는 기록의 날짜, 없으면 배수 큰 날)에서 7일 안의 후보만
-    한 사건이 된다 — 이어지는 사슬로 묶으면 대표에서 7일 넘게 떨어진 후보가 생겨, 화면(±7일로 맞춤)에서
-    설명을 못 붙이고 다음 날 또 묻게 된다."""
+    """같은 묶음 후보를 사건으로 묶는다. 대표 날짜(다시 찾는 줄의 날짜, 없으면 배수 큰 날)에서 GROUP_NEAR(2일) 안의 후보만
+    한 사건이다. 다시 찾을 줄의 날짜가 후보 date와 2일 이내여야 그 줄을 대표로(같은 줄을 고쳐 쓴다) 삼고, 더 멀면 그 후보는
+    새 사건으로 자기 날짜를 대표로 묻는다 — 멀리 있는 후보까지 한 번에 묻다가 사건 날 기사가 없는 설명이 붙는 것을 막는다."""
+    def redo(c: dict) -> dict | None:
+        r = c["_retry"]
+        return r if r is not None and abs((_d(r["date"]) - _d(c["date"])).days) <= GROUP_NEAR else None
+
     rest, out = list(cands), []
     while rest:
-        retried = [c for c in rest if c["_retry"] is not None]
+        retried = [c for c in rest if redo(c) is not None]
         if retried:
-            retry = retried[0]["_retry"]
+            retry = redo(retried[0])
             key = _d(retry["date"])
         else:
             retry = None
             key = _d(max(rest, key=lambda c: (c.get("ratio") or 0, c["date"]))["date"])
-        g = [c for c in rest if abs((_d(c["date"]) - key).days) <= NEAR and (c["_retry"] is None or c["_retry"] is retry)]
-        if not g:                     # 다시 찾는 기록에서 7일 밖으로 밀린 후보(있을 수 없지만 무한 반복 방지)
-            g = [retried[0]]
+        g = [c for c in rest if abs((_d(c["date"]) - key).days) <= GROUP_NEAR and (redo(c) is None or redo(c) is retry)]
         rest = [c for c in rest if all(c is not m for m in g)]
         out.append((key, retry, sorted(g, key=lambda c: c["date"])))
     return out
@@ -84,36 +137,48 @@ def _group(cands: list[dict]) -> list[tuple[date, dict | None, list[dict]]]:
 def pending(details: dict[str, dict], existing: list[dict], day, names: dict[str, str] | None = None,
             cap: int | None = CAP) -> list[dict]:
     """설명이 필요한 사건 묶음(최근 날짜 먼저, 최대 cap개 — None이면 밀린 것 전부, 관리자 화면의 남은 수에 쓴다).
-    details: {지표 id: {"events": [...], "group": "us"}}, existing: market_events 줄(date, grp, status, tries, last_try)."""
+    details: {지표 id: {"events": [...], "group": "us"}}, existing: market_events 줄(date, grp, status, tries, last_try, win_from, win_to, sources).
+    사건의 날짜(대표)에 이미 줄이 있으면 저장이 그 줄을 고쳐 쓴다 — 그 줄에만 기대던 후보(가장 가까운 맞는 줄이 그 줄이고 이번에
+    따로 묻지 않는 후보)를 함께 넣어 새 결과에 말없이 깨지지 않게 한다. 대표 날짜의 옛 found 줄이 맞지 않는 새 사건은 replace: true."""
     day = _d(day)
     names = names or {}
     by_grp: dict[str, list[dict]] = {}
-    for r in existing:
+    for r in sorted(existing, key=lambda r: _ymd10(r["date"]) or date.min, reverse=True):   # 화면(lib/events.ts)과 같은 date desc — 거리가 같으면 늦은 줄
         by_grp.setdefault(r["grp"], []).append(r)
+    everyone: dict[str, list[dict]] = {}     # 묶음별 물을 수 있는 후보 전부(show, 1년 안, 브리프 날짜 전)
     todo: dict[str, list[dict]] = {}
     for qid, det in details.items():
         grp = (det or {}).get("group")
         if grp not in GROUP_NAME and not is_stock(grp):
             continue
+        rows = by_grp.get(grp, [])
         for e in det.get("events") or []:
             d = _d(e["date"])
             if not e.get("show") or d >= day or d < day - timedelta(days=365):
                 continue          # 오늘 것은 내일(그날 '오늘 왜'가 저장된 뒤) 찾는다
-            row = _covered(by_grp.get(grp, []), d, day)
-            if row is not None and not _due(row, day) and not _short(row, e, day):
-                continue
-            todo.setdefault(grp, []).append({**e, "id": qid, "name": names.get(qid, qid), "_retry": row})
+            row = _covered(rows, e)
+            c = {**e, "id": qid, "name": names.get(qid, qid), "_retry": row, "_cover": row}
+            everyone.setdefault(grp, []).append(c)
+            if row is None or _due(row, day) or _short(row, e, day):
+                todo.setdefault(grp, []).append(c)
     out = []
     for grp, cands in todo.items():
+        rows, asked = by_grp.get(grp, []), {id(c) for c in cands}
         for key, retry, g in _group(cands):
-            first = min(_d(c.get("start") or c["date"]) for c in g)
-            last = max(_d(c.get("end") or c["date"]) for c in g)   # 몇 주 급변은 끝난 날까지
+            at_key = next((r for r in rows if _d(r["date"]) == key), None)
+            lean = [c for c in everyone[grp] if at_key is not None and id(c) not in asked and c["_cover"] is at_key]
+            both = sorted(g + lean, key=lambda c: c["date"])
+            first = min(_d(c.get("start") or c["date"]) for c in both)
+            last = max(_d(c.get("end") or c["date"]) for c in both)   # 몇 주 급변은 끝난 날까지
             ind = [{k: c.get(k) for k in ("id", "name", "date", "kind", "change", "ratio", "value", "start", "end", "extreme", "diff") if c.get(k) is not None}
-                   for c in g]
-            out.append({"date": key.isoformat(), "group": grp, "groupName": GROUP_NAME.get(grp) or names.get(grp, grp),
-                        "retry": retry is not None,
-                        "window": {"from": (first - timedelta(days=BEFORE)).isoformat(), "to": min(last + timedelta(days=AFTER), day).isoformat()},
-                        "indicators": ind})
+                   for c in both]
+            ev = {"date": key.isoformat(), "group": grp, "groupName": GROUP_NAME.get(grp) or names.get(grp, grp),
+                  "retry": retry is not None,
+                  "window": {"from": (first - timedelta(days=BEFORE)).isoformat(), "to": min(last + timedelta(days=AFTER), day).isoformat()},
+                  "indicators": ind}
+            if retry is None and at_key is not None and at_key["status"] == "found":
+                ev["replace"] = True     # 대표 날짜의 옛 설명이 맞지 않는다 — 저장이 옛 설명을 지키지 않고 새 결과로 바꾼다
+            out.append(ev)
     out.sort(key=lambda e: e["date"], reverse=True)
     out.sort(key=lambda e: is_stock(e["group"]))   # 시장 지표 묶음 먼저(사용자 확정), 같은 쪽 안에서는 최근 날짜 먼저
     return out if cap is None else out[:cap]
@@ -206,8 +271,10 @@ def _label(grp) -> str:
 
 
 def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
-    """AI 출력 → market_events 줄. 입력에 없는 사건은 버린다. 근거 기사(기간 안·주소 있음)가 하나도 없으면 '못 찾음'으로 저장한다
-    (매일 같은 날짜를 다시 묻지 않게). 형식이 틀린 사건은 저장하지 않는다(다음 날 다시 묻는다). 반환: (줄, 버린 이유)."""
+    """AI 출력 → market_events 줄. 입력에 없는 사건은 버린다. 근거 기사(기간 안·주소 있음)가 하나도 없거나, 그 사건 indicators 가운데
+    자기 구간(시작~끝+2일)의 기사가 없는 것이 하나라도 있으면 '못 찾음'으로 저장한다(찾아본 기간은 사건 window라 모든 후보를 덮어
+    매일 같은 날짜를 다시 묻지 않는다). 구간 앞의 기사는 배경 근거로 같이 남는다. 형식이 틀린 사건은 저장하지 않는다(다음 날 다시 묻는다).
+    줄에는 입력 사건의 replace(없으면 False)를 옮긴다. 반환: (줄, 버린 이유)."""
     want = {(e["date"], e["group"]): e for e in inp.get("events") or []}
     rows, notes, seen = [], [], set()
     listed = out.get("events") if isinstance(out, dict) else None
@@ -220,7 +287,7 @@ def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
             continue
         seen.add(key)
         base = {"date": key[0], "grp": key[1], "qids": sorted({i["id"] for i in e["indicators"]}),
-                "win_from": e["window"]["from"], "win_to": e["window"]["to"]}
+                "win_from": e["window"]["from"], "win_to": e["window"]["to"], "replace": bool(e.get("replace"))}
         try:
             if x.get("status") == "none":
                 rows.append({**base, "status": "none", "title": None, "what": None, "why": None, "sources": []})
@@ -235,6 +302,10 @@ def check_events(out: dict, inp: dict) -> tuple[list[dict], list[str]]:
                     bad.append(str(err))
             if not src:
                 notes.append(f"{key[0]} {_label(key[1])}: 쓸 수 있는 근거 기사가 없어 '못 찾음'으로 저장" + (f"({bad[0]})" if bad else ""))
+                rows.append({**base, "status": "none", "title": None, "what": None, "why": None, "sources": []})
+                continue
+            if not all(sources_fit(src, i) for i in e["indicators"]):   # 후보마다 자기 날짜(구간~이틀 뒤)의 기사가 하나는 있어야 한다
+                notes.append(f"{key[0]} {_label(key[1])}: 사건 날의 기사가 없어 '못 찾음'으로 저장")
                 rows.append({**base, "status": "none", "title": None, "what": None, "why": None, "sources": []})
                 continue
             rows.append({**base, "status": "found", "title": _s(x.get("title"), "title", 40), "what": _s(x.get("what"), "what", 300),

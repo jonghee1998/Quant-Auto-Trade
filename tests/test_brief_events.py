@@ -35,7 +35,8 @@ def test_pending_groups_nearby_dates_skips_today_hidden_and_done():
 
 
 def test_pending_skips_found_and_recent_none_but_retries_old_none_once():
-    found = [{"date": date(2026, 11, 20), "grp": "us", "status": "found", "tries": 1, "last_try": date(2026, 11, 22)}]
+    found = [{"date": date(2026, 11, 20), "grp": "us", "status": "found", "tries": 1, "last_try": date(2026, 11, 22),
+              "sources": [{"date": "2026-11-20"}, {"date": "2026-11-21"}]}]       # 두 후보(11-20·11-21) 모두 사건 날 기사가 있다
     todo = EV.pending(_details(), found, DAY)
     assert [e["group"] for e in todo] == ["kr"]
     recent_none = [{"date": date(2026, 11, 21), "grp": "us", "status": "none", "tries": 1, "last_try": date(2026, 12, 8)}]
@@ -206,25 +207,33 @@ def test_save_events_only_part_goes_to_market_events_and_leaves_ai_untouched(tmp
     assert "insert into market_events" in q and rows[0]["grp"] == "kr" and rows[0]["day"] == str(DAY)
 
 
-def test_pending_never_groups_a_candidate_more_than_7_days_from_the_saved_date():
-    # 11-01(배수 큰 날)·11-08·11-15가 사슬로 이어져도, 대표 날짜에서 7일 넘는 후보는 다른 사건이어야 한다.
-    # (화면은 저장 날짜 ±7일로 설명을 붙이므로, 넘으면 설명이 안 붙고 매일 다시 묻게 된다)
-    det = {"spx": {"group": "us", "events": [_ev("2026-11-01", ratio=4.0), _ev("2026-11-08", ratio=3.0), _ev("2026-11-15", ratio=2.6)]}}
+def test_pending_groups_only_candidates_within_two_days():
+    # 사건 날짜가 12-03과 12-07인 같은 묶음 후보는 사건 둘, 하루 차이(12-03·12-04)는 하나. 대표 날짜에서 2일 넘는 후보는 다른 사건.
+    det = {"spx": {"group": "us", "events": [_ev("2026-12-03", ratio=3.0), _ev("2026-12-07", ratio=4.0)]},
+           "vix": {"group": "us", "events": [_ev("2026-12-04", ratio=2.6)]}}
     todo = EV.pending(det, [], DAY)
+    assert [(e["date"], sorted(i["date"] for i in e["indicators"])) for e in todo] == [("2026-12-07", ["2026-12-07"]), ("2026-12-03", ["2026-12-03", "2026-12-04"])]
+    chain = {"spx": {"group": "us", "events": [_ev("2026-11-01", ratio=4.0), _ev("2026-11-03", ratio=3.0), _ev("2026-11-05", ratio=2.6)]}}
+    todo = EV.pending(chain, [], DAY)                                         # 사슬(2일씩 이어짐)로는 묶지 않는다
     for e in todo:
         key = date.fromisoformat(e["date"])
-        assert all(abs((date.fromisoformat(i["date"]) - key).days) <= EV.NEAR for i in e["indicators"])
-    assert sorted(i["date"] for e in todo for i in e["indicators"]) == ["2026-11-01", "2026-11-08", "2026-11-15"]
-    assert [e["date"] for e in todo] == ["2026-11-15", "2026-11-01"]
+        assert all(abs((date.fromisoformat(i["date"]) - key).days) <= EV.GROUP_NEAR for i in e["indicators"])
+    assert [e["date"] for e in todo] == ["2026-11-05", "2026-11-01"] and EV.GROUP_NEAR == 2
+
+
+def _fit_rows(day_str="2026-11-08", **kw):
+    return {"date": date.fromisoformat(day_str), "grp": "us", "status": "none", "tries": 1, "last_try": date(2026, 11, 20), **kw}
 
 
 def test_pending_retry_group_keeps_retry_date_and_only_near_candidates():
-    det = {"spx": {"group": "us", "events": [_ev("2026-11-01", ratio=4.0), _ev("2026-11-08", ratio=3.0), _ev("2026-11-15", ratio=2.6)]}}
-    old_none = [{"date": date(2026, 11, 8), "grp": "us", "status": "none", "tries": 1, "last_try": date(2026, 11, 20)}]
-    todo = EV.pending(det, old_none, DAY)
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-01", ratio=4.0), _ev("2026-11-08", ratio=3.0), _ev("2026-11-09", ratio=2.6), _ev("2026-11-15", ratio=2.5)]}}
+    todo = EV.pending(det, [_fit_rows()], DAY)                                # 옛 none 줄(기간 없음)이 7일 안 후보를 모두 덮는다
     retry = [e for e in todo if e["retry"]]
     assert len(retry) == 1 and retry[0]["date"] == "2026-11-08"
-    assert {i["date"] for i in retry[0]["indicators"]} == {"2026-11-01", "2026-11-08", "2026-11-15"}
+    assert {i["date"] for i in retry[0]["indicators"]} == {"2026-11-08", "2026-11-09"}       # 2일 안의 후보만
+    far = [e for e in todo if not e["retry"]]
+    assert sorted(e["date"] for e in far) == ["2026-11-01", "2026-11-15"]    # 멀리 있는 후보는 자기 사건으로 따로 묻는다
+    assert all("replace" not in e for e in todo)
 
 
 def test_slide_window_runs_from_start_to_end():
@@ -246,13 +255,13 @@ def _slide_cand():
 def test_slide_refreshes_a_nearby_explanation_that_did_not_look_to_its_end():
     # Codex P2(#531): 시작 무렵에 이미 찾은 하루짜리 설명(10.30)이 있으면 몇 주 급락 전체의 이유로 그대로 붙었다.
     old = {"date": date(2026, 10, 30), "grp": "copper", "status": "found", "tries": 1, "last_try": date(2026, 10, 31),
-           "win_to": date(2026, 11, 1)}
+           "win_to": date(2026, 11, 1), "sources": [{"date": "2026-10-30"}]}
     todo = EV.pending(_slide_cand(), [old], DAY)
     assert len(todo) == 1 and todo[0]["retry"] and todo[0]["date"] == "2026-10-30"   # 같은 줄을 고쳐 쓴다
     assert todo[0]["window"] == {"from": "2026-10-25", "to": "2026-11-27"}
     done = dict(old, win_to=date(2026, 11, 27))                                     # 끝까지 찾아본 뒤에는 다시 묻지 않는다
     assert EV.pending(_slide_cand(), [done], DAY) == []
-    day_row = dict(old, date=date(2026, 11, 20), grp="us", win_to=date(2026, 11, 22))
+    day_row = dict(old, date=date(2026, 11, 20), grp="us", win_to=date(2026, 11, 22), sources=[{"date": "2026-11-20"}, {"date": "2026-11-21"}])
     assert [e["group"] for e in EV.pending(_details(), [day_row], DAY)] == ["kr"]      # 하루 후보는 예전처럼 덮인다
 
 
@@ -267,8 +276,9 @@ def test_save_keeps_a_found_explanation_but_widens_the_searched_window():
     (q, _rows), = conn.many
     for col in ("status", "title", "what", "why", "sources"):
         assert f"{col} = case when {KEEP_FOUND} then market_events.{col} else excluded.{col} end" in q
-    assert "win_to = greatest(market_events.win_to, excluded.win_to)" in q and "win_from = least(" in q
+    assert "greatest(market_events.win_to, excluded.win_to)" in q and "least(market_events.win_from, excluded.win_from)" in q
     assert "where market_events.status" not in q                                   # 찾은 줄도 기간·tries는 고친다
+    assert "not %(replace)s::boolean" in KEEP_FOUND and [r["replace"] for r in _rows] == [False]    # replace 칸이 없는 줄도 False로 채워 넘긴다
 
 
 def test_pending_without_cap_returns_whole_backlog_and_status_counts_it():
@@ -461,3 +471,374 @@ def test_rate_events_keep_the_percentage_point_marker_through_brief_input():
     assert "diff" not in by["dollar"]
     inp = EV.build_input(DAY, [e], {}, [])
     assert {i["id"]: i.get("diff") for i in inp["events"][0]["indicators"]} == {"us10y": True, "dollar": None}
+
+
+# ---------------------------------------------------------------- 설명이 그 사건의 것인가(공용 예시·묶기·같은 줄 지키기·바꾸기)
+from datetime import timedelta  # noqa: E402
+from itertools import permutations  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+FIT_CASES = json.loads((Path(__file__).parent / "fixtures" / "event_fit_cases.json").read_text())["cases"]
+
+
+def test_event_fit_cases_match_expected():
+    # 화면 쪽(tests/event-marks.test.mjs '공용 예시')이 같은 파일을 읽어 같은 답을 내야 한다
+    assert len(FIT_CASES) >= 10
+    for c in FIT_CASES:
+        got = EV._covered(c["rows"], c["cand"])
+        assert (got["date"] if got else None) == c["expect"], c["name"]
+        assert (got is not None) == any(EV.row_fits(r, c["cand"]) for r in c["rows"]), c["name"]
+
+
+def _found(d, srcs, **kw):
+    return {"date": d, "grp": "us", "status": "found", "tries": 1, "last_try": d, "win_from": None, "win_to": None,
+            "sources": [{"date": s} for s in srcs], **kw}
+
+
+def _none(d, wf, wt, tries=1, last_try=None, grp="us"):
+    return {"date": d, "grp": grp, "status": "none", "tries": tries, "last_try": last_try or d, "win_from": wf, "win_to": wt, "sources": []}
+
+
+def _one(id_, events, grp="us"):
+    return {id_: {"group": grp, "events": events}}
+
+
+def _ids(todo):
+    return [sorted((i["id"], i["date"]) for i in e["indicators"]) for e in todo]
+
+
+def test_saved_matching_found_row_is_never_asked_again():
+    d1, d2 = date(2026, 12, 20), date(2026, 12, 20)
+    for cand in ("2026-12-03", "2026-12-07", "2026-12-04"):
+        det = _one("spx", [_ev(cand)])
+        todo = EV.pending(det, [], d1)
+        assert len(todo) == 1
+        out = {"events": [{"date": todo[0]["date"], "group": "us", "status": "found", "title": "가짜", "what": "가짜", "why": "가짜",
+                           "sources": [_src(d=cand)]}]}
+        rows, _ = EV.check_events(out, EV.build_input(d1, todo, {}, []))
+        assert [r["status"] for r in rows] == ["found"]
+        assert EV.pending(det, [dict(r, last_try=d2.isoformat(), tries=1) for r in rows], d2) == []
+
+
+def test_old_none_row_covering_far_candidate_does_not_pull_it_into_retry():
+    # (예 1) 옛 none 줄 12-03(기간 11-30~12-10)이 후보 12-03·12-08을 덮는다. 7일 뒤 12-03 사건에는 12-08이 없다.
+    det = {"spx": {"group": "us", "events": [_ev("2026-12-03"), _ev("2026-12-08")]}}
+    row = _none("2026-12-03", "2026-11-30", "2026-12-10", last_try="2026-12-10")
+    day = date(2026, 12, 17)
+    assert EV.pending(det, [row], date(2026, 12, 16)) == []                       # 7일 전에는 묻지 않는다
+    todo = EV.pending(det, [row], day)
+    by_date = {e["date"]: e for e in todo}
+    assert set(by_date) == {"2026-12-03", "2026-12-08"} and by_date["2026-12-03"]["retry"] and not by_date["2026-12-08"]["retry"]
+    assert [i["date"] for i in by_date["2026-12-03"]["indicators"]] == ["2026-12-03"]
+    seen = [i for e in todo for i in _ids([e])[0]]
+    assert len(seen) == len(set(seen))                                              # 한 후보는 한 사건에만 들어간다
+    inp = EV.build_input(day, [by_date["2026-12-03"]], {}, [])
+    out = {"events": [{"date": "2026-12-03", "group": "us", "status": "found", "title": "가짜", "what": "가짜", "why": "가짜", "sources": [_src(d="2026-12-03")]}]}
+    rows, _ = EV.check_events(out, inp)
+    assert [(r["date"], r["status"]) for r in rows] == [("2026-12-03", "found")]    # 12-03 기사만으로 found
+
+
+def test_candidate_with_its_own_closer_found_row_is_not_added_to_a_retry():
+    # (예 2) none 줄 12-07(기간 12-04부터)이 12-04 후보도 덮지만 12-04 후보는 더 가까운 자기 found 줄이 있다
+    det = {"spx": {"group": "us", "events": [_ev("2026-12-04"), _ev("2026-12-07")]}}
+    rows = [_none("2026-12-07", "2026-12-04", "2026-12-12", last_try="2026-12-08"), _found("2026-12-04", ["2026-12-04"])]
+    todo = EV.pending(det, rows, date(2026, 12, 16))
+    assert len(todo) == 1 and todo[0]["retry"] and todo[0]["date"] == "2026-12-07"
+    assert [i["date"] for i in todo[0]["indicators"]] == ["2026-12-07"]
+    # 자기 줄이 없으면(12-07 줄이 가장 가까운 맞는 줄) 그 줄에 기대는 후보라 함께 들어간다 — 7일이 아직 안 된 날 12-07이 따로 묻는 경우는 아래 simulation
+    only = EV.pending(det, [_none("2026-12-07", "2026-12-04", "2026-12-12", last_try="2026-12-08")], date(2026, 12, 14))
+    assert only == []
+
+
+def test_replace_event_carries_the_candidate_that_only_the_old_row_covers():
+    # 옛 found 줄 12-07(기사 12-03)은 후보 12-07에 맞지 않고 4일 떨어진 후보 12-03에만 맞는다
+    det = {"spx": {"group": "us", "events": [_ev("2026-12-07"), _ev("2026-12-03", ratio=2.6)]}}
+    old = _found("2026-12-07", ["2026-12-03"])
+    day = date(2026, 12, 20)
+    todo = EV.pending(det, [old], day)
+    assert len(todo) == 1 and todo[0]["date"] == "2026-12-07" and todo[0]["replace"] is True and not todo[0]["retry"]
+    assert [i["date"] for i in todo[0]["indicators"]] == ["2026-12-03", "2026-12-07"]       # 지켜지도록 함께 묻는다
+    assert todo[0]["window"]["from"] == "2026-11-30"
+    inp = EV.build_input(day, todo, {}, [])
+    out = {"events": [{"date": "2026-12-07", "group": "us", "status": "found", "title": "가짜", "what": "가짜", "why": "가짜", "sources": [_src(d="2026-12-07")]}]}
+    rows, notes = EV.check_events(out, inp)
+    assert rows[0]["status"] == "none" and rows[0]["replace"] is True and any("사건 날의 기사가 없어" in n for n in notes)   # 12-03 후보의 기사가 없어 못 찾음
+
+
+def test_dependent_candidates_never_join_an_asked_event():
+    # 같은 줄에 기대지만 이번에 따로 묻는(due) 후보는 끼어들지 않는다
+    det = {"spx": {"group": "us", "events": [_ev("2026-12-03"), _ev("2026-12-08")]}}
+    row = _none("2026-12-03", "2026-11-30", "2026-12-10", last_try="2026-12-10")
+    todo = EV.pending(det, [row], date(2026, 12, 17))
+    flat = [i for e in todo for i in _ids([e])[0]]
+    assert sorted(flat) == [("spx", "2026-12-03"), ("spx", "2026-12-08")]
+
+
+def test_check_events_early_only_sources_become_none_with_fixed_note():
+    det = {"US:FAKEA": {"group": "US:FAKEA", "events": [_ev("2026-11-20")]}}
+    inp = EV.build_input(DAY, EV.pending(det, [], DAY, {"US:FAKEA": "Fakeco"}), {}, [])
+    out = {"events": [{"date": "2026-11-20", "group": "US:FAKEA", "status": "found", "title": "가짜", "what": "가짜", "why": "가짜",
+                       "sources": [_src(d="2026-11-18"), _src(d="2026-11-19", url="https://example.com/b")]}]}
+    rows, notes = EV.check_events(out, inp)
+    assert [(r["status"], r["sources"]) for r in rows] == [("none", [])]
+    assert notes == ["2026-11-20 즐겨찾기 종목: 사건 날의 기사가 없어 '못 찾음'으로 저장"]
+    assert all("FAKEA" not in n and "가짜 기사 제목" not in n for n in notes)
+
+
+def test_check_events_keeps_background_source_with_event_day_source():
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-20")]}}
+    inp = EV.build_input(DAY, EV.pending(det, [], DAY), {}, [])
+    out = {"events": [{"date": "2026-11-20", "group": "us", "status": "found", "title": "가짜", "what": "가짜", "why": "가짜",
+                       "sources": [_src(d="2026-11-20"), _src(d="2026-11-18", url="https://example.com/b")]}]}
+    rows, notes = EV.check_events(out, inp)
+    assert rows[0]["status"] == "found" and [s["date"] for s in rows[0]["sources"]] == ["2026-11-20", "2026-11-18"] and notes == []
+
+
+def test_check_events_requires_a_source_for_every_indicator():
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-20", ratio=3.0)]}, "vix": {"group": "us", "events": [_ev("2026-11-22", ratio=2.6)]}}
+    inp = EV.build_input(DAY, EV.pending(det, [], DAY), {}, [])
+    assert len(inp["events"]) == 1 and len(inp["events"][0]["indicators"]) == 2
+    ev = lambda *ds: {"events": [{"date": "2026-11-20", "group": "us", "status": "found", "title": "가짜", "what": "가짜", "why": "가짜",   # noqa: E731
+                                  "sources": [_src(d=d, url=f"https://example.com/{n}") for n, d in enumerate(ds)]}]}
+    assert EV.check_events(ev("2026-11-20"), inp)[0][0]["status"] == "none"           # 11-20 기사는 11-20 후보에만 맞는다(11-22 후보의 구간 앞)
+    assert EV.check_events(ev("2026-11-22"), inp)[0][0]["status"] == "found"          # 11-22 기사는 두 후보에 모두 맞는다(11-20 후보는 이틀 뒤까지)
+    assert EV.check_events(ev("2026-11-20", "2026-11-23"), inp)[0][0]["status"] == "found"
+    assert EV.check_events(ev("2026-11-17", "2026-11-18"), inp)[0][0]["status"] == "none"
+
+
+def test_check_events_reads_only_first_three_sources():
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-20")]}}
+    inp = EV.build_input(DAY, EV.pending(det, [], DAY), {}, [])
+    ds = ["2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20"]          # 사건 날 기사가 네 번째면 잘려 못 찾음
+    out = {"events": [{"date": "2026-11-20", "group": "us", "status": "found", "title": "가짜", "what": "가짜", "why": "가짜",
+                       "sources": [_src(d=d, url=f"https://example.com/{d}") for d in ds]}]}
+    assert EV.check_events(out, inp)[0][0]["status"] == "none"
+    out["events"][0]["sources"] = out["events"][0]["sources"][::-1]
+    rows, _ = EV.check_events(out, inp)
+    assert rows[0]["status"] == "found" and len(rows[0]["sources"]) == 3
+
+
+def test_check_events_carries_replace_and_defaults_it_to_false():
+    det = {"spx": {"group": "us", "events": [_ev("2026-12-07")]}}
+    inp = EV.build_input(DAY, EV.pending(det, [_found("2026-12-07", ["2026-12-03"])], date(2026, 12, 20)), {}, [])
+    assert inp["events"][0]["replace"] is True
+    none = {"events": [{"date": "2026-12-07", "group": "us", "status": "none"}]}
+    assert EV.check_events(none, inp)[0][0]["replace"] is True
+    plain = EV.build_input(DAY, EV.pending(det, [], date(2026, 12, 20)), {}, [])
+    assert EV.check_events(none, plain)[0][0]["replace"] is False
+
+
+# --- 저장 규칙을 파이썬으로 흉내(quant/brief/run.py save_events의 SQL과 같은 규칙)
+def _sim_save(rows, saved, day):
+    for r in saved:
+        cur = next((x for x in rows if x["date"] == r["date"] and x["grp"] == r["grp"]), None)
+        if cur is None:
+            rows.append({"date": r["date"], "grp": r["grp"], "status": r["status"], "sources": r["sources"], "win_from": r["win_from"],
+                         "win_to": r["win_to"], "tries": 1, "last_try": day.isoformat()})
+            continue
+        rep = bool(r.get("replace"))
+        if not (cur["status"] == "found" and r["status"] != "found" and not rep):
+            cur["status"], cur["sources"] = r["status"], r["sources"]
+        cur["win_from"] = r["win_from"] if rep or not cur["win_from"] else min(cur["win_from"], r["win_from"])
+        cur["win_to"] = r["win_to"] if rep or not cur["win_to"] else max(cur["win_to"], r["win_to"])
+        cur["tries"] = 1 if rep else cur["tries"] + 1
+        cur["last_try"] = day.isoformat()
+
+
+def _ai(e, mode, n):
+    key = {"date": e["date"], "group": e["group"]}
+    if mode == "none":
+        return {**key, "status": "none"}
+    inds = e["indicators"]
+    if mode == "early":
+        days = [e["window"]["from"]]                                           # 사건 날보다 앞선 기사뿐
+    elif mode == "first":
+        days = [inds[0].get("start") or inds[0]["date"]]                       # 이른 쪽 후보의 기사뿐
+    elif mode == "mid":                                                        # 몇 주 급변은 구간 중간 기사만(하루 후보에는 안 맞음)
+        days = [(date.fromisoformat(i["date"]) + timedelta(days=10)).isoformat() for i in inds if i.get("end")]
+        days = [d for d in days if d <= e["window"]["to"]] or [e["window"]["to"]]
+    else:
+        days = [i.get("start") or i["date"] for i in inds][:3]                 # 후보마다 자기 날짜 기사
+    return {**key, "status": "found", "title": "가짜", "what": "가짜", "why": "가짜",
+            "sources": [{"outlet": "가짜통신", "date": d, "title": "가짜 기사 제목", "url": f"https://example.com/{n}-{k}"} for k, d in enumerate(days)]}
+
+
+def _simulate(details_fn, rows, seq, first=date(2026, 12, 1), days=30, strict=True):
+    asks: dict[tuple, int] = {}
+    n = 0
+    for k in range(days):
+        day = first + timedelta(days=k)
+        todo = EV.pending(details_fn(day), rows, day, cap=None)
+        flat = [(i["id"], i["date"]) for e in todo for i in e["indicators"]]
+        assert len(flat) == len(set(flat)), (day, "한 후보가 두 사건에")
+        inp = EV.build_input(day, todo, {}, [])
+        out = {"events": []}
+        for e in inp["events"]:
+            out["events"].append(_ai(e, seq[n % len(seq)], n))
+            n += 1
+        was_found = {(r["date"], r["grp"]) for r in rows if r["status"] == "found"}
+        keep_exempt = {(e["date"], e["group"]) for e in todo if e.get("replace")}
+        if strict:
+            assert not keep_exempt, (day, "replace가 없어야 하는 시나리오")        # 찾은 줄은 아무 예외 없이 끝까지 found
+        saved, _ = EV.check_events(out, inp)
+        _sim_save(rows, saved, day)
+        for key in was_found - keep_exempt:                                     # 한 번 저장된 found는 replace가 아니면 못 찾음으로 지워지지 않는다
+            assert next(r for r in rows if (r["date"], r["grp"]) == key)["status"] == "found", (day, key)
+        for f in flat:
+            asks[f] = asks.get(f, 0) + 1
+    last = first + timedelta(days=days - 1)
+    for qid, det in details_fn(last).items():
+        for c in det["events"]:
+            if c["show"] and date.fromisoformat(c["date"]) < last:
+                assert EV._covered(rows, {**c, "id": qid}) is not None, (qid, c["date"], "맞는 줄 없음")
+    return asks
+
+
+def _slide(d, end):
+    e = _ev(d, kind="slide", change=-20.0, ratio=4.0)
+    e["end"] = end
+    return e
+
+
+def _scenarios():
+    five = _ev("2026-11-20", kind="5d", start="2026-11-16", ratio=2.6)
+    return {
+        "하루+5일 급변(같은 날짜)": (lambda day: {"spx": {"group": "us", "events": [_ev("2026-11-20")]}, "vix": {"group": "us", "events": [five]}}, []),
+        "하루+몇 주 급변(첫날부터 함께)": (lambda day: {"spx": {"group": "us", "events": [_ev("2026-11-10")]},
+                                                  "ndx": {"group": "us", "events": [_slide("2026-11-10", "2026-11-27")]}}, []),
+        "slide가 나중에: 하루 후보 이미 none 2번": (
+            lambda day: {"spx": {"group": "us", "events": [_ev("2026-11-10")]},
+                         "ndx": {"group": "us", "events": [_slide("2026-11-10", "2026-11-27")] if day >= date(2026, 12, 4) else []}},
+            [_none("2026-11-10", "2026-11-07", "2026-11-12", tries=2, last_try="2026-11-20")]),
+        "slide가 나중에: 하루 후보 이미 found": (
+            lambda day: {"spx": {"group": "us", "events": [_ev("2026-11-10")]},
+                         "ndx": {"group": "us", "events": [_slide("2026-11-10", "2026-11-27")] if day >= date(2026, 12, 4) else []}},
+            [_found("2026-11-10", ["2026-11-10"], win_from="2026-11-07", win_to="2026-11-12")]),
+        "이틀 떨어진 두 후보": (lambda day: {"spx": {"group": "us", "events": [_ev("2026-11-20")]}, "vix": {"group": "us", "events": [_ev("2026-11-22", ratio=2.6)]}}, []),
+        "5일 떨어진 후보를 함께 덮은 옛 none 줄": (
+            lambda day: {"spx": {"group": "us", "events": [_ev("2026-11-20"), _ev("2026-11-25", ratio=2.6)]}},
+            [_none("2026-11-20", "2026-11-17", "2026-11-30", last_try="2026-11-22")]),
+        "맞지 않는 옛 found 줄": (
+            lambda day: {"spx": {"group": "us", "events": [_ev("2026-11-24")]}, "vix": {"group": "us", "events": [_ev("2026-11-20", ratio=2.6)]}},
+            [_found("2026-11-24", ["2026-11-20"], win_from="2026-11-17", win_to="2026-11-26")]),
+    }
+
+
+def test_thirty_day_simulation_never_asks_a_candidate_more_than_three_times():
+    for name, (details_fn, seed) in _scenarios().items():
+        strict = "맞지 않는 옛 found" not in name
+        for seq in permutations(["early", "first", "mid", "all", "none"]):
+            rows = [dict(r) for r in seed]
+            asks = _simulate(details_fn, rows, seq, strict=strict)
+            assert asks and max(asks.values()) <= 3, (name, seq, asks)
+        for seq in (("all",), ("none",), ("early",), ("first",), ("mid",)):    # 같은 답만 계속 와도 3번을 넘지 않는다
+            rows = [dict(r) for r in seed]
+            assert max(_simulate(details_fn, rows, seq, strict=strict).values()) <= 3, (name, seq)
+        rows = [dict(r) for r in seed]
+        assert max(_simulate(details_fn, rows, ("all",), strict=strict).values()) <= 2, name      # 사건 날 기사를 주는 답만 오면 많아야 처음 한 번에 몇 주 급변 끝까지 다시 찾는 한 번
+
+
+def test_replace_row_is_saved_over_a_stale_found_row():
+    det = _one("spx", [_ev("2026-12-07")])
+    day = date(2026, 12, 20)
+    rows = [_found("2026-12-07", ["2026-12-03"], tries=2, win_from="2026-11-30", win_to="2026-12-10")]
+    todo = EV.pending(det, rows, day)
+    assert todo[0]["replace"] is True
+    inp = EV.build_input(day, todo, {}, [])
+    none = EV.check_events({"events": [{"date": "2026-12-07", "group": "us", "status": "none"}]}, inp)[0]
+    assert none[0]["status"] == "none" and none[0]["replace"] is True
+    from quant.brief.run import save_events
+    conn = _Conn({})
+    assert save_events(conn, none, day) == 1
+    (q, saved), = conn.many
+    assert saved[0]["replace"] is True and saved[0]["status"] == "none"
+    assert "when %(replace)s::boolean then 1 else market_events.tries + 1 end" in q
+    assert "when %(replace)s::boolean then excluded.win_from" in q and "when %(replace)s::boolean then excluded.win_to" in q
+    _sim_save(rows, none, day)
+    assert (rows[0]["status"], rows[0]["tries"], rows[0]["win_from"], rows[0]["win_to"]) == ("none", 1, inp["events"][0]["window"]["from"], inp["events"][0]["window"]["to"])
+    rows2 = [_found("2026-12-07", ["2026-12-03"], tries=2, win_from="2026-11-30", win_to="2026-12-10")]
+    found = EV.check_events({"events": [_ai(inp["events"][0], "all", 1)]}, inp)[0]
+    assert found[0]["status"] == "found" and found[0]["replace"] is True
+    _sim_save(rows2, found, day)
+    assert rows2[0]["status"] == "found" and rows2[0]["sources"][0]["date"] == "2026-12-07" and rows2[0]["tries"] == 1
+    # replace가 아닌 줄은 found를 none으로 덮지 않는다
+    rows3 = [_found("2026-12-07", ["2026-12-07"], tries=1, win_from="2026-12-04", win_to="2026-12-09")]
+    _sim_save(rows3, [dict(none[0], replace=False)], day)
+    assert rows3[0]["status"] == "found" and rows3[0]["tries"] == 2
+
+
+def test_replaced_none_row_is_asked_once_after_seven_days():
+    det = _one("spx", [_ev("2026-12-07")])
+    day = date(2026, 12, 20)
+    rows = [_found("2026-12-07", ["2026-12-03"], win_from="2026-11-30", win_to="2026-12-10")]
+    todo = EV.pending(det, rows, day)
+    inp = EV.build_input(day, todo, {}, [])
+    saved = EV.check_events({"events": [{"date": "2026-12-07", "group": "us", "status": "none"}]}, inp)[0]
+    _sim_save(rows, saved, day)
+    for k in range(1, 7):
+        assert EV.pending(det, rows, day + timedelta(days=k)) == [], k           # 7일 전에는 다시 묻지 않는다
+    again = EV.pending(det, rows, day + timedelta(days=7))
+    assert len(again) == 1 and again[0]["retry"] and "replace" not in again[0]
+    _sim_save(rows, EV.check_events({"events": [{"date": "2026-12-07", "group": "us", "status": "none"}]}, EV.build_input(day, again, {}, []))[0], day + timedelta(days=7))
+    assert all(EV.pending(det, rows, day + timedelta(days=k)) == [] for k in range(8, 30))        # 한 번만 묻는다
+
+
+def test_save_events_fills_missing_replace_with_false():
+    from quant.brief.run import save_events
+    conn = _Conn({})
+    base = {"date": "2026-10-30", "grp": "copper", "qids": ["copper"], "status": "none", "title": None, "what": None, "why": None,
+            "sources": [], "win_from": "2026-10-25", "win_to": "2026-11-27"}
+    assert save_events(conn, [base, {**base, "date": "2026-10-31", "replace": True}, {**base, "date": "2026-11-01", "replace": None}], DAY) == 3
+    (_q, saved), = conn.many
+    assert [r["replace"] for r in saved] == [False, True, False]
+
+
+def test_equal_distance_rows_are_picked_in_the_screen_order_whatever_the_input_order():
+    # 화면(lib/events.ts)은 date desc로 읽는다. 거리가 같으면 목록에서 앞의 것 = 날짜가 늦은 줄. 읽는 순서가 달라도 같은 줄을 골라야 한다.
+    det = _one("ndx", [_slide("2026-11-10", "2026-11-27")])
+    a = _found("2026-11-08", ["2026-11-10"], win_from="2026-11-05", win_to="2026-11-29")
+    b = _found("2026-11-12", ["2026-11-12"], win_from="2026-11-09", win_to="2026-11-14")
+    asc, desc = EV.pending(det, [a, b], DAY), EV.pending(det, [b, a], DAY)
+    assert asc == desc and len(asc) == 1 and asc[0]["retry"] and asc[0]["date"] == "2026-11-12"   # 11-12 줄은 끝까지 안 찾아봤다
+    src = (Path(__file__).parents[1] / "quant" / "brief" / "run.py").read_text()
+    assert "from market_events where date >= %s order by date desc" in src
+
+
+def test_slide_after_found_day_row_keeps_the_found_row_and_carries_the_day_candidate():
+    # slide가 하루 후보보다 늦게 나타나고 하루 설명은 이미 found: retry에는 replace가 없고 하루 후보가 함께 들어간다
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-10")]}, "ndx": {"group": "us", "events": [_slide("2026-11-10", "2026-11-27")]}}
+    rows = [_found("2026-11-10", ["2026-11-10"], win_from="2026-11-07", win_to="2026-11-12")]
+    day = date(2026, 12, 4)
+    todo = EV.pending(det, rows, day)
+    assert len(todo) == 1 and todo[0]["retry"] and "replace" not in todo[0]
+    assert sorted(i["id"] for i in todo[0]["indicators"]) == ["ndx", "spx"]
+    inp = EV.build_input(day, todo, {}, [])
+    for mode in ("mid", "none"):                                                  # 중간 기사만 → 하루 후보에 기사가 없어 못 찾음, 그래도 옛 설명은 남는다
+        saved, _ = EV.check_events({"events": [_ai(inp["events"][0], mode, 1)]}, inp)
+        assert saved[0]["status"] == "none" and saved[0]["replace"] is False
+        copy = [dict(r) for r in rows]
+        _sim_save(copy, saved, day)
+        assert copy[0]["status"] == "found" and copy[0]["sources"] == rows[0]["sources"] and copy[0]["win_to"] >= "2026-11-27"
+
+
+def test_slide_after_none_day_row_carries_the_day_candidate_and_saves_no_found_that_next_day_erases():
+    det = {"spx": {"group": "us", "events": [_ev("2026-11-10")]}, "ndx": {"group": "us", "events": [_slide("2026-11-10", "2026-11-27")]}}
+    rows = [_none("2026-11-10", "2026-11-07", "2026-11-12", tries=2, last_try="2026-11-20")]
+    day = date(2026, 12, 4)
+    todo = EV.pending(det, rows, day)
+    assert len(todo) == 1 and not todo[0]["retry"] and "replace" not in todo[0]   # 대표 날짜의 none 줄에는 replace를 붙이지 않는다
+    assert sorted(i["id"] for i in todo[0]["indicators"]) == ["ndx", "spx"]       # 이 줄에 기대는 하루 후보가 함께 간다
+    inp = EV.build_input(day, todo, {}, [])
+    saved, _ = EV.check_events({"events": [_ai(inp["events"][0], "mid", 1)]}, inp)
+    assert saved[0]["status"] == "none"                                           # 하루 후보 기사가 없어 found가 되지 않는다
+    _sim_save(rows, saved, day)
+    assert rows[0]["tries"] == 3 and rows[0]["win_from"] == "2026-11-07" and rows[0]["win_to"] == inp["events"][0]["window"]["to"] >= "2026-11-27"
+    assert EV.pending(det, rows, date(2026, 12, 5)) == []
+
+
+def test_window_of_a_replace_event_reaches_two_days_past_the_later_carried_candidate():
+    det = {"spx": {"group": "us", "events": [_ev("2026-12-07"), _ev("2026-12-11", ratio=2.6)]}}
+    todo = EV.pending(det, [_found("2026-12-07", ["2026-12-11"])], date(2026, 12, 20))
+    assert len(todo) == 1 and todo[0]["replace"] is True
+    assert [i["date"] for i in todo[0]["indicators"]] == ["2026-12-07", "2026-12-11"]
+    assert todo[0]["window"] == {"from": "2026-12-04", "to": "2026-12-13"}
