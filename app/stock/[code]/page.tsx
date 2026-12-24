@@ -10,7 +10,7 @@ import WatchHint from '../../../components/WatchHint';
 import { getEvents } from '../../../lib/events';
 import { buildMarks } from '../../../lib/eventMarks';
 import { sparkPoints } from '../../../lib/spark';
-import { asOfText, num, pct, pp, sentences, tone, whyTitle } from '../../../lib/format';
+import { asOfText, noFundText, noRevenue, num, pct, pp, sentences, tone, whyTitle } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
 
@@ -109,8 +109,10 @@ export default async function Stock({ params, searchParams }: { params: Promise<
               <Quarter key={q.end} q={q} op={KR} />
             ))}
           </div>
-          <div className="sub" style={{ marginTop: 8, lineHeight: 1.5 }}>{KR ? '단위 억 원, 연결 기준(없으면 개별). 4분기는 연간에서 3분기 누적을 뺀 값.' : '단위 억 달러.'} PER은 시가총액 ÷ 1년 이익, PBR은 시가총액 ÷ 순자산. 낮을수록 싸요.</div>
+          <div className="sub" style={{ marginTop: 8, lineHeight: 1.5 }}>{KR ? '단위 억 원, 연결 기준(없으면 개별). 4분기는 연간에서 3분기 누적을 뺀 값.' : '단위 억 달러.'} PER은 시가총액 ÷ 1년 이익, PBR은 시가총액 ÷ 순자산. 낮을수록 싸요.{noRevenue(f.quarters) ? ' 이 회사는 모은 공시 자료에 매출 항목이 없어 —로 보여요.' : ''}</div>
         </section>
+      ) : noFundText(item.market, item.code) ? (
+        <section className="card"><div className="sub">{noFundText(item.market, item.code)}</div></section>
       ) : <Connecting reason="재무는 다음 수집 뒤 채워져요" />}
         {filings == null ? <Connecting reason="공시는 수집이 연결되면 채워져요" /> : filings.length === 0 ? (
           <section className="card"><div className="sub">최근 90일 공시가 없어요</div></section>
