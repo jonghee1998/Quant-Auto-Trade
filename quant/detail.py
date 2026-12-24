@@ -107,11 +107,16 @@ def fundamentals_view(rows: pd.DataFrame, price: float | None) -> dict:
 
     out: dict = {"quarters": []}
     rev, ni, op = quarters("revenue"), quarters("net_income"), quarters("op_income")
-    for d in rev.index[-8:]:
-        prev = rev[(rev.index >= d - pd.Timedelta(days=380)) & (rev.index <= d - pd.Timedelta(days=350))]
+    ends = sorted(set(rev.index) | set(ni.index) | set(op.index))  # 매출이 없는 회사도 이익 분기는 보인다
+    for d in ends[-8:]:
+        yoy = None
+        if d in rev.index:
+            prev = rev[(rev.index >= d - pd.Timedelta(days=380)) & (rev.index <= d - pd.Timedelta(days=350))]
+            if len(prev) and prev.iloc[-1] > 0:
+                yoy = _f((rev[d] / prev.iloc[-1] - 1) * 100, 1)
         out["quarters"].append({
-            "end": d.strftime("%Y-%m-%d"), "revenue": _f(rev[d], 0), "netIncome": _f(ni.get(d), 0), "opIncome": _f(op.get(d), 0),
-            "revYoY": _f((rev[d] / prev.iloc[-1] - 1) * 100, 1) if len(prev) and prev.iloc[-1] > 0 else None})
+            "end": d.strftime("%Y-%m-%d"), "revenue": _f(rev.get(d), 0), "netIncome": _f(ni.get(d), 0), "opIncome": _f(op.get(d), 0),
+            "revYoY": yoy})
     eq = rows[rows["concept"] == "equity"].sort_values("period_end")
     sh = rows[rows["concept"] == "shares"].sort_values("period_end")
     mcap = price * sh["value"].iloc[-1] if price and len(sh) and sh["value"].iloc[-1] > 0 else None
@@ -130,8 +135,61 @@ def fundamentals_view(rows: pd.DataFrame, price: float | None) -> dict:
             out["perBasis"] = f"{eps['period_end'].iloc[-1].strftime('%Y')} 연간 이익 기준"
     if mcap and len(eq) and eq["value"].iloc[-1] > 0:
         out["pbr"] = _f(mcap / eq["value"].iloc[-1], 1)
-    out["filed"] = rows["filed_date"].max().strftime("%Y-%m-%d")
+    disclosed = rows[rows["concept"] != "shares"]  # 한국 shares 줄은 공시가 아니라 시세 날짜
+    if len(disclosed):
+        out["filed"] = disclosed["filed_date"].max().strftime("%Y-%m-%d")
     return out
+
+
+SPLIT_MIN = 1.15  # 하루 adj_factor 비가 이 배 이상(또는 역수 이하)이면 분할 후보
+FUND_DAYS = 1500  # 재무 읽기와 분할 읽기가 함께 쓰는 창(일)
+_SPLIT_RATIOS = sorted({float(n) for n in range(2, 101)} | {1.5, 2.5, 4 / 3, 1.25, 1.2}
+                       | {1 / n for n in range(2, 101)} | {1 / 1.5, 1 / 2.5, 0.75, 0.8, 1 / 1.2})
+
+
+def split_factor(ratio) -> float | None:
+    """ratio = 그날 adj_factor ÷ 앞 저장 날 adj_factor → 주식 수 배수(n:1 분할이면 n, 병합이면 1/n).
+    (1/SPLIT_MIN, SPLIT_MIN) 안은 보통 배당이라 1.0. 지원 비율(n:1 n=2~100, 3:2, 5:2, 4:3, 5:4, 6:5와 역수) 가운데
+    가장 가까운 것이 상대 오차 1% 안이면 그 비율, 아니면 None(모름). 숫자가 아니거나 NaN·무한대·0 이하도 None.
+    한계: 하루 15%가 넘는 특별 배당·기업 분할(spin-off)은 목록 비율과 우연히 1% 안으로 겹치면 분할로 보고, 아니면 모름이다.
+    하루 15% 미만의 작은 주식배당·분할(11:10, 21:20 등)은 일반 배당과 구분하지 못해 보정하지 않으며 PER·PBR이 최대 약 15% 어긋날 수 있다."""
+    try:
+        r = float(ratio)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(r) or r <= 0:
+        return None
+    if 1 / SPLIT_MIN < r < SPLIT_MIN:
+        return 1.0
+    best = min(_SPLIT_RATIOS, key=lambda c: abs(r / c - 1))
+    return best if abs(r / best - 1) <= 0.01 else None
+
+
+def on_split_basis(rows: pd.DataFrame, splits) -> pd.DataFrame:
+    """미국 shares·eps_diluted를 최신 주식 수 기준으로 맞춘다(화면 표시용, 백테스트에 쓰지 않음).
+    splits: [(날짜, ratio)]. 줄의 filed_date보다 뒤(같은 날 제외)인 분할의 split_factor를 shares에 곱하고 eps_diluted는 나눈다.
+    그 가운데 모르는(None) 비율이 있으면 그 줄을 뺀다. 넘겨받은 rows는 바꾸지 않는다."""
+    if rows is None or rows.empty or not splits:
+        return rows.copy() if rows is not None else rows
+    rows = rows.copy()
+    sp = [(pd.to_datetime(d), split_factor(r)) for d, r in splits]
+    filed = pd.to_datetime(rows["filed_date"])
+    is_sh, is_eps = rows["concept"] == "shares", rows["concept"] == "eps_diluted"
+    mult = pd.Series(1.0, index=rows.index)
+    unknown = pd.Series(False, index=rows.index)
+    for d, f in sp:
+        later = filed < d
+        if f is None:
+            unknown |= later
+        else:
+            mult = mult.where(~later, mult * f)
+    keep = ~((is_sh | is_eps) & unknown)
+    rows = rows[keep]
+    mult = mult[keep]
+    vals = pd.to_numeric(rows["value"], errors="coerce").astype(float)
+    sh, eps = rows["concept"] == "shares", rows["concept"] == "eps_diluted"
+    rows["value"] = vals.where(~sh, vals * mult).where(~eps, vals / mult)
+    return rows.reset_index(drop=True)
 
 
 # 지표 상세 '관련 지표': (id, 이름, FRED 시리즈, 상태 문구 함수)
@@ -416,8 +474,20 @@ def load_inputs(conn, kr_codes: list[str]) -> tuple[pd.DataFrame, pd.DataFrame, 
         mc = pd.DataFrame(cur.fetchall(), columns=["series", "date", "value"])
         cur.execute("""select market, code, concept, period_start, period_end, value, filed_date from fundamentals
                        where ((market = 'US' and code = any(%s)) or (market = 'KR' and code = any(%s)))
-                         and filed_date >= current_date - 1500""", (list(US_STOCKS), kr_codes))
+                         and filed_date >= current_date - %s""", (list(US_STOCKS), kr_codes, FUND_DAYS))
         fd = pd.DataFrame(cur.fetchall(), columns=["market", "code", "concept", "period_start", "period_end", "value", "filed_date"])
+        # 미국 분할: adj_factor가 하루에 SPLIT_MIN배 이상(또는 역수 이하) 바뀐 날. 앞 값이 0이라 ratio가 null이면 모름으로 넘긴다
+        cur.execute("""select code, date, ratio from (
+                         select i.code, p.date, p.adj_factor / nullif(lag(p.adj_factor) over w, 0) as ratio,
+                                lag(p.adj_factor) over w as prev
+                         from prices_daily p join instruments i on i.id = p.instrument_id
+                         where i.market = 'US' and i.code = any(%s) and p.date >= current_date - %s
+                         window w as (partition by p.instrument_id order by p.date)) t
+                       where prev is not null and (ratio is null or ratio >= %s or ratio <= %s)
+                       order by code, date""", (list(US_STOCKS), FUND_DAYS, SPLIT_MIN, 1 / SPLIT_MIN))
+        sp: dict[str, list] = {}
+        for c, d, r in cur.fetchall():
+            sp.setdefault(c, []).append((d, r))
 
     def table(m):
         p = px[px["market"] == m]
@@ -427,4 +497,8 @@ def load_inputs(conn, kr_codes: list[str]) -> tuple[pd.DataFrame, pd.DataFrame, 
         t.index = pd.to_datetime(t.index)
         return t
     macro = {k: g.set_index(pd.to_datetime(g["date"]))["value"].sort_index() for k, g in mc.groupby("series")} if len(mc) else {}
-    return table("US"), table("KR"), macro, {k: g.drop(columns=["market", "code"]) for k, g in fd.groupby(["market", "code"])}
+    funds = {}
+    for (m, c), g in fd.groupby(["market", "code"]):
+        g = g.drop(columns=["market", "code"])
+        funds[(m, c)] = on_split_basis(g, sp.get(c, [])) if m == "US" else g  # 한국은 주식 수를 매일 시세에서 받는다
+    return table("US"), table("KR"), macro, funds

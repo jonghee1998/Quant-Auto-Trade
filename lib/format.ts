@@ -67,6 +67,16 @@ export function sentences(text: string | null | undefined): string[] {
   return (text ?? '').split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
 }
 
+/** 재무를 따로 내지 않는 종목의 안내. 끝자리 규칙은 quant/kr/panel.py is_common과 같다(끝자리 '0'이 보통주). */
+export function noFundText(market: string, code: string): string | null {
+  return market === 'KR' && /^[0-9A-Z]{6}$/.test(code) && !code.endsWith('0') ? '우선주는 재무를 따로 내지 않아요' : null;
+}
+
+/** 분기가 있는데 모든 분기의 매출이 null이면 true(0은 숫자라 false). */
+export function noRevenue(quarters: { revenue: number | null }[]): boolean {
+  return quarters.length > 0 && quarters.every((q) => q.revenue == null);
+}
+
 /** 좁은 칸에 쓰는 짧은 이름: '미국 S&P 500 (SPY)' → 'S&P 500', '한국 코스피' → '코스피'. */
 export function shortName(name: string): string {
   const s = name.replace(/\s*\([^)]*\)\s*/g, ' ').trim().replace(/^(미국|한국)\s+/, '');
