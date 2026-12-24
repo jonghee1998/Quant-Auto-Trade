@@ -63,6 +63,25 @@ def kr_empty_issue(dataset: str, today: date) -> str | None:
     return "거래일인데 0건(임시 휴장일이거나 응답이 비었을 수 있음)" if later else None
 
 
+KR_FIX_PER_RUN = 4  # 기준가 없이 쌓인 급변 날(store.kr_suspect_days)을 한 번 실행에서 다시 받는 최대 개수
+KR_ADJ_DATASET = "한국 수정계수"  # 수정계수 다시 계산을 ingest_runs에 남기는 dataset
+KR_ADJ_BROKEN = "날짜 이음이 끊긴 날이 있음(달력·수집 확인 필요)"
+KR_BASE_MIN_ROWS = 100  # 응답이 이보다 적으면 기준가를 못 읽은 비율로 판단하지 않는다
+
+
+def is_kr_daily(source: str, dataset: str) -> bool:
+    """전 종목 일별 시세 작업('stock:날짜'·'etf:날짜')인지."""
+    return source == "data.go.kr" and dataset.startswith(("stock:", "etf:"))
+
+
+def kr_base_issue(rows: list[dict]) -> str | None:
+    """전 종목 일별 응답에서 기준가를 못 읽은 줄이 절반을 넘으면 점검 문구. 수정계수 계산이 조용히 멈추는 일을 막는다."""
+    unread = sum(r.get("base_price") is None for r in rows)
+    if len(rows) < KR_BASE_MIN_ROWS or unread * 2 <= len(rows):
+        return None
+    return "기준가를 못 읽은 종목이 절반을 넘음(응답 칸이 바뀌었을 수 있음)"
+
+
 def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None = None,
          kr_top: list[str] | None = None, us_last: dict[str, date] | None = None,
          gaps: list[tuple[str, date]] | tuple = ()) -> list[tuple[str, str, Callable[[Fetch], list[dict]], str]]:
@@ -197,6 +216,19 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
     if missing:
         out(f"키 없음 → 건너뜀: {', '.join(missing)}")
     summary = {"ok": 0, "failed": 0, "rows": 0, "issues": 0, "skipped": 0}
+    state = {"conn": conn, "reconnects": 0}
+
+    def relink():
+        """끊긴 연결을 버리고 새 연결로 바꾼다. 그 뒤의 DB 작업은 모두 새 연결을 쓴다."""
+        state["reconnects"] += 1
+        out(f"DB 연결이 끊겨 다시 연결함({state['reconnects']}번째) — 이 작업부터 이어서 저장")
+        try:
+            state["conn"].close()
+        except Exception:  # noqa: BLE001 — 이미 끊긴 연결
+            pass
+        state["conn"] = reconnect()
+        return state["conn"]
+
     kr_have = set()
     gaps: list[tuple[str, date]] = []
     if conn and env.get("DATA_GO_KR_KEY") and (not sources or "data.go.kr" in sources):
@@ -206,6 +238,22 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
         gaps = kr_gaps(today, days, kr_have)
         if gaps:
             out(f"data.go.kr: 최근 {KR_GAP_DAYS}일 빈 날 {len(gaps)}개(종류·날짜)를 매일 몫 다음에 채움")
+        if days < KR_DAILY_MAX_DAYS:  # 그 이상이면 매일 몫 앞에 남는 날이 없다
+            fixes: list[tuple[str, date]] = []
+            try:
+                fixes = store.kr_suspect_days(conn, today - timedelta(days=KR_DAILY_MAX_DAYS), today - timedelta(days=days), KR_FIX_PER_RUN)
+            except Exception as e:  # noqa: BLE001 — 덤으로 하는 조회라 실패해도 매일 몫은 받는다
+                try:
+                    conn.rollback()  # 실패한 트랜잭션과 조회용 시간 제한을 함께 되돌린다
+                except Exception:  # noqa: BLE001 — 끊긴 연결은 아래에서 다시 잇는다
+                    pass
+                out(f"::warning title=급변 날 조회 실패::{type(e).__name__}")
+            if reconnect and dbconn.is_lost(conn):  # except 밖에서 잇는다: 다시 연결도 실패하면 원래 예외 글자가 로그에 딸려 나오지 않게
+                conn = relink()  # 바로 뒤의 조회들은 db()를 거치지 않고 conn을 그대로 쓴다
+            fixes = [x for x in fixes if x not in gaps]
+            if fixes:
+                out(f"data.go.kr: 기준가 없이 급변한 날 {len(fixes)}개(종류·날짜)를 다시 받음")
+            gaps = gaps + fixes  # 빈 날처럼 매일 몫 다음에 돌고, 잘려도 실패로 적지 않는다
     kr_top: list[str] = []
     if conn and env.get("OPENDART_KEY") and (not sources or "opendart" in sources):
         kr_top = store.kr_top_stocks(conn, 300)
@@ -217,7 +265,6 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
     if sources:
         jobs = [j for j in jobs if j[0] in sources]
         out(f"고른 소스만: {', '.join(sorted(sources))}")
-    state = {"conn": conn, "reconnects": 0}
 
     def db(work):
         """DB 작업 하나. 연결이 끊겼으면(DB가 잠듦 등) 다시 연결해 같은 작업을 한 번 더 한다.
@@ -227,22 +274,16 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
         except Exception:
             if reconnect is None or not dbconn.is_lost(state["conn"]) or state["reconnects"] >= MAX_RECONNECTS:
                 raise
-        state["reconnects"] += 1
-        out(f"DB 연결이 끊겨 다시 연결함({state['reconnects']}번째) — 이 작업부터 이어서 저장")
-        try:
-            state["conn"].close()
-        except Exception:  # noqa: BLE001 — 이미 끊긴 연결
-            pass
-        state["conn"] = reconnect()
-        return work(state["conn"])
+        return work(relink())
 
     track = bool(conn) and budget_s is not None  # 시간 부족을 읽고 적는 실행인지
     done: dict[Key, str] = {}
-    if track:  # 위 조회들은 처음 받은 conn을 그대로 쓰므로, 다시 연결할 수 있는 이 읽기는 반드시 그 뒤에 둔다
+    if track:  # 위 조회들은 db()를 거치지 않고 conn을 그대로 쓰므로, 다시 연결할 수 있는 이 읽기는 반드시 그 뒤에 둔다
         done = db(lambda c: store.runs_today(c, at))
         jobs = order_jobs(jobs, done, gap_keys)  # 안정 정렬: 오늘 못 받은 매일 몫 → 빈 날 채우기 → 오늘 받은 매일 몫
     tried: set[Key] = set()
     skipped: set[Key] = set()
+    kr_saved = False  # 이번 실행에서 한국 전 종목 일별 시세가 1줄 이상 저장됐는지
 
     # 응답이 느린 소스는 여러 개를 동시에 받는다(받기만 병렬, 저장·로그는 순서대로 하나씩)
     i = 0
@@ -288,6 +329,8 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                                 issues = [*issues, "0건(지수 응답이 비었음 — 조회 창이 30일 이상이라 거래일이 반드시 있음)"]
                             elif (why := kr_empty_issue(dataset, today)):
                                 issues = [*issues, why]
+                        if is_kr_daily(source, dataset) and (why := kr_base_issue(rows)):
+                            issues.insert(0, why)  # 저장은 앞 20개·500자까지라 맨 앞이어야 다른 점검에 밀려 사라지지 않는다
                         if conn:
                             def save(c, source=source, dataset=dataset, kind=kind, rows=rows, issues=issues):
                                 run_id = store.start_run(c, source, dataset)
@@ -298,6 +341,7 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                                 c.commit()
                                 return k, fx
                             n, fixed = db(save)
+                            kr_saved = kr_saved or (n > 0 and is_kr_daily(source, dataset))
                         else:
                             n = len(rows)
                     except Exception as e:  # 한 소스 실패가 나머지를 막지 않는다
@@ -319,6 +363,31 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                     db(fail)
                 summary["failed"] += 1
                 out(f"{source} {dataset}: 실패 {type(err).__name__}: {err} ({secs:.0f}초)")
+    if kr_saved:  # 시세가 모두 저장된 뒤 한 번. 실패해도 저장된 시세는 그대로 두고 나머지를 이어 간다
+        def adjust(c):
+            run_id = store.start_run(c, "data.go.kr", KR_ADJ_DATASET)
+            got = store.refresh_kr_adj(c)
+            status, why = ("partial", KR_ADJ_BROKEN) if got["broken"] else ("success", None)
+            store.finish_run(c, run_id, status, got["rows"], why)
+            c.commit()
+            return got
+        failed_as = None
+        try:
+            adj = db(adjust)
+        except Exception as e:  # noqa: BLE001 — 종류 이름만 남긴다
+            failed_as = type(e).__name__
+        if failed_as:
+            def adjust_failed(c):
+                c.rollback()
+                store.finish_run(c, store.start_run(c, "data.go.kr", KR_ADJ_DATASET), "failed", 0, failed_as)
+                c.commit()
+            db(adjust_failed)
+            summary["failed"] += 1
+            out(f"data.go.kr {KR_ADJ_DATASET}: 실패 {failed_as}")
+        else:
+            out(f"data.go.kr {KR_ADJ_DATASET}: 사건 {adj['events']}건(주식 {adj['events_stock']}·ETF {adj['events_etf']})"
+                f" · 고친 줄 {adj['rows']} · 이음 모름 {adj['unlinked']} · 범위 밖 {adj['odd']}"
+                f" · 이음 끊김 {adj['broken']} · 기준가 없음 {adj['no_base']}")
     notes: dict[str, int] = {}
     if track and (skipped or any(ds == store.SKIP_DATASET and st == "failed" for (_, ds), st in done.items())):
         # 긴 백필(days=400)에서 잘린 옛 날짜는 매일 몫이 아니므로 days와 상관없이 DAILY_DAYS로 다시 계산한다
