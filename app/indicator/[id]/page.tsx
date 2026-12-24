@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { Back, Connecting, TermsLink } from '../../../components/ui';
+import { Back, Connecting, StaleNote, TermsLink } from '../../../components/ui';
+import { briefState, briefWords, staleNote } from '../../../lib/briefAge';
 import EventFlow from '../../../components/EventFlow';
 import Star from '../../../components/Star';
 import { getMarket } from '../../../lib/source';
@@ -61,7 +62,9 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
   const { id } = await params;
   const [d, det0] = await Promise.all([getMarket(), getDetail(`Q:${id}`)]); // 둘을 동시에 읽는다
   const q = d.quotes.find((x) => x.id === id);
-  const det = q ? det0 : null;
+  const state = briefState(d.asOf, Date.now());
+  const W = briefWords(state);
+  const det =q ? det0 : null;
   const lv = det?.level;
   const dg = quoteDigits(id, q?.unit);
   const why = q ? d.ai.quoteWhy?.[id] : undefined;
@@ -82,9 +85,10 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
       </div>}
       {q && !d.sample && (
         <>
+          <StaleNote text={staleNote(state, d.asOf)} />
           <section className="card dark brief">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="sub">{whyTitle(q.change, '오늘 왜 올랐나', '오늘 왜 내렸나', '오늘 왜 움직였나')}</span>
+              <span className="sub">{whyTitle(q.change, W.up, W.down, W.flat)}</span>
               <span className="tag">AI 해석</span>
             </div>
             {why ? (

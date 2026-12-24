@@ -151,6 +151,7 @@
     "lib/auth/core.ts",
     "lib/auth/kdf.ts",
     "lib/auth/shared.ts",
+    "lib/briefAge.ts",
     "lib/eventMarks.ts",
     "lib/format.ts",
     "lib/labRounds.ts",
