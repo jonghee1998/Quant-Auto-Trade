@@ -1,16 +1,44 @@
-// 새 기준 4개 트랙 실험 기록. 실험 결과가 나오면 TRACK_EXPS에 한 줄 더한다(화면 숫자·칸은 여기서 계산). 옛 기준 라운드 기록은 lib/labRounds.ts.
+// 새 기준 4개 트랙 실험 기록. 시도·유망은 DB experiments에서 자동으로 채운다(lib/labRecord.ts·lib/labRecordView.ts).
+// TRACK_EXPS에는 옛 기록과 사람이 확인한 '통과'만 적고, 화면은 mergeExps로 둘을 합쳐 쓴다. 옛 기준 라운드 기록은 lib/labRounds.ts.
 
 export type TrackId = 'rule' | 'ml' | 'dl' | 'etc';
 export type TrackStatus = '통과' | '유망' | '탈락';
-export type TrackExp = { id: string; track: TrackId; name: string; status: TrackStatus; note: string; planIssue?: number };
+export type TrackExp = { id: string; track: TrackId; name: string; status: TrackStatus; note: string; planIssue?: number; /** 같은 규칙을 새 기준으로 다시 잰 테스트 id */ remeasuredAs?: string };
 export type CellClass = 'cand' | 'hold' | '';
 
 export const TRACK_IDS: TrackId[] = ['rule', 'ml', 'dl', 'etc'];
 export const TRACK_NAMES: Record<TrackId, string> = { rule: '룰 기반', ml: '머신러닝', dl: '딥러닝', etc: '그 외' };
 
 export const TRACK_EXPS: TrackExp[] = [
-  { id: 'R21_V1_VMT', track: 'rule', name: 'A1 밸류·모멘텀·추세 결합 (V1)', status: '유망', note: '21차 이관 · 기존 기준 탐색·검증 통과 · 새 기준 재측정 전', planIssue: 556 },
+  { id: 'R21_V1_VMT', track: 'rule', name: 'A1 밸류·모멘텀·추세 결합 (V1)', status: '유망', note: '21차 이관 · 기존 기준 탐색·검증 통과 · 새 기준 재측정 전', planIssue: 556, remeasuredAs: 'TK_RULE_1' },
 ];
+
+/** 새 기준 테스트의 화면 이름(id는 quant/lab/track/spec.py REGISTRY). 여기 없는 id는 'TK_'를 뺀 글자로 보인다. */
+export const TRACK_TEST_NAMES: Record<string, string> = {
+  TK_RULE_1: '가치·모멘텀·추세 순위',
+  TK_RULE_2: '퀄리티·저변동 모멘텀·추세',
+  TK_RULE_3: '가치·모멘텀·추세 순위 + 시장 추세 필터',
+  TK_RULE_4: '업종 10개 모멘텀·추세 순위',
+  TK_ML_1: '릿지 회귀',
+  TK_ML_2: '트리 부스팅',
+  TK_ML_3: '트리 부스팅 + 거시 지표',
+  TK_ML_5: '트리 부스팅 + 보유 보너스',
+  TK_DL_1: 'MLP',
+  TK_DL_2: '1D CNN',
+  TK_DL_3: 'LSTM',
+  TK_DL_4: '트랜스포머',
+  TK_DL_5: 'softmax 비중',
+  TK_ETC_5: '룰·트리 부스팅·트랜스포머 결합',
+};
+
+/** DB 기록(record)과 손으로 적은 줄을 합친다. DB를 못 읽었으면(null) null. 같은 규칙을 다시 잰 옛 줄은 빼고, 같은 id는 손으로 적은 줄이 이긴다. */
+export function mergeExps(record: TrackExp[] | null, hand: TrackExp[] = TRACK_EXPS): TrackExp[] | null {
+  if (record === null) return null;
+  const inRecord = new Set(record.map((e) => e.id));
+  const kept = hand.filter((e) => e.remeasuredAs === undefined || !inRecord.has(e.remeasuredAs));
+  const inHand = new Set(kept.map((e) => e.id));
+  return [...kept, ...record.filter((e) => !inHand.has(e.id))];
+}
 
 export const STEPS = [
   { n: 1, name: '탐색', en: 'In-sample', desc: '학습 구간 전략 개발', chips: ['학습 구간: 미국 ~1999'], tag: '유망', tagCls: 'warn', verdict: '학습 구간 성과 우수 · 숫자를 조금 바꿔도 유지' },

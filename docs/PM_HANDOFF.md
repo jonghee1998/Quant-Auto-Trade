@@ -102,8 +102,8 @@ _마지막 갱신: 2026-12-23 (한국 수정계수 · Neon 전송량 줄이기 �
 0. 실험실: 7차(설계 #93 → 판정 #96) 끝 — 9개 모두 탈락, 검증 안 엶. 누적 시도 92. 다음은 판정 #96 순서: #74(미국 종목 순위 모델) 백필이 끝나면 0단계 관문 확인 → 국내 갈아타기는 새 자료 출처가 있을 때만(#92) → 목표 재정의는 사용자 결정. 갈아타기류는 '세금 0' 조건에서 정적 보유를 먼저 이겨야 한다.
 1. 사람: 완료 — Cloudflare Workers 배포(0.13)·Neon/R2(0.17)·Tiingo·FRED·공공데이터포털·Finnhub·OpenDART 키 등록(근거: docs/roadmap.json 0.13·0.14·0.17 note, PR #520). 남은 사람 일은 두 가지: (가) NAVER_CLIENT_ID·NAVER_CLIENT_SECRET 등록(선택, 없으면 네이버 뉴스만 건너뜀), (나) SEC_USER_AGENT 등록 확인 대기(docs/roadmap.json 0.14 note에 등록 완료 근거가 없고 docs/ORCH_MANUAL.md·quant/ingest/run.py가 계속 쓰는 설정이라 완료로 적지 않음 — docs/roadmap.json 0.14 note에도 남은 것으로 적음). 참고: 배포 경로는 Actions `deploy-cf` 수동 실행(Run workflow) 또는 화면 관련 경로의 main 푸시.
 2. PM: 키가 들어오면 `ingest` 수동 실행(days=400) → `lab-run trend_filter dev`로 첫 실측 → 결과를 투자 탭에 연결.
-3. 엔진 가동 후 계획: 휴장일 달력, 한국 지수·업종, 화면의 종목 상세(통계·재무) 실데이터, 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
-    - 완료(`quant/market_calendar.py`·`quant/kr_calendar.py`·`quant/ingest/krx.py`·`lib/detail.ts`): 휴장일 달력, 한국 지수·업종, 종목 상세 실데이터. 남은 것: 투자 탭을 experiments 표와 연결, 모의투자(KIS 모의) 실행 확인.
+3. 엔진 가동 후 계획: 휴장일 달력, 한국 지수·업종, 화면의 종목 상세(통계·재무) 실데이터, 투자 탭을 experiments 표와 연결(완료), 모의투자(KIS 모의) 실행 확인.
+    - 완료(`quant/market_calendar.py`·`quant/kr_calendar.py`·`quant/ingest/krx.py`·`lib/detail.ts`·`lib/labRecord.ts`): 휴장일 달력, 한국 지수·업종, 종목 상세 실데이터, 투자 탭을 experiments 표와 연결(2026-12-24, 시도·유망은 DB에서 자동, 통과는 사람이 `lib/labTracks.ts`에 적음). 남은 것: 모의투자(KIS 모의) 실행 확인.
 4. PM PR(보호 경로): `.github/workflows/deploy-cf.yml` 48줄 로그의 옛 빈 데이터 문구를 "데이터 연결 중으로 표시"로 고치기. 같은 PR에서 deploy-cf.yml 58줄의 실패 응답 본문 출력 제거(경로·HTTP 상태만 남김), codex-login.yml의 로그인 승인 코드 공개 출력 문제 정리.
     - 반영됨(run #200): 로드맵 0단계 요약에 0.18 보안 검증·외부 PR 승인 확인 추가, 0.7·0.8·0.9 항목별 완료 근거 형식 검사(note를 ' · '로 나눈 독립 필드 하나가 형식과 통째로 일치해야 함, `tests/roadmap.test.mjs`), `docs/ORCH_MANUAL.md` '공개 로그 규칙' 절과 그 검사(`tests/docs-sync.test.mjs`). 위 PM PR 내용은 그대로 남아 있다.
     - 반영됨(run #489): 로드맵 0.5 note를 `@engine-stable` 호출 구조로 고침(옛 고정 엔진 버전 표기 삭제), 0.4 note에서 필수 test 확인과 pii·screens·db 추가 필수 검사 권장(적용 여부 미확인)을 구분, 0.5 표기 검사 `engineNoteProblems`(`tests/roadmap.test.mjs`).
