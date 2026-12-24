@@ -1,6 +1,7 @@
 import { Back, Connecting } from '../../components/ui';
 import { getStatus, sourceName } from '../../lib/status';
 import { streakLabel } from '../../lib/streak';
+import { briefState } from '../../lib/briefAge';
 import { FREE_DB_BYTES } from '../../lib/storage';
 
 export const dynamic = 'force-dynamic';
@@ -17,7 +18,9 @@ export default async function DataPage() {
       {!s ? <Connecting reason="수집 기록을 못 읽었어요" /> : <>
         <section className="card">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 8, fontSize: 13 }}>
-            <div><div className="sub">화면 데이터</div><div className="b">{s.briefDate ?? '—'}</div></div>
+            <div><div className="sub">화면 데이터</div><div className="b">{s.briefDate ?? '—'}</div>
+              {s.briefDate && briefState(s.briefDate, Date.now()) === 'stale' && <span className="tag warn">새 값 대기</span>}
+              {s.briefDate && briefState(s.briefDate, Date.now()) === 'unknown' && <span className="tag warn">날짜 확인 못 함</span>}</div>
             <div><div className="sub">AI 글</div><div className="b">{s.aiAt ? s.aiAt.slice(5, 16).replace('T', ' ') : '아직'}</div></div>
             <div><div className="sub">저장 공간</div><div className="b">{s.dbBytes == null ? '—' : `${Math.round(s.dbBytes / 1048576)}MB`}</div>
               <div className="sub">무료 512MB 중 {s.dbBytes == null ? '—' : `${Math.round((s.dbBytes / FREE_DB_BYTES) * 100)}%`}</div></div>
@@ -48,6 +51,13 @@ export default async function DataPage() {
             </div>
           ))}
           {s.sources.length === 0 && <div className="sub" style={{ marginTop: 6 }}>최근 7일 수집 기록이 없어요.</div>}
+          {s.stopped === null ? <div className="sub" style={{ marginTop: 6 }}>멈춘 소스 확인 못 함</div>
+            : s.stopped.map((name) => (
+              <div key={name} className="row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 14 }}>{sourceName(name)}</span>
+                <span className="tag warn">최근 7일 실행 없음</span>
+              </div>
+            ))}
         </section>
         <section className="card">
           <h2>지표 최신 날짜</h2>
