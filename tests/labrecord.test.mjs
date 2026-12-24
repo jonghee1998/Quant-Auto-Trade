@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { EXPECTED_COMBOS, TRACK_RECORD_SQL, isPromising, recordExps } from '../lib/labRecordView.ts';
-import { TRACK_TEST_NAMES } from '../lib/labTracks.ts';
+import { EXPECTED_COMBOS, TRACK_RECORD_SQL, TRACK_VERDICT_SQL, isPromising, recordExps } from '../lib/labRecordView.ts';
+import { TRACK_TEST_NAMES, trackTally } from '../lib/labTracks.ts';
 
 const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 const squash = (s) => s.replace(/\s+/g, ' ').trim();
@@ -215,6 +215,79 @@ test('recordExps: 트랙 순서·번호 순, 줄 순서와 상관없음', () => 
   assert.equal(JSON.stringify(rows), before);
 });
 
+/** 판정이 붙기 전의 세 가지 상태: 검증 전 / 검증 기록 있음 / 검증에서 통과 없음 */
+const STAGES = {
+  '검증 전': (id) => disc(id, MODEL_CELLS, 5),
+  '검증 기록 있음': (id) => [...disc(id, MODEL_CELLS, 5), oos(id, 'US_BOWL', MODEL_CELLS[0], GOOD)],
+  '검증에서 통과 없음': (id) => [...disc(id, MODEL_CELLS, 5), ...MODEL_CELLS.slice(0, 5).map((c) => oos(id, 'US_BOWL', c, BAD))],
+};
+
+test('recordExps 판정: 탈락이면 note가 바뀌고 보류·후보면 그대로다', () => {
+  const id = 'TK_ML_901';
+  for (const [name, rows] of Object.entries(STAGES)) {
+    const plain = recordExps(rows(id));
+    assert.ok(plain[0].note.startsWith('탐색 조합 6개 중 5개 유망 · 검증'), name);
+    assert.deepEqual(recordExps(rows(id), [{ test_id: id, verdict: '탈락' }]), [{ ...plain[0], status: '탈락', note: '탐색 조합 6개 중 5개 유망 · 판정 탈락' }], name);
+    for (const verdict of ['보류', '후보']) assert.deepEqual(recordExps(rows(id), [{ test_id: id, verdict }]), plain, `${name} ${verdict}`);
+    assert.deepEqual(recordExps(rows(id), []), plain, name);
+  }
+  // 탐색에서 이미 떨어진 테스트, 다른 테스트의 판정
+  assert.deepEqual(only(disc(id, MODEL_CELLS, 0)).note, '탐색 조합 6개 중 0개 유망');
+  assert.equal(recordExps(disc(id, MODEL_CELLS, 0), [{ test_id: id, verdict: '탈락' }])[0].note, '탐색 조합 6개 중 0개 유망 · 판정 탈락');
+  const two = recordExps([...rule(), ...disc(id, MODEL_CELLS)], [{ test_id: id, verdict: '탈락' }]);
+  assert.deepEqual(two.map((e) => [e.id, e.status]), [['TK_RULE_901', '유망'], [id, '탈락']]);
+});
+
+test('recordExps 판정: 확정 안 된 테스트나 기록에 없는 테스트는 판정이 있어도 나오지 않는다', () => {
+  for (const verdict of ['탈락', '보류', '후보']) {
+    const verdicts = [{ test_id: 'TK_DL_901', verdict }, { test_id: 'TK_ETC_901', verdict }];
+    assert.deepEqual(recordExps(disc('TK_DL_901', MODEL_CELLS.slice(0, 5)), verdicts), []);
+    assert.deepEqual(recordExps([], verdicts), []);
+    assert.deepEqual(recordExps(rule(), verdicts), recordExps(rule()));
+  }
+});
+
+test('recordExps 판정: 틀린 판정 줄이 섞여도 예외 없이 그 줄만 건너뛴다', () => {
+  const rows = [...rule(), ...disc('TK_ML_901', MODEL_CELLS)];
+  const broken = [null, undefined, 7, 'TK_RULE_901', [], {}, { verdict: '탈락' }, { test_id: null, verdict: '탈락' }, { test_id: 901, verdict: '탈락' },
+    { test_id: 'TK_RULE_901' }, { test_id: 'TK_RULE_901', verdict: null }, { test_id: 'TK_RULE_901', verdict: '모름' }, { test_id: 'TK_RULE_901', verdict: ['탈락'] },
+    { test_id: 'TK_RULE_901 ', verdict: '탈락' }];
+  assert.deepEqual(recordExps(rows, broken), recordExps(rows));
+  const good = { test_id: 'TK_ML_901', verdict: '탈락' };
+  for (const list of [[...broken, good], [good, ...broken]]) assert.deepEqual(recordExps(rows, list).map((e) => e.status), ['유망', '탈락']);
+  for (const v of [null, {}, 'rows', 3]) assert.deepEqual(recordExps(rows, v), recordExps(rows));
+});
+
+/** TRACK_VERDICT_SQL과 같은 규칙: '판정 불가'를 빼고 테스트마다 번호가 가장 큰 판정 */
+function lastVerdicts(rows) {
+  const last = new Map();
+  for (const r of rows) if (r.verdict !== '판정 불가' && !(last.get(r.test_id)?.issue > r.issue)) last.set(r.test_id, r);
+  return [...last.values()].map(({ test_id, verdict }) => ({ test_id, verdict }));
+}
+
+test('판정 기록과 화면 숫자: scripts/lab_verdicts.json대로 세면 시도 13·유망 6·통과 0', () => {
+  const file = JSON.parse(read('../scripts/lab_verdicts.json'));
+  const verdicts = lastVerdicts(file);
+  assert.deepEqual(lastVerdicts([...file].reverse()).map((v) => `${v.test_id}=${v.verdict}`).sort(), verdicts.map((v) => `${v.test_id}=${v.verdict}`).sort());
+  assert.equal(verdicts.length, 13);
+  const rows = verdicts.flatMap(({ test_id }) => disc(test_id, test_id.startsWith('TK_RULE_') ? RULE_CELLS : MODEL_CELLS));
+  assert.deepEqual(trackTally(recordExps(rows)).total, { tries: 13, promising: 13, passed: 0 });
+  const exps = recordExps(rows, verdicts);
+  const tally = trackTally(exps);
+  assert.deepEqual(tally.rows.map((r) => [r.track, r.tries, r.promising, r.passed]), [['rule', 3, 2, 0], ['ml', 4, 0, 0], ['dl', 5, 3, 0], ['etc', 1, 1, 0]]);
+  assert.deepEqual(tally.total, { tries: 13, promising: 6, passed: 0 });
+  const fallen = verdicts.filter((v) => v.verdict === '탈락').map((v) => v.test_id).sort();
+  assert.deepEqual(fallen, ['TK_DL_1', 'TK_DL_3', 'TK_ML_1', 'TK_ML_2', 'TK_ML_3', 'TK_ML_5', 'TK_RULE_3']);
+  assert.deepEqual(exps.filter((e) => e.status === '탈락').map((e) => e.id).sort(), fallen);
+});
+
+test('SQL 한 벌: tests/db/56 복사본이 TRACK_VERDICT_SQL과 같다', () => {
+  const file = read('./db/56_lab_verdicts.test.sql');
+  assert.equal(TRACK_VERDICT_SQL, "select distinct on (test_id) test_id, verdict from lab_verdicts where verdict <> '판정 불가' order by test_id, issue desc");
+  assert.ok(squash(noComments(file)).includes(`create temp table t56 as ${TRACK_VERDICT_SQL};`), 'TRACK_VERDICT_SQL 복사본이 다르다');
+  assert.ok(file.includes('\\ir ../../db/migrations/0015_lab_verdicts.sql'), '마이그레이션 다시 적용');
+});
+
 test('SQL 한 벌: tests/db/55 복사본이 상수 문장과 같다', () => {
   const db = squash(noComments(read('./db/55_track_record.test.sql')));
   const sql = squash(TRACK_RECORD_SQL);
@@ -229,13 +302,15 @@ test('SQL 한 벌: tests/db/55 복사본이 상수 문장과 같다', () => {
   assert.ok(!/\b(params|metrics)\b(?!->)/.test(sql), 'params·metrics 전체');
 });
 
-test('getTrackRecord: 읽은 값은 캐시하고, 못 읽으면 null이며 담지 않고 원문을 찍지 않는다', async (t) => {
-  // 'server-only'는 빈 모듈로, DB 드라이버는 가짜로 바꿔 실제 함수를 돌린다(tests/edgeCache.test.mjs의 방식, 인터넷·DB 없음)
-  register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) {
+let hooked = false;
+/** 'server-only'는 빈 모듈로, DB 드라이버는 가짜로 바꿔 실제 함수를 돌린다(tests/edgeCache.test.mjs의 방식, 인터넷·DB 없음). */
+async function fakeTrackDb(t) {
+  if (!hooked) register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) {
     if (s === 'server-only') return { url: 'data:text/javascript,', shortCircuit: true };
     if (s === '@neondatabase/serverless') return { url: 'data:text/javascript,export const neon = () => globalThis.__fakeTrackSql;', shortCircuit: true };
     return n(/^\\.\\.?\\/[\\w/]+$/.test(s) ? s + '.ts' : s, c);
   }`));
+  hooked = true;
   const { getTrackRecord } = await import('../lib/labRecord.ts');
   const { memoClear } = await import('../lib/memo.ts');
   const { SHARED_TTL_MS } = await import('../lib/edgeCache.ts');
@@ -249,9 +324,14 @@ test('getTrackRecord: 읽은 값은 캐시하고, 못 읽으면 null이며 담�
   t.mock.method(console, 'error', (...a) => logs.push(a.join(' ')));
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const asked = [];
-  let answer = async () => rule();
-  globalThis.__fakeTrackSql = { query: async (sql) => { asked.push(sql); return answer(); } };
+  const db = { record: async () => rule(), verdict: async () => [] };
+  globalThis.__fakeTrackSql = { query: async (sql) => { asked.push(sql); return sql === TRACK_VERDICT_SQL ? db.verdict() : db.record(); } };
   memoClear();
+  return { getTrackRecord, memoClear, SHARED_TTL_MS, asked, logs, db };
+}
+
+test('getTrackRecord: 읽은 값은 캐시하고, 못 읽으면 null이며 담지 않고 원문을 찍지 않는다', async (t) => {
+  const { getTrackRecord, SHARED_TTL_MS, asked, logs, db } = await fakeTrackDb(t);
 
   delete process.env.DATABASE_URL;
   assert.equal(await getTrackRecord(), null, 'DATABASE_URL 없음');
@@ -259,27 +339,70 @@ test('getTrackRecord: 읽은 값은 캐시하고, 못 읽으면 null이며 담�
 
   process.env.DATABASE_URL = 'TEST01';
   const secret = 'FAKE-SECRET-TEXT';
-  answer = async () => { throw new TypeError(secret); };
+  db.record = async () => { throw new TypeError(secret); };
   assert.equal(await getTrackRecord(), null, '읽기 실패');
   assert.equal(logs.length, 1);
   assert.ok(logs[0].includes('TypeError') && !logs[0].includes(secret), '종류 이름만 찍는다');
-  answer = async () => undefined;
+  db.record = async () => undefined;
   assert.equal(await getTrackRecord(), null, '목록이 아닌 응답은 0줄이 아니라 모름');
 
-  answer = async () => rule();
+  db.record = async () => rule();
   const first = await getTrackRecord();
   assert.deepEqual(first, recordExps(rule()), '앞의 실패는 담기지 않았다');
   const n = asked.length;
   assert.deepEqual(await getTrackRecord(), first);
   assert.equal(asked.length, n, '두 번째는 DB를 읽지 않는다');
-  assert.ok(asked.every((q) => q === TRACK_RECORD_SQL));
+  assert.deepEqual([...new Set(asked)].sort(), [TRACK_RECORD_SQL, TRACK_VERDICT_SQL].sort());
 
   // 값이 있다가 기한이 지난 뒤 읽기가 실패하면 옛 숫자로 꾸미지 않는다
   t.mock.timers.setTime(1_000_000 + SHARED_TTL_MS);
-  answer = async () => { throw new Error(secret); };
+  db.record = async () => { throw new Error(secret); };
   assert.equal(await getTrackRecord(), null);
-  answer = async () => [];
+  db.record = async () => [];
   assert.deepEqual(await getTrackRecord(), [], '0줄은 읽은 것이다');
+});
+
+test('getTrackRecord 판정: 표 없음만 판정 0개로 보고, 다른 실패는 null', async (t) => {
+  const { getTrackRecord, memoClear, SHARED_TTL_MS, logs, db } = await fakeTrackDb(t);
+  const secret = 'FAKE-SECRET-TEXT';
+  const fail = (code) => async () => { throw Object.assign(new TypeError(secret), code === undefined ? {} : { code }); };
+  const fresh = () => { memoClear(); return getTrackRecord(); };
+  process.env.DATABASE_URL = 'TEST01';
+
+  const fell = [{ test_id: 'TK_RULE_901', verdict: '탈락' }];
+  db.verdict = async () => fell;
+  assert.deepEqual(await fresh(), recordExps(rule(), fell));
+  assert.equal((await getTrackRecord())[0].status, '탈락');
+
+  db.verdict = fail('42P01');
+  assert.deepEqual(await fresh(), recordExps(rule()), '표가 아직 없으면 판정 없이');
+  assert.equal(logs.length, 0);
+
+  for (const code of [undefined, '42703', '08006', 42]) {
+    db.verdict = fail(code);
+    assert.equal(await fresh(), null, `다른 오류 ${code}`);
+  }
+  db.verdict = async () => { throw null; };
+  assert.equal(await fresh(), null, '오류 값이 null');
+  for (const v of [undefined, null, {}, 'rows']) {
+    db.verdict = async () => v;
+    assert.equal(await fresh(), null, `배열이 아닌 판정 ${String(v)}`);
+  }
+
+  db.verdict = async () => fell;
+  db.record = fail('42P01');
+  assert.equal(await fresh(), null, 'experiments 표 없음은 여전히 null');
+  db.verdict = fail('42P01');
+  assert.equal(await fresh(), null, '두 표 모두 없음');
+  assert.ok(logs.length >= 7 && logs.every((l) => !l.includes(secret)), '원문을 찍지 않는다');
+
+  // 값이 있다가 기한이 지난 뒤 판정 조회만 실패하면 옛 숫자로 꾸미지 않는다
+  db.record = async () => rule();
+  db.verdict = async () => fell;
+  assert.equal((await fresh())[0].status, '탈락');
+  t.mock.timers.setTime(1_000_000 + SHARED_TTL_MS);
+  db.verdict = fail();
+  assert.equal(await getTrackRecord(), null);
 });
 
 test('모듈 경계: labRecord.ts는 server-only·공유 캐시, labRecordView.ts는 환경변수 없음', () => {
