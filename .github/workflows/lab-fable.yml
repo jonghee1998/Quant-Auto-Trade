@@ -80,6 +80,11 @@ jobs:
             - docs/LAB_RESULTS.md 판단에 동의/반대
             ## 다음 라운드
             - 가설 3~10개(우선순위, 왜), 검증 구간에 올릴 것, 홀드아웃은 아직인지
+            ## 테스트별 최종 판정
+            | 테스트 | 판정 | 이유 |
+            (이 표는 코드가 읽어 DB와 실험실 화면에 넣는다. lab-results/ 파일 이름에 있는 TK_ 테스트마다 정확히 한 줄: `| TK_ML_1 | 탈락 | 짧은 이유 |`.
+            판정 칸은 후보·보류·탈락·판정 불가 중 하나만, 다른 글자·굵게 없이. 위 '실험별 판정'과 같은 뜻이어야 한다. 한 테스트 안에서 판마다 갈리면
+            후보인 판이 있으면 후보, 없고 보류인 판이 있으면 보류, 모든 판이 탈락일 때만 탈락. 결과가 없거나 못 쟀으면 판정 불가. TK_ 결과가 없으면 이 표를 쓰지 않는다)
           claude_args: >-
             --max-turns 80
             ${{ steps.gate.outputs.args }}
@@ -107,8 +112,10 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/labels" -f name=lab:judgment -f color=5319e7 -f description='Fable 실험 판정' >/dev/null 2>&1 || true
           if [ ! -s .orch/LAB_JUDGE.md ]; then echo "판정을 쓰지 못함(한도·오류)"; exit 1; fi
+          bad=0; python3 scripts/lab_verdicts.py check .orch/LAB_JUDGE.md lab-results || bad=1   # 판정 글은 표가 틀려도 올리고, 끝에서 실패로 알린다
           { echo "### Fable 판정 · lab-forecast 실행 $RUNS"; echo; cat .orch/LAB_JUDGE.md; } > .orch/issue.md
           gh issue create --repo "$GITHUB_REPOSITORY" --title "실험실 판정 $(date -u +%F) · 실행 $RUNS" --label lab:judgment --body-file .orch/issue.md
+          if [ "$bad" != 0 ]; then echo "::error::'테스트별 최종 판정' 표가 빠졌거나 틀려 DB에 기록되지 않는다 — 위 Issue의 표를 고친다"; exit 1; fi
 
   design:
     if: github.event_name == 'workflow_dispatch' && inputs.task == 'design'
