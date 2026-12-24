@@ -8,11 +8,13 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from datetime import date, timedelta
 from typing import Any
 
 from ..events import GROUP_NAME, is_stock
+from . import when as W
 from .core import KR_SOURCES, BriefError, _list, _s, _url, cluster_news
 
 NEAR = 7          # 같은 묶음에서 이 일수 안의 후보·기록은 같은 사건
@@ -123,6 +125,48 @@ def status(every: list[dict], todo: list[dict]) -> dict:
     for e in every:
         by[e["group"]] = by.get(e["group"], 0) + 1
     return {"asked": len(todo), "backlog": len(every) - len(todo), "cap": CAP, "byGroup": dict(sorted(by.items()))}
+
+
+HINT_AFTER = 14     # 사건 날짜 뒤 이 일수까지의 요약 줄도 읽는다(며칠 늦게 들어오는 지표의 그날 이유가 뒤 줄에 있다)
+OLD_SHAPE_IDS = ("spx", "ndx")      # 글 날짜(quoteDates)가 없던 옛 줄에서 그 줄 날짜의 이유로 믿는 지표(미국 시세 기준일 그대로 쓰던 것)
+
+
+def _loose(v: Any) -> Any:
+    """DB에서 온 JSON 칸: 글자면 JSON으로 읽어 보고(못 읽으면 None), 그 밖은 그대로."""
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except ValueError:
+            return None
+    return v
+
+
+def quote_hints(rows: list, dates: set[str]) -> dict[str, dict]:
+    """요약 줄(날짜, quoteWhy, quoteDates) → {날짜: {지표 id: 이유}}(dates에 든 날짜만). 줄 날짜가 아니라 이유의 날짜로 모은다:
+    이유의 날짜 = quoteDates[id] — 그 이유의 근거(evidence) 가운데 date가 있는 것이 하나라도 있을 때만 믿는다(새 검사를 통과한 새 모양.
+    옛 검사는 내용과 상관없이 입력 날짜를 찍었다). 아니거나 quoteDates에 없으면 옛 줄 취급: spx·ndx만 그 줄 날짜로 치고 나머지는 버린다.
+    이유의 날짜 다음 날부터 그 줄 다음 날까지의 날짜를 말하는 이유(line·text)는 버린다. 같은 (날짜, 지표)가 여럿이면 뒤 줄의 것(rows는 날짜순)."""
+    out: dict[str, dict] = {}
+    for row in rows if isinstance(rows, (list, tuple)) else []:
+        try:
+            line_day, why, written = W.kst_day(row[0]), _loose(row[1]), _loose(row[2])
+        except (IndexError, TypeError):
+            continue
+        if line_day is None or not isinstance(why, dict):
+            continue
+        written = written if isinstance(written, dict) else {}
+        for qid, r in why.items():
+            if not isinstance(r, dict):
+                continue
+            ev = r.get("evidence")
+            dated = isinstance(ev, list) and any(isinstance(e, dict) and e.get("date") for e in ev)
+            d = W.ymd(written.get(qid)) if dated else line_day if qid in OLD_SHAPE_IDS else None
+            if d is None or str(d) not in dates:
+                continue
+            if any(W.later_day(r.get(k), d, line_day + timedelta(days=1)) for k in ("line", "text")):
+                continue
+            out.setdefault(str(d), {})[qid] = r
+    return out
 
 
 def build_input(day, events: list[dict], hints: dict[str, dict], news_rows: list[dict]) -> dict:
