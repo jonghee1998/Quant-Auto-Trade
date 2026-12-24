@@ -68,6 +68,8 @@ def quote(qid: str, name: str, s: pd.Series, stale: bool = False) -> dict:
     z = MK.move_z(s) if len(s) else {"change": None, "std": None}
     q = {"id": qid, "name": name, "value": _f(s.iloc[-1]) if len(s) else None, "change": _f(z["change"]),
          "dailyStd": _f(z["std"]), "m1": _ret(s, 21), "y1": _ret(s, 252)}
+    if len(s):
+        q["date"] = str(s.index[-1].date())     # 이 값의 날짜(새 값 대기여도). 브리프가 글 날짜와 맞춰 본다
     if qid in ("vix", "vkospi", "usdkrw") and len(s) > 1:
         diff = s.iloc[-1] - s.iloc[-2]
         q["changeText"] = f"{'+' if diff >= 0 else '−'}{abs(diff):.1f}{'원' if qid == 'usdkrw' else ''}"

@@ -1,6 +1,6 @@
 """CLI. prepare: DB → brief-io/in-<part>.json / save: brief-io/out-<part>.json 검사 → daily_brief.payload["ai"].
 
-python -m quant.brief.run prepare --dir brief-io [--skip-if-done]   # --skip-if-done(예약): main을 이미 썼으면 건너뛰고, main만 비었으면 다시 쓴다
+python -m quant.brief.run prepare --dir brief-io [--skip-if-done]   # --skip-if-done(예약): main을 썼고 한국 값 날짜가 글 날짜와 같으면 건너뛰고, 한국 값 날짜만 다르면 한국 글만 다시 쓰고, main이 비었으면 다시 쓴다
 python -m quant.brief.run save --dir brief-io          # events 부분은 market_events로(지표 화면 주요 사건). 일부라도 실패하면 저장은 하고 종료 코드 1
 python -m quant.brief.run backfill-scores      # 뉴스 점수 장부로 옛 기록 옮기기(한 번, 여러 번 돌려도 같다)
 python -m quant.brief.run score-counts         # 장부 건수만(가격을 읽지 않는다)
@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from quant import dbconn
 
-from .core import (SCORE_COLS, BriefError, check_main, check_why, cluster_news, match_news, merge, rules_version, score_counts, score_rows, split_parts,
-                   trend_targets)
+from .core import (KR_QUOTES, SCORE_COLS, BriefError, check_kr, check_main, check_why, cluster_news, kr_moved, match_news, merge, quote_dates, rules_version,
+                   score_counts, score_rows, split_parts, trend_targets)
 
 
 EVENTS_FAILED = "prepare-events-failed.txt"     # prepare가 주요 사건 입력을 못 만들었다는 표시(예외 종류만). save가 보고 1로 끝낸다
@@ -111,15 +114,74 @@ def _search_item_news(items: list[dict], day: str, env, fetch=None, log=print, s
     return out
 
 
-def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None) -> dict[str, int]:
-    """force=False(예약 실행): 이 날짜의 main을 이미 썼으면 아무것도 안 만든다(빈 dict). 이 날짜에 쓴 것이 있는데 main이 없으면 다시 쓰기 —
+KST = ZoneInfo("Asia/Seoul")
+KR_NEWS_MIN_HOURS, KR_NEWS_MAX_HOURS = 36, 168
+
+
+def _day(v) -> date | None:
+    try:
+        return date.fromisoformat(v) if isinstance(v, str) else None
+    except ValueError:
+        return None
+
+
+def _utc(v) -> datetime | None:
+    """기사 시각(datetime 또는 ISO 글자) → 시간대 있는 datetime. 시간대가 없으면 UTC로 본다. 읽지 못하면 None."""
+    try:
+        t = v if isinstance(v, datetime) else datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def kr_news_hours(moved: dict, now: datetime) -> int:
+    """한국 다시 쓰기에서 볼 뉴스 기간(시간): 바뀐 지표의 값 날짜 중 가장 이른 날 0시(한국 시각)부터 now까지를 올림해 36~168로 자른다.
+    읽지 못하는 날짜는 건너뛰고, 하나도 못 읽으면 36."""
+    days = [x for x in (_day(v) for v in moved.values()) if x]
+    if not days:
+        return KR_NEWS_MIN_HOURS
+    now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    start = datetime.combine(min(days), time(0), tzinfo=KST)
+    return max(KR_NEWS_MIN_HOURS, min(KR_NEWS_MAX_HOURS, math.ceil((now - start).total_seconds() / 3600)))
+
+
+def _saved_news(ai: dict) -> list[dict]:
+    news = ai.get("news")
+    return [{"id": n["id"], "title": n.get("title") if isinstance(n.get("title"), str) else ""} for n in news
+            if isinstance(n, dict) and isinstance(n.get("id"), str)] if isinstance(news, list) else []
+
+
+def _prepare_kr(conn, d: Path, day, payload: dict, moved: dict, now: datetime | None) -> dict[str, int]:
+    """한국 값만 바뀐 날: in-main.json(only: kr) 하나만 만든다. 부분 이름을 main으로 두는 이유는 brief 워크플로가 in-main.json이 있을 때만 AI를 부르기 때문."""
+    now = now or datetime.now(timezone.utc)
+    for old in (*d.glob("in-why-*.json"), d / "in-events.json", d / EVENTS_FAILED):
+        old.unlink(missing_ok=True)
+    ai = _ai(payload)
+    values = quote_dates(payload.get("quotes"), KR_QUOTES)
+    last = max((x for x in map(_day, values.values()) if x), default=None)      # 한국 값 날짜 중 가장 늦은 날
+    rows = _news(conn, kr_news_hours(moved, now))
+    if last:       # 그 다음 날 23:59(한국 시각) 뒤 기사는 뺀다 — 주말·월요일 기사가 40칸을 채워 금요일 기사를 밀어내지 않게
+        cut = datetime.combine(last + timedelta(days=1), time(23, 59), tzinfo=KST)
+        rows = [r for r in rows if (t := _utc(r.get("published_at"))) is None or t <= cut]
+    kr = [c for c in cluster_news(rows) if c["where"] == "한국"][:40]
+    inp = {"only": "kr", "date": str(day), "krDate": last.isoformat() if last else max(values.values()), "changed": moved,
+           "quotes": payload.get("quotes"), "bench": payload.get("bench"), "news": kr, "savedNews": _saved_news(ai),
+           "savedToday": ai.get("today"), "savedMarket": ai.get("market")}
+    (d / "in-main.json").write_text(json.dumps(inp, ensure_ascii=False, default=str))
+    return {"main": len(kr)}
+
+
+def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: datetime | None = None) -> dict[str, int]:
+    """force=False(예약 실행): 이 날짜의 main을 이미 썼으면 — 한국 지표 값 날짜가 글 날짜와 같으면 아무것도 안 만든다(빈 dict), 다르면 한국 값만
+    다시 쓰는 입력(in-main.json, only: kr) 하나만 만든다. 이 날짜에 쓴 것이 있는데 main이 없으면 다시 쓰기 —
     main은 만들고, 종목 하나라도 이미 저장된 묶음은 통째로 건너뛴다(같은 조사를 되풀이하지 않게). 종목이 0개인 부분은 파일을 만들지 않는다."""
     day, payload = _latest(conn)
     if not payload:
         raise SystemExit("daily_brief 없음")
     d.mkdir(parents=True, exist_ok=True)
     if not force and main_done(payload, day):
-        return {}
+        moved = kr_moved(payload)
+        return _prepare_kr(conn, d, day, payload, moved, now) if moved else {}
     ai = _ai(payload)
     written = ai.get("why", {}) if not force and ai.get("date") == str(day) else {}
     clusters = cluster_news(_news(conn, 36))
@@ -462,9 +524,11 @@ def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None)
                 if inp.get("events") and not rows:
                     problems.append("events 저장할 줄 없음")
                 continue
-            parts[part] = check_main(res, inp) if part == "main" else check_why(res, inp)
+            kr_only = part == "main" and inp.get("only") == "kr"       # 한국 값만 바뀐 날의 다시 쓰기: 상태·실패 처리에서는 부분 이름이 그대로 main
+            key = "kr" if kr_only else part
+            parts[key] = check_kr(res, inp) if kr_only else check_main(res, inp) if part == "main" else check_why(res, inp)
             inputs[part] = inp
-            status[part] = (f"ok (지표 이유 {len(parts[part]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[part]['quoteSkipped'])}" if parts[part]["quoteSkipped"] else "") + ")") if part == "main" else (
+            status[part] = (f"ok (지표 이유 {len(parts[key]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[key]['quoteSkipped'])}" if parts[key]["quoteSkipped"] else "") + ")") if part == "main" else (
                 f"ok {len(parts[part]['items'])}/{len(inp['items'])}개" + (f" (같은 문장·근거 없음으로 버림 {len(parts[part]['dropped'])})" if parts[part]["dropped"] else ""))
         except (BriefError, json.JSONDecodeError) as e:
             status[part] = f"실패: {e}"
@@ -483,18 +547,19 @@ def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None)
         with conn.cursor() as cur:
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
         conn.commit()
-        rows = score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
-                          model=env.get("BRIEF_MODEL"))
-        n = _add_scores(conn, rows, day, out)
-        if n is None:
-            problems.append("ledger")
-        out(f"뉴스 점수 장부: {n or 0}줄 추가")
-        if rows and n is not None:      # 걸러서 0줄이어도 장부는 정상이다
-            try:
-                backfill_scores(conn, out)      # 장부가 생기기 전에 쌓인 날을 한 번 옮긴다(이미 있는 날은 건너뜀)
-            except Exception as e:  # noqa: BLE001
-                conn.rollback()
-                out(f"뉴스 점수 장부: 옛 기록 옮기기 실패({type(e).__name__})")
+        if set(parts) != {"kr"}:        # 한국 다시 쓰기만 했으면 장부를 건드리지 않는다: 뉴스 점수를 새로 쓰지 않았는데 줄을 더하면 사전 등록한 평가가 흐려진다
+            rows = score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
+                              model=env.get("BRIEF_MODEL"))
+            n = _add_scores(conn, rows, day, out)
+            if n is None:
+                problems.append("ledger")
+            out(f"뉴스 점수 장부: {n or 0}줄 추가")
+            if rows and n is not None:      # 걸러서 0줄이어도 장부는 정상이다
+                try:
+                    backfill_scores(conn, out)      # 장부가 생기기 전에 쌓인 날을 한 번 옮긴다(이미 있는 날은 건너뜀)
+                except Exception as e:  # noqa: BLE001
+                    conn.rollback()
+                    out(f"뉴스 점수 장부: 옛 기록 옮기기 실패({type(e).__name__})")
     if not main_done(new or {}, day):
         problems.append("main 없음")
     return status
@@ -534,7 +599,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["prepare", "save", "backfill-scores", "score-counts", "score-eval"])
     ap.add_argument("--dir", default="brief-io")
-    ap.add_argument("--skip-if-done", action="store_true", help="이 날짜의 main을 이미 썼으면 건너뜀, main만 비었으면 다시 씀(예약 실행)")
+    ap.add_argument("--skip-if-done", action="store_true", help="이 날짜의 main을 썼고 한국 지표 값 날짜가 글 날짜와 같으면 건너뜀, 한국 값 날짜만 다르면 한국 글만 다시 씀, main이 비었으면 다시 씀(예약 실행)")
     ap.add_argument("--reason", default=None, help="score-eval: 잠금이 이미 있는데 다시 돌려야 할 때 사람이 적는 이유(장부에 남는다)")
     a = ap.parse_args()
     with dbconn.connect(os.environ["DATABASE_URL"]) as conn:

@@ -176,16 +176,57 @@ def _obj_or_empty(v: Any, name: str) -> dict:
     return {} if v is None else _obj(v, name)
 
 
-def check_main(out: dict, inp: dict) -> dict:
-    out = _obj(out, "출력")
-    news_ids = {c["id"] for c in inp.get("news", [])}
-    t = _obj_or_empty(out.get("today"), "today")
+KR_QUOTES = ("korea", "kosdaq", "vkospi")     # QUOTE_DEFS에서 종류가 "kr"인 지표(테스트가 snapshot·lib/payload.ts와 같은지 본다)
+
+
+def quote_dates(quotes: Any, ids=None) -> dict[str, str]:
+    """quotes 목록에서 {지표 id: 값 날짜}. 객체이고 id가 글자이고 date가 비지 않은 글자인 것만. ids를 주면 그 안의 것만."""
+    if not isinstance(quotes, list):
+        return {}
+    return {q["id"]: q["date"] for q in quotes if isinstance(q, dict) and isinstance(q.get("id"), str) and isinstance(q.get("date"), str)
+            and q["date"] and (ids is None or q["id"] in ids)}
+
+
+def kr_moved(payload: Any) -> dict[str, str]:
+    """한국 지표 가운데 값 날짜가 글 날짜(ai.quoteDates)와 다른 것 {id: 값 날짜}. 글 날짜를 모르면 다른 것으로 본다(모름을 '맞음'으로 치지 않는다).
+    값 날짜를 모르는 지표(옛 요약·값 없음)는 넣지 않는다. 앞·뒤 방향은 따지지 않는다."""
+    if not isinstance(payload, dict):
+        return {}
+    ai = payload.get("ai")
+    written = ai.get("quoteDates") if isinstance(ai, dict) else None
+    written = written if isinstance(written, dict) else {}
+    return {k: v for k, v in quote_dates(payload.get("quotes"), KR_QUOTES).items() if written.get(k) != v}
+
+
+def _check_today(t: Any, news_ids: set) -> dict:
+    t = _obj_or_empty(t, "today")
     why_news = t.get("why_news") if isinstance(t.get("why_news"), list) else []
     today = {"what": _s(t.get("what"), "today.what", 160), "why": _s(t.get("why"), "today.why", 200),
              "why_news": [i for i in why_news if isinstance(i, str) and i in news_ids][:3],
              "next": [_next(x) for x in _objs(t.get("next"), "today.next", 3)]}
     if not today["next"]:
         raise BriefError("today.next: 최소 1개")
+    return today
+
+
+def check_kr(out: dict, inp: dict) -> dict:
+    """한국 값만 바뀐 날(only: kr)의 출력 검사. today·market.kr·한국 지표 이유만 받고 news·market.us·미국 지표는 버린다."""
+    out = _obj(out, "출력")
+    saved = inp.get("savedNews")
+    news_ids = {n["id"] for n in saved if isinstance(n, dict) and isinstance(n.get("id"), str)} if isinstance(saved, list) else set()
+    today = _check_today(out.get("today"), news_ids)
+    m = _obj_or_empty(out.get("market"), "market")
+    quotes = inp.get("quotes")
+    kr_in = [q for q in quotes if isinstance(q, dict) and q.get("id") in KR_QUOTES] if isinstance(quotes, list) else []
+    skipped: list[str] = []
+    return {"today": today, "marketKr": _s(m.get("kr"), "market.kr", 400), "quoteWhy": _quote_why(out.get("quotes"), {"quotes": kr_in}, skipped),
+            "quoteSkipped": skipped, "quoteDates": quote_dates(quotes, KR_QUOTES)}
+
+
+def check_main(out: dict, inp: dict) -> dict:
+    out = _obj(out, "출력")
+    news_ids = {c["id"] for c in inp.get("news", [])}
+    today = _check_today(out.get("today"), news_ids)
     m = _obj_or_empty(out.get("market"), "market")
     market = {"us": _s(m.get("us"), "market.us", 400), "kr": _s(m.get("kr"), "market.kr", 400)}
     news = []
@@ -206,7 +247,8 @@ def check_main(out: dict, inp: dict) -> dict:
     if len(news) < 3:
         raise BriefError("news: 최소 3개")
     skipped: list[str] = []
-    return {"today": today, "market": market, "news": news, "quoteWhy": _quote_why(out.get("quotes"), inp, skipped), "quoteSkipped": skipped}
+    return {"today": today, "market": market, "news": news, "quoteWhy": _quote_why(out.get("quotes"), inp, skipped), "quoteSkipped": skipped,
+            "quoteDates": quote_dates(inp.get("quotes"))}
 
 
 def _score(x: dict) -> dict:
@@ -285,19 +327,40 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def _merge_kr(ai: dict, kr: dict) -> None:
+    """한국 다시 쓰기 결과를 ai에 넣는다(ai를 고친다). 미국 쪽·news·why는 그대로.
+    지표 이유: 옛 글 날짜와 입력 파일의 값 날짜가 다르거나 옛 글 날짜를 모르면 옛 이유를 지우고, 같으면 새 이유가 있을 때만 바꾼다."""
+    old_dates = ai.get("quoteDates") if isinstance(ai.get("quoteDates"), dict) else {}
+    market = dict(ai.get("market")) if isinstance(ai.get("market"), dict) else {}
+    why = dict(ai.get("quoteWhy")) if isinstance(ai.get("quoteWhy"), dict) else {}
+    new_dates = kr["quoteDates"]
+    for qid in KR_QUOTES:
+        if qid in new_dates and old_dates.get(qid) != new_dates[qid]:
+            why.pop(qid, None)
+        if qid in kr["quoteWhy"]:
+            why[qid] = kr["quoteWhy"][qid]
+    ai["today"] = kr["today"]
+    ai["market"] = {**market, "kr": kr["marketKr"]}
+    ai["quoteWhy"] = why
+    ai["quoteDates"] = {**old_dates, **new_dates}
+
+
 def merge(payload: dict, parts: dict[str, dict], generated_at: str | None = None, data_date: str | None = None) -> dict:
     """검사한 부분들을 payload["ai"]에 넣는다. 이번에 없는 부분은 이전 값을 그대로 둔다(일부 실패해도 나머지는 살림)."""
     ai = dict(payload.get("ai") or {})
     if "main" in parts:
         ai.update({k: v for k, v in parts["main"].items() if k != "quoteSkipped"})
-    why = dict(ai.get("why") or {})
-    for name, part in parts.items():
-        if name.startswith("why"):
-            for k in part.get("dropped", []):
-                why.pop(k, None)
-            why.update(part["items"])
-    ai["why"] = why
-    ai["generatedAt"] = generated_at or datetime.now().astimezone().isoformat(timespec="minutes")
+    if "kr" in parts:
+        _merge_kr(ai, parts["kr"])
+    if set(parts) != {"kr"}:     # 한국 다시 쓰기만 한 실행은 종목 이유·작성 시각(뉴스 점수 평가가 글 쓴 시각으로 씀)을 건드리지 않는다
+        why = dict(ai.get("why") or {})
+        for name, part in parts.items():
+            if name.startswith("why"):
+                for k in part.get("dropped", []):
+                    why.pop(k, None)
+                why.update(part["items"])
+        ai["why"] = why
+        ai["generatedAt"] = generated_at or datetime.now().astimezone().isoformat(timespec="minutes")
     if data_date:
         ai["date"] = data_date  # 어느 날 데이터로 썼나(같은 데이터면 예약 실행이 다시 쓰지 않게)
     return {**payload, "ai": ai}
