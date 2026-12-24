@@ -42,6 +42,8 @@ class Bundle:
     closes: pd.DataFrame | None = None          # 한국 주식 종가(원), 한국 달력(칸 크기 점검용)
     labels: dict = field(default_factory=dict)  # 열 → 공개해도 되는 이름(미국 티커·SPX)
     dv: str = ""                                 # 자료 버전(장부 줄에 적음)
+    raw: dict | None = None                      # 한국 원자료 {'etf': 사전, 'stock': 사전}(메모리 안에서만 — 관문이 흔들기·빈 날에 쓴다)
+    elig_from: Callable | None = None            # 원자료 → (한국 ETF 자격 함수, 한국 주식 후보 함수), 기억 없이 다시 계산(관문의 흔들기용)
 
     def kind_of(self, c):
         return self.kinds.get(c)
@@ -112,6 +114,13 @@ def delist_map(p, codes) -> dict:
         ok = p.listed[code].to_numpy(bool)
         out[code] = p.dates[ok][-1] if ok.any() and not ok[-1] else None
     return out
+
+
+def elig_from_raw(raw: dict):
+    """한국 원자료 → (결정일 → 한국 ETF 열 목록, 결정일 → 한국 주식 열 목록). 기억하지 않고 부를 때마다 원자료에서 계산한다."""
+    etf, stock = (raw or {}).get("etf") or {}, (raw or {}).get("stock") or {}
+    return ((lambda d: [f"KE_{c}" for c in FE.etf_eligible(etf, d)] if etf else []),
+            (lambda d: [f"KS_{c}" for c in FE.stock_candidates(stock, d, KR.STOCK_TOP_N)] if stock else []))
 
 
 def build_bundle(conn, store, spec, *, need_etf: bool = True, need_stock: bool = False):
@@ -200,7 +209,7 @@ def build_bundle(conn, store, spec, *, need_etf: bool = True, need_stock: bool =
     labels = {SPX: "SPX", **{c: t for c, t in spec.etf_map.items()}}
     return Bundle(book=book, fx=fx, div=div_out.reindex(columns=book.columns).fillna(0.0), tab=tab[list(book.columns)], kinds=kinds, us_cols=us_cols,
                   k_col=(kcols[0] if kcols else None), elig_etf=el_e, elig_stock=el_s, tradable={"buy": buy, "sell": sell} if len(buy.columns) else None,
-                  x=score_sd.get("x"), delist=delist, closes=closes, labels=labels, dv=TR._data_version(meta)), [], []
+                  x=score_sd.get("x"), delist=delist, closes=closes, labels=labels, dv=TR._data_version(meta), raw={"etf": etf, "stock": stock}, elig_from=elig_from_raw), [], []
 
 
 # ---------------------------------------------------------------- 잠그기 전 점검
