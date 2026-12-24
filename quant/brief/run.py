@@ -1,6 +1,6 @@
 """CLI. prepare: DB → brief-io/in-<part>.json / save: brief-io/out-<part>.json 검사 → daily_brief.payload["ai"].
 
-python -m quant.brief.run prepare --dir brief-io [--skip-if-done]   # --skip-if-done(예약): main을 썼고 한국 값 날짜가 글 날짜와 같으면 건너뛰고, 한국 값 날짜만 다르면 한국 글만 다시 쓰고, main이 비었으면 다시 쓴다
+python -m quant.brief.run prepare --dir brief-io [--skip-if-done]   # --skip-if-done(예약): main을 썼고 모든 지표의 값 날짜가 글 날짜와 같으면 건너뛰고, 값 날짜가 바뀐 지표(한국 포함)의 이유만 다시 쓰고, main이 비었으면 다시 쓴다
 python -m quant.brief.run save --dir brief-io          # events 부분은 market_events로(지표 화면 주요 사건). 일부라도 실패하면 저장은 하고 종료 코드 1
 python -m quant.brief.run backfill-scores      # 뉴스 점수 장부로 옛 기록 옮기기(한 번, 여러 번 돌려도 같다)
 python -m quant.brief.run score-counts         # 장부 건수만(가격을 읽지 않는다)
@@ -10,16 +10,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from quant import dbconn
 
-from .core import (KR_QUOTES, SCORE_COLS, BriefError, check_kr, check_main, check_why, cluster_news, kr_moved, match_news, merge, quote_dates, rules_version,
-                   score_counts, score_rows, split_parts, trend_targets)
+from . import when as W
+from .core import (KR_QUOTES, REWRITES, SCORE_COLS, BriefError, check_kr, check_main, check_quotes, check_why, cluster_news, match_news, merge, moved,
+                   quote_dates, rules_version, score_counts, score_rows, split_parts, trend_targets)
+from .when import KR_NEWS_MAX_HOURS, KR_NEWS_MIN_HOURS, KST, _day, _utc, kr_news_hours  # noqa: F401 — 테스트·다른 모듈이 R.<이름>으로 부른다
 
 
 EVENTS_FAILED = "prepare-events-failed.txt"     # prepare가 주요 사건 입력을 못 만들었다는 표시(예외 종류만). save가 보고 1로 끝낸다
@@ -114,35 +114,7 @@ def _search_item_news(items: list[dict], day: str, env, fetch=None, log=print, s
     return out
 
 
-KST = ZoneInfo("Asia/Seoul")
-KR_NEWS_MIN_HOURS, KR_NEWS_MAX_HOURS = 36, 168
-
-
-def _day(v) -> date | None:
-    try:
-        return date.fromisoformat(v) if isinstance(v, str) else None
-    except ValueError:
-        return None
-
-
-def _utc(v) -> datetime | None:
-    """기사 시각(datetime 또는 ISO 글자) → 시간대 있는 datetime. 시간대가 없으면 UTC로 본다. 읽지 못하면 None."""
-    try:
-        t = v if isinstance(v, datetime) else datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
-
-
-def kr_news_hours(moved: dict, now: datetime) -> int:
-    """한국 다시 쓰기에서 볼 뉴스 기간(시간): 바뀐 지표의 값 날짜 중 가장 이른 날 0시(한국 시각)부터 now까지를 올림해 36~168로 자른다.
-    읽지 못하는 날짜는 건너뛰고, 하나도 못 읽으면 36."""
-    days = [x for x in (_day(v) for v in moved.values()) if x]
-    if not days:
-        return KR_NEWS_MIN_HOURS
-    now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
-    start = datetime.combine(min(days), time(0), tzinfo=KST)
-    return max(KR_NEWS_MIN_HOURS, min(KR_NEWS_MAX_HOURS, math.ceil((now - start).total_seconds() / 3600)))
+QUOTE_NEWS_MAX = 8      # 지표 하나에 주는 기사 묶음 수
 
 
 def _saved_news(ai: dict) -> list[dict]:
@@ -151,43 +123,106 @@ def _saved_news(ai: dict) -> list[dict]:
             if isinstance(n, dict) and isinstance(n.get("id"), str)] if isinstance(news, list) else []
 
 
-def _prepare_kr(conn, d: Path, day, payload: dict, moved: dict, now: datetime | None) -> dict[str, int]:
-    """한국 값만 바뀐 날: in-main.json(only: kr) 하나만 만든다. 부분 이름을 main으로 두는 이유는 brief 워크플로가 in-main.json이 있을 때만 AI를 부르기 때문."""
-    now = now or datetime.now(timezone.utc)
+def _with_basis(quotes):
+    """입력용 지표 목록: 각 원소(객체인 것)에 basis(그 값이 어느 때 값인지)를 더한 새 목록. payload는 고치지 않는다. 모르는 id면 basis를 넣지 않는다."""
+    if not isinstance(quotes, list):
+        return quotes
+    return [{**q, "basis": W.QUOTE_INFO[q["id"]]["basis"]} if isinstance(q, dict) and q.get("id") in W.QUOTE_INFO else q for q in quotes]
+
+
+def _news_between(conn, first, last) -> list[dict]:
+    """한국 날짜 first~last에 나온 기사. 경계는 한국 0시의 시간대 있는 datetime(값 날짜의 한국 0~9시 기사가 빠지지 않게)."""
+    lo = datetime.combine(first, time(0), tzinfo=W.KST)
+    hi = datetime.combine(last + timedelta(days=1), time(0), tzinfo=W.KST)
+    with conn.cursor() as cur:
+        cur.execute("select title, url, publisher, source, published_at from news where published_at >= %s and published_at < %s", (lo, hi))
+        return [dict(zip(("title", "url", "publisher", "source", "published_at"), r)) for r in cur.fetchall()]
+
+
+def _quote_news(conn, quotes, base, changed: dict) -> dict[str, dict]:
+    """값 날짜가 기준일과 다른(change가 유한한 숫자인) 지표와 changed의 지표마다 {id: {from, to, news}}. 기사는 필요한 기간 전체를 한 번에 읽어 지표마다 나눈다."""
+    base_day = W.ymd(base)
+    want: dict[str, tuple] = {}
+    for q in quotes if isinstance(quotes, list) else []:
+        if not isinstance(q, dict) or q.get("id") not in W.QUOTE_INFO:
+            continue
+        span = W.window(q.get("date")) if W.ymd(q.get("date")) else None
+        if span and (q["id"] in changed or (W.move_of(q.get("change")) is not None and W.ymd(q.get("date")) != base_day)):
+            want[q["id"]] = span
+    if not want:
+        return {}
+    rows = [(r, W.kst_day(r.get("published_at"))) for r in _news_between(conn, min(a for a, _ in want.values()), max(b for _, b in want.values()))]
+    return {qid: {"from": a.isoformat(), "to": b.isoformat(),
+                  "news": cluster_news([r for r, t in rows if t is not None and a <= t <= b and W.title_matches(qid, r.get("title"))])[:QUOTE_NEWS_MAX]}
+            for qid, (a, b) in want.items()}
+
+
+def _clear_other_inputs(d: Path) -> None:
     for old in (*d.glob("in-why-*.json"), d / "in-events.json", d / EVENTS_FAILED):
         old.unlink(missing_ok=True)
+
+
+def _written_on(now: datetime) -> str:
+    return W.kst_day(now).isoformat()
+
+
+def _prepare_kr(conn, d: Path, day, payload: dict, moved: dict, now: datetime | None) -> dict[str, int]:
+    """한국 값이 바뀐 날: in-main.json(only: kr) 하나만 만든다. 부분 이름을 main으로 두는 이유는 brief 워크플로가 in-main.json이 있을 때만 AI를 부르기 때문.
+    moved는 값 날짜가 바뀐 모든 지표(한국 밖 포함). 뉴스 기간·krDate는 그 가운데 한국 지표만으로 계산한다."""
+    now = now or datetime.now(timezone.utc)
+    _clear_other_inputs(d)
     ai = _ai(payload)
     values = quote_dates(payload.get("quotes"), KR_QUOTES)
     last = max((x for x in map(_day, values.values()) if x), default=None)      # 한국 값 날짜 중 가장 늦은 날
-    rows = _news(conn, kr_news_hours(moved, now))
+    rows = _news(conn, kr_news_hours({k: v for k, v in moved.items() if k in KR_QUOTES}, now))
     if last:       # 그 다음 날 23:59(한국 시각) 뒤 기사는 뺀다 — 주말·월요일 기사가 40칸을 채워 금요일 기사를 밀어내지 않게
         cut = datetime.combine(last + timedelta(days=1), time(23, 59), tzinfo=KST)
         rows = [r for r in rows if (t := _utc(r.get("published_at"))) is None or t <= cut]
     kr = [c for c in cluster_news(rows) if c["where"] == "한국"][:40]
-    inp = {"only": "kr", "date": str(day), "krDate": last.isoformat() if last else max(values.values()), "changed": moved,
-           "quotes": payload.get("quotes"), "bench": payload.get("bench"), "news": kr, "savedNews": _saved_news(ai),
+    inp = {"only": "kr", "date": str(day), "writtenOn": _written_on(now), "krDate": last.isoformat() if last else max(values.values()), "changed": moved,
+           "quotes": _with_basis(payload.get("quotes")), "quoteNews": _quote_news(conn, payload.get("quotes"), str(day), moved),
+           "bench": payload.get("bench"), "news": kr, "savedNews": _saved_news(ai),
            "savedToday": ai.get("today"), "savedMarket": ai.get("market")}
     (d / "in-main.json").write_text(json.dumps(inp, ensure_ascii=False, default=str))
     return {"main": len(kr)}
 
 
+def _prepare_quotes(conn, d: Path, day, payload: dict, moved: dict, now: datetime | None) -> dict[str, int]:
+    """한국 밖 지표 값만 바뀐 날: in-main.json(only: quotes) 하나만 만든다(today·market은 다시 쓰지 않는다)."""
+    now = now or datetime.now(timezone.utc)
+    _clear_other_inputs(d)
+    news = _quote_news(conn, payload.get("quotes"), str(day), moved)
+    inp = {"only": "quotes", "date": str(day), "writtenOn": _written_on(now), "changed": moved, "quotes": _with_basis(payload.get("quotes")), "quoteNews": news}
+    (d / "in-main.json").write_text(json.dumps(inp, ensure_ascii=False, default=str))
+    return {"main": sum(len(v["news"]) for v in news.values())}
+
+
 def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: datetime | None = None) -> dict[str, int]:
-    """force=False(예약 실행): 이 날짜의 main을 이미 썼으면 — 한국 지표 값 날짜가 글 날짜와 같으면 아무것도 안 만든다(빈 dict), 다르면 한국 값만
-    다시 쓰는 입력(in-main.json, only: kr) 하나만 만든다. 이 날짜에 쓴 것이 있는데 main이 없으면 다시 쓰기 —
+    """force=False(예약 실행): 이 날짜의 main을 이미 썼으면 — 모든 지표의 값 날짜가 글 날짜와 같으면 아무것도 안 만든다(빈 dict), 다르면 그 지표의 이유만
+    다시 쓰는 입력(in-main.json) 하나만 만든다: 한국 지표가 들어 있으면 only: kr(today·market.kr도 새로), 아니면 only: quotes(지표 이유만).
+    이 날짜에 쓴 것이 있는데 main이 없으면 다시 쓰기 —
     main은 만들고, 종목 하나라도 이미 저장된 묶음은 통째로 건너뛴다(같은 조사를 되풀이하지 않게). 종목이 0개인 부분은 파일을 만들지 않는다."""
     day, payload = _latest(conn)
     if not payload:
         raise SystemExit("daily_brief 없음")
     d.mkdir(parents=True, exist_ok=True)
+    now = now or datetime.now(timezone.utc)
     if not force and main_done(payload, day):
-        moved = kr_moved(payload)
-        return _prepare_kr(conn, d, day, payload, moved, now) if moved else {}
+        changed = moved(payload)
+        if not changed:
+            return {}
+        return (_prepare_kr if any(k in KR_QUOTES for k in changed) else _prepare_quotes)(conn, d, day, payload, changed, now)
     ai = _ai(payload)
     written = ai.get("why", {}) if not force and ai.get("date") == str(day) else {}
-    clusters = cluster_news(_news(conn, 36))
+    hours, cut = W.main_span(str(day), quote_dates(payload.get("quotes"), KR_QUOTES).values(), now)
+    rows = _news(conn, hours)
+    if cut:         # 한국 값 날짜가 늦은 날의 다음 날 23:59(한국 시각) 뒤 기사는 묶기 전에 뺀다(시각을 못 읽으면 남긴다)
+        rows = [r for r in rows if (t := _utc(r.get("published_at"))) is None or t <= cut]
+    clusters = cluster_news(rows)
     us = [c for c in clusters if c["where"] == "미국"][:40]
     kr = [c for c in clusters if c["where"] == "한국"][:40]
-    main = {"date": str(day), "quotes": payload.get("quotes"), "signals": payload.get("signals"),
+    main = {"date": str(day), "writtenOn": _written_on(now), "quotes": _with_basis(payload.get("quotes")),
+            "quoteNews": _quote_news(conn, payload.get("quotes"), str(day), {}), "signals": payload.get("signals"),
             "bench": payload.get("bench"), "news": us + kr,
             "movers": {k: v[:5] for k, v in trend_targets(payload.get("universe", []), payload.get("bench", {}), 5).items()}}
     sizes = {"main": len(main["news"])}
@@ -251,8 +286,12 @@ def prepare_events(conn, d: Path, day) -> int:
     dates = sorted({i["date"] for e in todo for i in e["indicators"]} | {e["date"] for e in todo})
     lo, hi = min(e["window"]["from"] for e in todo), max(e["window"]["to"] for e in todo)
     with conn.cursor() as cur:
-        cur.execute("select date, payload -> 'ai' -> 'quoteWhy' from daily_brief where date = any(%s::date[])", (dates,))
-        hints = {str(dd): (w if isinstance(w, dict) else json.loads(w or "{}")) for dd, w in cur.fetchall()}
+        # 지표 이유는 그 줄 날짜가 아니라 이유의 날짜(quoteDates)로 모은다 — 며칠 늦게 들어오는 지표의 그날 이유는 뒤 줄에 있다
+        first, last = min(dates), max(dates)
+        cur.execute("""select date, payload -> 'ai' -> 'quoteWhy', payload -> 'ai' -> 'quoteDates' from daily_brief
+                       where date >= %s::date and date <= %s::date order by date""",
+                    (first, (date.fromisoformat(last) + timedelta(days=EV.HINT_AFTER)).isoformat()))
+        hints = EV.quote_hints(cur.fetchall(), set(dates))
         cur.execute("""select title, url, publisher, source, published_at from news
                        where published_at >= %s::date and published_at < %s::date + 1""", (lo, hi))
         rows = [dict(zip(("title", "url", "publisher", "source", "published_at"), r)) for r in cur.fetchall()]
@@ -524,9 +563,9 @@ def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None)
                 if inp.get("events") and not rows:
                     problems.append("events 저장할 줄 없음")
                 continue
-            kr_only = part == "main" and inp.get("only") == "kr"       # 한국 값만 바뀐 날의 다시 쓰기: 상태·실패 처리에서는 부분 이름이 그대로 main
-            key = "kr" if kr_only else part
-            parts[key] = check_kr(res, inp) if kr_only else check_main(res, inp) if part == "main" else check_why(res, inp)
+            only = inp.get("only") if part == "main" and inp.get("only") in REWRITES else None      # 지표 값만 바뀐 날의 다시 쓰기: 상태·실패 처리에서는 부분 이름이 그대로 main
+            key = only or part
+            parts[key] = (check_kr if only == "kr" else check_quotes)(res, inp) if only else check_main(res, inp) if part == "main" else check_why(res, inp)
             inputs[part] = inp
             status[part] = (f"ok (지표 이유 {len(parts[key]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[key]['quoteSkipped'])}" if parts[key]["quoteSkipped"] else "") + ")") if part == "main" else (
                 f"ok {len(parts[part]['items'])}/{len(inp['items'])}개" + (f" (같은 문장·근거 없음으로 버림 {len(parts[part]['dropped'])})" if parts[part]["dropped"] else ""))
@@ -547,7 +586,7 @@ def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None)
         with conn.cursor() as cur:
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
         conn.commit()
-        if set(parts) != {"kr"}:        # 한국 다시 쓰기만 했으면 장부를 건드리지 않는다: 뉴스 점수를 새로 쓰지 않았는데 줄을 더하면 사전 등록한 평가가 흐려진다
+        if set(parts) - REWRITES:       # 다시 쓰기만 했으면 장부를 건드리지 않는다: 뉴스 점수를 새로 쓰지 않았는데 줄을 더하면 사전 등록한 평가가 흐려진다
             rows = score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
                               model=env.get("BRIEF_MODEL"))
             n = _add_scores(conn, rows, day, out)
@@ -599,7 +638,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["prepare", "save", "backfill-scores", "score-counts", "score-eval"])
     ap.add_argument("--dir", default="brief-io")
-    ap.add_argument("--skip-if-done", action="store_true", help="이 날짜의 main을 썼고 한국 지표 값 날짜가 글 날짜와 같으면 건너뜀, 한국 값 날짜만 다르면 한국 글만 다시 씀, main이 비었으면 다시 씀(예약 실행)")
+    ap.add_argument("--skip-if-done", action="store_true", help="이 날짜의 main을 썼고 모든 지표의 값 날짜가 글 날짜와 같으면 건너뜀, 값 날짜가 바뀐 지표의 이유만 다시 씀(한국 지표가 있으면 한국 글도), main이 비었으면 다시 씀(예약 실행)")
     ap.add_argument("--reason", default=None, help="score-eval: 잠금이 이미 있는데 다시 돌려야 할 때 사람이 적는 이유(장부에 남는다)")
     a = ap.parse_args()
     with dbconn.connect(os.environ["DATABASE_URL"]) as conn:

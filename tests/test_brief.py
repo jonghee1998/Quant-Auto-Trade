@@ -156,12 +156,18 @@ def test_next_new_shape_and_old_shape():
         B.check_main({**GOOD_MAIN, "today": {**GOOD_MAIN["today"], "next": [{"what": "합성 일정", "good": "좋아요"}]}}, MAIN_IN)
 
 
+QDAY = "2026-12-10"
+QUOTES_IN = [{"id": k, "date": QDAY, "change": 1.2} for k in ("korea", "vix", "usdkrw")]       # 값 날짜 = 기준일, 올랐음
+
+
 def test_quote_why_keeps_known_ids_with_evidence_only():
-    inp = {**MAIN_IN, "quotes": [{"id": "korea"}, {"id": "vix"}, {"id": "usdkrw"}]}
-    ok = {"line": "합성 이유", "text": "합성 설명이에요.", "evidence": [{"type": "뉴스", "label": "합성 기사", "url": "https://e.example/q"}]}
+    inp = {**MAIN_IN, "date": QDAY, "writtenOn": "2026-12-11", "quotes": QUOTES_IN}
+    ok = {"line": "합성 이유", "text": "합성 설명이에요.", "date": QDAY, "move": "up",
+          "evidence": [{"type": "뉴스", "label": "합성 기사", "url": "https://e.example/q", "date": QDAY}]}
     out = {**GOOD_MAIN, "quotes": {"korea": ok, "없는지표": ok, "vix": {**ok, "evidence": []}, "usdkrw": {**ok, "line": ""}}}
     m = B.check_main(out, inp)
     assert list(m["quoteWhy"]) == ["korea"] and m["quoteWhy"]["korea"]["evidence"][0]["url"] == "https://e.example/q"
+    assert m["quoteWhy"]["korea"]["evidence"][0]["date"] == QDAY                       # 판단에 쓴 날짜가 근거에 남는다
     assert B.check_main(GOOD_MAIN, inp)["quoteWhy"] == {}      # 안 쓰면 빈 값(어제 이유가 남지 않게 덮어쓴다)
     merged = B.merge({"ai": {"quoteWhy": {"vix": ok}}}, {"main": B.check_main(GOOD_MAIN, inp)})
     assert merged["ai"]["quoteWhy"] == {}
@@ -309,8 +315,8 @@ def test_check_main_why_news_keeps_only_known_strings():
 
 @pytest.mark.parametrize("evidence", [["글자"], {"type": "뉴스"}, "글자", 5, [_EV[0], None]])
 def test_quote_why_wrong_evidence_drops_only_that_quote(evidence):
-    inp = {**MAIN_IN, "quotes": [{"id": "korea"}, {"id": "vix"}]}
-    ok = {"line": "합성 이유", "text": "합성 설명", "evidence": _EV}
+    inp = {**MAIN_IN, "date": QDAY, "writtenOn": "2026-12-11", "quotes": QUOTES_IN[:2]}
+    ok = {"line": "합성 이유", "text": "합성 설명", "date": QDAY, "move": "up", "evidence": [{**_EV[0], "date": QDAY}]}
     m = B.check_main(_main(quotes={"korea": {**ok, "evidence": evidence}, "vix": ok}), inp)
     assert list(m["quoteWhy"]) == ["vix"] and len(m["news"]) == 3
     assert len(m["quoteSkipped"]) == 1 and m["quoteSkipped"][0].startswith("korea.evidence")

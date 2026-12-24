@@ -350,6 +350,107 @@ def test_prepare_events_reads_favorited_stock_rows_with_names(tmp_path):
     assert e["group"] == "US:FAKEA" and e["groupName"] == "가짜종목A" and e["indicators"][0]["name"] == "가짜종목A"
 
 
+def _reason(text, ev_date="2026-12-18", line="환율 이유"):
+    ev = {"type": "뉴스", "label": "가짜통신: 합성 기사", "url": "https://example.com/r"}
+    return {"line": line, "text": text, "evidence": [{**ev, "date": ev_date} if ev_date else ev]}
+
+
+def _hint_rows():
+    d = date.fromisoformat
+    return [
+        # 12-18 줄: 원/달러는 아직 12-11 값(며칠 늦게 들어오는 지표) — 12-18 사건의 이유가 아니다
+        (d("2026-12-18"), {"usdkrw": _reason("12월 11일 환율 이유", "2026-12-11"), "spx": _reason("미국 증시 이유", None)}, {"usdkrw": "2026-12-11", "spx": "2026-12-18"}),
+        # 12-19 줄: 12-18 값의 이유가 처음 들어옴
+        (d("2026-12-19"), {"usdkrw": _reason("먼저 쓴 12월 18일 환율 이유")}, {"usdkrw": "2026-12-18"}),
+        # 12-22 줄: 같은 (12-18, usdkrw)가 다시 있음 → 뒤 줄의 것
+        (d("2026-12-22"), {"usdkrw": _reason("뒤에 쓴 12월 18일 환율 이유")}, {"usdkrw": "2026-12-18"}),
+    ]
+
+
+def test_hints_use_the_row_where_the_reason_date_matches():
+    got = EV.quote_hints(_hint_rows(), {"2026-12-18", "2026-12-11"})
+    assert got["2026-12-18"]["usdkrw"]["text"] == "뒤에 쓴 12월 18일 환율 이유"          # 같은 (날짜, 지표)는 뒤 줄
+    assert got["2026-12-11"]["usdkrw"]["text"] == "12월 11일 환율 이유"                  # 12-18 줄의 12-11 값 이유는 12-11 사건에만
+    assert got["2026-12-18"]["spx"]["text"] == "미국 증시 이유"                          # 근거에 date가 없는 줄의 spx는 그 줄 날짜
+    only18 = EV.quote_hints(_hint_rows(), {"2026-12-18"})
+    assert list(only18) == ["2026-12-18"] and only18["2026-12-18"]["usdkrw"]["text"] == "뒤에 쓴 12월 18일 환율 이유" and "spx" in only18["2026-12-18"]
+    assert EV.quote_hints(_hint_rows()[:1], {"2026-12-18"})["2026-12-18"].keys() == {"spx"}      # 12-11 값의 이유는 12-18 힌트로 주지 않는다
+    assert EV.quote_hints(_hint_rows(), set()) == {}
+
+
+def test_hints_old_rows_without_quote_dates_only_spx_and_ndx():
+    d = date.fromisoformat
+    why = {"spx": _reason("미국 증시 이유", None), "ndx": _reason("나스닥 이유", None), "usdkrw": _reason("환율 이유", None), "korea": _reason("한국 이유", None)}
+    for dates in (None, {}, "글자", [1]):
+        got = EV.quote_hints([(d("2026-12-18"), why, dates)], {"2026-12-18"})
+        assert set(got["2026-12-18"]) == {"spx", "ndx"}
+    mixed = EV.quote_hints([(d("2026-12-22"), {"usdkrw": _reason("환율 이유", None)}, {"usdkrw": "2026-12-18"})], {"2026-12-18", "2026-12-22"})
+    assert mixed == {}                                                                    # quoteDates가 있어도 근거에 date가 없으면 믿지 않는다
+
+
+def test_hints_dated_reason_missing_from_quote_dates_is_old_row():
+    d = date.fromisoformat("2026-12-18")
+    why = {"spx": _reason("미국 증시 이유"), "usdkrw": _reason("환율 이유")}            # 근거에 date가 있음
+    for dates in (None, {"vix": "2026-12-18"}, {"spx": "깨짐", "usdkrw": 5}, {"spx": None}, "글자"):
+        got = EV.quote_hints([(d, why, dates)], {"2026-12-18"})
+        assert list(got["2026-12-18"]) == ["spx"], dates                                # spx는 그 줄 날짜로, 나머지는 버림
+    ok = EV.quote_hints([(d, why, {"spx": "2026-12-18", "usdkrw": "2026-12-18"})], {"2026-12-18"})
+    assert set(ok["2026-12-18"]) == {"spx", "usdkrw"}
+
+
+def test_hints_drop_reasons_that_talk_about_later_days():
+    d = date.fromisoformat
+    late = _reason("22일 종가는 6.9원 올랐어요")                                          # 값 날짜 12-18 뒤의 22일을 말함
+    ok = EV.quote_hints([(d("2026-12-22"), {"usdkrw": late}, {"usdkrw": "2026-12-18"})], {"2026-12-18"})
+    assert ok == {}
+    untrusted = EV.quote_hints([(d("2026-12-22"), {"usdkrw": _reason("22일 종가는 올랐어요", None)}, {"usdkrw": "2026-12-18"})], {"2026-12-18"})
+    assert untrusted == {}
+    fine = EV.quote_hints([(d("2026-12-22"), {"usdkrw": _reason("12월 18일 환율이 내렸어요", line="그날 환율 하락")}, {"usdkrw": "2026-12-18"})], {"2026-12-18"})
+    assert fine["2026-12-18"]["usdkrw"]["line"] == "그날 환율 하락"
+    in_line = _reason("그날 내렸어요", line="22일 환율 하락")                                # line에 있어도 버린다
+    assert EV.quote_hints([(d("2026-12-22"), {"usdkrw": in_line}, {"usdkrw": "2026-12-18"})], {"2026-12-18"}) == {}
+
+
+def test_hints_tolerate_bad_shapes():
+    d = date.fromisoformat("2026-12-18")
+    good = {"spx": _reason("미국 증시 이유", None)}
+    rows = [(d, None, None), (d, "글자", "글자"), (d, [1], [1]), (d, {"spx": "글자", "ndx": None, "vix": 5}, {}), (d, {"spx": {"evidence": "글자"}}, {"spx": 5}),
+            (None, good, {}), ("깨짐", good, {}), (), (d,), None, 5, ("2026-12-18", '{"spx": {"line": "문자열 JSON", "text": "이유", "evidence": []}}', "{")]
+    for bad in (rows, None, "글자", 5):
+        EV.quote_hints(bad, {"2026-12-18"})                                                # 예외 없음
+    got = EV.quote_hints(rows, {"2026-12-18"})
+    assert got == {"2026-12-18": {"spx": {"line": "문자열 JSON", "text": "이유", "evidence": []}}}      # 읽을 수 있는 줄만 쓴다(JSON 글자로 온 칸도 읽는다)
+
+
+def test_prepare_events_reads_the_hint_rows_from_the_reason_date():
+    from quant.brief.run import prepare_events
+
+    class Cur(_Cur):
+        def execute(self, q, args=None):
+            super().execute(q, args)
+            if "payload -> 'ai' -> 'quoteWhy'" in q:
+                d = date.fromisoformat
+                self._rows = [(d("2026-11-20"), {"spx": _reason("미국 증시 이유", None)}, None),
+                              (d("2026-11-22"), {"vix": _reason("11월 21일 VIX 이유", "2026-11-21")}, {"vix": "2026-11-21"}),
+                              (d("2026-11-21"), {"vix": _reason("11월 20일 VIX 이유", "2026-11-20")}, {"vix": "2026-11-20"})]
+
+    class Conn(_Conn):
+        def cursor(self):
+            return Cur(self)
+
+    import tempfile
+    from pathlib import Path
+    conn = Conn({})
+    with tempfile.TemporaryDirectory() as tmp:
+        assert prepare_events(conn, Path(tmp), DAY) == 2
+        inp = json.loads((Path(tmp) / "in-events.json").read_text())
+    (q, args), = [(q, a) for q, a in conn.calls if "payload -> 'ai' -> 'quoteWhy'" in q]
+    assert args == ("2026-09-05", "2026-12-05") and "quoteDates" in q                        # 가장 이른 날부터 가장 늦은 날+14일까지
+    us = next(e for e in inp["events"] if e["group"] == "us")
+    assert sorted(us["hints"]) == ["2026-11-20:spx", "2026-11-20:vix", "2026-11-21:vix"]
+    assert us["hints"]["2026-11-20:vix"]["text"] == "11월 20일 VIX 이유" and us["hints"]["2026-11-21:vix"]["text"] == "11월 21일 VIX 이유"       # 줄 날짜가 아니라 이유의 날짜로 모은다
+
+
 def test_rate_events_keep_the_percentage_point_marker_through_brief_input():
     # 회귀(#533 리뷰): 미국 10년 금리는 change가 %p라 diff: True가 브리프 입력까지 살아 있어야 한다
     rate = {**_ev("2026-11-20", change=0.30), "diff": True}
