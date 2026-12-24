@@ -52,7 +52,7 @@ HIDDEN = "(등록 밖 소스)"
 
 # 수집 코드가 ingest_runs에 쓰는 공개 고정 이름(quant/ingest/run.py plan()·ecos·filings)
 KNOWN_SOURCES = frozenset({
-    "tiingo", "fred", "westmetall", "data.go.kr", "google_news", "naver", "finnhub", "opendart", "sec",
+    "tiingo", "fred", "ecb", "westmetall", "data.go.kr", "google_news", "naver", "finnhub", "opendart", "sec",
     _ECOS_SOURCE, _FILINGS_KR, _FILINGS_US,
 })
 

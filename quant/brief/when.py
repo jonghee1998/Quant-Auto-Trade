@@ -33,6 +33,19 @@ QUOTE_INFO: dict[str, dict[str, str]] = {
 }
 
 
+ECB_BASIS = "유럽중앙은행 기준환율로 계산한 원/달러(유럽 낮 2시쯤, 한국 밤 9~10시쯤 시세). 서울 외환시장 오후 3시 30분 종가와 숫자와 방향이 다를 수 있음"
+
+
+def basis_of(quote: Any) -> str | None:
+    """지표 하나의 basis 글. usdkrw이면서 source가 정확히 'ecb'일 때만 유럽중앙은행 글, 그 밖은 QUOTE_INFO의 basis(모르는 지표는 None)."""
+    if not isinstance(quote, dict) or not isinstance(quote.get("id"), str) or quote["id"] not in QUOTE_INFO:
+        return None
+    src = quote.get("source")
+    if quote["id"] == "usdkrw" and isinstance(src, str) and src == "ecb":
+        return ECB_BASIS
+    return QUOTE_INFO[quote["id"]]["basis"]
+
+
 def title_matches(qid: str, title: Any) -> bool:
     """기사 제목이 그 지표 기사로 보이나(QUOTE_INFO words). 모르는 지표·글자가 아닌 제목은 False."""
     info = QUOTE_INFO.get(qid) if isinstance(qid, str) else None
@@ -239,6 +252,6 @@ def reason_problem(x: Any, quote: Any, base: Any, articles: Any, today: Any) -> 
         return "값 날짜 뒤의 일을 씀", []
     if any(isinstance(t, str) and any(w in t for w in _SCREEN) for t in texts):
         return "화면 숫자를 설명함", []
-    if qd != ymd(base) and any(isinstance(t, str) and "오늘" in t for t in texts):
-        return "지난 값을 오늘이라 함", []
+    if any(isinstance(t, str) and "오늘" in t for t in texts):    # 글은 다음 날 아침에 읽히므로 값 날짜가 기준일이어도 '오늘'은 틀린 말이다
+        return "'오늘'이라고 씀", []
     return None, kept
