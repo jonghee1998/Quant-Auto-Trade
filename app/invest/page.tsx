@@ -2,7 +2,10 @@ import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { Planned, TabBar } from '../../components/ui';
 import AccountLink from '../../components/AccountLink';
-import { trackTally } from '../../lib/labTracks';
+import { getTrackRecord } from '../../lib/labRecord';
+import { TRACK_EXPS, mergeExps, trackTally } from '../../lib/labTracks';
+
+export const dynamic = 'force-dynamic'; // 배포 때 만든 화면을 재사용하지 않고 요청마다 DB에서 읽는다
 
 const INTRO = '한국·미국 ETF·주식 중 그 시점에 맞는 자산을 골라 S&P 500 Buy & Hold보다 나은 전략을 찾아요. 못 찾으면 S&P 500 보유가 기본이에요.';
 const FLOW = '검증 흐름: 탐색 → 검증(OOS) → 실전 검증';
@@ -26,8 +29,11 @@ function nw(s: string): ReactNode[] {
 const KV_ROW = { display: 'grid', gridTemplateColumns: '76px minmax(0,1fr)', columnGap: 10, padding: '9px 0', borderBottom: '1px solid var(--line)' } as const;
 const NUM = { textAlign: 'right' } as const;
 
-export default function InvestPage() {
-  const { rows, total } = trackTally();
+export default async function InvestPage() {
+  const exps = mergeExps(await getTrackRecord());
+  const { rows, total } = trackTally(exps ?? TRACK_EXPS); // 못 읽었으면(null) 손으로 적은 줄의 통과 수만 보인다
+  const shown = (v: number) => (exps ? v : '–');
+  const passed = trackTally(TRACK_EXPS).total.passed;
   return (
     <main className="page" style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
       <div className="head" style={{ display: 'block' }}>
@@ -39,8 +45,8 @@ export default function InvestPage() {
         <div className="sub">지금 기본 전략</div>
         <p className="lead" style={{ margin: '4px 0 0', fontSize: 19, fontWeight: 600, letterSpacing: '-0.01em' }}>{nw('S&P 500 보유 + 자동 적립')}</p>
         <p className="sub" style={{ marginTop: 8, lineHeight: 1.55 }}>
-          {total.passed > 0
-            ? `4개 트랙에서 통과한 전략 ${total.passed}개, 실시간 모의매매 중이에요. 주문은 꺼져 있어요.`
+          {passed > 0
+            ? `4개 트랙에서 통과한 전략 ${passed}개, 실시간 모의매매 중이에요. 주문은 꺼져 있어요.`
             : '4개 트랙에서 통과한 전략은 아직 없어요. 주문은 꺼져 있어요.'}
         </p>
       </section>
@@ -60,17 +66,18 @@ export default function InvestPage() {
             {rows.map((r) => (
               <tr key={r.track} style={{ borderTop: '1px solid var(--line)' }}>
                 <td style={{ padding: '8px 0' }}>{r.name}</td>
-                {[r.tries, r.promising, r.passed].map((v, i) => <td key={i} style={NUM}>{v}</td>)}
+                {[shown(r.tries), shown(r.promising), r.passed].map((v, i) => <td key={i} style={NUM}>{v}</td>)}
               </tr>
             ))}
             <tr style={{ borderTop: '1px solid var(--line)', fontWeight: 700 }}>
               <td style={{ padding: '8px 0' }}>합계</td>
-              <td style={NUM}>{total.tries}</td>
-              <td style={NUM}>{total.promising}</td>
+              <td style={NUM}>{shown(total.tries)}</td>
+              <td style={NUM}>{shown(total.promising)}</td>
               <td style={NUM}>{total.passed}</td>
             </tr>
           </tbody>
         </table>
+        {!exps && <div className="sub" style={{ marginTop: 6 }}>실험 기록을 확인하지 못했어요.</div>}
         <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
           <div className="sub">{FLOW}</div>
           <div className="sub" style={{ marginTop: 2 }}>{LIVE}</div>

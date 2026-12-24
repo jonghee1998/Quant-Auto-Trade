@@ -136,5 +136,5 @@ test('lib/status.ts: 상수를 그대로 실행하고 소스 이름표가 있다
   const tail = src.slice(src.indexOf('async function readStatus'));
   assert.ok(!tail.includes('Date.now'), 'readStatus 안에서 Date.now를 부르면 안 된다');
   const names = src.slice(src.indexOf('const NAMES'), src.indexOf('export const sourceName'));
-  for (const k of ['westmetall:', 'opendart:', 'ecos:', 'opendart_filings:', 'sec_filings:', 'tiingo:', 'fred:']) assert.ok(names.includes(k), k);
+  for (const k of ['ecb:', 'westmetall:','opendart:', 'ecos:', 'opendart_filings:', 'sec_filings:', 'tiingo:', 'fred:']) assert.ok(names.includes(k), k);
 });

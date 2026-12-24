@@ -42,7 +42,7 @@
 ## 누가 무엇을
 
 - **설계·판정은 Fable**(사용자 결정). `lab-fable`의 design이 계획 Issue(`lab:fable-plan`)를 쓰고, 구현은 그 계획 그대로 + `PLAN_ISSUE`에 번호를 적는다. `lab-forecast`는 그 Issue가 없으면 돌지 않는다.
-- 실행이 끝나면 `lab-fable`의 judge가 자동으로 결과와 코드를 읽고 판정 Issue(`lab:judgment`)를 쓴다.
+- 실행이 끝나면 `lab-fable`의 judge가 자동으로 결과와 코드를 읽고 판정 Issue(`lab:judgment`)를 쓴다. 새 기준 트랙(TK_) 테스트는 글 끝의 '테스트별 최종 판정' 표가 다음 수집(`ingest`) 때 DB로 들어가 화면에 반영된다.
 - 1차 30개는 이 규칙 전에 Opus가 설계·해석했다 → Fable이 사후 판정했다.
 
 ## 실행

@@ -39,6 +39,16 @@ export function TabBar({ on }: { on?: (typeof TABS)[number]['key'] }) {
   );
 }
 
+/** 요약이 멈췄거나 기준일을 모를 때 한 줄 안내(색만이 아닌 글자 태그). 정상이면 text가 null이라 그리지 않는다. */
+export function StaleNote({ text }: { text: string | null }) {
+  if (text === null) return null;
+  return (
+    <div role="status" className="sub" style={{ margin: '10px 16px 0', display: 'flex', gap: 8, alignItems: 'baseline' }}>
+      <span className="tag warn" style={{ flex: 'none' }}>새 값 대기</span><span>{text}</span>
+    </div>
+  );
+}
+
 export function MarketSeg({ on }: { on: 'today' | 'trend' }) {
   return (
     <div className="seg">

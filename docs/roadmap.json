@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "auto": "hold",
   "setup": [
     {
       "id": "0.1",
