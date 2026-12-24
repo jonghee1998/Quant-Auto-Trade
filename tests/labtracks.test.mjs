@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { TRACK_EXPS, trackCells, trackHighlights, trackTally } from '../lib/labTracks.ts';
+import { TRACK_EXPS, TRACK_TEST_NAMES, mergeExps, trackCells, trackHighlights, trackTally } from '../lib/labTracks.ts';
 
 const mk = (id, track, status) => ({ id, track, name: `가짜실험${id}`, status, note: '합성' });
 
@@ -75,6 +75,73 @@ test('화면 파일: preview 폴더 없고 lab 화면이 labTracks로 계산하�
     const s = readFileSync(f, 'utf8');
     for (const b of BANNED) assert.ok(!s.includes(b), `${f}: 금지 글자 '${b}'`);
   }
+});
+
+const rec = (id, track, status) => ({ id, track, name: `가짜실험${id}`, status, note: '합성' });
+
+test('mergeExps: record가 null이면 null', () => {
+  assert.equal(mergeExps(null), null);
+  assert.equal(mergeExps(null, [mk('T1', 'ml', '통과')]), null);
+});
+
+test('mergeExps: 빈 목록이면 지금 기록 그대로 1/1/0', () => {
+  assert.deepEqual(mergeExps([]), TRACK_EXPS);
+  assert.deepEqual(trackTally(mergeExps([])).total, { tries: 1, promising: 1, passed: 0 });
+});
+
+test('mergeExps: TK_RULE_1이 있으면 R21_V1_VMT가 빠져 한 번만 센다', () => {
+  assert.equal(TRACK_EXPS.find((e) => e.id === 'R21_V1_VMT').remeasuredAs, 'TK_RULE_1');
+  const one = mergeExps([rec('TK_RULE_1', 'rule', '탈락')]);
+  assert.deepEqual(one.map((e) => e.id), ['TK_RULE_1']);
+  assert.deepEqual(trackTally(one).total, { tries: 1, promising: 0, passed: 0 });
+  // 다른 테스트만 있으면 옛 기록은 남고, 손으로 적은 줄이 앞에 온다
+  const other = mergeExps([rec('TK_RULE_2', 'rule', '탈락'), rec('TK_ML_1', 'ml', '유망')]);
+  assert.deepEqual(other.map((e) => e.id), ['R21_V1_VMT', 'TK_RULE_2', 'TK_ML_1']);
+  assert.deepEqual(trackTally(other).rows.map((r) => [r.tries, r.promising, r.passed]), [[2, 1, 0], [1, 1, 0], [0, 0, 0], [0, 0, 0]]);
+});
+
+test('mergeExps: 손으로 적은 같은 id의 통과가 이기고 입력은 그대로', () => {
+  const hand = [{ ...mk('OLD1', 'rule', '유망'), remeasuredAs: 'TK_RULE_901' }, mk('TK_ML_901', 'ml', '통과')];
+  const record = [rec('TK_RULE_901', 'rule', '유망'), rec('TK_ML_901', 'ml', '유망'), rec('TK_ML_902', 'ml', '탈락')];
+  const before = JSON.stringify([record, hand, TRACK_EXPS]);
+  const out = mergeExps(record, hand);
+  assert.deepEqual(out.map((e) => [e.id, e.status]), [['TK_ML_901', '통과'], ['TK_RULE_901', '유망'], ['TK_ML_902', '탈락']]);
+  assert.deepEqual(trackTally(out).total, { tries: 3, promising: 1, passed: 1 });
+  mergeExps(record).push(rec('TK_ML_903', 'ml', '탈락'));
+  mergeExps([]).push(rec('TK_ML_903', 'ml', '탈락'));
+  assert.equal(JSON.stringify([record, hand, TRACK_EXPS]), before);
+  // 다시 잰 기록이 있어 빠지는 옛 줄은 같은 id의 DB 줄까지 지우지 않는다
+  const old = [{ ...mk('TK_RULE_901', 'rule', '통과'), remeasuredAs: 'TK_RULE_902' }];
+  assert.deepEqual(mergeExps([rec('TK_RULE_901', 'rule', '유망'), rec('TK_RULE_902', 'rule', '탈락')], old).map((e) => [e.id, e.status]), [['TK_RULE_901', '유망'], ['TK_RULE_902', '탈락']]);
+});
+
+test('TRACK_EXPS의 TK_ 줄은 통과만, TRACK_TEST_NAMES 키 모양', () => {
+  // 시도·유망은 DB experiments에서 나온다. 손으로 적는 새 기준 테스트는 사람이 확인한 '통과'뿐이다.
+  const wrong = (exps) => exps.filter((e) => e.id.startsWith('TK_') && e.status !== '통과').map((e) => e.id);
+  assert.deepEqual(wrong(TRACK_EXPS), []);
+  assert.deepEqual(wrong([mk('TK_ML_901', 'ml', '유망'), mk('TK_ML_902', 'ml', '통과'), mk('R21_V1_VMT', 'rule', '유망')]), ['TK_ML_901']);
+  assert.ok(Object.keys(TRACK_TEST_NAMES).length >= 14);
+  for (const [id, name] of Object.entries(TRACK_TEST_NAMES)) {
+    assert.match(id, /^TK_(RULE|ML|DL|ETC)_[0-9]+$/);
+    assert.ok(name.trim(), id);
+  }
+});
+
+test('실험실 화면: DB 기록을 읽고, 못 읽으면 숫자를 꾸미지 않는다', () => {
+  const page = readFileSync('app/lab/page.tsx', 'utf8');
+  assert.match(page, /export const dynamic = 'force-dynamic'/);
+  assert.match(page, /export default async function/);
+  assert.equal(page.split('mergeExps(await getTrackRecord())').length - 1, 1, '한 번만 읽는다');
+  assert.doesNotMatch(page, /trackTally\(\s*\)/);
+  assert.doesNotMatch(page, /track(Cells|Highlights)\(c\.id\s*\)/);
+  assert.match(page, /trackTally\(exps \?\? TRACK_EXPS\)/);
+  assert.match(page, /trackCells\(c\.id, exps\)/);
+  assert.match(page, /trackHighlights\(c\.id, exps\)/);
+  assert.match(page, /exps \? v : '–'/);
+  assert.equal(page.split('실험 기록을 확인하지 못했어요.').length - 1, 1, '문구 상수 하나');
+  assert.match(page, /\{!exps && <div className="sub"[^>]*>\{NO_RECORD\}<\/div>\}/, '표 아래 안내');
+  assert.match(page, /: <div className="sub">\{exps \? '새 기준 실험 없음' : NO_RECORD\}<\/div>/, '카드의 네모 칸 자리');
+  assert.match(page, /시도 \{shown\(n\.tries\)\} · 유망 \{shown\(n\.promising\)\} · 통과 \{n\.passed\}/);
 });
 
 test('문서: LAB.md·PROJECT_PLAN.md가 새 트랙 기준과 옛 기준을 구분한다', () => {

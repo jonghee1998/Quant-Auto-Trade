@@ -225,7 +225,7 @@ test('키(이름+인자)가 다르면 어떤 순서로 읽어도 섞이지 않�
   }
 });
 
-test('공유 캐시는 공용 시장 데이터 네 파일만 쓴다(상황판·사용자별 화면 제외)', () => {
+test('공유 캐시는 공용 데이터(시장 넷·실험 기록) 다섯 파일만 쓴다(상황판·사용자별 화면 제외)', () => {
   const ROOT = path.resolve(import.meta.dirname, '..');
   const users = [];
   for (const dir of ['app', 'lib', 'components']) {
@@ -235,7 +235,7 @@ test('공유 캐시는 공용 시장 데이터 네 파일만 쓴다(상황판·�
       if (rel !== 'lib/edgeCache.ts' && /edgeCache|caches\s*\.\s*(default|open)/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8'))) users.push(rel);
     }
   }
-  assert.deepEqual(users.sort(), ['lib/detail.ts', 'lib/events.ts', 'lib/filings.ts', 'lib/source.ts']);
+  assert.deepEqual(users.sort(), ['lib/detail.ts', 'lib/events.ts', 'lib/filings.ts', 'lib/labRecord.ts', 'lib/source.ts']);
   for (const f of users) assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), /cookies|headers\(|lib\/auth|\.\/auth|user_id|session/i, f);
 });
 
