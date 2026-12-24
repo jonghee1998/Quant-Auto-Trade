@@ -53,6 +53,7 @@ _마지막 갱신: 2026-12-23 (한국 수정계수 · Neon 전송량 줄이기 �
 - 2026-11 (엔진 멈춤 기간): Claude 토큰·codex-login·`ORCH_PAUSED`가 안 풀려 PM이 직접 PR로 진행 → 2026-12-01 #186이 구현·Codex 검수·CI·반영까지 돌아 해소 확인.
 
 ## 결정한 것 (사용자)
+- 2026-12-24 "응 퀀트도 멈춰 둬": 하자고 할 때까지 자동 모드가 로드맵 일을 저절로 시작하지 않는다(`docs/roadmap.json` 맨 위 `"auto": "hold"`, 엔진 2.246.0). 시킨 일의 자동 시작·반영과 매일 수집은 그대로. "진행해"라고 하면 `"on"`으로 바꾼다. 멈춘 계획 #771은 아이디어함 #772에 있다.
 - 2026-12-11: 허브 엔진 `@engine-stable` 전환 — 옛 복사본 `scripts/orch/` 삭제, 호출 파일 13개(허브 `sync-engine`), CI의 doc-sync·pii-scan·screens-needed와 `brief`·`lab-fable`·`lab-idea`의 관문(gate)은 허브 엔진 액션. `impact-map.json`에 `uiPaths`(화면 파일, impeccable 필수)·`screensSkipPaths`(화면 무관 경로) 추가, 옛 '엔진 버전' 규칙 삭제. 동시 실행은 엔진 기본 2(변수 없음, 2.23.3). 토큰은 사용자가 모든 저장소·만료 없음 토큰 하나로 통일(BOT_PAT).
 - 2026-12-11: 엔진 2.23.7 호출 파일 맞춤 — `orchestrator.yml`이 Claude·Codex 비밀값을 엔진에 넘기고 엔진은 그 값을 쓰지 않고 **있음/없음만** 확인(`check_secrets: true`). 순찰(G5)이 빠진 비밀값·라벨·필수 검사·등록을 `[설정] 빠진 설정 점검` Issue 하나로 알림(허브 #496).
 - PM PR 자동 반영(2026-12-05, 엔진 2.11.0): PM이 올린 PR에는 라벨 `orch:pm`을 붙인다. CI 통과 + 그 커밋의 Codex 검수 지적 없음이면 엔진 `pm-merge`가 squash 반영한다. 운영 DB 마이그레이션·주문·매매 실행 코드가 든 PR은 건너뛰고 사람 반영 댓글을 남긴다.
