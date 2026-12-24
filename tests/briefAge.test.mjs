@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { STALE_WEEKDAYS, briefState, briefWords, dotColor, staleNote } from '../lib/briefAge.ts';
+import { readdirSync } from 'node:fs';
+import { STALE_WEEKDAYS, briefState, briefWords, changeNote, dayText, dotColor, quoteDay, quoteWords, staleNote, withDay } from '../lib/briefAge.ts';
 
 const at = (iso) => Date.parse(iso);
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
@@ -105,6 +106,82 @@ test('화면 원문: 네 화면이 멈춤 안내를 쓴다', () => {
   const lines = stock.split('\n').filter((l) => l.includes('오늘은 AI 해석이 없어요'));
   assert.equal(lines.length, 1);
   assert.ok(lines[0].indexOf("state === 'ok'") >= 0 && lines[0].indexOf("state === 'ok'") < lines[0].indexOf('오늘은 AI 해석이 없어요'));
+});
+
+test('dayText: 실제 날짜만 M월 D일', () => {
+  assert.equal(dayText('2030-01-08'), '1월 8일');
+  assert.equal(dayText('2030-12-18'), '12월 18일');
+  for (const bad of [null, undefined, '', '   ', '—', 20300108, '2030-02-30', '2030-1-8', {}, []]) assert.equal(dayText(bad), null, String(bad));
+});
+
+test('quoteDay: same·other·unknown', () => {
+  assert.equal(quoteDay('2030-01-10', '2030-01-10'), 'same');
+  assert.equal(quoteDay('2030-01-11', '2030-01-11'), 'same'); // 금요일끼리
+  assert.equal(quoteDay('2030-01-04', '2030-01-10'), 'other'); // 환율이 한 주 늦음
+  assert.equal(quoteDay('2030-01-09', '2030-01-10'), 'other'); // 하루 늦음
+  assert.equal(quoteDay('2030-01-21', '2030-01-18'), 'other'); // 미국만 쉰 날 한국이 앞섬
+  for (const bad of [null, undefined, '', '—', 5, '2030-02-30']) {
+    assert.equal(quoteDay(bad, '2030-01-10'), 'unknown', String(bad));
+    assert.equal(quoteDay('2030-01-10', bad), 'unknown', String(bad));
+  }
+  assert.equal(quoteDay('2030-01-10', '2030-01-10'), 'same'); // 되풀이
+});
+
+test('withDay: 날짜 붙이기', () => {
+  assert.equal(withDay('설명', '2030-01-08', '2030-01-11', 0.5), '1월 8일 값 · 설명');
+  assert.equal(withDay('설명', '2030-01-08', '2030-01-11', 0), '1월 8일 값 · 설명');
+  assert.equal(withDay('설명', '2030-01-08', '2030-01-11', 1e300), '1월 8일 값 · 설명');
+  for (const c of [null, NaN, undefined, Infinity]) assert.equal(withDay('설명', '2030-01-08', '2030-01-11', c), '설명');
+  assert.equal(withDay('설명', '2030-01-11', '2030-01-11', 0.5), '설명');
+  assert.equal(withDay('설명', undefined, '2030-01-11', 0.5), '설명');
+  assert.equal(withDay('설명', '2030-01-08', '—', 0.5), '설명');
+});
+
+test('changeNote: 다섯 경우', () => {
+  assert.equal(changeNote('ok', ['same', 'same']), '값 아래는 오늘 변화.');
+  assert.equal(changeNote('ok', ['same', 'other']), '값 아래는 오늘 변화. 날짜가 적힌 지표는 그날 변화예요.');
+  assert.equal(changeNote('ok', ['same', 'unknown']), '값 아래는 마지막 날 변화.');
+  assert.ok(!changeNote('ok', ['same', 'unknown', 'other']).includes('오늘'));
+  assert.equal(changeNote('ok', ['unknown', 'other']), '값 아래는 마지막 날 변화. 날짜가 적힌 지표는 그날 변화예요.');
+  assert.equal(changeNote('stale', ['same', 'other']), '값 아래는 마지막 날 변화. 날짜가 적힌 지표는 그날 변화예요.');
+  assert.equal(changeNote('ok', []), '값 아래는 오늘 변화.');
+  assert.equal(changeNote('stale', []), '값 아래는 마지막 날 변화.');
+});
+
+test('quoteWords: 네 갈래', () => {
+  const t = (x) => ({ up: x, down: x, flat: x });
+  // ① 글 날짜와 값 날짜가 다름(기준일과 값 날짜가 같아도)
+  const a = quoteWords('ok', { date: '2030-01-10', asOf: '2030-01-10', hasWhy: true, written: '2030-01-08' });
+  assert.deepEqual(a, t('1월 8일 왜 움직였나'));
+  // hasWhy가 false면 첫 갈래로 가지 않는다
+  assert.deepEqual(quoteWords('ok', { date: '2030-01-10', asOf: '2030-01-10', hasWhy: false, written: '2030-01-08' }), { up: '오늘 왜 올랐나', down: '오늘 왜 내렸나', flat: '오늘 왜 움직였나' });
+  // ③ 기준일과 다른 값 날짜
+  assert.deepEqual(quoteWords('ok', { date: '2030-01-04', asOf: '2030-01-10', hasWhy: true, written: '2030-01-04' }), { up: '1월 4일 왜 올랐나', down: '1월 4일 왜 내렸나', flat: '1월 4일 왜 움직였나' });
+  // ② 날짜 모름 / 글이 있는데 글 날짜 모름
+  const u = { up: '마지막 날 왜 올랐나', down: '마지막 날 왜 내렸나', flat: '마지막 날 왜 움직였나' };
+  assert.deepEqual(quoteWords('ok', { date: undefined, asOf: '2030-01-10', hasWhy: false, written: undefined }), u);
+  assert.deepEqual(quoteWords('ok', { date: '2030-01-10', asOf: '2030-01-10', hasWhy: true, written: undefined }), u);
+  assert.deepEqual(quoteWords('ok', { date: '2030-01-10', asOf: '2030-01-10', hasWhy: true, written: { a: 1 } }), u);
+  for (const w of [a, u]) for (const v of Object.values(w)) assert.ok(!v.includes('오늘'), v);
+  // ④ 같은 날
+  assert.equal(quoteWords('ok', { date: '2030-01-10', asOf: '2030-01-10', hasWhy: true, written: '2030-01-10' }).up, '오늘 왜 올랐나');
+  assert.equal(quoteWords('stale', { date: '2030-01-10', asOf: '2030-01-10', hasWhy: true, written: '2030-01-10' }).down, '마지막 날 왜 내렸나');
+});
+
+test('화면 원문: 새 함수 사용', () => {
+  const home = read('app/page.tsx');
+  for (const f of ['withDay(', 'changeNote(', 'quoteDay(', 'dayText(']) assert.ok(home.includes(f), f);
+  assert.ok(!home.includes('{W.change}'));
+  const ind = read('app/indicator/[id]/page.tsx');
+  for (const f of ['withDay(', 'quoteWords(']) assert.ok(ind.includes(f), f);
+  for (const gone of ['W.up', 'W.down', 'W.flat', '} 발표`']) assert.ok(!ind.includes(gone), gone);
+});
+
+test('changeText를 쓰는 화면은 모두 quoteDay·withDay를 쓴다', () => {
+  const walk = (dir) => readdirSync(new URL(`../${dir}`, import.meta.url), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : e.name.endsWith('.tsx') ? [`${dir}/${e.name}`] : []));
+  const hits = [...walk('app'), ...walk('components')].filter((f) => read(f).includes('changeText'));
+  assert.ok(hits.length >= 1);
+  for (const f of hits) assert.ok(/quoteDay\(|withDay\(/.test(read(f)), f);
 });
 
 test('impact-map에 briefAge가 있다', () => {

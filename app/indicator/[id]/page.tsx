@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Back, Connecting, StaleNote, TermsLink } from '../../../components/ui';
-import { briefState, briefWords, staleNote } from '../../../lib/briefAge';
+import { briefState, quoteWords, staleNote, withDay } from '../../../lib/briefAge';
 import EventFlow from '../../../components/EventFlow';
 import Star from '../../../components/Star';
 import { getMarket } from '../../../lib/source';
@@ -44,7 +44,7 @@ function RelatedRows({ title, rows }: { title: string; rows: Related[] }) {
           <>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 14, display: 'flex', gap: 6, alignItems: 'baseline', flexWrap: 'wrap' }}>{r.name}{r.tags?.map((t) => <span key={t} className="tag">{t}</span>)}</div>
-              <div className="sub">{r.why ?? `${r.state}, ${r.date} 발표`}</div>
+              <div className="sub">{r.why ?? `${r.state}, ${r.date} 값`}</div>
               {c && <div className="sub">{c}</div>}
             </div>
             <div style={{ textAlign: 'right' }}><div className="b" style={{ fontSize: 14 }}>{num(r.value, 2)}</div><div className="sub">{m}</div></div>
@@ -63,12 +63,14 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
   const [d, det0] = await Promise.all([getMarket(), getDetail(`Q:${id}`)]); // 둘을 동시에 읽는다
   const q = d.quotes.find((x) => x.id === id);
   const state = briefState(d.asOf, Date.now());
-  const W = briefWords(state);
   const det =q ? det0 : null;
   const lv = det?.level;
   const dg = quoteDigits(id, q?.unit);
   const why = q ? d.ai.quoteWhy?.[id] : undefined;
   const [whyFirst, ...whyRest] = why ? sentences(why.text) : [];
+  const qd: unknown = d.ai.quoteDates;
+  const written = qd && typeof qd === 'object' && !Array.isArray(qd) ? (qd as Record<string, unknown>)[id] : undefined;
+  const title = q ? quoteWords(state, { date: q.date, asOf: d.asOf, hasWhy: !!why, written }) : null;
   const chartDates = det ? sparkPoints(det.chart).map((p) => p[0]) : [];
   const ev = det?.group && det.events?.some((e) => e.show) && chartDates.length ? await getEvents(det.group, chartDates[0]) : { rows: [], older: [] };
   const marks = det ? buildMarks(chartDates, det.events, ev.rows) : [];
@@ -81,14 +83,14 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
           <Star id={`Q:${q.id}`} />
         </div>
         <div className="b" style={{ fontSize: 28, marginTop: 4 }}>{num(q.value, dg)}{q.unit ?? ''}</div>
-        <div className="sub">{q.note ?? `한 달 ${pct(q.m1)}, 1년 ${pct(q.y1, 0)}`}</div>
+        <div className="sub">{withDay(q.note ?? `한 달 ${pct(q.m1)}, 1년 ${pct(q.y1, 0)}`, q.date, d.asOf, q.change)}</div>
       </div>}
       {q && !d.sample && (
         <>
           <StaleNote text={staleNote(state, d.asOf)} />
           <section className="card dark brief">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="sub">{whyTitle(q.change, W.up, W.down, W.flat)}</span>
+              <span className="sub">{title && whyTitle(q.change, title.up, title.down, title.flat)}</span>
               <span className="tag">AI 해석</span>
             </div>
             {why ? (

@@ -44,6 +44,61 @@ export function dotColor(sample: boolean, state: BriefState): string {
   return state === 'ok' ? 'var(--ok)' : 'var(--amber)';
 }
 
+function realDay(day: unknown): day is string {
+  try {
+    return typeof day === 'string' && DAY.test(day) && addDays(day, 0) === day;
+  } catch {
+    return false;
+  }
+}
+
+/** 실제로 있는 'YYYY-MM-DD'면 'M월 D일'(앞 0 없음), 아니면 null. */
+export function dayText(day: unknown): string | null {
+  if (!realDay(day)) return null;
+  return `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일`;
+}
+
+export type QuoteDay = 'same' | 'other' | 'unknown';
+
+/** 지표 값의 날짜가 요약 기준일과 같은지. 어느 쪽이든 날짜가 아니면 'unknown', 앞·뒤 모두 다르면 'other'. */
+export function quoteDay(date: unknown, asOf: unknown): QuoteDay {
+  if (!realDay(date) || !realDay(asOf)) return 'unknown';
+  return date === asOf ? 'same' : 'other';
+}
+
+/** 기준일과 다른 날의 값이면 설명 앞에 'M월 D일 값 · '을 붙인다. change가 null(새 값 대기)이면 note에 이미 날짜가 있어 붙이지 않는다. */
+export function withDay(text: string, date: unknown, asOf: unknown, change: unknown): string {
+  if (quoteDay(date, asOf) !== 'other') return text;
+  if (typeof change !== 'number' || !Number.isFinite(change)) return text;
+  return `${dayText(date)} 값 · ${text}`;
+}
+
+/** 홈 지표 목록 아래 안내. days는 quoteDay 결과 목록. */
+export function changeNote(state: BriefState, days: QuoteDay[]): string {
+  if (!days.length) return briefWords(state).change;
+  const base = days.includes('unknown') ? briefWords('unknown').change : briefWords(state).change;
+  return days.includes('other') ? `${base} 날짜가 적힌 지표는 그날 변화예요.` : base;
+}
+
+/** 지표 화면 이유 카드 제목(오름·내림·같음). */
+export function quoteWords(state: BriefState, a: { date: unknown; asOf: unknown; hasWhy: boolean; written: unknown }) {
+  const { date, asOf, hasWhy, written } = a;
+  const dd = dayText(date);
+  const wd = dayText(written);
+  if (hasWhy && wd && dd && written !== date) {
+    const t = `${wd} 왜 움직였나`;
+    return { up: t, down: t, flat: t };
+  }
+  const k = quoteDay(date, asOf);
+  if (k === 'unknown' || (hasWhy && !wd)) {
+    const w = briefWords('unknown');
+    return { up: w.up, down: w.down, flat: w.flat };
+  }
+  if (k === 'other') return { up: `${dd} 왜 올랐나`, down: `${dd} 왜 내렸나`, flat: `${dd} 왜 움직였나` };
+  const w = briefWords(state);
+  return { up: w.up, down: w.down, flat: w.flat };
+}
+
 export function briefWords(state: BriefState) {
   if (state === 'ok') {
     return { brief: '오늘의 브리핑', change: '값 아래는 오늘 변화.', news: '오늘 뉴스', up: '오늘 왜 올랐나', down: '오늘 왜 내렸나', flat: '오늘 왜 움직였나' };
