@@ -24,12 +24,17 @@ from .ingest.filings_check import local_today, weekdays_after
 from .kr_calendar import kr_sessions
 from .market_calendar import us_sessions
 
+FX_KEY = "USDKRW"  # 화면용 원/달러 계열 이름(with_fx가 ECB_USDKRW나 DEXKOUS 중 하나를 이 이름으로 담는다)
+ECB_SERIES, FRED_FX_SERIES = "ECB_USDKRW", "DEXKOUS"
+ECB_MIN_ROWS = 250
+ECB_MAX_LAG_DAYS = 4
+
 QUOTE_DEFS = [  # (id, 이름, 종류, 원천)
     ("spx", "미국 S&P 500 (SPY)", "etf", "SPY"),
     ("ndx", "미국 나스닥 100 (QQQ)", "etf", "QQQ"),
     ("korea", "한국 코스피", "kr", "KOSPI"),
     ("kosdaq", "한국 코스닥", "kr", "KOSDAQ"),
-    ("usdkrw", "원/달러 환율", "macro", "DEXKOUS"),
+    ("usdkrw", "원/달러 환율", "macro", FX_KEY),
     ("vix", "미국 불안 지수 VIX", "macro", "VIXCLS"),
     ("vkospi", "한국 불안 지수 VKOSPI", "kr", "VKOSPI"),
     ("copper", "구리 (LME 현금가)", "macro", "LME_CU"),
@@ -126,6 +131,7 @@ class QuoteInput:
     label: str  # 공개 로그에 쓰는 이름(지표 id)
     series: pd.Series
     stale: bool
+    source: str | None = None  # 원/달러만: 'ecb'|'fred'(화면 출처 줄과 상세가 같은 자료를 쓰게)
 
 
 @dataclass(frozen=True)
@@ -148,10 +154,40 @@ def _pick_day(px: pd.DataFrame, groups, market: str, now: datetime | None) -> tu
     return day, sessions_between(day.date(), market, now) > STOP_SESSIONS
 
 
+def with_fx(macro: dict[str, pd.Series], source: str | None = None) -> tuple[dict[str, pd.Series], str | None]:
+    """화면용 원/달러 계열(FX_KEY)을 ECB 또는 DEXKOUS 중 한 쪽 통째로 담은 새 dict와 고른 원천('ecb'|'fred'|None).
+    두 계열을 날짜로 이어 붙이지 않는다(재는 시각이 달라 이음매에 가짜 급등락이 생긴다). 받은 dict는 고치지 않는다.
+    source가 'ecb'·'fred'이고 그 계열이 비어 있지 않으면 규칙과 상관없이 그것을 쓴다."""
+    if FX_KEY in macro:
+        return dict(macro), source
+    none = pd.Series(dtype=float)
+    ecb = macro.get(ECB_SERIES, none).dropna()
+    fred = macro.get(FRED_FX_SERIES, none).dropna()
+    pick = None
+    if source == "ecb" and not ecb.empty:
+        pick = "ecb"
+    elif source == "fred" and not fred.empty:
+        pick = "fred"
+    elif ecb.empty and fred.empty:
+        pick = None
+    elif ecb.empty:
+        pick = "fred"
+    elif fred.empty:
+        pick = "ecb"
+    else:
+        ok = len(ecb) >= ECB_MIN_ROWS and ecb.index[-1] >= fred.index[-1] - pd.Timedelta(days=ECB_MAX_LAG_DAYS)
+        pick = "ecb" if ok else "fred"
+    out = dict(macro)
+    if pick:
+        out[FX_KEY] = (ecb if pick == "ecb" else fred).copy()
+    return out, pick
+
+
 def judge(us_px: pd.DataFrame, macro: dict[str, pd.Series], kr_px: pd.DataFrame | None, kr_names: dict | None,
           kr_etf_names: dict | None, now: datetime | None) -> Judged:
     """기준일과 지표별 새 값 대기 여부. now가 None이면 거래일·나이는 보지 않는다."""
-    kr = kr_px if kr_px is not None else pd.DataFrame()
+    macro, fx_source = with_fx(macro)
+    kr =kr_px if kr_px is not None else pd.DataFrame()
     us_day, us_stop = _pick_day(us_px, US_GROUPS, "US", now)
     kr_day, kr_stop = _pick_day(kr, (kr_names or {}, kr_etf_names or {}), "KR", now)
     us = us_px if us_day is None else us_px.loc[:us_day]
@@ -181,7 +217,7 @@ def judge(us_px: pd.DataFrame, macro: dict[str, pd.Series], kr_px: pd.DataFrame 
         if qid == "korea" and s.empty and "EWY" in us:  # 지수가 아직 없으면 EWY(달러 기준)로 대신
             (s, stale), name = of_us("EWY"), "한국 (EWY · 달러 기준)"
             label = qid if s.empty else f"{qid}(EWY)"
-        items.append(QuoteInput(qid, name, label, s, stale))
+        items.append(QuoteInput(qid, name, label, s, stale, fx_source if qid == "usdkrw" else None))
     return Judged(us_day, kr_day, None if us_stop else us_day, None if kr_stop else kr_day, items,
                   {sid: of_macro(sid) for sid in RISK_SERIES})
 
@@ -229,7 +265,7 @@ def summary_line(quotes: list[dict], waiting: frozenset[str] = frozenset()) -> s
         parts.append(f"한국은 {kr_day}{kr}어요" if us and kr_day else f"한국은 {kr}어요")
     vix = None if "vix" in waiting else (by.get("vix") or {}).get("value")
     tail = "" if vix is None else (" 불안감(VIX)은 공포 수준이에요." if vix >= 30 else " 불안감(VIX)은 보통보다 높아요." if vix >= 20 else " 불안감(VIX)은 낮은 편이에요.")
-    head = ", ".join(parts) if parts else "오늘 값이 아직 없어요"
+    head = ", ".join(parts) if parts else "아직 들어온 값이 없어요"
     if parts and not head.endswith("요"):
         head += "요"
     return (head + "." if not head.endswith(".") else head) + tail
@@ -384,6 +420,9 @@ def build_payload(us_px: pd.DataFrame, macro: dict[str, pd.Series], news: list[d
     """now(시간대 있음): 멈춘 시장·지표를 가려내는 현재 시각. None이면 거래일·나이 판정을 건너뛴다."""
     j = judge(us_px, macro, kr_px, kr_names, kr_etf_names, now)
     quotes = [quote(q.qid, q.name, q.series, stale=q.stale) for q in j.quotes]
+    for q, qi in zip(quotes, j.quotes):
+        if qi.source:
+            q["source"] = qi.source
     # 추세·폭·신호에는 기준일에 값이 있는 열만(시장이 멈췄으면 빈 표)
     us_now = pd.DataFrame() if j.us_ref is None else us_px.loc[:j.us_ref, us_px.loc[j.us_ref].notna()]
     sectors = [c for c in U.SECTORS if c.startswith("XL") and c in us_now]
@@ -537,6 +576,7 @@ def _save_details_once(conn, payload: dict, day: date) -> tuple[list[str], dict[
         lines.append(f"::warning title=상세 일부 실패::{len(failed)}개({kinds})")
     if fav is None:
         lines.append("::warning title=즐겨찾기 못 읽음::이전 사건 후보를 그대로 둠")
+    macro, _fx = with_fx(macro, DT.fx_source_of(payload))  # 상세와 같은 원/달러 계열
     qs = {qid: (us.get(src) if kind == "etf" else kr.get(src) if kind == "kr" else macro.get(src)) for qid, _n, kind, src in QUOTE_DEFS}
     return lines, {q: s for q, s in qs.items() if s is not None}
 

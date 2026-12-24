@@ -440,6 +440,61 @@ def google_news(fetch: Fetch, query: str, lang: str = "ko", when: str = "1d") ->
     return rows
 
 
+ECB_90D_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
+ECB_ALL_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml"
+ECB_90D_SPAN_DAYS = 80  # start가 today−80일 이후면 최근 90일 파일로 충분하다(휴일·지연 여유)
+
+
+def _local(tag: Any) -> str:
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _positive(v: Any) -> float | None:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) and x > 0 else None
+
+
+def ecb_usdkrw(fetch: Fetch, start: date, today: date) -> list[dict]:
+    """유럽중앙은행(ECB) 기준환율로 계산한 원/달러(키 없음, 평일 하루 한 번). 1유로당 값이라 KRW÷USD.
+    유럽 낮 14시쯤 시세가 한국 시각 자정 무렵 발표된다 → 다음 날(release_date)에 알게 된 값으로 적는다. 화면 전용(백테스트 금지)."""
+    import xml.etree.ElementTree as ET
+    url = ECB_90D_URL if start >= today - timedelta(days=ECB_90D_SPAN_DAYS) else ECB_ALL_URL
+    text = get_text(fetch, url, None, {"User-Agent": "Mozilla/5.0 (quant-auto-trade)"}, source="ecb")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        raise HttpError("ecb: 응답 모양 이상") from None  # 본문은 넣지 않는다
+    days = [e for e in root.iter() if _local(e.tag) == "Cube" and "time" in e.attrib]
+    if not days:
+        raise HttpError("ecb: 응답 모양 이상")
+    by_day: dict[date, float] = {}
+    dropped = 0
+    for d in days:
+        try:
+            ref = date.fromisoformat(str(d.attrib["time"]).strip())
+        except ValueError:
+            dropped += 1  # 날짜를 못 읽는 묶음은 창과 상관없이 센다
+            continue
+        if ref < start or ref > today:
+            continue
+        rates = {c.attrib.get("currency"): c.attrib.get("rate") for c in d if _local(c.tag) == "Cube"}
+        usd, krw = _positive(rates.get("USD")), _positive(rates.get("KRW"))
+        value = round(krw / usd, 2) if usd and krw else None
+        if value is None or not math.isfinite(value) or value <= 0:
+            dropped += 1
+            continue
+        by_day[ref] = value  # 같은 날짜는 뒤에 나온 것
+    rows = [{"series": "ECB_USDKRW", "ref_date": ref.isoformat(), "release_date": (ref + timedelta(days=1)).isoformat(),
+             "value": v, "source": "ecb"}
+            for ref, v in sorted(by_day.items())]
+    if dropped > len(rows):
+        raise HttpError("ecb: 읽지 못한 날짜가 더 많음")
+    return rows
+
+
 def finnhub_market_news(fetch: Fetch, token: str) -> list[dict]:
     """시장 전체 뉴스(Finnhub general). 종목 뉴스와 달리 개별 기업 홍보 기사가 거의 없다 → 홈 미국 뉴스의 기본."""
     data = get_json(fetch, "https://finnhub.io/api/v1/news", {"category": "general"},

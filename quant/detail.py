@@ -213,6 +213,8 @@ def link_for(kind: str, src: str) -> str | None:
         return f"/indicator/{src}" if any(q[0] == src for q in QUOTE_DEFS) else None
     if kind == "etf":  # 수집 대상 ETF(업종·나라)만. 목록 밖이면 종목 화면이 '수집 대상 아님'이라 링크하지 않는다
         return f"/stock/{src}?m={'W' if src in U.COUNTRIES else 'US'}" if src in U.COUNTRIES or src in U.SECTORS else None
+    if kind == "macro" and src in ("DEXKOUS", "ECB_USDKRW"):  # 원/달러는 어느 원천이든 같은 화면
+        return "/indicator/usdkrw"
     for qid, _n, k, qsrc in QUOTE_DEFS:  # 같은 원천을 쓰는 시장 지표(VIXCLS → vix, DEXKOUS → usdkrw, LME_CU → copper)
         if k == "macro" and qsrc == src:
             return f"/indicator/{qid}"
@@ -286,7 +288,7 @@ SPECIFIC = {
 }
 
 
-PRICE_LIKE = {"DTWEXBGS", "DCOILWTICO", "LME_CU", "DEXKOUS"}  # FRED·DB 시리즈지만 가격처럼 %로 본다(금리·지수·스프레드는 차이)
+PRICE_LIKE = {"DTWEXBGS", "DCOILWTICO", "LME_CU", "DEXKOUS", "USDKRW"}  # FRED·DB 시리즈지만 가격처럼 %로 본다(금리·지수·스프레드는 차이)
 
 
 # 상관으로 하나 더 뽑을 때의 후보(이름이 있는 것만). 정석 목록·공통·자기 자신은 뺀다.
@@ -375,15 +377,25 @@ def specific(qid: str, target: pd.Series, target_price: bool, macro: dict[str, p
     return out
 
 
+def fx_source_of(payload: dict) -> str | None:
+    """payload의 usdkrw quote가 적은 원천('ecb'|'fred'). 없거나 다른 값이면 None."""
+    for q in (payload or {}).get("quotes") or []:
+        if isinstance(q, dict) and q.get("id") == "usdkrw":
+            v = q.get("source")
+            return v if v in ("ecb", "fred") else None
+    return None
+
+
 def build(payload: dict, us: pd.DataFrame, kr: pd.DataFrame, macro_long: dict[str, pd.Series],
           fundamentals: dict[str, pd.DataFrame], favorites: set[str] | None = None, failed: list | None = None) -> dict[str, dict]:
     """상세 화면 값 전부. us·kr: 종가 표(열=코드), macro_long: 10년치 지표.
     favorites: 누구든 즐겨찾기한 종목('US:AAPL' 꼴) — 그 종목만 주요 사건 후보를 고른다(묶음 = 종목 자신). None(못 읽음)이면 고르지 않는다.
     failed: 계산이 예외이거나 JSON으로 못 쓰는 값(NaN)이 든 키를 (키, 예외 종류 이름)으로 더한다. 그 키는 결과에서 빠져 DB의 옛 줄이 남는다.
     표에 없는 종목·지표는 실패가 아니라 건너뜀이다."""
-    from .snapshot import QUOTE_DEFS
+    from .snapshot import QUOTE_DEFS, with_fx
     out: dict[str, dict] = {}
     failed = [] if failed is None else failed
+    macro_long, _fx = with_fx(macro_long, fx_source_of(payload))  # 큰 숫자(payload)와 같은 원/달러 계열
 
     def put(key: str, make, *args) -> None:
         try:
