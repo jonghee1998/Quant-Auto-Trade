@@ -1,0 +1,64 @@
+// daily_brief payload → 화면 데이터. 서버·테스트 공용(의존성 없음).
+import type { Ai, Coverage, Item, Quote, Signals } from './types';
+
+export type MarketData = {
+  sample: boolean;
+  /** 데이터를 못 읽은 이유(진단용, 비밀값 없음) */
+  sampleReason?: 'DB 미설정' | 'DB 연결 실패' | '요약 없음';
+  asOf: string;
+  summary: string;
+  quotes: Quote[];
+  trendLight: { state: 'green' | 'red' | null; gapPct: number | null };
+  breadth: { above: number; total: number };
+  news: { title: string; where: string }[];
+  universe: Item[];
+  bench: Record<'US' | 'KR' | 'W', (number | null)[]>;
+  signals: Signals | null;
+  coverage: Coverage;
+  ai: Ai;
+};
+
+/** 한국 지표(quant/snapshot.py QUOTE_DEFS의 kr 종류 · quant/brief/core.py KR_QUOTES와 같아야 한다 — 테스트가 비교) */
+export const KR_QUOTES = ['korea', 'kosdaq', 'vkospi'];
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** 지표 값의 날짜가 이유를 쓴 때의 날짜(ai.quoteDates)와 다른 한국 지표는 이유를 뺀다(숫자와 글이 다른 날 이야기가 되지 않게). 입력은 고치지 않는다. */
+function readAi(v: unknown, quotes: Quote[]): Ai {
+  if (!isObj(v)) return {};
+  const ai = v as Ai;
+  if (!isObj(ai.quoteWhy)) return ai;
+  const written = isObj(ai.quoteDates) ? ai.quoteDates : {};
+  const stale = KR_QUOTES.filter((id) => {
+    const date = quotes.find((q) => q.id === id)?.date;
+    return typeof date === 'string' && date !== '' && written[id] !== date;
+  });
+  if (!stale.length) return ai;
+  return { ...ai, quoteWhy: Object.fromEntries(Object.entries(ai.quoteWhy).filter(([k]) => !stale.includes(k))) };
+}
+
+/** payload를 화면 모양으로 검사·변환. 모양이 다르면 null. */
+export function fromPayload(p: unknown): MarketData | null {
+  const o = p as Record<string, unknown> | null;
+  if (!o || typeof o !== 'object' || !Array.isArray(o.quotes) || typeof o.summary !== 'string') return null;
+  const tl = (o.trendLight ?? {}) as Record<string, unknown>;
+  const br = (o.breadth ?? {}) as Record<string, unknown>;
+  const bench = (o.bench ?? {}) as Record<string, unknown>;
+  const arr3 = (v: unknown) => (Array.isArray(v) ? v.slice(0, 3).map((x) => (typeof x === 'number' ? x : null)) : [null, null, null]);
+  const quotes = (o.quotes as unknown[]).filter(isObj) as Quote[];     // null 같은 원소는 건너뛴다(화면이 다 비지 않게)
+  return {
+    sample: false,
+    asOf: typeof o.asOf === 'string' ? o.asOf : '—',
+    summary: o.summary,
+    quotes,
+    trendLight: { state: tl.state === 'green' || tl.state === 'red' ? tl.state : null, gapPct: typeof tl.gapPct === 'number' ? tl.gapPct : null },
+    breadth: { above: Number(br.above) || 0, total: Number(br.total) || 0 },
+    news: Array.isArray(o.news) ? (o.news as MarketData['news']) : [],
+    universe: Array.isArray(o.universe) ? (o.universe as Item[]).map((u) => ({ ...u, r: arr3(u.r) as Item['r'] })) : [],
+    bench: { US: arr3(bench.US), KR: arr3(bench.KR), W: arr3(bench.W) },
+    signals: o.signals && typeof o.signals === 'object' && Array.isArray((o.signals as Signals).items) ? (o.signals as Signals) : null,
+    coverage: o.coverage && typeof o.coverage === 'object' ? (o.coverage as Coverage) : {},
+    ai: readAi(o.ai, quotes),
+  };
+}
+
