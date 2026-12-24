@@ -38,7 +38,8 @@ QUOTE_DEFS = [  # (id, 이름, 종류, 원천)
     ("us10y", "미국 10년 국채 금리", "macro", "DGS10"),
     ("wti", "WTI 유가", "macro", "DCOILWTICO"),
 ]
-SEARCH_ONLY = {"copper", "dollar", "us10y", "wti"}  # 시장 화면 목록에는 안 넣고 트렌드 검색·상세로만 본다
+HOME_NEWS_HOURS = 72  # AI 글이 없을 때 홈이 보이는 뉴스의 나이 상한
+SEARCH_ONLY ={"copper", "dollar", "us10y", "wti"}  # 시장 화면 목록에는 안 넣고 트렌드 검색·상세로만 본다
 KR_INDEX_CODES = ("KOSPI", "KOSDAQ", "KOSPI200", "VKOSPI")
 RISK_SERIES = ("VIXCLS", "VXVCLS", "BAMLH0A0HYM2")  # 위험 신호가 쓰는 계열
 US_GROUPS = (U.SECTORS, U.US_STOCK_NAMES, U.COUNTRIES)  # 미국 기준일을 정하는 묶음
@@ -191,6 +192,22 @@ def waiting_names(j: Judged) -> list[str]:
     return [f"{name}(값 없음)" if s.empty else f"{name} {s.index[-1].date()}" for name, s, stale in rows if s.empty or stale]
 
 
+def _korea_day_if_different(by: dict) -> str:
+    """spx·korea의 date가 둘 다 'YYYY-MM-DD'로 읽히고 서로 다르면 '12월 21일에 '(앞 0 없음), 아니면 ''."""
+    def read(q):
+        v = (q or {}).get("date")
+        if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            return None
+        try:
+            return date.fromisoformat(v)
+        except ValueError:
+            return None
+    us_d, kr_d = read(by.get("spx")), read(by.get("korea"))
+    if us_d is None or kr_d is None or us_d == kr_d:
+        return ""
+    return f"{kr_d.month}월 {kr_d.day}일에 "
+
+
 def summary_line(quotes: list[dict], waiting: frozenset[str] = frozenset()) -> str:
     """waiting: 새 값 대기인 지표 id — 멈춘 VIX로는 불안감 문장을 만들지 않는다."""
     by = {q["id"]: q for q in quotes}
@@ -208,7 +225,8 @@ def summary_line(quotes: list[dict], waiting: frozenset[str] = frozenset()) -> s
     if us:
         parts.append(f"미국은 {us}고")
     if kr:
-        parts.append(f"한국은 {kr}어요")
+        kr_day = _korea_day_if_different(by)
+        parts.append(f"한국은 {kr_day}{kr}어요" if us and kr_day else f"한국은 {kr}어요")
     vix = None if "vix" in waiting else (by.get("vix") or {}).get("value")
     tail = "" if vix is None else (" 불안감(VIX)은 공포 수준이에요." if vix >= 30 else " 불안감(VIX)은 보통보다 높아요." if vix >= 20 else " 불안감(VIX)은 낮은 편이에요.")
     head = ", ".join(parts) if parts else "오늘 값이 아직 없어요"
@@ -453,10 +471,12 @@ def load_from_db(conn, days: int = 400) -> tuple[pd.DataFrame, dict, list[dict]]
                        where ref_date >= current_date - %s order by series, ref_date, release_date desc""", (days,))
         mc = pd.DataFrame(cur.fetchall(), columns=["series", "date", "value"])
         # 미국 종목 뉴스가 하루 수백 건이라 최신 N건만 보면 다른 소스가 밀려난다 → 소스마다 최신 50건씩
+        # 뉴스 수집이 멈춰도 며칠 전 기사가 '오늘 뉴스'로 뜨지 않게 최근 72시간 기사만(앞으로의 시각 제외) — 순위는 그 안에서
         cur.execute("""select title, source, publisher from (
                          select title, source, publisher, published_at,
-                                row_number() over (partition by source order by published_at desc) as rn from news) t
-                       where rn <= 50 order by published_at desc""")
+                                row_number() over (partition by source order by published_at desc) as rn from news
+                         where published_at >= now() - make_interval(hours => %s) and published_at <= now()) t
+                       where rn <= 50 order by published_at desc""", (HOME_NEWS_HOURS,))
         news = [{"title": t, "source": s, "publisher": p} for t, s, p in cur.fetchall()]
     us = px.pivot(index="date", columns="code", values="close").sort_index() if len(px) else pd.DataFrame()
     us.index = pd.to_datetime(us.index)

@@ -10,7 +10,7 @@ export type AiNews = { id: string; cat: string; title: string; summary: string[]
 export type AiWhy = { line: string; text: string; tags: string[]; confidence: '높음' | '보통' | '낮음'; evidence: { type: string; label: string; url: string | null }[]; score?: -1 | 0 | 1 };
 /** 지켜볼 일. 예전 글에는 what·why만 있다. */
 export type AiNext = { what: string; why?: string; when?: string; expect?: string; good?: string; bad?: string };
-export type AiQuoteWhy = { line: string; text: string; evidence: AiWhy['evidence'] };
+export type AiQuoteWhy = { line: string; text: string; evidence: (AiWhy['evidence'][number] & { /** 근거 기사 날짜 */ date?: string })[] };
 export type Ai = {
   generatedAt?: string;
   today?: { what: string; why: string; why_news: string[]; next: AiNext[] };
