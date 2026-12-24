@@ -140,6 +140,319 @@ def time_check(spec, score_data, clock=time.monotonic, limit=LIMIT_MIN) -> dict:
     return {"ok": not blocked, "cells": cells, "total_min": total, "blocked": blocked}
 
 
+# ---------------------------------------------------------------- 통합 바구니(#701, TK_RULE_5~9) 한국 자료 관문
+# 공개 산출물에는 건수·비율·분만(한국 종목 이름·코드 없음). 종목 코드는 메모리 안에서만 쓴다.
+
+_RAW_ATTRS = ("ret", "adj", "close", "value", "mcap", "traded", "listed", "high", "low")        # 한국 주식 panel의 날짜 표
+FAR_PAST = pd.Timestamp("1990-01-01")
+
+
+def _dated(x) -> bool:
+    return isinstance(x, (pd.DataFrame, pd.Series)) and isinstance(x.index, pd.DatetimeIndex)
+
+
+def _dtypes(y):
+    return [y.dtype] if isinstance(y, pd.Series) else list(y.dtypes)
+
+
+def _after(x, t):
+    """결정일 t 뒤 줄만 뒤집는다(불리언은 반대로, 숫자는 부호를 바꿔 순위도 뒤집음, 글자는 '변경'). t까지는 그대로."""
+    y = x.copy()
+    m = y.index > t
+    if not m.any():
+        return y
+    dts = _dtypes(y)
+    if all(pd.api.types.is_bool_dtype(d) for d in dts):
+        y.loc[m] = ~y.loc[m]
+    elif all(pd.api.types.is_numeric_dtype(d) for d in dts):
+        y.loc[m] = -(y.loc[m].fillna(0.0) * 2.0 + 0.01)
+    else:
+        y.loc[m] = "변경"
+    return y
+
+
+def _shift_back(x):
+    """하루 당김: t 줄이 t+1 줄 값을 갖는다."""
+    return x.shift(-1, fill_value=False) if all(pd.api.types.is_bool_dtype(d) for d in _dtypes(x)) else x.shift(-1)
+
+
+def _tx_raw(raw, fn, first_fn=None):
+    """한국 원자료(ETF·주식 사전, 주식 panel 포함)의 날짜 표마다 fn을 적용한 사본. first(코드별 처음 본 날)는 first_fn이 있을 때만 바꾼다."""
+    import copy
+    out = {}
+    for grp, d in (raw or {}).items():
+        if not d:
+            out[grp] = d
+            continue
+        nd = {}
+        for k, v in d.items():
+            if k == "panel":
+                q = copy.copy(v)
+                for a in _RAW_ATTRS:
+                    if _dated(getattr(v, a, None)):
+                        setattr(q, a, fn(getattr(v, a)))
+                nd[k] = q
+            elif k == "first" and first_fn is not None and isinstance(v, pd.Series):
+                nd[k] = first_fn(v)
+            else:
+                nd[k] = fn(v) if _dated(v) else v
+        out[grp] = nd
+    return out
+
+
+def _alt_bundle(b, tab_fn, raw_fn=None):
+    """자료 묶음의 날짜 표(원화 점수 표·장부 표·환율·배당·종가·6개월 늦춘 BE/ME)에 tab_fn을 적용한 새 묶음.
+    raw_fn이 있으면 한국 원자료(시총·거래대금·상장일·이름·ETF 값)도 바꿔 후보 목록(자격)을 기억 없이 원자료에서 다시 만든다."""
+    import dataclasses as dc
+    keys = ("book", "fx", "div", "tab", "x", "closes")
+    new = dc.replace(b, **tab_fn({k: getattr(b, k) for k in keys if getattr(b, k) is not None}))
+    if raw_fn is not None:
+        raw2 = raw_fn(b.raw)
+        ee, es = b.elig_from(raw2)
+        new = dc.replace(new, raw=raw2, elig_etf=ee, elig_stock=es)
+    return new
+
+
+def _pull_kr_cols(data, kr):
+    """한국 열(코스피200·한국 ETF·한국 주식)만 하루 당긴 표 — 미국 열은 그대로."""
+    out = {}
+    for k, x in data.items():
+        if isinstance(x, pd.DataFrame) and isinstance(x.index, pd.DatetimeIndex):
+            y = x.copy()
+            for c in [c for c in x.columns if c in kr]:
+                y[c] = x[c].shift(-1)
+            out[k] = y
+        else:
+            out[k] = x
+    return out
+
+
+def _snap(sc, t):
+    """결정일 t의 점수 재료 전부: 후보 목록, 후보 점수, 점수 판정(decide), 원값 m·r. (사전, 후보 목록 묶음) — 자산 이름은 메모리 안에서만."""
+    c = sc.cands(t)
+    p = sc.parts(t)
+    i = sc.p.pos(pd.Timestamp(t))
+    flat = {"spx": p["spx"], "spx_stock": float("nan") if p["spx_stock"] is None else p["spx_stock"]}
+    for sleeve in ("etf", "stock"):
+        flat.update({f"{sleeve}:{a}": v for a, v in p[sleeve].items()})
+    flat.update({f"d:{a}": v for a, v in sc.decide(t).items()})
+    if i >= 0:
+        for k in ("m", "r"):
+            flat.update({f"{k}:{a}": v for a, v in sc._row(k, i).items()})
+    return flat, (tuple(c["etf"]), tuple(c["stock"]))
+
+
+def _mix_dates(bundle, sc, var) -> list:
+    """검사할 결정일: 후보가 있고 뒤에 줄이 남은 결정일 중 처음·가운데·끝(최대 3개) + 한국 ETF 자격 통과가 있는 날의 가운데 + 한국 주식 후보가 있는 날의 가운데
+    (처음 날에는 한국 ETF·주식 후보가 없어 그것만으로는 자격 누수를 못 본다)."""
+    from quant.lab.track import mixdata as MD
+    idx = bundle.book.index
+    days = [d for d in MD.decision_days(idx) if d < idx[-1]]
+    ok = [d for d in days if sc.cands(d)["etf"] or sc.cands(d)["stock"]]
+    if len(ok) > MAX_SHAKE_DATES:
+        ok = [ok[int(round(i * (len(ok) - 1) / (MAX_SHAKE_DATES - 1)))] for i in range(MAX_SHAKE_DATES)]
+    for on, fn in ((var.kr_etf == "all", bundle.elig_etf), (var.stock, bundle.elig_stock)):
+        g = [d for d in days if fn(d)] if on else []
+        if g:
+            ok.append(g[len(g) // 2])
+    return sorted(set(ok))
+
+
+def _kr_view(flat, cands, kr):
+    """점수 사전·후보 목록에서 한국 자산 몫만."""
+    return ({k: v for k, v in flat.items() if k.split(":", 1)[-1] in kr}, tuple(tuple(a for a in g if a in kr) for g in cands))
+
+
+def mix_shake(bundle, var, knobs, dates=None) -> dict:
+    """한국 자료 흔들기: 결정일 t 뒤 한국 원자료(시총·종가·거래·상장·이름·ETF 거래대금·수익)와 표(시세·환율·배당·종가·BE/ME)를 바꿔도 t의 후보 목록(자격 함수를 원자료에서 기억 없이 다시 계산)·점수가
+    같아야 하고(leaks 0), 한국 열·원자료만 하루 당긴 자료에서는 한국 후보의 점수나 후보 목록이 달라야 한다(sensitive).
+    {'ok','dates','leaks','sensitive'}. 검사할 날이 없거나 원자료·자격 재계산이 없으면 ok False."""
+    from quant.lab.track import mixscore as MS
+    if bundle.raw is None or bundle.elig_from is None:
+        return {"ok": False, "dates": 0, "leaks": 0, "sensitive": False, "why": "후보 목록을 원자료에서 다시 만들 수 없음"}
+    kr = {c for c, k in bundle.kinds.items() if k in R.KRW_KINDS}
+    base = MS.Scorer(bundle, var, knobs)
+    ds = list(dates) if dates is not None else _mix_dates(bundle, base, var)
+    if not ds:
+        return {"ok": False, "dates": 0, "leaks": 0, "sensitive": False, "why": "검사할 날 없음"}
+    pulled = MS.Scorer(_alt_bundle(bundle, lambda x: pull_korea_day(x, kr), lambda r: _tx_raw(r, _shift_back)), var, knobs)
+    leaks, moved = 0, False
+    for t in ds:
+        s0, c0 = _snap(base, t)
+        pb = _alt_bundle(bundle, lambda x, t=t: {k: _after(v, t) if _dated(v) else v for k, v in x.items()}, lambda r, t=t: _tx_raw(r, lambda y: _after(y, t), lambda s: s.where(~(s > t), FAR_PAST)))
+        s1, c1 = _snap(MS.Scorer(pb, var, knobs), t)
+        if c0 != c1 or not same_scores(s0, s1):
+            leaks += 1
+        s2, c2 = _snap(pulled, t)
+        k0, k2 = _kr_view(s0, c0, kr), _kr_view(s2, c2, kr)
+        if k0[1] != k2[1] or not same_scores(k0[0], k2[0]):
+            moved = True
+    return {"ok": leaks == 0 and moved, "dates": len(ds), "leaks": leaks, "sensitive": moved}
+
+
+def pull_korea_day(data, kr):
+    """한국 열만 하루 당긴 표(_pull_kr_cols). 시험이 이 함수를 바꿔 '한국을 당기지 않는' 검사를 흉내 낸다."""
+    return _pull_kr_cols(data, kr)
+
+
+def mix_counts(bundle, info) -> dict:
+    """결정일마다 후보 수(건수만): 한국 ETF 자격 통과 수·한국 주식 후보 수(상한 200)."""
+    from quant.lab.track import mixdata as MD
+    from quant.lab.track import kr as KR
+    days = [d for d in MD.decision_days(bundle.book.index)]
+    e = [len(bundle.elig_etf(d)) if info.main.kr_etf == "all" else 0 for d in days]
+    s = [len(bundle.elig_stock(d)) if info.main.stock else 0 for d in days]
+    out = {"days": len(days), "etf_days": sum(1 for x in e if x), "etf_max": max(e, default=0), "etf_median": float(np.median(e)) if e else 0.0,
+           "stock_days": sum(1 for x in s if x), "stock_full_days": sum(1 for x in s if x >= KR.STOCK_TOP_N), "stock_max": max(s, default=0),
+           "stock_cap": KR.STOCK_TOP_N}
+    out["ok"] = bool(days) and (info.main.kr_etf != "all" or out["etf_days"] > 0) and (not info.main.stock or out["stock_days"] > 0) and out["stock_max"] <= KR.STOCK_TOP_N
+    return out
+
+
+def mix_blank(bundle, years=None) -> dict:
+    """빈 날: SPX·미국 ETF·코스피200 표의 빈 칸 수와 비율(건수·비율만), 그리고 잠그기 전 점검이 자료 대기로 볼 항목 수."""
+    from quant.lab.track import mixdata as MD
+    from quant.lab.track import mixrun as MX
+    us, kr = MD.pre_lock_gaps(bundle) if years is None else MX._gaps_for(bundle, years)
+    if years is not None and bundle.k_col:                    # 구간 수를 줄여 돌릴 때(시험)는 코스피200 빈 날도 여기서 센다
+        k = pd.to_numeric(bundle.book[bundle.k_col], errors="coerce")
+        win = (k.index >= pd.Timestamp(years[0], 1, 1)) & (k.index <= pd.Timestamp(years[-1] + R.WINDOW_YEARS - 1, 12, 31))
+        if int((win & ~np.isfinite(k.to_numpy(dtype=float))).sum()):
+            kr = [*kr, "코스피200 빈 날"]
+    ys = list(years) if years is not None else list(W3.start_years("oos_mix", R.MIX_FIRST_YEAR))
+    lo, hi = (pd.Timestamp(ys[0], 1, 1), pd.Timestamp(ys[-1] + R.WINDOW_YEARS - 1, 12, 31)) if ys else (None, None)
+    krc = [c for c, k in bundle.kinds.items() if k in R.KRW_KINDS and c in bundle.book.columns and c != bundle.k_col]
+    cols = [c for c in (R.SPX, *bundle.us_cols, bundle.k_col, *krc) if c and c in bundle.book.columns]
+    s = bundle.book[cols].apply(pd.to_numeric, errors="coerce")
+    if lo is not None:
+        s = s.loc[(s.index >= lo) & (s.index <= hi)]
+    blank = kr_blank = 0
+    for c in cols:
+        ok = np.isfinite(s[c].to_numpy(dtype=float))
+        if ok.any():
+            n = int((~ok[int(ok.argmax()):]).sum())
+            blank += n
+            kr_blank += n if c in krc else 0                       # 한국 ETF·주식 열은 상장 뒤 빈 날이 없어야 한다(읽을 때 0 수익으로 채우므로 있으면 이상)
+    raw = raw_blank(bundle.raw)
+    raw_gaps = sum(v["cal_gaps"] for v in raw.values())
+    if kr_blank:
+        kr = [*kr, "한국 ETF·주식 빈 날"]
+    if raw_gaps:
+        kr = [*kr, "한국 원본 달력 구멍"]
+    cells = int(s.size)
+    return {"ok": not us and not kr, "gaps_us": len(us), "gaps_kr": len(kr), "blank_cells": blank, "cells": cells,
+            "ratio": round(blank / cells, 6) if cells else None, "kr_blank_cells": kr_blank, "raw": raw, "raw_cal_gaps": raw_gaps}
+
+
+def raw_blank(raw) -> dict:
+    """한국 ETF·주식 원자료(읽은 뒤 0 수익으로 채우기 전)의 빈 날: 달력 구멍 수(이웃한 거래일 간격이 14일 넘음 — 휴장이 아니라 파일에서 빠진 날)와
+    상장 뒤 거래 없는 칸의 건수·비율(거래정지·폐지 포함, 보고만). 건수·비율만."""
+    out = {}
+    for grp in ("etf", "stock"):
+        d = (raw or {}).get(grp)
+        if not d:
+            continue
+        dates = d.get("dates")
+        if dates is None and isinstance(d.get("ret"), (pd.DataFrame, pd.Series)):
+            dates = d["ret"].index
+        dts = pd.DatetimeIndex(dates) if dates is not None else pd.DatetimeIndex([])
+        dts = dts[(dts >= pd.Timestamp("2002-12-01")) & (dts <= R.LAST)]
+        gaps = int((dts.to_series().diff() > TR.KR_MAX_GAP).sum()) if len(dts) > 1 else 0
+        tr = d.get("tradable") if grp == "etf" else getattr(d.get("panel"), "traded", None)
+        blank = cells = 0
+        if isinstance(tr, pd.DataFrame) and len(tr.columns):
+            tt = tr.fillna(False).astype(bool)
+            after = tt.cummax()
+            blank, cells = int((after & ~tt).to_numpy().sum()), int(after.to_numpy().sum())
+        out[grp] = {"cal_gaps": gaps, "blank": blank, "cells": cells, "ratio": round(blank / cells, 6) if cells else None}
+    return out
+
+
+def seam_check(ew, k) -> dict:
+    """코스피200 이음새: 미국 상장 이음 자료(ew)와 코스피200(k)의 겹치는 달 수익 상관 ≥ 0.95(kr.MIN_CORR)이어야 한다. 모자라거나 모르면 ok False."""
+    from quant.lab.track import kr as KR
+    corr, n = KR._month_corr(ew, k)
+    ok = n >= KR.MIN_OVERLAP_MONTHS and bool(np.isfinite(corr)) and corr >= KR.MIN_CORR
+    return {"ok": bool(ok), "corr": round(float(corr), 4) if np.isfinite(corr) else None, "months": int(n), "min_corr": KR.MIN_CORR}
+
+
+def _seam_real(conn, store) -> dict:
+    from quant.lab.track import kr as KR
+    try:
+        k, _, why = KR._k_levels(store)
+        ew, _, why2 = KR._ewy(conn)
+        if why or why2:
+            return {"ok": False, "corr": None, "months": 0, "min_corr": KR.MIN_CORR}
+        return seam_check(ew, k)
+    except Exception:  # noqa: BLE001 — 모르면 실패
+        return {"ok": False, "corr": None, "months": 0, "min_corr": KR.MIN_CORR}
+
+
+def mix_time_check(bundle, info, knobs, years=None, clock=time.monotonic, limit=LIMIT_MIN) -> dict:
+    """시간 관문: 대표 구간 하나(첫 시작 해)를 재어 판(M·Q) 하나의 분을 어림 = 한 구간 초 × 구간 수 × (짝 상대 포함 2 + 대표 판이면 무작위 맞수·보고만 판). 한도 초과 판은 실행 불가."""
+    from quant.lab.track import mixrun as MX
+    from quant.lab.track import mixscore as MS
+    ctx = MX.Ctx(bundle, knobs, years)
+    n = len(ctx.years)
+    if not n:
+        return {"ok": False, "cells": {}, "total_min": 0.0, "blocked": list(R.REBAL)}
+    picks = [ctx.years[0]] + ([ctx.years[-1]] if n > 1 else [])          # 한국 ETF·주식 후보가 늦게 생기므로 첫 구간만 재면 낮게 나온다 — 앞·뒤 구간을 재어 큰 값을 쓴다
+    cells, blocked = {}, []
+    for rebal in R.REBAL:
+        sec = 0.0
+        for y in picks:
+            one = MX.Ctx(bundle, knobs, [y])
+            sc = one.scorer(info.main)
+            t0 = clock()
+            MX.window_rows(one, info.main, rebal, sc.decide, stats=False)
+            sec = max(sec, clock() - t0)
+        mult = 2 + (MS.N_RANDOM + 8 if rebal == info.rep else 0)
+        cells[rebal] = round(sec * n * mult / 60.0, 2)
+        if cells[rebal] > limit:
+            blocked.append(rebal)
+    return {"ok": not blocked, "cells": cells, "total_min": round(sum(cells.values()), 2), "blocked": blocked}
+
+
+def mix_gate(bundle, info, knobs, *, seam, years=None, clock=time.monotonic, limit=LIMIT_MIN) -> dict:
+    """통합 판 관문 한 테스트: 흔들기·빈 날·이음 상관·후보 수·시간. 하나라도 실패하면 pass False. seam이 None(모름)이면 실패."""
+    t = {"pass": False, "reasons": []}
+    late = sum(int((x.index > R.LAST).sum()) for x in (bundle.book, bundle.tab, bundle.fx, bundle.div, bundle.x, bundle.closes) if _dated(x))
+    t["rows_after_seal"] = late
+    if late:
+        t["reasons"].append(f"2025-07 뒤 {late}줄")
+    t["seam"] = seam
+    if not seam or not seam.get("ok"):
+        t["reasons"].append(f"{TR.WAIT}: 코스피200 이음 상관 미달 또는 모름(기준 {0.95})")
+    t["blank"] = mix_blank(bundle, years)
+    if not t["blank"]["ok"]:
+        t["reasons"].append(f"{TR.WAIT}: 빈 날·잘린 구간 {t['blank']['gaps_us'] + t['blank']['gaps_kr']}건")
+    t["cands"] = mix_counts(bundle, info)
+    if not t["cands"]["ok"]:
+        t["reasons"].append("후보 수 이상(후보가 하나도 없거나 상한 초과)")
+    t["shake"] = mix_shake(bundle, info.main, knobs)
+    if not t["shake"]["ok"]:
+        t["reasons"].append("흔들기 검사 실패(미래 값을 쓰거나 하루 당겨도 점수가 같음)")
+    if not t["blank"]["ok"]:                                   # 빈 날이 있으면 장부가 오류로 멈추므로 시간은 재지 않는다(자료 대기가 이미 실패 이유)
+        t["time"] = {"ok": False, "cells": {}, "total_min": 0.0, "blocked": [], "skipped": True}
+    else:
+        t["time"] = mix_time_check(bundle, info, knobs, years, clock, limit)
+    if not t["time"]["ok"] and not t["time"].get("skipped"):
+        t["reasons"].append(f"실행 불가: 판 {', '.join(t['time']['blocked'])}이 {limit:.0f}분 초과(또는 구간 없음)")
+    t["pass"] = not t["reasons"]
+    return t
+
+
+def _one_mix(conn, store, spec, clock, years=None) -> dict:
+    from quant.lab.track import mixdata as MD
+    from quant.lab.track import tests_mix as TM
+    info = TM.MIX[spec.id]
+    bundle, us_wait, kr_wait = MD.build_bundle(conn, store, spec, need_etf=info.main.kr_etf == "all", need_stock=info.main.stock)
+    if bundle is None:
+        return {"pass": False, "reasons": [f"{TR.WAIT}: 없는 자료 미국 {len(us_wait)}건·한국 {len(kr_wait)}건"]}
+    knobs = {k: v[0] for k, v in spec.knobs.items()}
+    return mix_gate(bundle, info, knobs, seam=_seam_real(conn, store), years=years, clock=clock)
+
+
 def _one(conn, store, spec, clock) -> dict:
     rets, fx, div, meta, missing, extra = TR._load(conn, store, spec)
     t = {"pass": False, "reasons": [], "data_sha": {k: (v or "none")[:8] for k, v in (meta.get("sha") or {}).items()}}
@@ -200,13 +513,9 @@ def run(conn, store, sha, out, log=print, clock=time.monotonic, code=None) -> in
     tests, rc = {}, 0
     from quant.lab.track import tests_mix as TM
     for sid in sorted(SP.REGISTRY):
-        if TM.is_mix(sid):                               # 통합 판 관문(한국 자료 흔들기·시간 관문)은 다음 스텝 — 그때까지 통과를 적지 않아 실행하지 않는다(fail-closed)
-            tests[sid] = {"pass": False, "reasons": ["통합 판 관문 아직 없음"]}
-            log(f"{sid} 관문: 실패 — {tests[sid]['reasons'][0]}")
-            continue
         try:
             conn = TR._reopen(conn, log)                 # 앞 테스트를 재는 동안 끊겼으면 자료 읽기가 거짓 '자료 대기'가 된다
-            tests[sid] = _one(conn, store, SP.REGISTRY[sid], clock)
+            tests[sid] = (_one_mix if TM.is_mix(sid) else _one)(conn, store, SP.REGISTRY[sid], clock)      # 통합 판(RULE_5~9)은 한국 자료 관문
         except TR.ETC.IngredientWait:                    # ETC_5: 관문은 재료 예측 저장을 읽지 않는다 → 계산 오류가 아니라 자료 대기(gated가 아니라 탐색을 막지 않음)
             tests[sid] = {"pass": False, "reasons": [f"{TR.WAIT}: 재료 예측 없음"]}
         except Exception as e:  # noqa: BLE001 — 모르면 실패

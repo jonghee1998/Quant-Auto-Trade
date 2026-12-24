@@ -51,13 +51,21 @@ def make_bundle(*, seed=1, n_ke=0, n_ks=0, ke_from="2004-01-02", ks_from="2004-0
     fin = lambda d, c: bool(np.isfinite(book.at[d, c])) if d in book.index else False  # noqa: E731
     el_e = MD.Elig(lambda d: [c for c in ke if fin(d, c)])
     el_s = MD.Elig(lambda d: [c for c in ks if fin(d, c) and (ks_elig_from is None or d >= ts(ks_elig_from))])
+    raw = {"etf": {"ret": book[ke].copy(), "dates": IDX} if ke else {}, "stock": {"ret": book[ks].copy(), "dates": IDX} if ks else {}}
+
+    def elig_from(r):
+        """원자료(수익표)에서 자격을 기억 없이 다시 계산 — el_e·el_s와 같은 규칙."""
+        def pick(grp, cols, floor):
+            fr = (r.get(grp) or {}).get("ret")
+            return lambda d: [c for c in cols if fr is not None and d in fr.index and bool(np.isfinite(fr.at[d, c])) and (floor is None or d >= floor)]
+        return pick("etf", ke, None), pick("stock", ks, None if ks_elig_from is None else ts(ks_elig_from))
     kinds = {"SPX": "spx", **{c: "us_etf" for c in US}, **{c: "kr_etf" for c in ["K", *ke] if c in book.columns}, **{c: "kr_stock" for c in ks}}
     cl = pd.DataFrame(50_000.0, index=IDX, columns=ks) if closes and ks else None
     if cl is not None:
         cl.iloc[:, 0] = 900_000.0                                         # 첫 주식만 칸 크기(50만 원)보다 비쌈
     return MD.Bundle(book=book, fx=fx, div=pd.DataFrame(0.0, index=IDX, columns=book.columns), tab=tab, kinds=kinds, us_cols=list(US),
                      k_col="K" if k else None, elig_etf=el_e, elig_stock=el_s, tradable=tradable, delist=delist or {}, closes=cl, x=x,
-                     labels={"SPX": "SPX", **{c: c for c in US}}, dv="가짜자료")
+                     labels={"SPX": "SPX", **{c: c for c in US}}, dv="가짜자료", raw=raw, elig_from=elig_from)
 
 
 class FakeStore:
