@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Connecting, TabBar, MarketSeg, Read, Signed, StaleNote } from '../components/ui';
-import { briefState, briefWords, dotColor, staleNote } from '../lib/briefAge';
+import { briefState, briefWords, changeNote, dayText, dotColor, quoteDay, staleNote, withDay } from '../lib/briefAge';
 import AccountLink from '../components/AccountLink';
 import { getMarket } from '../lib/source';
 import { num, pct, isWarnLevel, moveLabel, quoteDigits, sentences, shortName, tone } from '../lib/format';
@@ -48,6 +48,7 @@ export default async function Today() {
               <div key={q.id}>
                 <div className="sub">{shortName(q.name)}</div>
                 <div className={`chg ${tone(q.change)}`}>{q.changeText ?? pct(q.change)}</div>
+                {quoteDay(q.date, d.asOf) === 'other' && <div className="sub">{dayText(q.date)}</div>}
               </div>
             ))}
           </div>
@@ -109,12 +110,12 @@ export default async function Today() {
                 {warn ? <span className="tag warn">조금 불안</span> : big && <span className="tag">큰 움직임</span>}
               </span>
               <span className="v">{num(q.value, quoteDigits(q.id, q.unit))}{q.unit ?? ''}</span>
-              <span className="sub">{q.note ?? `한 달 ${pct(q.m1)}, 1년 ${pct(q.y1, 0)}`}</span>
+              <span className="sub">{withDay(q.note ?? `한 달 ${pct(q.m1)}, 1년 ${pct(q.y1, 0)}`, q.date, d.asOf, q.change)}</span>
               <Signed v={q.change} text={q.changeText ?? pct(q.change)} className="c" />
             </Link>
           );
         })}
-        <div className="muted" style={{ padding: '8px 0 10px', borderTop: '1px solid var(--line)' }}>{W.change} 평소의 2배 넘게 움직이면 표시해요.</div>
+        <div className="muted" style={{ padding: '8px 0 10px', borderTop: '1px solid var(--line)' }}>{changeNote(state, QUOTES.filter((q) => !q.searchOnly && q.change != null).map((q) => quoteDay(q.date, d.asOf)))} 평소의 2배 넘게 움직이면 표시해요.</div>
       </section>
       {AI.market && (
         <section className="card">
