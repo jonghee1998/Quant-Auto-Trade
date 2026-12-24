@@ -43,10 +43,15 @@ test('trackTally·trackCells: 가짜 목록(통과 1·유망 1·탈락 1)', () =
   assert.deepEqual(trackCells('rule', exps), []);
 });
 
-test('trackCells·trackHighlights: 통과 먼저, 유망 다음, 탈락 제외, 최대 3개', () => {
+test('trackCells·trackHighlights: 통과 → 유망 → 탈락 순서로 최대 3개', () => {
   const exps = [mk('A', 'dl', '유망'), mk('B', 'dl', '탈락'), mk('C', 'dl', '통과'), mk('D', 'dl', '유망'), mk('E', 'dl', '유망'), mk('F', 'rule', '통과')];
   assert.deepEqual(trackHighlights('dl', exps).map((e) => e.id), ['C', 'A', 'D']);
   assert.deepEqual(trackHighlights('etc', exps), []);
+  const ids = (list) => trackHighlights('ml', list.map(([id, status]) => mk(id, 'ml', status))).map((e) => e.id);
+  assert.deepEqual(ids([['A', '탈락'], ['B', '유망'], ['C', '통과']]), ['C', 'B', 'A']);
+  assert.deepEqual(ids([['A', '탈락'], ['B', '탈락'], ['C', '유망'], ['D', '탈락']]), ['C', 'A', 'B']);
+  assert.deepEqual(ids([['A', '탈락'], ['B', '탈락'], ['C', '탈락'], ['D', '탈락']]), ['A', 'B', 'C']);
+  assert.deepEqual(ids([['A', '탈락']]), ['A']);
 });
 
 test('TRACK_EXPS: id 겹침 없고 track·status 값 범위 안', () => {
