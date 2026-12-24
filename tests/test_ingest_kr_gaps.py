@@ -113,6 +113,9 @@ class Conn:
 def h(monkeypatch):
     s = SimpleNamespace(log=[], since=[], have=set(), done={}, notes=[], finish=[], requests=[])
     monkeypatch.setattr(store, "kr_done", lambda c, since: s.since.append(since) or set(s.have))
+    monkeypatch.setattr(store, "kr_suspect_days", lambda c, *a: [])
+    monkeypatch.setattr(store, "refresh_kr_adj", lambda c: dict.fromkeys(
+        ("events", "events_stock", "events_etf", "rows", "unlinked", "odd", "broken", "no_base"), 0))
     monkeypatch.setattr(store, "runs_today", lambda c, at: dict(s.done))
     monkeypatch.setattr(store, "note_skipped", lambda c, source, at, left: s.notes.append((source, left)))
     monkeypatch.setattr(store, "start_run", lambda c, source, ds: s.log.append(("start", source, ds)) or 1)

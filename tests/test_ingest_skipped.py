@@ -70,6 +70,9 @@ def h(monkeypatch):
     monkeypatch.setattr(store, "runs_today", runs_today)
     monkeypatch.setattr(store, "note_skipped", note_skipped)
     monkeypatch.setattr(store, "kr_done", lambda c, since: s.log.append(("kr_done", c.name)) or set())
+    monkeypatch.setattr(store, "kr_suspect_days", lambda c, *a: [])
+    monkeypatch.setattr(store, "refresh_kr_adj", lambda c: dict.fromkeys(
+        ("events", "events_stock", "events_etf", "rows", "unlinked", "odd", "broken", "no_base"), 0))
     monkeypatch.setattr(store, "kr_top_stocks", lambda c, n: s.log.append(("kr_top", c.name)) or s.kr_top)
     monkeypatch.setattr(store, "us_last_dates", lambda c: s.log.append(("us_last", c.name)) or {})
     monkeypatch.setattr(store, "start_run", lambda c, source, ds: s.log.append(("start", c.name)) or 1)

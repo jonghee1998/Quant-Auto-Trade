@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Iterable
 
 from quant.kr_calendar import kr_sessions
@@ -219,6 +219,48 @@ def refresh_kr_adj(conn, min_rows: int = 100) -> dict[str, int]:
         cur.execute("set local statement_timeout to default")
     return {"events": n_stock + n_etf, "events_stock": n_stock, "events_etf": n_etf, "rows": fixed, "unlinked": unlinked,
             "odd": odd, "broken": broken, "no_base": sum(no_base.values())}
+
+
+KR_SUSPECT_JUMP = 0.31      # 하루 가격제한폭 30%를 넘는 종가 변화 = 분할·감자 등으로 보이는 급변
+_KR_LONGEST_BREAK = 30      # since의 앞 거래일을 찾으려고 더 읽는 날 수(가장 긴 연휴보다 넉넉히)
+
+
+def kr_suspect_days(conn, since: date, before: date, limit: int, min_rows: int = 100) -> list[tuple[str, date]]:
+    """기준가가 생기기 전에 쌓인 날(그 종류의 모든 줄이 기준가 없음) 가운데 종가가 앞 거래일보다 31% 넘게 바뀐 종목이 있는
+    (kind, 날짜). since 이상 before 미만, 최근 날짜부터 limit개, 같은 날은 stock 다음 etf. 읽기만 한다(예외면 부르는 쪽이 rollback).
+
+    최근 7일 안에 받아 본 기록(성공이든 실패든)이 있는 날은 뺀다 — 계속 실패하는 날이 다른 날을 막지 않게.
+    범위 밖: 31% 이하로 바뀐 옛 증자는 이 방법으로 못 찾는다. 새로 받는 날은 기준가가 있어 refresh_kr_adj가
+    0.05%를 넘는 사건을 모두 잡는다."""
+    with conn.cursor() as cur:
+        cur.execute("set local statement_timeout = '60s'")
+        cur.execute("""select i.kind, p.date, count(p.base_price)
+                       from prices_daily p join instruments i on i.id = p.instrument_id
+                       where i.market = 'KR' and i.kind in ('stock', 'etf') and p.source = 'data.go.kr'
+                         and p.date >= %s and p.date < %s
+                       group by i.kind, p.date having count(*) >= %s order by i.kind, p.date""",
+                    (since - timedelta(days=_KR_LONGEST_BREAK), before, min_rows))
+        with_base: dict[str, dict[date, int]] = {}
+        for kind, day, n_base in cur.fetchall():
+            with_base.setdefault(kind, {})[day] = n_base
+        pairs = [(kind, a, b) for kind, days in with_base.items() for a, b in kr_day_pairs(days)
+                 if b >= since and days[b] == 0]
+        cur.execute("""select t.kind, t.this_day
+                       from unnest(%(kinds)s::text[], %(prevs)s::date[], %(days)s::date[]) as t(kind, prev_day, this_day)
+                       where not exists (select 1 from ingest_runs r where r.source = 'data.go.kr'
+                                           and r.dataset = t.kind || ':' || to_char(t.this_day, 'YYYY-MM-DD')
+                                           and r.status in ('success', 'partial', 'failed')
+                                           and r.started_at >= now() - interval '7 days')
+                         and exists (select 1 from instruments i
+                                     join prices_daily c on c.instrument_id = i.id and c.date = t.this_day and c.source = 'data.go.kr'
+                                     join prices_daily b on b.instrument_id = i.id and b.date = t.prev_day and b.source = 'data.go.kr'
+                                     where i.market = 'KR' and i.kind = t.kind
+                                       and b.close > 0 and abs(c.close - b.close) > %(jump)s * b.close)
+                       order by t.this_day desc, t.kind desc limit %(limit)s""",
+                    {**_pair_params(pairs), "jump": KR_SUSPECT_JUMP, "limit": limit})
+        found = [(kind, day) for kind, day in cur.fetchall()]
+        cur.execute("set local statement_timeout to default")
+    return found
 
 
 def _pair_params(pairs: list[tuple[str, date, date]]) -> dict[str, list]:

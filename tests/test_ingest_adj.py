@@ -261,6 +261,9 @@ def wired(monkeypatch, two_tickers):
     log, fixed = [], {}
     monkeypatch.setattr(store, "us_last_dates", lambda c: log.append(("us_last", c.name)) or {})
     monkeypatch.setattr(store, "kr_done", lambda c, since: set())
+    monkeypatch.setattr(store, "kr_suspect_days", lambda c, *a: [])
+    monkeypatch.setattr(store, "refresh_kr_adj", lambda c: dict.fromkeys(
+        ("events", "events_stock", "events_etf", "rows", "unlinked", "odd", "broken", "no_base"), 0))
     monkeypatch.setattr(store, "start_run", lambda c, s, d: log.append(("start", d)) or 1)
     monkeypatch.setattr(store, "finish_run", lambda c, i, status, n, err=None: log.append(("finish", status, n, err)))
     monkeypatch.setattr(store, "rescale_us_adj", lambda c, rows: log.append(("rescale", c.name)) or fixed.get(rows[0]["code"], 0))
