@@ -127,7 +127,7 @@ def _with_basis(quotes):
     """입력용 지표 목록: 각 원소(객체인 것)에 basis(그 값이 어느 때 값인지)를 더한 새 목록. payload는 고치지 않는다. 모르는 id면 basis를 넣지 않는다."""
     if not isinstance(quotes, list):
         return quotes
-    return [{**q, "basis": W.QUOTE_INFO[q["id"]]["basis"]} if isinstance(q, dict) and q.get("id") in W.QUOTE_INFO else q for q in quotes]
+    return [{**q, "basis": W.basis_of(q)} if isinstance(q, dict) and q.get("id") in W.QUOTE_INFO else q for q in quotes]
 
 
 def _news_between(conn, first, last) -> list[dict]:
@@ -274,8 +274,8 @@ def prepare_events(conn, d: Path, day) -> int:
         cur.execute("select payload -> 'universe' from daily_brief order by date desc limit 1")
         uni = (cur.fetchone() or [None])[0]
         uni = uni if isinstance(uni, list) else json.loads(uni or "[]")
-        cur.execute("select date, grp, status, tries, last_try, win_to from market_events where date >= %s", (day - timedelta(days=380),))
-        existing = [dict(zip(("date", "grp", "status", "tries", "last_try", "win_to"), r)) for r in cur.fetchall()]
+        cur.execute("select date, grp, status, tries, last_try, win_from, win_to, sources from market_events where date >= %s order by date desc", (day - timedelta(days=380),))
+        existing = [dict(zip(("date", "grp", "status", "tries", "last_try", "win_from", "win_to", "sources"), r)) for r in cur.fetchall()]
     names = {q: n for q, n, _k, _s in QUOTE_DEFS} | {f"{u['market']}:{u['code']}": u.get("name") or u["code"]
                                                      for u in uni if isinstance(u, dict) and u.get("market") and u.get("code")}
     every = EV.pending(details, existing, day, names, cap=None)
@@ -313,12 +313,15 @@ def save_job_status(conn, name: str, day, data: dict) -> None:
         print(f"작업 현황 저장: 실패({type(e).__name__}) — 건너뜀")
 
 
-KEEP_FOUND = "(market_events.status = 'found' and excluded.status <> 'found')"
+REPLACE = "%(replace)s::boolean"
+KEEP_FOUND = f"(market_events.status = 'found' and excluded.status <> 'found' and not {REPLACE})"
 
 
 def save_events(conn, rows: list[dict], day, out=print) -> int:
     """market_events에 넣는다(날짜·묶음마다 한 줄). 이미 찾은 설명은 '못 찾음'으로 덮지 않는다(설명은 그대로 두고
-    찾아본 기간만 넓힌다 — 몇 주 급변으로 다시 찾았는데 못 찾았을 때 매일 다시 묻지 않게). 실패해도 브리핑 저장은 그대로."""
+    찾아본 기간만 넓힌다 — 몇 주 급변으로 다시 찾았는데 못 찾았을 때 매일 다시 묻지 않게). 단 replace인 줄(그 날짜의 옛 설명이
+    사건 날 기사로 쓴 것이 아니라 바꾸라고 한 줄)은 옛 설명을 지키지 않고 새 결과로 바꾸고 tries는 1, 찾아본 기간은 새 값이다.
+    실패해도 브리핑 저장은 그대로."""
     if not rows:
         return 0
     try:
@@ -333,10 +336,11 @@ def save_events(conn, rows: list[dict], day, out=print) -> int:
                                  what = case when {keep} then market_events.what else excluded.what end,
                                  why = case when {keep} then market_events.why else excluded.why end,
                                  sources = case when {keep} then market_events.sources else excluded.sources end,
-                                 win_from = least(market_events.win_from, excluded.win_from),
-                                 win_to = greatest(market_events.win_to, excluded.win_to),
-                                 tries = market_events.tries + 1, last_try = excluded.last_try, updated_at = now()""".format(keep=KEEP_FOUND),
-                            [{**r, "sources": json.dumps(r["sources"], ensure_ascii=False), "day": str(day)} for r in rows])
+                                 win_from = case when {rep} then excluded.win_from else least(market_events.win_from, excluded.win_from) end,
+                                 win_to = case when {rep} then excluded.win_to else greatest(market_events.win_to, excluded.win_to) end,
+                                 tries = case when {rep} then 1 else market_events.tries + 1 end,
+                                 last_try = excluded.last_try, updated_at = now()""".format(keep=KEEP_FOUND, rep=REPLACE),
+                            [{**r, "replace": bool(r.get("replace")), "sources": json.dumps(r["sources"], ensure_ascii=False), "day": str(day)} for r in rows])
         conn.commit()
         return len(rows)
     except Exception as e:  # noqa: BLE001
