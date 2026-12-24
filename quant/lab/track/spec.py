@@ -90,3 +90,4 @@ def neighbors(spec: TestSpec, cell: tuple) -> list[dict]:
 
 
 from quant.lab.track import tests14  # noqa: E402,F401  (Fable 설계 #626 1차 테스트 등록 — REGISTRY가 만들어진 뒤에 불러온다)
+from quant.lab.track import tests_mix  # noqa: E402,F401  (Fable 설계 #701 통합 바구니 RULE_5~9 등록)

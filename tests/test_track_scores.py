@@ -80,7 +80,7 @@ def test_spec_imports_register_in_either_order():
     for first in ("quant.lab.track.tests14", "quant.lab.track.spec"):
         out = subprocess.run([sys.executable, "-c", f"import {first}; from quant.lab.track import spec; print(len(spec.REGISTRY))"],
                              capture_output=True, text=True, timeout=120)
-        assert out.returncode == 0 and out.stdout.strip() == "14", out.stderr
+        assert out.returncode == 0 and out.stdout.strip() == "19", out.stderr        # 기존 14개 + 통합 바구니 RULE_5~9(#701)
 
 
 # ---------------------------------------------------------------- ② RULE_1 = round21 V1_VMT
