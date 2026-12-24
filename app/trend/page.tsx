@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { Connecting, Planned, TabBar, MarketSeg } from '../../components/ui';
+import { Connecting, Planned, TabBar, MarketSeg, StaleNote } from '../../components/ui';
+import { briefState, staleNote } from '../../lib/briefAge';
 import AccountLink from '../../components/AccountLink';
 import WatchList from './WatchList';
 import { getMarket } from '../../lib/source';
@@ -14,10 +15,12 @@ export default async function Trend({ searchParams }: { searchParams: Promise<{ 
   const query = q.trim().toLowerCase().slice(0, 40);
   const found = query ? d.universe.filter((u) => u.name.toLowerCase().includes(query) || u.code.toLowerCase().includes(query)).slice(0, 20) : [];
   const foundQ = findQuotes(d.quotes, query); // 시장 지표도 찾는다
+  const state = briefState(d.asOf, Date.now());
   return (
     <main className="page">
       <div className="head"><h1>시장</h1><div className="headr"><Link href="/data" className="sub">{d.asOf} 기준</Link><AccountLink /></div></div>
       <MarketSeg on="trend" />
+      {!d.sample && <StaleNote text={staleNote(state, d.asOf)} />}
       {!d.sample && <WatchList universe={d.universe} why={d.ai.why ?? {}} quotes={d.quotes} />}
       <Planned title="이번 달 데이터가 고른 것" note="검증을 통과한 전략이 생기면 그 전략이 고른 종목과 이유가 떠요." />
       {d.sample ? <Connecting reason={d.sampleReason} /> : <TrendList universe={d.universe} bench={d.bench} coverage={d.coverage} why={d.ai.why ?? {}} />}
