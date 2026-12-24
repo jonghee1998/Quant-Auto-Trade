@@ -243,7 +243,9 @@ def pick_kr(rows: pd.DataFrame, n_stock: int = 300, n_etf: int = 100) -> tuple[p
         return pd.DataFrame(), {}, {}
     rows = rows.assign(date=pd.to_datetime(rows["date"]))
     recent = rows[rows["date"] >= rows["date"].drop_duplicates().nlargest(20).min()]
-    value = (recent["close"] * recent["volume"].fillna(0)).groupby(recent["code"]).mean()
+    # 거래량은 분할로 고치지 않으므로 거래대금은 수정 전 종가(raw_close)로 잰다(없으면 close)
+    price = recent["raw_close"] if "raw_close" in recent.columns else recent["close"]
+    value = (price * recent["volume"].fillna(0)).groupby(recent["code"]).mean()
     meta = rows.drop_duplicates("code", keep="last").set_index("code")
     stocks, etfs = rank_kr(value, meta, n_stock, n_etf)
     keep = set(stocks) | set(etfs) | {KR_BENCH, *KR_INDEX_CODES}
@@ -390,11 +392,11 @@ def build_payload(us_px: pd.DataFrame, macro: dict[str, pd.Series], news: list[d
 
 def load_kr(conn, days: int = 200) -> pd.DataFrame:
     with conn.cursor() as cur:
-        cur.execute("""select i.code, i.name, i.kind, p.date, p.close * p.adj_factor, p.volume from prices_daily p
+        cur.execute("""select i.code, i.name, i.kind, p.date, p.close * p.adj_factor, p.volume, p.close from prices_daily p
                        join instruments i on i.id = p.instrument_id
                        where i.market = 'KR' and (p.date >= current_date - %s
                          or (i.kind = 'index' and p.date >= current_date - 400))""", (days,))  # 지수는 1년 수익률용으로 더 길게
-        return pd.DataFrame(cur.fetchall(), columns=["code", "name", "kind", "date", "close", "volume"])
+        return pd.DataFrame(cur.fetchall(), columns=["code", "name", "kind", "date", "close", "volume", "raw_close"])
 
 
 _KR_WINDOW = "(p.date >= current_date - %s or (i.kind = 'index' and p.date >= current_date - 400))"
@@ -419,7 +421,7 @@ def load_kr_picked(conn, days: int = 200, n_stock: int = 300, n_etf: int = 100) 
         lo = (cur.fetchone() or (None,))[0]
         if lo is None:
             return pd.DataFrame(), {}, {}, {}
-        cur.execute("""select i.code, i.name, i.kind, avg(p.close * p.adj_factor * coalesce(p.volume, 0)) from prices_daily p
+        cur.execute("""select i.code, i.name, i.kind, avg(p.close * coalesce(p.volume, 0)) from prices_daily p
                        join instruments i on i.id = p.instrument_id
                        where i.market = 'KR' and p.date >= %s group by i.code, i.name, i.kind""", (lo,))
         recent = cur.fetchall()
