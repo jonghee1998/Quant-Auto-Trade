@@ -1071,5 +1071,13 @@ def run(conn, store, ids, stage, sha, out, log=print, code=None) -> int:
     todo = [_at(i, c) for i, cells in jobs.items() for c in SP.variants(SP.REGISTRY[i]) if cells is None or c in cells]      # 도는 순서 그대로
     for i, cells in jobs.items():
         spec = SP.REGISTRY[i]
+        from quant.lab.track import tests_mix as TM
+        if TM.is_mix(i):                                  # 통합 바구니(#701) RULE_5~9: 탐색 없음, 확인은 mixrun이 한 번만 잰다
+            if stage == "disc":
+                log(f"{i}: 탐색 없음(확인만 있는 테스트) → 돌리지 않음, 기록 없음")
+                continue
+            from quant.lab.track import mixrun as MX
+            rc = max(rc, MX.run_oos(conn, store, spec, sha, code, out, log))
+            continue
         rc = max(rc, _disc(conn, store, spec, sha, code, out, log, cells, todo) if stage == "disc" else _oos(conn, store, spec, sha, code, out, log))
     return rc

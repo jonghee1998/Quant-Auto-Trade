@@ -406,7 +406,7 @@ def bench_window_harvest(rets, fx, div_yield, start, end, *, costs: Costs5 | Non
 
 def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of, *,
                costs: Costs5 | None = None, fee_gap: float = R.FEE_GAP, fee_before=None, delay: int = 0,
-               kr_buy_lag: int = 0, tradable: pd.DataFrame | None = None, stock_stop: bool = True) -> dict:
+               kr_buy_lag: int = 0, tradable: pd.DataFrame | None = None, stock_stop: bool = True, on_day=None) -> dict:
     """구간 하나. (보고만 비용 검사용 기본값 꺼짐: fee_before=None = 날짜별 수수료 없음, delay=0 = 결정 다음 거래일 체결. delay=k>0이면
     결정은 그대로 두고 체결만 k거래일 뒤 종가로, 구간 끝을 넘으면 마지막 날에.) decide(d) 또는 decide(d, held) → {자산: 점수}(SPX 포함). held = 결정 날 지금 들고 있는 자산 목록
     (칸 순서, 중복 없음, 빈 칸 제외; 구간 첫날 결정은 []). 둘째 인자를 받지 않는 decide는 예전처럼 부른다. 돌려주는 값: liq·nav·trades·stops·taxes_by_class·swaps
@@ -418,7 +418,8 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
       False인 날은 그 쪽 거래를 하지 않고 다음 가능한 날로 미룬다(구간 첫날 매수도). 표에 없는 날짜·열은 거래 가능.
       구간 끝 청산과 연말 세금용 비례 매도는 미루지 않는다. 매수 대기 칸은 교체일 결정이 목표를 바꾸면 그 돈으로 새 목표를 다음 거래일에 사고,
       연말 세금은 대기 돈도 보유분처럼 비례로 낸다.
-    - stock_stop=False: 주식 묶음만 손절을 끈다(ETF 묶음 손절 그대로)."""
+    - stock_stop=False: 주식 묶음만 손절을 끈다(ETF 묶음 손절 그대로).
+    - on_day(d, 보유 수량 사전, 그날 가격 줄, 환율, 순자산): 보고만 — 매일 마지막에 부른다(기본 None = 아무것도 안 함, 장부 결과에 영향 없음)."""
     if int(kr_buy_lag) != kr_buy_lag or kr_buy_lag not in (0, 1):
         raise ValueError("kr_buy_lag는 0 또는 1")
     w_e, w_s = sleeve_weights(n_e, n_s)
@@ -583,6 +584,8 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
             else:                                                   # 첫날 못 사는 자산: 돈은 현금으로 두고 첫 가능한 날 산다
                 sl["wait"] = {"to": t, "amt": w / n * R.CAPITAL, "due": 1}
     nav.append(acct.nav(row0, rt0))
+    if on_day is not None:
+        on_day(W[0], b.q, row0, rt0, nav[-1])
 
     for i in range(1, n_days):
         d, row, rt = W[i], px.iloc[i], float(rate.iloc[i])
@@ -593,6 +596,8 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
                 execute(i, d, row, rt, pending, force=True)
                 pending = []
             nav.append(acct.nav(row, rt))
+            if on_day is not None:
+                on_day(d, b.q, row, rt, nav[-1])
             break                                    # 끝 날: 새 결정 없이 liquidation만
         for ss in slots.values():                    # 사려고 기다리던 칸: 다음 거래일(한국 d+2)이거나 휴장이 풀린 날 산다
             for sl in ss:
@@ -641,6 +646,8 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
             acct.year_end(row, rt, d, [sl["wait"] for ss in slots.values() for sl in ss if sl["wait"]])
             renorm_spx()
         nav.append(acct.nav(row, rt))
+        if on_day is not None:
+            on_day(d, b.q, row, rt, nav[-1])
 
     liq = acct.liquidation(px.iloc[-1], float(rate.iloc[-1]), W[-1])
     return {"liq": liq, "nav": pd.Series(nav, index=W), "trades": acct.hh.trades, "stops": stops,

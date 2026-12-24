@@ -198,7 +198,12 @@ def run(conn, store, sha, out, log=print, clock=time.monotonic, code=None) -> in
     gates.json의 sha 자리에는 실행기가 비교하는 코드 지문(code, None이면 sha)을, commit에는 커밋 번호를 적는다.
     종료 코드: 예외로 '관문 오류'가 된 테스트가 있으면 모두 저장한 뒤 TR.CALC_ERROR, 보통 실패(자료 대기·흔들기·시간 초과)는 0."""
     tests, rc = {}, 0
+    from quant.lab.track import tests_mix as TM
     for sid in sorted(SP.REGISTRY):
+        if TM.is_mix(sid):                               # 통합 판 관문(한국 자료 흔들기·시간 관문)은 다음 스텝 — 그때까지 통과를 적지 않아 실행하지 않는다(fail-closed)
+            tests[sid] = {"pass": False, "reasons": ["통합 판 관문 아직 없음"]}
+            log(f"{sid} 관문: 실패 — {tests[sid]['reasons'][0]}")
+            continue
         try:
             conn = TR._reopen(conn, log)                 # 앞 테스트를 재는 동안 끊겼으면 자료 읽기가 거짓 '자료 대기'가 된다
             tests[sid] = _one(conn, store, SP.REGISTRY[sid], clock)
