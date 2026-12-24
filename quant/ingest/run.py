@@ -104,6 +104,8 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
         for s in U.FRED_SERIES:
             jobs.append(("fred", s, lambda f, s=s: S.fred_series(
                 f, s, S.fred_start(s, start, today), env["FRED_API_KEY"]), "macro"))
+    # 화면용 원/달러(유럽중앙은행 기준환율, 키 없음, 평일마다). 최근 값이 며칠 비어도 메우게 최소 45일
+    jobs.append(("ecb", "USDKRW", lambda f, b=min(start, today - timedelta(days=45)): S.ecb_usdkrw(f, b, today), "macro"))
     for y in range(start.year, today.year + 1):  # 구리(LME 현금가): 키 없는 공개 표, 해마다 한 번 요청
         jobs.append(("westmetall", f"LME_CU:{y}", lambda f, y=y: S.westmetall_cu(f, y), "macro"))
     if env.get("DATA_GO_KR_KEY"):
@@ -320,6 +322,11 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                         issues = check_prices(rows) if kind == "prices" else []
                         if source == "westmetall" and not rows and dataset == f"LME_CU:{today.year}" and today.timetuple().tm_yday > 10:
                             issues = ["구리 표에서 행을 못 읽음(표 구조가 바뀌었을 수 있음)"]  # 0건이 정상 수집처럼 보이지 않게
+                        if source == "ecb":
+                            if not rows:
+                                issues = ["0건(응답이 바뀌었을 수 있음)"]
+                            elif (today - date.fromisoformat(str(rows[-1]["ref_date"]))).days > 7:
+                                issues = ["새 값이 7일 넘게 없음"]
                         if source == "fred" and not rows and dataset not in S.FRED_REVISED_DAILY:
                             issues = ["0건(계열이 끊겼거나 응답이 바뀌었을 수 있음)"]
                         if not rows and (source in ("google_news", "naver") or (source == "finnhub" and dataset == "market")):
@@ -413,7 +420,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=DAILY_DAYS)
     ap.add_argument("--budget-min", type=float, default=20, help="수집에 쓸 최대 분(Actions 제한 30분보다 작게)")
-    ap.add_argument("--sources", default="", help="쉼표 구분: tiingo,fred,westmetall,data.go.kr,google_news,naver,finnhub,sec (빈칸=전부)")
+    ap.add_argument("--sources", default="", help="쉼표 구분: tiingo,fred,ecb,westmetall,data.go.kr,google_news,naver,finnhub,sec (빈칸=전부)")
     a = ap.parse_args()
     env = dict(os.environ)
     conn = None
