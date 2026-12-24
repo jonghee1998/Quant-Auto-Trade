@@ -109,3 +109,20 @@ def test_copper_quote_has_unit_and_note():
     q = {x["id"]: x for x in p["quotes"]}["copper"]
     assert q["searchOnly"] is True and q["unit"] == "달러/톤" and q["value"] == 1100.0 and "Westmetall" in q["note"]
     assert q["m1"] > 0 and q["y1"] > 0
+
+
+def test_quote_date_is_last_value_day():
+    s = pd.Series([1.0, 2.0, 3.0], index=pd.to_datetime(["2026-12-16", "2026-12-17", "2026-12-18"]))
+    assert SN.quote("korea", "가짜 코스피", s)["date"] == "2026-12-18"
+    q = SN.quote("korea", "가짜 코스피", s, stale=True)
+    assert q["date"] == "2026-12-18" and q["change"] is None and "2026-12-18" in q["note"]       # 새 값 대기여도 날짜는 남는다
+    assert SN.quote("vix", "가짜 VIX", s.iloc[:1])["date"] == "2026-12-16"                      # 모든 지표에 들어간다
+    for empty in (pd.Series(dtype=float), pd.Series([float("nan")], index=pd.to_datetime(["2026-12-18"]))):
+        q = SN.quote("korea", "가짜 코스피", empty)
+        assert "date" not in q and q["value"] is None
+
+
+def test_quote_dates_differ_per_kr_index():
+    kospi = pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-12-17", "2026-12-18"]))
+    vkospi = pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-12-16", "2026-12-17"]))
+    assert SN.quote("korea", "가짜", kospi)["date"] == "2026-12-18" and SN.quote("vkospi", "가짜", vkospi)["date"] == "2026-12-17"
