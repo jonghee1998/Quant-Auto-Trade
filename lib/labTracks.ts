@@ -1,4 +1,4 @@
-// 새 기준 4개 트랙 실험 기록. 시도·유망은 DB experiments에서 자동으로 채운다(lib/labRecord.ts·lib/labRecordView.ts).
+// 새 기준 4개 트랙 실험 기록. 시도·유망은 DB experiments에서 자동으로 채우고, AI 판정(lab_verdicts)에서 떨어진 것은 탈락이다(lib/labRecord.ts·lib/labRecordView.ts).
 // TRACK_EXPS에는 옛 기록과 사람이 확인한 '통과'만 적고, 화면은 mergeExps로 둘을 합쳐 쓴다. 옛 기준 라운드 기록은 lib/labRounds.ts.
 
 export type TrackId = 'rule' | 'ml' | 'dl' | 'etc';
@@ -134,8 +134,8 @@ export function trackCells(track: TrackId, exps: TrackExp[] = TRACK_EXPS): CellC
   return exps.filter((e) => e.track === track).map((e) => (e.status === '통과' ? 'cand' : e.status === '유망' ? 'hold' : ''));
 }
 
-/** 주요 실험: 통과 먼저, 유망 다음, 최대 3개(탈락 제외). */
+/** 주요 실험: 통과 → 유망 → 탈락 순서로 최대 3개. */
 export function trackHighlights(track: TrackId, exps: TrackExp[] = TRACK_EXPS): TrackExp[] {
   const mine = exps.filter((e) => e.track === track);
-  return [...mine.filter((e) => e.status === '통과'), ...mine.filter((e) => e.status === '유망')].slice(0, 3);
+  return (['통과', '유망', '탈락'] as const).flatMap((s) => mine.filter((e) => e.status === s)).slice(0, 3);
 }

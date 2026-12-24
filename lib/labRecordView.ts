@@ -1,4 +1,4 @@
-// 투자·실험실 화면의 트랙별 시도·유망을 DB 실험 기록(experiments의 탐색·검증 줄)에서 계산하는 순수 함수와 상수 SQL.
+// 투자·실험실 화면의 트랙별 시도·유망을 DB 실험 기록(experiments의 탐색·검증 줄)과 AI 판정(lab_verdicts)에서 계산하는 순수 함수와 상수 SQL.
 // DB·환경변수·지금 시각을 읽지 않고 예외를 내지 않는다 — node 테스트가 바로 import한다. 읽기는 lib/labRecord.ts.
 // 줄 모양은 quant/lab/track/run.py가 쓰는 그대로이고, 확정 규칙은 docs/LAB.md 규칙 8 (23), 검증 결과는 (25)의 ①만 쓴다.
 import { TRACK_IDS, TRACK_TEST_NAMES, type TrackExp, type TrackId } from './labTracks.ts';
@@ -17,6 +17,9 @@ export const TRACK_RECORD_SQL = `select distinct on (strategy) strategy, period,
   where not final and period in ('disc', 'oos_us', 'oos_kr')
   and strategy like 'TK!_%' escape '!' and strategy not like '%!_LOCK' escape '!'
   order by strategy, id desc`;
+
+/** 테스트마다 마지막 판정(근거 Issue 번호가 가장 큰 것). '판정 불가'는 앞 판정을 바꾸지 않는다. 쓰는 곳은 scripts/lab_verdicts.py. */
+export const TRACK_VERDICT_SQL = `select distinct on (test_id) test_id, verdict from lab_verdicts where verdict <> '판정 불가' order by test_id, issue desc`;
 
 const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const isPos = (x: unknown): boolean => isNum(x) && x > 0;
@@ -84,9 +87,18 @@ function isComplete(t: Test): boolean {
     base !== undefined && base.clean && base.knobs !== null && around.size === 2 * base.knobs && [...around.values()].every((n) => n.clean));
 }
 
-function judge(t: Test): Pick<TrackExp, 'status' | 'note'> {
+/** 마지막 판정이 '탈락'인 테스트 id. 형식이 틀린 줄은 건너뛴다. */
+function fallenIds(verdicts: unknown): Set<unknown> {
+  if (!Array.isArray(verdicts)) return new Set();
+  return new Set((verdicts as unknown[])
+    .filter((v): v is Record<string, unknown> => typeof v === 'object' && v !== null && (v as Record<string, unknown>).verdict === '탈락')
+    .map((v) => v.test_id));
+}
+
+function judge(t: Test, fallen: boolean): Pick<TrackExp, 'status' | 'note'> {
   const good = [...t.combos].filter(([, c]) => isPromising(c.base?.mean, [...c.around.values()].map((n) => n.mean))).map(([key]) => key);
   const head = `탐색 조합 ${t.combos.size}개 중 ${good.length}개 유망`;
+  if (fallen) return { status: '탈락', note: `${head} · 판정 탈락` };
   if (good.length === 0) return { status: '탈락', note: head };
   if (t.oos.size === 0) return { status: '유망', note: `${head} · 검증 전` };
   // 오류 없이 잰 평균이 0 이하면 그 조합은 이미 진 것이 확실하다. '통과'는 여기서 붙이지 않는다(사람이 확인해 TRACK_EXPS에 적음).
@@ -96,10 +108,12 @@ function judge(t: Test): Pick<TrackExp, 'status' | 'note'> {
     : { status: '유망', note: `${head} · 검증 기록 있음, 통과 확인 전` };
 }
 
-/** DB 줄 → 테스트(id) 하나가 시도 하나. 확정되지 않은 테스트(오류 있음·덜 모임)는 넣지 않는다. 트랙 순서, 그 안에서 번호 순. */
-export function recordExps(rows: unknown): TrackExp[] {
+/** DB 줄 → 테스트(id) 하나가 시도 하나. 확정되지 않은 테스트(오류 있음·덜 모임)는 넣지 않는다. 트랙 순서, 그 안에서 번호 순.
+ *  verdicts는 TRACK_VERDICT_SQL의 줄: '탈락'만 결과를 바꾸고, 후보·보류는 그대로 둔다(통과는 사람만 적음). */
+export function recordExps(rows: unknown, verdicts: unknown = []): TrackExp[] {
+  const fallen = fallenIds(verdicts);
   return group(rows)
     .filter(isComplete)
     .sort((a, b) => TRACK_IDS.indexOf(a.track) - TRACK_IDS.indexOf(b.track) || a.num - b.num || (a.id < b.id ? -1 : 1))
-    .map((t) => ({ id: t.id, track: t.track, name: TRACK_TEST_NAMES[t.id] ?? t.id.slice('TK_'.length), ...judge(t) }));
+    .map((t) => ({ id: t.id, track: t.track, name: TRACK_TEST_NAMES[t.id] ?? t.id.slice('TK_'.length), ...judge(t, fallen.has(t.id)) }));
 }
