@@ -149,6 +149,31 @@ def test_data_sources_doc_has_one_korean_adj_paragraph():
     assert any(line.startswith("대상 목록:") for line in text.split("\n"))
 
 
+def _kr_para():
+    text = (ROOT / "docs" / "DATA_SOURCES.md").read_text(encoding="utf-8")
+    return [p for p in re.split(r"\n\s*\n", text) if p.startswith("한국 수정계수 채우기")][0]
+
+
+def test_korean_adj_paragraph_splits_partial_records():
+    p = _kr_para()
+    assert "`stock:<날짜>`·`etf:<날짜>`" in p
+    assert "기준가를 못 읽은 종목이 절반을 넘음(응답 칸이 바뀌었을 수 있음)" in p
+    assert "날짜 이음이 끊긴 날이 있음(달력·수집 확인 필요)" in p
+    assert "100줄 이상" in p
+    # 절반 점검이 '한국 수정계수' 기록을 partial로 만든다고 읽히는 옛 문장이 없다
+    assert "(rows = 고친 줄 수)이고, 기준가를 못 읽은 종목이 절반을 넘으면 partial" not in p
+
+
+def test_korean_adj_paragraph_covers_followup_notes():
+    p = _kr_para()
+    for word in (
+        "최근 7일", "success·partial·failed", "--days 400", "시간 부족", "4개",
+        "data.go.kr", "1줄 이상", "모든 저장 뒤", "unlinked", "odd", "no_base",
+        "0.01~100", "가장 늦은 날", "400일",
+    ):
+        assert word in p, word
+
+
 def test_architecture_json_mentions_base_price():
     raw = (ROOT / "docs" / "architecture.json").read_text(encoding="utf-8")
     json.loads(raw)
