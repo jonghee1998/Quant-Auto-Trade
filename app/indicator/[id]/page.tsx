@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { Back, Connecting, StaleNote, TermsLink } from '../../../components/ui';
 import { briefState, quoteWords, staleNote, withDay } from '../../../lib/briefAge';
+import { sourceLine } from '../../../lib/sourceLine';
 import EventFlow from '../../../components/EventFlow';
 import Star from '../../../components/Star';
 import { getMarket } from '../../../lib/source';
@@ -11,13 +12,6 @@ import { sparkPoints } from '../../../lib/spark';
 import { num, pct, quoteDigits, sentences, whyTitle } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
-
-const SOURCE: Record<string, string> = {
-  spx: 'Tiingo(미국 ETF 종가)', ndx: 'Tiingo(미국 ETF 종가)', korea: '금융위원회 지수시세(data.go.kr)', kosdaq: '금융위원회 지수시세(data.go.kr)',
-  vkospi: '금융위원회 지수시세(data.go.kr)', usdkrw: 'FRED(발표일 기준)', vix: 'FRED(발표일 기준)',
-  copper: 'Westmetall(LME 현금가, 참고용·다음 날 반영)', dollar: 'FRED(발표일 기준, 매주 발표)', us10y: 'FRED(발표일 기준)',
-  wti: 'FRED(발표일 기준)',
-};
 
 // 사건 칸 '왜 … 움직였나' 이름(지표마다 자연스럽게)
 const WHY_LABEL: Record<string, string> = {
@@ -62,7 +56,8 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
   const { id } = await params;
   const [d, det0] = await Promise.all([getMarket(), getDetail(`Q:${id}`)]); // 둘을 동시에 읽는다
   const q = d.quotes.find((x) => x.id === id);
-  const state = briefState(d.asOf, Date.now());
+  const nowMs = Date.now();
+  const state = briefState(d.asOf, nowMs);
   const det =q ? det0 : null;
   const lv = det?.level;
   const dg = quoteDigits(id, q?.unit);
@@ -70,7 +65,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
   const [whyFirst, ...whyRest] = why ? sentences(why.text) : [];
   const qd: unknown = d.ai.quoteDates;
   const written = qd && typeof qd === 'object' && !Array.isArray(qd) ? (qd as Record<string, unknown>)[id] : undefined;
-  const title = q ? quoteWords(state, { date: q.date, asOf: d.asOf, hasWhy: !!why, written }) : null;
+  const title = q ? quoteWords(state, { date: q.date, asOf: d.asOf, hasWhy: !!why, written, nowMs }) : null;
   const chartDates = det ? sparkPoints(det.chart).map((p) => p[0]) : [];
   const ev = det?.group && det.events?.some((e) => e.show) && chartDates.length ? await getEvents(det.group, chartDates[0]) : { rows: [], older: [] };
   const marks = det ? buildMarks(chartDates, det.events, ev.rows) : [];
@@ -137,7 +132,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
           <div className="sub" style={{ marginTop: 8 }}>한 달 전과 비교해요. 줄을 누르면 그 지표·종목 화면으로 가요(화면이 있는 것만). 라벨은 고른 이유예요: 정석 지표는 경제적으로 이어진 것, 요즘 같이/반대로 움직임은 최근 3개월 등락, 상관으로 고름은 1년 상관이 높아 더한 것. 상관은 원인이 아니고, 최근 3개월은 짧아서 우연히 같아 보일 수도 있어요.</div>
         </section>
       )}
-      <div className="muted" style={{ margin: '12px 16px 0' }}>출처: {SOURCE[id] ?? 'FRED'}.{id === 'copper' ? '' : ' 백테스트는 발표일 이후에만 이 값을 씁니다.'}</div>
+      <div className="muted" style={{ margin: '12px 16px 0' }}>{sourceLine(id, q?.source)}</div>
       <TermsLink />
     </main>
   );
