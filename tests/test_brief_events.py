@@ -388,6 +388,16 @@ def test_hints_old_rows_without_quote_dates_only_spx_and_ndx():
     assert mixed == {}                                                                    # quoteDates가 있어도 근거에 date가 없으면 믿지 않는다
 
 
+def test_hints_dated_reason_missing_from_quote_dates_is_old_row():
+    d = date.fromisoformat("2026-12-18")
+    why = {"spx": _reason("미국 증시 이유"), "usdkrw": _reason("환율 이유")}            # 근거에 date가 있음
+    for dates in (None, {"vix": "2026-12-18"}, {"spx": "깨짐", "usdkrw": 5}, {"spx": None}, "글자"):
+        got = EV.quote_hints([(d, why, dates)], {"2026-12-18"})
+        assert list(got["2026-12-18"]) == ["spx"], dates                                # spx는 그 줄 날짜로, 나머지는 버림
+    ok = EV.quote_hints([(d, why, {"spx": "2026-12-18", "usdkrw": "2026-12-18"})], {"2026-12-18"})
+    assert set(ok["2026-12-18"]) == {"spx", "usdkrw"}
+
+
 def test_hints_drop_reasons_that_talk_about_later_days():
     d = date.fromisoformat
     late = _reason("22일 종가는 6.9원 올랐어요")                                          # 값 날짜 12-18 뒤의 22일을 말함

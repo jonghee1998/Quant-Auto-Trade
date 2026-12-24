@@ -96,7 +96,11 @@ _ISO = r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)"
 _MD = r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일"
 _BARE = r"(?<![\d.])(\d+)(거래)?일"
 _DATES = re.compile(f"{_ISO}|{_MD}|{_BARE}")
-_NOT_A_DAY_AFTER = re.compile(r"^\s*(째|간|만|물|연속|동안|이동|평균|선|내|안|새(?!벽)|치|짜리|이상|이하|씩)")
+# 'N일' 뒤가 기간·단위 낱말이면 날짜가 아니다. 낱말은 뒤가 글 끝·한글 아닌 글자·조사일 때만(그 뒤가 한글로 이어지면 '내렸어요'·'물가'처럼 다른 말)
+_PERIOD_WORD = r"(?:째|간|만|물|연속|동안|이동평균선|이동평균|이동|평균|선|내|안|치|짜리|이상|이하|씩)"
+_PARTICLE = r"(?:에서|에는|에도|으로|에|의|는|은|도|를|을|로)"
+_NOT_A_DAY_AFTER = re.compile(rf"^\s*{_PERIOD_WORD}(?:{_PARTICLE}|(?![가-힣]))(?![가-힣])")
+_NOT_A_DAY_AFTER_SAE = re.compile(r"^\s*새(?:에서|에는|에도|에|의|는|은|도|를|을)?(?![가-힣])")   # '새로 나온'의 새로는 기간이 아니다
 
 
 def _closest_year(month: int, dom: int, day: date) -> date | None:
@@ -139,7 +143,8 @@ def later_day(text: Any, day: Any, today: Any) -> bool:
             elif m.group(4):
                 c = _closest_year(int(m.group(4)), int(m.group(5)), d0)
             else:
-                if m.group(7) or len(m.group(6)) > 2 or _NOT_A_DAY_AFTER.match(text[m.end():]) or text[:m.start()].rstrip().endswith("최근"):
+                rest = text[m.end():]
+                if m.group(7) or len(m.group(6)) > 2 or _NOT_A_DAY_AFTER.match(rest) or _NOT_A_DAY_AFTER_SAE.match(rest) or text[:m.start()].rstrip().endswith("최근"):
                     continue
                 c = _closest_month(int(m.group(6)), d0)
         except ValueError:

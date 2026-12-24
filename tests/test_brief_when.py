@@ -78,9 +78,40 @@ def test_kst_day_cases():
     ("2월 30일", False), ("0일", False), ("32일", False), ("2030-13-45", False),                        # 없는 날짜는 건너뜀
     ("", False), ("   ", False), ("날짜 없는 글", False),
     ("17일에는 올랐고 22일에는 내렸다", True), ("5일 연속 올랐지만 22일 종가는", True), ("2031-01-02", False),
+    # 제외 글자로 시작할 뿐인 다른 낱말은 날짜다
+    ("22일 내렸어요", True), ("22일 내린 뒤", True), ("22일내렸다", True), ("22일 물가 발표 뒤", True), ("22일 선물 가격", True),
+    ("22일 안전자산 선호", True), ("22일 안정", True), ("22일 만기", True), ("22일 새로 나온", True), ("22일 치솟았다", True), ("22일 간밤", True),
+    ("22일 하락했어요", True), ("22일 이동했다", True), ("22일 평균 단가", False),
+    # 기간·단위 낱말(뒤가 끝·공백·문장부호·조사)은 날짜가 아니다
+    ("22일 내", False), ("22일 내에", False), ("22일 안에", False), ("22일 만에", False), ("22일 내는", False), ("22일 안,", False), ("22일 동안.", False),
+    ("5일 연속으로", False), ("20일 새", False), ("20일 이동평균선", False), ("22일물", False), ("22일 간", False),
 ])
 def test_later_day_cases(text, want):
     assert W.later_day(text, "2030-12-18", "2030-12-23") is want
+
+
+@pytest.mark.parametrize("word", ["내렸어요", "내린 뒤", "물가 발표", "선물 가격", "안전자산 선호", "만기", "치솟았다", "간밤", "새로 나온", "안정"])
+def test_later_day_words_after_a_day_number(word):
+    # 같은 낱말이 앞에 와도 뒤에 와도(순서 두 방향) 날짜는 걸린다. 기간 낱말만 있는 글은 걸리지 않는다
+    assert W.later_day(f"22일 {word}", "2030-12-18", "2030-12-23") is True
+    assert W.later_day(f"{word} 22일 종가", "2030-12-18", "2030-12-23") is True
+    assert W.later_day("22일 내에 20일 안에 5일 연속", "2030-12-18", "2030-12-23") is False
+    assert W.later_day(f"22일 내에서 {word}", "2030-12-18", "2030-12-23") is False      # 앞 낱말이 기간이면 뒤 낱말은 날짜가 아니다(날짜는 22일 하나뿐)
+
+
+def test_value_day_text_with_period_lookalike_words_is_dropped():
+    inp = {"date": "2030-12-22", "writtenOn": "2030-12-23", "quotes": [{"id": "usdkrw", "date": "2030-12-18", "change": -2.6}], "news": []}
+    ev = [{"type": "뉴스", "label": "가짜통신: 합성 기사", "url": URL, "date": "2030-12-18"}]
+    mk = lambda line, text, ev=ev: {"usdkrw": {"line": line, "text": text, "date": "2030-12-18", "move": "down", "evidence": ev}}      # noqa: E731
+    for text in ("환율은 22일 내렸어요", "환율은 22일 내린 뒤 쉬었어요", "22일 물가 발표 뒤 내렸어요", "22일 안전자산 선호가 커졌어요"):
+        skipped: list = []
+        assert B._quote_why(mk("그날 내렸어요", text), inp, skipped) == {} and skipped == ["usdkrw: 값 날짜 뒤의 일을 씀"], text
+        assert B._quote_why(mk(text, "그날 내렸어요"), inp, []) == {}                             # line에 있어도 버린다
+    assert set(B._quote_why(mk("그날 내렸어요", "그날 환율이 20일 이동평균 아래로 내렸어요"), inp, [])) == {"usdkrw"}
+    # 근거 label에 값 날짜+1 뒤(D+2)의 날짜가 있으면 그 근거만 빠진다
+    two = [*ev, {"type": "뉴스", "label": "가짜통신: 20일 내렸다는 기사", "url": URL + "2", "date": "2030-12-19"}]
+    got = B._quote_why(mk("그날 내렸어요", "그날 환율이 내렸어요", two), inp, [])
+    assert [e["url"] for e in got["usdkrw"]["evidence"]] == [URL]
 
 
 def test_later_day_across_months_and_unknowns():

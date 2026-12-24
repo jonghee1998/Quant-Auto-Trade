@@ -160,7 +160,9 @@ def quote_hints(rows: list, dates: set[str]) -> dict[str, dict]:
                 continue
             ev = r.get("evidence")
             dated = isinstance(ev, list) and any(isinstance(e, dict) and e.get("date") for e in ev)
-            d = W.ymd(written.get(qid)) if dated else line_day if qid in OLD_SHAPE_IDS else None
+            d = W.ymd(written.get(qid)) if dated else None
+            if d is None:       # 믿을 수 없거나 quoteDates에 없으면 옛 줄 취급
+                d = line_day if qid in OLD_SHAPE_IDS else None
             if d is None or str(d) not in dates:
                 continue
             if any(W.later_day(r.get(k), d, line_day + timedelta(days=1)) for k in ("line", "text")):
