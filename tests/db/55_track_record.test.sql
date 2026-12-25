@@ -13,17 +13,24 @@ insert into experiments (strategy, hypothesis, params, period, data_version, cod
   ('TK_RULE_902_M_rule', '가짜 실험', '{"id":"TK_RULE_902"}', 'dev', '2020-03-02', 'deadbeef', '{"mean":0.5,"error":null}', false, 1),
   ('TK_RULE_903_M_rule', '가짜 실험', '{"id":"TK_RULE_903"}', 'holdout', '2020-03-02', 'deadbeef', '{"mean":0.5,"error":null}', true, 1),
   ('TKXRULE_904_M_rule', '가짜 실험', '{"id":"TK_RULE_904"}', 'disc', '2020-03-02', 'deadbeef', '{"mean":0.5,"error":null}', false, 1),
-  ('FAKE_TK_RULE_905', '가짜 실험', '{"id":"TK_RULE_905"}', 'disc', '2020-03-02', 'deadbeef', '{"mean":0.5,"error":null}', false, 1);
+  ('FAKE_TK_RULE_905', '가짜 실험', '{"id":"TK_RULE_905"}', 'disc', '2020-03-02', 'deadbeef', '{"mean":0.5,"error":null}', false, 1),
+  -- 추세선 돌파: 무효 표시가 붙은 첫 실행 줄, 다시 잰 줄, 잠금 줄, 표시 없는 통합 바구니 줄(가짜 958번)
+  ('TK_RULE_958_OOS_P', '가짜 실험', '{"id":"TK_RULE_958"}', 'oos_mix', '2020-03-02', 'deadbeef', '{"mean":0.25,"error":null,"void":"계산 오류로 무효(미래 정보)"}', false, 1),
+  ('TK_RULE_958_OOS2_P', '가짜 실험', '{"id":"TK_RULE_958"}', 'oos_mix', '2020-03-02', 'deadbeef', '{"mean":0.5,"error":null}', false, 1),
+  ('TK_RULE_958_OOS2_LOCK', '가짜 실험', '{}', 'oos_mix', '', 'deadbeef', '{"locked":true,"before":0}', false, 1),
+  ('TK_RULE_958_BASKET_M', '가짜 실험', '{"id":"TK_RULE_958"}', 'oos_mix', '2020-03-02', 'deadbeef', '{"mean":0.75,"error":null}', false, 1);
 
 create temp table t55 as
 select distinct on (strategy) strategy, period,
   params->>'id' as test_id, params->>'rebal' as rebal, params->>'train' as train, params->>'neighbor' as neighbor,
   case when jsonb_typeof(params->'knobs') = 'object'
     then (select count(*) from jsonb_object_keys(params->'knobs'))::int end as knobs,
-  metrics->'mean' as mean,
-  coalesce(metrics->'error' = 'null'::jsonb, false) as clean
+  case when period = 'oos_mix' then null else metrics->'mean' end as mean,
+  coalesce(metrics->'error' = 'null'::jsonb, false) as clean,
+  (period = 'oos_mix' and metrics ? 'void') as void
   from experiments
-  where not final and period in ('disc', 'oos_us', 'oos_kr')
+  where not final
+  and (period in ('disc', 'oos_us', 'oos_kr') or (period = 'oos_mix' and (metrics ? 'void' or strategy like '%!_OOS2!_%' escape '!')))
   and strategy like 'TK!_%' escape '!' and strategy not like '%!_LOCK' escape '!'
   order by strategy, id desc;
 
@@ -32,7 +39,7 @@ declare
   r record;
 begin
   if (select string_agg(strategy, ',' order by strategy collate "C") from t55) is distinct from
-     'TK_RULE_901_M_rule,TK_RULE_901_M_rule_aa_m_hi,TK_RULE_901_M_rule_aa_m_lo,TK_RULE_901_OOS_KR_M_rule,TK_RULE_901_OOS_US_BOWL_M_rule' then
+     'TK_RULE_901_M_rule,TK_RULE_901_M_rule_aa_m_hi,TK_RULE_901_M_rule_aa_m_lo,TK_RULE_901_OOS_KR_M_rule,TK_RULE_901_OOS_US_BOWL_M_rule,TK_RULE_958_OOS2_P,TK_RULE_958_OOS_P' then
     raise exception '고른 줄이 다르다: %', (select string_agg(strategy, ',' order by strategy collate "C") from t55);
   end if;
   if exists (select 1 from t55 where strategy like '%LOCK' or strategy like 'FAKE%' or strategy like 'TKX%') then
@@ -66,7 +73,22 @@ begin
   if r.knobs is not null or r.period is distinct from 'oos_kr' then
     raise exception 'knobs가 없으면 null이어야 한다: %', r;
   end if;
+
+  select * into r from t55 where strategy = 'TK_RULE_958_OOS_P';
+  if r.void is distinct from true or r.mean is not null or r.period is distinct from 'oos_mix' then
+    raise exception '무효 표시가 붙은 줄은 void가 true이고 평균이 null이어야 한다: %', r;
+  end if;
+  select * into r from t55 where strategy = 'TK_RULE_958_OOS2_P';
+  if r.void is distinct from false or r.mean is not null then
+    raise exception '다시 잰 줄은 void가 false이고 평균은 보내지 않는다: %', r;
+  end if;
+  if exists (select 1 from t55 where strategy like '%BASKET%' or strategy like '%OOS2!_LOCK' escape '!') then
+    raise exception '통합 바구니 oos_mix 줄이나 잠금 줄이 들어갔다';
+  end if;
+  if exists (select 1 from t55 where period <> 'oos_mix' and void is distinct from false) then
+    raise exception 'oos_mix가 아닌 줄의 void는 false여야 한다';
+  end if;
 end $$;
 
 drop table t55;
-delete from experiments where strategy like 'TK!_RULE!_90%' escape '!' or strategy in ('TKXRULE_904_M_rule', 'FAKE_TK_RULE_905');
+delete from experiments where strategy like 'TK!_RULE!_90%' escape '!' or strategy like 'TK!_RULE!_958!_%' escape '!' or strategy in ('TKXRULE_904_M_rule', 'FAKE_TK_RULE_905');

@@ -54,6 +54,32 @@ test('trackCells·trackHighlights: 통과 → 유망 → 탈락 순서로 최대
   assert.deepEqual(ids([['A', '탈락']]), ['A']);
 });
 
+test('trackTally: 무효는 시도에만 센다', () => {
+  const exps = [mk('A', 'rule', '무효'), mk('B', 'rule', '유망'), mk('C', 'rule', '통과'), mk('D', 'rule', '무효')];
+  const t = trackTally(exps);
+  assert.deepEqual(t.rows[0], { track: 'rule', name: '룰 기반', tries: 4, promising: 1, passed: 1 });
+  assert.deepEqual(t.total, { tries: 4, promising: 1, passed: 1 });
+  assert.deepEqual(trackTally([mk('A', 'rule', '무효')]).total, { tries: 1, promising: 0, passed: 0 });
+  assert.deepEqual(trackCells('rule', exps), ['', 'hold', 'cand', ''], '무효 칸은 빈 글자');
+});
+
+test('trackHighlights: 3개가 차도 무효는 모두 붙는다', () => {
+  const full = [mk('A', 'rule', '통과'), mk('B', 'rule', '유망'), mk('C', 'rule', '탈락'), mk('D', 'rule', '탈락')];
+  const ids = (list) => trackHighlights('rule', list).map((e) => e.id);
+  assert.deepEqual(ids(full), ['A', 'B', 'C']);
+  assert.deepEqual(ids([...full, mk('V1', 'rule', '무효'), mk('V2', 'rule', '무효')]), ['A', 'B', 'C', 'V1', 'V2']);
+  assert.deepEqual(ids([mk('V1', 'rule', '무효'), ...full]), ['A', 'B', 'C', 'V1'], '무효가 앞에 있어도 뒤에 붙는다');
+  assert.deepEqual(ids([mk('V1', 'rule', '무효')]), ['V1']);
+  assert.deepEqual(trackHighlights('ml', [...full, mk('V1', 'rule', '무효')]), [], '다른 트랙의 무효는 안 보인다');
+});
+
+test('무효가 없으면 기존 결과와 같다', () => {
+  const exps = [mk('A', 'dl', '유망'), mk('B', 'dl', '탈락'), mk('C', 'dl', '통과'), mk('D', 'dl', '유망'), mk('E', 'dl', '유망')];
+  assert.deepEqual(trackHighlights('dl', exps).map((e) => e.id), ['C', 'A', 'D']);
+  assert.deepEqual(trackTally(exps).total, { tries: 5, promising: 3, passed: 1 });
+  assert.deepEqual(trackCells('dl', exps), ['hold', '', 'cand', 'hold', 'hold']);
+});
+
 test('TRACK_EXPS: id 겹침 없고 track·status 값 범위 안', () => {
   const ids = TRACK_EXPS.map((e) => e.id);
   assert.equal(new Set(ids).size, ids.length);

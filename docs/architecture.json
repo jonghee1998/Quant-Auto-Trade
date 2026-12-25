@@ -538,7 +538,7 @@
             ],
             [
               "quant/lab/track",
-              "새 기준 4개 트랙 공통 틀: 상수·3년 구간 장부(칸·SPX 방어·손절·일반 계좌 세금), 통합 바구니 TK_RULE_5~9(tests_mix·mixdata·mixscore·mixrun, 확인 한 번뿐), 추세선 돌파 TK_RULE_10·11(신호 breakout·매일 장부 daybook·자료 bodata·등록 tests_bo·관문 bogates·확인 borun, 확인 한 번뿐)"
+              "새 기준 4개 트랙 공통 틀: 상수·3년 구간 장부(칸·SPX 방어·손절·일반 계좌 세금), 통합 바구니 TK_RULE_5~9(tests_mix·mixdata·mixscore·mixrun, 확인 한 번뿐), 추세선 돌파 TK_RULE_10·11(신호 breakout·매일 장부 daybook·자료 bodata·등록 tests_bo·관문 bogates·확인 borun, 첫 확인은 무효라 승인 목록으로 한 번만 다시 재기), 누수 관문 cutcheck(그때 모르던 값만 바꿔 같은지 비교, 모든 트랙 확인은 cut.ok가 있어야 돎)"
             ],
             [
               "quant/strategies",

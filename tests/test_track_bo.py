@@ -888,3 +888,57 @@ def test_docs_mention_both_ids():
         assert s in runs, s
     assert runs.index("ids=TK_RULE_11 period=valid") < runs.index("ids=TK_RULE_10 period=valid")
     assert TR.DOC_TRIALS == 678 and pd.Timestamp("2025-06-30") == TR.R.LAST
+
+
+def test_docs_step6_wording():
+    """6단계(#816) 문서: 설계 표·새 딱지 여섯(코드 상수와 같은 글자)·누수 관문 G6·다시 재는 순서·무효 문구. 결과 숫자는 없다."""
+    d = {n: (ROOT / "docs" / n).read_text(encoding="utf-8") for n in ("LAB.md", "LAB_FORECAST.md", "LAB_RUN.md", "LAB_RESULTS.md", "DATA_SOURCES.md", "ORCH_MANUAL.md", "PM_HANDOFF.md", "architecture.json")}
+    fc = d["LAB_FORECAST.md"]
+    fc = fc[fc.index("### 2026-12-25 확정판(#816)"):]
+    fc = fc[:fc.index("\n## ", 5)]
+    for i in range(1, 33):
+        assert re.search(rf"^\| V{i} \|", fc, re.M), f"V{i}"
+    for i in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10a", "10b", "11", "12"):
+        assert re.search(rf"^\| {i} \|", fc, re.M), f"계산 예 {i}"
+    for g in range(1, 7):
+        assert re.search(rf"^\| G{g} \|", fc, re.M), f"G{g}"
+    assert "통과 기준에 넣는 값" in fc and "새 딱지" in fc and "남는 한계" in fc and "한국 0.5·미국 0.3" in fc
+    for s in ("값이 올라 재개한 정상 감자도 깎인다", "기준가 67", "감자와 남의 몫 신주가 겹친다", "늦게 반영된 분할은 가짜 손실", "인적분할로 받은 새 회사 주식은 손실로 잡힌다", "시간 손절이 없어", "표본 200은 전체 기간"):
+        assert s in fc, s
+    lab = d["LAB.md"]
+    for s in ("G6", "cut.ok", "연결 함수가 없는 줄기", *(BX.B_CUT, BX.B_EQ, BX.B_RAND, BX.B_SLIP, BX.B_KRTAX, BX.B_ID)):
+        assert s in lab, s
+    assert "기호 다시 씀" not in lab
+    runs = d["LAB_RUN.md"]
+    assert "TK_GATES → TK_RULE_11 → TK_RULE_10" in runs and "partial" in runs and "150분" in runs and "종료 코드 3" in runs and "세 번째는 없다" in runs and "`TK_RERUN`을 쓰지 않는다" in runs
+    assert "무효" in d["LAB_RESULTS.md"] and "다시 잰 숫자는 아직 없다" in d["LAB_RESULTS.md"]
+    assert "승인 목록" in d["ORCH_MANUAL.md"] and "cutcheck" in d["architecture.json"]
+    top = d["PM_HANDOFF.md"].split("## ", 2)[1]
+    nxt = top[top.index("**다음 순서**"):]
+    assert "관문" in top and nxt.index("TK_GATES") < nxt.index("TK_RULE_11") < nxt.index("TK_RULE_10") < nxt.index("judge")
+    for s in ("chg", "shares", "mcap", "volume", "WEN", "LSI", "AGN", "세 달"):
+        assert s in d["DATA_SOURCES.md"], s
+    # 수정 1회차: 시도 수·깎기 조건·자리 표시 문장·관문 항목·종료 코드·TK_RERUN·PM 현재 상태가 코드와 맞는다
+    assert "두 테스트의 옛·새 판 28개 이름을 뺀 누적(최소 678) + 28" in lab and "누적 + 14" not in lab and "누적 + 14" not in fc
+    assert "뒤 단계가 잇는다" not in fc and "그 코드를 만드는 단계가" not in fc
+    for s in ("daybook.py", "book.py", "cutcheck.py", "bogates.py", "borun.py"):
+        assert s in fc[fc.index("**C1~C12 요지**"):], s
+    for c in ("C2", "C6", "C8", "C9", "C11", "C12"):
+        assert re.search(rf"^- \*\*{c}\b", fc, re.M), c
+    full = d["LAB_FORECAST.md"]
+    assert full.count("오늘이 빈 날이거나 쉰 날 수가 21 이상") >= 3
+    rule9 = full[full.index("9. **한국 처리**"):].split("\n", 1)[0]
+    reading = full[full.index("- (타) 미국도"):].split("\n", 1)[0]
+    assert "오늘이 빈 날이거나 쉰 날 수가 21 이상" in rule9 and "오늘이 빈 날이면 바로 깎" in reading and "쉰 날 수가 21 이상" in reading
+    assert "흔들기" not in runs[runs.index("추세선 돌파(`TK_RULE_10·11`)는 자기 관문"):][:200]
+    assert "건수 문턱" in runs and "누수 검사(cutcheck)" in runs and "연결 함수가 없" in runs
+    assert "SystemExit(종료 코드 1)" in runs and "탈락이어도" in runs and "다른 id와 달리 `TK_RERUN`에 이유를 적어도 잠금이 풀리지 않는다" in runs
+    assert "효과가 없다" not in runs
+    cur = d["PM_HANDOFF.md"]
+    cur = cur[cur.index("2026-12-25 추세선 돌파(#808 Step 2)"):].split("\n", 1)[0]
+    assert "+14" not in cur and "실제 자료로 돌리지 않음" not in cur and "무효" in cur
+    # 앞 실행의 수익률·연율 숫자가 문서에 없다: 추세선 돌파 절의 '무효' 글 근처에 %가 붙은 수가 없어야 한다
+    res = d["LAB_RESULTS.md"]
+    part = res[res.index("### 추세선 돌파 TK_RULE_10·11"):]
+    part = part[:part.index("\n## ", 5)]
+    assert not re.search(r"[-+−]?\d+(?:\.\d+)?\s*%", part.replace("−100%", "")), part
