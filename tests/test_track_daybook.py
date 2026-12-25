@@ -440,18 +440,9 @@ def test_money_is_conserved_and_no_future_on_random_prices():
         res = go(pack, "P", ZERO, start, end)
         assert len(res["trades"]) > 100 and len({t["why"] for t in res["trades"]}) >= 3
         assert res["liq"] == pytest.approx(R.CAPITAL + sum(t["pnl"] for t in res["trades"]) - res["taxes_by_kind"].get("foreign", 0.0), rel=1e-9)
-        held, most = set(), 0
-        for f in res["fills"]:
-            if f["asset"] == "SPX":
-                continue
-            held.add(f["asset"]) if f["side"] == "buy" else None
-            most = max(most, len(held))
-            if f["side"] == "buy":
-                assert f["krw"] <= 0.05 * res["nav"].max() * (1 + 1e-9)
-            for t in res["trades"]:
-                if t["asset"] == f["asset"] and t["sell"] == f["date"] and f["side"] == "sell" and t["buy"] <= f["date"]:
-                    held.discard(f["asset"])
-        assert 5 <= most <= 10
+        used = [sum(t["buy"] <= s < t["sell"] or t["signal"] == s for t in res["trades"]) for s in {t["signal"] for t in res["trades"]}]
+        assert 5 <= max(used) <= 10                                                        # 신호일 종가에 든 것 + 그날 고른 것
+        assert all(t["paid"] <= 0.05 * res["nav"].max() * (1 + 1e-9) for t in res["trades"])
         cut = idx.get_loc(start) + 400
         bars = make()
         for b in bars.values():

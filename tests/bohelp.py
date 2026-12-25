@@ -196,8 +196,8 @@ class Store:
 class Conn:
     """DB 흉내: SPY 수정 종가·SPY 시가·원/달러만 답하고 나머지 질의는 실패시킨다. sqls에 (질의, 인자)를 남긴다."""
 
-    def __init__(self, idx=LOAD_IDX, *, spy_open=True, fx_until=None, spy_rows=None):
-        self.idx, self.spy_open, self.fx_until, self.spy_rows, self.sqls = idx, spy_open, fx_until, spy_rows, []
+    def __init__(self, idx=LOAD_IDX, *, spy_open=True, open_gap=None, fx_until=None, spy_rows=None):
+        self.idx, self.spy_open, self.open_gap, self.fx_until, self.spy_rows, self.sqls = idx, spy_open, open_gap, fx_until, spy_rows, []
 
     def cursor(self):
         return _Cur(self)
@@ -221,7 +221,8 @@ class _Cur:
             days = db.idx if db.fx_until is None else db.idx[db.idx <= D(db.fx_until)]
             self.rows = [(d.date(), 1000.0) for d in days]
         elif "prices_daily" in s and "p.open" in s:
-            self.rows = [] if not db.spy_open else [(d.date(), float(x) * 0.999, float(x)) for d, x in zip(db.idx, px)]
+            gap = None if db.open_gap is None else D(db.open_gap)
+            self.rows = [] if not db.spy_open else [(d.date(), None if d == gap else float(x) * 0.999, float(x)) for d, x in zip(db.idx, px)]
         elif "prices_daily" in s:
             self.rows = [("SPY", d.date(), float(x)) for d, x in zip(db.idx, px)] if db.spy_rows is None else db.spy_rows
         else:

@@ -58,6 +58,8 @@ def test_shuffled_and_duplicate_rows_same_pack(us):
         st.frames["prices/TEST01.parquet"] = pd.concat([wrong, rest], ignore_index=True)
     pack, bad = load_us(tw)
     assert bad == []
+    x = pack.raw["px"]["TEST01"]
+    assert x.index.is_monotonic_increasing and x.index.is_unique
     for k in ("o", "h", "l", "c", "turn", "traded", "live", "cand"):
         np.testing.assert_array_equal(getattr(pack, k), getattr(us[0], k))
     pd.testing.assert_frame_equal(pack.rets, us[0].rets)
@@ -131,6 +133,8 @@ US_BAD = {
 def test_us_missing_cases(name):
     pack, bad = load_us(US_BAD[name])
     assert pack is None and len(bad) == 1, bad
+    if name in ("빈 표", "열 부족", "줄 모자람", "2022년까지 줄 없음"):
+        assert bad == [f"미국 종목 시세 1건({name})"]
     assert not re.search(r"TEST\d|\.csv|\.json|parquet", " ".join(bad)), bad              # 목록은 공개 로그에 그대로 나간다: 기호·파일 이름 없이 이유와 건수만
 
 
@@ -139,7 +143,7 @@ def test_missing_reasons_are_counted_together():
     assert BD.load(Conn(), many, "us", sample_n=3) == (None, ["미국 종목 시세 3건(파일 없음)"])
 
 
-@pytest.mark.parametrize("kw,word", [(dict(spy_open=False), "SPX 시가(줄 없음)"), (dict(fx_until="2010-06-30"), "원/달러 환율"),
+@pytest.mark.parametrize("kw,word", [(dict(spy_open=False), "SPX 시가(줄 없음)"), (dict(open_gap="2012-05-10"), "SPX 시가(빈 날 1일)"),(dict(fx_until="2010-06-30"), "원/달러 환율"),
                                      (dict(spy_rows=[]), "SPX 일 수익"), (dict(spy_rows=[("SPY", d.date(), 100.0) for d in LOAD_IDX if d.year != 2012]), "빈 날")])
 def test_common_missing_cases(kw, word):
     for market, st in (("us", us_store()), ("kr", kr_store(kr_long({"900100": Bars(KR_IDX)})))):

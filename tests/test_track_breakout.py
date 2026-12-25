@@ -1,5 +1,6 @@
 """추세선 돌파 신호·체결 규칙(Fable 설계 #808 Step 1): 고점·하락선·신호·상승선·건너뜀·장중 체결. 합성 시세·가짜 종목만, 인터넷·DB 없음."""
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +38,8 @@ def test_post_shape_replay_135():
     assert (t["signal"], t["buy"], t["target"], t["sell"]) == (IDX[S], IDX[S + 1], IDX[S + 11], IDX[S + 27])      # 체결 날짜 4개
     assert t["R"] == pytest.approx(5.0) and t["pnl_r"] * t["R"] / 100.0 == pytest.approx(0.135, abs=0.001)          # 비용 전 +13.5%
     assert t["days"] == 26
+    far = DB.run_days(pack, tab, US_START, US_END, replace(BO.PLATES["P"], target=50.0), costs=ZERO)
+    assert [f["why"] for f in far["fills"] if f["side"] == "sell" and f["asset"] != "SPX"] == ["구간 끝"]              # 목표에 닿기 전에는 상승 추세선으로 팔지 않는다
 
 
 # ---------------------------------------------------------------- 확정 시차·미래 데이터
