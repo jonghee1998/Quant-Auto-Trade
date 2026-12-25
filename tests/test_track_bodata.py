@@ -108,7 +108,14 @@ US_BAD = {
     "줄 모자람": _frame(lambda f: f.iloc[:-5]),
     "날짜 모양 틀림": _frame(lambda f: f.assign(date="가짜")),
     "2022년까지 줄 없음": _frame(lambda f: f.assign(date=[str((D("2023-01-02") + pd.Timedelta(i, "D")).date()) for i in range(len(f))])),
-    "종목 파일 읽기 예외": lambda st: st.boom.add("prices/TEST01.parquet"),
+    "종가가 모두 빈 값": _frame(lambda f: f.assign(close=np.nan)),
+    "종가가 모두 글자": _frame(lambda f: f.assign(close="x")),
+    "시가가 모두 빈 값": _frame(lambda f: f.assign(open=np.nan)),
+    "고가가 모두 0": _frame(lambda f: f.assign(high=0.0)),
+    "저가가 모두 무한대": _frame(lambda f: f.assign(low=np.inf)),
+    "배율이 모두 빈 값": _frame(lambda f: f.assign(adj_factor=np.nan)),
+    "거래량이 모두 빈 값": _frame(lambda f: f.assign(volume=np.nan)),
+    "종목 파일 읽기 예외":lambda st: st.boom.add("prices/TEST01.parquet"),
     "rows가 글자": _set(man={"TEST01": {"rows": "10"}}),
     "rows가 음수": _set(man={"TEST01": {"rows": -1}}),
     "rows가 참거짓": _set(man={"TEST01": {"rows": True}}),
@@ -135,6 +142,8 @@ def test_us_missing_cases(name):
     assert pack is None and len(bad) == 1, bad
     if name in ("빈 표", "열 부족", "줄 모자람", "2022년까지 줄 없음"):
         assert bad == [f"미국 종목 시세 1건({name})"]
+    if "모두" in name:
+        assert bad == ["미국 종목 시세 1건(쓸 수 있는 값 없음)"]
     assert not re.search(r"TEST\d|\.csv|\.json|parquet", " ".join(bad)), bad              # 목록은 공개 로그에 그대로 나간다: 기호·파일 이름 없이 이유와 건수만
 
 
@@ -171,6 +180,37 @@ def test_kr_missing_cases():
         pack, bad = BD.load(Conn(), st, "kr")
         assert pack is None and [b for b in bad if word in b], (word, bad)
         assert not re.search(r"\d{6}|parquet", " ".join(bad)), bad
+
+
+@pytest.mark.parametrize("second", [ConnectionError("가짜 끊김 kr/px/manifest.json"), None, {}, ["2010-01"]], ids=["예외", "없음", "빈 사전", "사전 아님"])
+def test_kr_manifest_second_read_failure_waits(second):
+    """받은 목록의 첫 읽기는 성공하고 자료 버전용 둘째 읽기만 실패하는 경우: 예외를 올리지도, 정상 묶음을 주지도 않는다."""
+    st, seen = kr_store(kr_long({"900100": Bars(KR_IDX)})), []
+    first = st.get_json
+
+    def flaky(name, default=None):
+        if name == "kr/px/manifest.json":
+            seen.append(name)
+            if len(seen) > 1:
+                if isinstance(second, Exception):
+                    raise second
+                return default if second is None else second
+        return first(name, default)
+    st.get_json = flaky
+    pack, bad = BD.load(Conn(), st, "kr")
+    assert len(seen) == 2 and pack is None and len(bad) == 1 and bad[0].startswith("한국 주식 받은 목록("), bad
+    assert "json" not in bad[0] and "가짜" not in bad[0]
+
+
+def test_unexpected_shape_is_waiting_not_exception(monkeypatch):
+    df = kr_long({"900100": Bars(KR_IDX)})
+    pack, bad = BD.load(Conn(), kr_store(df.assign(volume="x")), "kr")                      # 달 파일은 읽혔지만 표를 만들다 예외
+    assert pack is None and len(bad) == 1 and bad[0].startswith("종목 자료 읽기 실패("), bad
+
+    def boom(*a, **k):
+        raise KeyError("SPY")
+    monkeypatch.setattr(BD, "_spy_open", boom)
+    assert load_us() == (None, ["공통 자료 읽기 실패(KeyError)"])
 
 
 def test_queries_only_spy_and_fx(us):
@@ -262,7 +302,7 @@ def test_cut_symbol_tables():
     cut = KR_IDX.get_loc(D("2012-05-10"))
     dead = Bars(KR_IDX).cut(cut)
     dead.halt(cut - 1)                                                                        # 거래정지 줄도 줄이다(상장폐지 전날까지)
-    up = Bars(KR_IDX).halt(50)
+    up = Bars(KR_IDX).halt(50).bar(60, o=0.0)                                                 # 60번째 날은 거래는 있지만 시가가 깨짐
     pack = BD.build_kr(kr_raw({"900100": dead, "900110": up}))
     gone = KR_IDX[cut - 1]
     assert pack.delist == {"KS_900100": gone} and list(pack.end) == [cut - 1, -1]
@@ -270,6 +310,7 @@ def test_cut_symbol_tables():
     assert (pack.rets.loc[after & (pack.rets.index <= KR_IDX[-1]), "KS_900100"] == 0.0).all()
     assert pack.tradable["sell"].loc[after, "KS_900100"].all() and not pack.tradable["buy"].loc[after, "KS_900100"].any()
     assert not pack.tradable["sell"].loc[gone, "KS_900100"] and not pack.tradable["buy"].loc[KR_IDX[50], "KS_900110"]
+    assert not pack.tradable["buy"].loc[KR_IDX[60], "KS_900110"] and pack.tradable["buy"].loc[KR_IDX[61], "KS_900110"]
     closed = [d for d in KR_US_IDX if d not in KR_IDX]
     assert closed and not pack.tradable["buy"].loc[closed].to_numpy().any()                  # 한국 휴장일은 못 사고판다
     assert 0 not in [j for d in KR_IDX[cut:cut + 40] for j in pack.candidates(d)]

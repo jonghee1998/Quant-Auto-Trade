@@ -126,6 +126,9 @@ def test_line_gap_120_and_life_60():
     g = line_bars(121, 30)
     g.halt(S - 30 - 60)                                                         # 달력으로 121, 거래된 날 수로 120
     assert hits(g) == [S]
+    ghost = line_bars(120, 40).halt(S - 25)
+    ghost.c[S - 25] = 200.0                                                     # 거래 없는 날의 종가가 선 위여도 넘은 것이 아님
+    assert hits(ghost) == [S]
     assert hits(line_bars(30, 30, h1=106.0, h2=106.0)) == []                    # 고가가 낮아지지 않으면 선 없음
     assert hits(line_bars(30, 30, h1=105.0, h2=106.0)) == []
 
@@ -173,6 +176,7 @@ def test_each_condition_blocks_signal():
     assert hits(ok(vol=1.5 * 96.0 / 99.0)) == []                                # ③ 거래대금이 정확히 1.5배(넘지 않음)
     assert hits(ok(vol=1.52 * 96.0 / 99.0)) == [S]
     assert hits(ok(vol=2.0), mult=3.0) == [] and hits(ok(vol=1.2), mult=1.0) == [S]     # 이웃(배수)도 같은 함수
+    assert hits(ok().bar(S - 1, c=0.0)) == []                                   # 전날 종가를 모르면 처음 넘은 날이라 할 수 없다
     broken = ok()
     broken.h[S] = 98.0                                                          # 신호일이 깨진 날
     assert hits(broken) == []
@@ -297,6 +301,12 @@ def test_leader_scores_use_latest_signal():
     sig[S + 20, 1] = True                                                       # 더 가까운 신호(그날 종가 98)가 기준이 된다
     assert set(BO.leader_scores(t, a["c"], sig, S + 40, [0, 1])) == {0, 1}
     assert BO.leader_scores(t, a["c"], t.hit, S + 40, []) == {}
+
+
+def test_high252_uses_close_on_broken_day():
+    t = table(Bars(IDX).bar(S - 100, c=150.0))                                  # 고가 96 < 종가 150인 깨진 날: 문턱이 낮아지지 않게 종가를 쓴다
+    assert t.high252[S, 0] == 150.0 and t.high252[S + 151, 0] == 150.0 and t.high252[S + 152, 0] == 96.0
+    assert np.isnan(t.high252[250, 0]) and t.high252[251, 0] == 96.0
 
 
 def test_short_or_empty_arrays():

@@ -100,7 +100,7 @@ class _Run:
         self.y = _Yield(cols, pack.div[cols].loc[W].to_numpy(dtype=float))
         self.yl = {i for i in range(len(W) - 1) if W[i].year != W[i + 1].year}
         self.gate = pack.gate
-        self.sig = table.hit & pack.cand
+        self.sig = table.hit
         self.row = {SPX: float(self.spx[0])}
         self.rt = float(self.rate[0])
         self.pos: list[_Pos] = []
@@ -521,7 +521,7 @@ def equal_hold_window(pack, start, end, *, costs: Costs5 | None = None, trace: l
                 continue
             plan["sells"].discard(a)
             over = acct.val(a, row, rt) * b.q.get(a, 0.0) - tw.get(a, 0.0) * acct.nav(row, rt)
-            if a in b.q and over > 0:
+            if a in b.q:                                                           # 막힌 동안 값이 내려 넘치지 않으면(over <= 0) sell이 아무것도 팔지 않는다
                 acct.sell(a, row, rt, d, amt=over if tw.get(a, 0.0) > 0 else None, no_fx=swap)
                 if a == SPX and not us:
                     plan["lag"] = i + 1                                            # SPX를 판 날에는 한국 주식을 사지 않는다
@@ -547,10 +547,11 @@ def equal_hold_window(pack, start, end, *, costs: Costs5 | None = None, trace: l
             break
         execute(i, row, rt)
         if d in rebal:
-            plan = {"tw": target(d), "due": i + 1, "lag": i + 1, "sells": None, "buys": None}
+            tw = target(d)
+            if plan is not None or len(tw) > 1 or set(b.q) != {SPX}:                 # 후보가 없고 이미 전부 SPX면 매매하지 않는다(그냥 보유와 같게)
+                plan = {"tw": tw, "due": i + 1, "lag": i + 1, "sells": None, "buys": None}
         if d in yl:
-            waits = [] if plan is None else ([{"amt": max(0.0, b.cash)}] if plan["buys"] is None else list(plan["buys"].values()))
-            acct.year_end(row, rt, d, waits)
+            acct.year_end(row, rt, d, [{"amt": max(0.0, b.cash)}])                 # 연말 거래일은 늘 결정일(새 계획은 실행 전)이라 남은 현금은 모두 대기 돈
     liq = acct.liquidation(row, float(rates[-1]), W[-1])
     if trace is not None:
         trace.extend(acct.hh.trades)

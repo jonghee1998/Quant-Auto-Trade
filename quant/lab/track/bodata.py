@@ -177,6 +177,12 @@ def _clean_rows(df: pd.DataFrame) -> pd.DataFrame:
     return x[x.index <= US_LAST]
 
 
+def _usable(x: pd.DataFrame) -> bool:
+    """가격 넷과 배율이 모두 유한한 양수이고 거래량을 아는 줄이 하나라도 있나. 없으면 그 종목은 '시세 없음'이 아니라 모름이다."""
+    v = x[list(PX_COLS)].to_numpy(dtype=float)
+    return bool((np.isfinite(v).all(axis=1) & (v[:, :-1] > 0).all(axis=1)).any())       # 거래량(마지막 열)은 0이어도 아는 값
+
+
 def _load_us(store, sample_n: int):
     """→ (종목 원자료 사전 | None, 못 읽은 것 목록)."""
     bad, spells, man, dv = [], None, None, []
@@ -228,10 +234,12 @@ def _load_us(store, sample_n: int):
                     why["줄 모자람"] += 1
                 else:
                     x = _clean_rows(f)
-                    if len(x):
-                        px[t] = x
-                    else:
+                    if not len(x):
                         why["2022년까지 줄 없음"] += 1
+                    elif not _usable(x):
+                        why["쓸 수 있는 값 없음"] += 1
+                    else:
+                        px[t] = x
             except Exception as e:  # noqa: BLE001
                 why[f"읽기 실패 {type(e).__name__}"] += 1
     bad += [f"미국 종목 시세 {n}건({k})" for k, n in sorted(why.items())]
@@ -307,7 +315,7 @@ def build_us(raw: dict) -> Pack:
             x[c][:, j] = f[c].to_numpy(dtype=float)
     row = np.isfinite(x["close"])
     with np.errstate(invalid="ignore", over="ignore"):
-        fac = np.where(np.isfinite(x["adj_factor"]) & (x["adj_factor"] > 0), x["adj_factor"], np.nan)
+        fac = x["adj_factor"]                                                        # 유한한 양수가 아니면 그날 값이 깨진 것이 된다(valid_bars·_carry가 거름)
         a = {k: x[c] * fac for k, c in (("o", "open"), ("h", "high"), ("l", "low"), ("c", "close"))}
         a["turn"] = x["close"] * x["volume"]
         a["traded"] = row & (x["volume"] > 0)
@@ -361,7 +369,7 @@ def build_kr(raw: dict, top_n: int = TOP_N) -> Pack:
         high, low = arr(p.high), arr(p.low)
         a = {"o": arr(p.open) * fac, "h": high * fac, "l": low * fac, "c": close * fac, "turn": arr(p.value), "traded": p.traded[codes].to_numpy(bool) & good}
         width = np.array([KR.limit_width(d) for d in cal]).reshape(-1, 1)
-        lock = a["traded"] & (high == low) & (arr(p.ret) <= -width)                  # 종일 하한가: 못 판다
+        lock = (high == low) & (arr(p.ret) <= -width)                  # 종일 하한가: 못 판다
     univ = np.zeros((T, N), dtype=bool)
     for i, j, cs in spans:
         univ[i:j, [at[c] for c in cs]] = True
@@ -407,18 +415,34 @@ def _load_kr(conn, store):
             bad.append(why)
     except Exception as e:  # noqa: BLE001
         bad.append(f"코스피200 읽기 실패({type(e).__name__})")
+    man = None
+    if not bad:
+        try:                                                       # 자료 버전용으로 한 번 더 읽는다 — 이 읽기의 실패도 모름
+            man = store.get_json("kr/px/manifest.json")
+            if not isinstance(man, dict) or not man:
+                bad.append("한국 주식 받은 목록(없거나 모양 틀림)")
+        except Exception as e:  # noqa: BLE001
+            bad.append(f"한국 주식 받은 목록(읽기 실패 {type(e).__name__})")
     if bad:
         return None, bad
-    return {"stock": stock, "k": k, "counts": {}, "dv": f"krpx:{_digest(store.get_json('kr/px/manifest.json'))}"}, []
+    return {"stock": stock, "k": k, "counts": {}, "dv": f"krpx:{_digest(man)}"}, []
 
 
 def load_raw(conn, store, market: str, *, sample_n: int = SAMPLE_N):
     """→ (원자료 | None, 못 읽은 것 목록). 목록이 하나라도 있으면 원자료는 None."""
     if market not in FIRST_YEAR:
         raise ValueError(f"market은 us·kr 중 하나: {market!r}")
-    com, bad = load_common(conn, store, market)
-    own, b = _load_us(store, sample_n) if market == "us" else _load_kr(conn, store)
-    bad = [*bad, *b]
+    com, own, bad = None, None, []
+    try:
+        com, b = load_common(conn, store, market)
+        bad += b
+    except Exception as e:  # noqa: BLE001 — 예상 못 한 모양·예외도 모름(종류만 적음)
+        bad.append(f"공통 자료 읽기 실패({type(e).__name__})")
+    try:
+        own, b = _load_us(store, sample_n) if market == "us" else _load_kr(conn, store)
+        bad += b
+    except Exception as e:  # noqa: BLE001
+        bad.append(f"종목 자료 읽기 실패({type(e).__name__})")
     return (None, bad) if bad else ({"market": market, "common": com, **own}, [])
 
 
