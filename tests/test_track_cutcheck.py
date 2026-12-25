@@ -361,6 +361,43 @@ def test_gap_target_exception_is_only_the_low(monkeypatch, market):
     assert not r["ok"] and {x.split()[2] for x in r["items"]} == {"P", "PB"} and "시가: 판 P 체결" in r["items"]
 
 
+# 종가만 고가·저가 밖인 날(cuthelp의 깨진… 종목): 구간 첫날부터 센 번호 · 종목 번호 · 판 P의 체결 단계 · 까닭 · 종가가 고가 위인가(아니면 저가 아래)
+OUT_DAYS = [(30, 15, DB.INTRA, BK.STOP, True), (29, 16, DB.INTRA, BK.STOP, False), (31, 17, DB.INTRA, BK.TARGET, True), (34, 17, DB.INTRA, BK.STOP, False),
+            (32, 18, DB.INTRA, BK.STOP, True), (32, 19, DB.OPEN, BK.TARGET, False)]
+
+
+def at_day(market, k):
+    return us(k) if market == "us" else kr(k)
+
+
+@MARKETS
+def test_days_with_close_outside_the_bar_pass(market):
+    """든 종목의 종가가 고가보다 높거나 저가보다 낮은 날: 장중 손절·목표·갭 목표가 정말 있고, 그날 G2가 통과한다."""
+    b, p = _tape(market)
+    assert {k for k, *_ in OUT_DAYS} == set(H.CLOSE_OUT)
+    for k, n, stage, why, above in OUT_DAYS:
+        d, j = at_day(market, k), p.codes.index(f"TEST{n:02d}" if market == "us" else f"9{n:03d}00")
+        i = p.pos(d)
+        assert (p.c[i, j] > p.h[i, j]) if above else (p.c[i, j] < p.l[i, j])
+        assert not p.live[i, j] and p.open_ok[i, j]
+        assert any(x.date == d and x.kind == "체결" and x.asset == p.cols[j] and (x.stage, x.value[-1]) == (stage, why) for x in b["판 P"]), (k, n)
+    for k in H.CLOSE_OUT:
+        passes(run_day(clean(market), at_day(market, k), "G2"))
+
+
+@MARKETS
+@pytest.mark.parametrize("name,k", [*(("_intraday", k) for k in H.CLOSE_OUT), ("_low_first", 32)])
+def test_broken_day_judged_with_the_close_is_caught(monkeypatch, market, name, k):
+    """장중 판단이나 갭 목표의 저가 확인을 종가까지 보는 live로 되돌리면 막힌다(앞날의 목표 도달이 달라지지 않게 그날만 되돌린다)."""
+    d, old = at_day(market, k), "self._bar_ok(t, x.j)"
+    new = f"(self.p.live[t, x.j] if self.p.cal[t] == pd.Timestamp('{d.date()}') else {old})"
+    rs = caught(monkeypatch, market, d, lambda: rewrite(monkeypatch, DB, DB._Run, name, (old, new)), "G2", want=["장중: 판 P 체결"])
+    items = {x for r in rs for x in r["items"]}
+    assert not any(x.startswith("시가") for x in items)
+    if name == "_low_first":                                                          # 그날 저가를 보는 판은 P·PB뿐
+        assert {x.split()[2] for x in items} <= {"P", "PB"}
+
+
 # ---------------------------------------------------------------- 비교 함수
 
 def test_tolerance_boundary():

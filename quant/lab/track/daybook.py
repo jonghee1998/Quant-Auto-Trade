@@ -2,7 +2,7 @@
 docs/LAB_FORECAST.md에 고정했다('2026-12-25 확정판(#816)'이 이긴다). 세금·비용·연말 정산·청산은 book._Acct 그대로(여기서 새로 정하지 않는다).
 
 - run_days: 판 P·PA·PB·H·S와 변형(Variant), 무작위 맞수(plan). equal_hold_window: 후보 고루 들기. leader_decide: W 판의 decide(book.run_window에 넣음).
-- 그 시각에 아는 값만: 시가 단계는 시가 묶음(AtOpen)만 받고 그날 고가·저가·종가를 보지 않는다(예외는 _low_first 하나). 미국의 그날 종가 전 일은 전 거래일 환율로 센다.
+- 그 시각에 아는 값만: 시가 단계는 시가 묶음(AtOpen)만 받고 그날 고가·저가·종가를 보지 않는다(예외는 _low_first 하나). 장중 단계는 그날 종가를 보지 않는다(깨진 날인지도 _bar_ok가 시가·고가·저가로만 정한다). 미국의 그날 종가 전 일은 전 거래일 환율로 센다.
 - 거래 없는 날(줄이 없거나 거래량 0)에는 사지도 팔지도 못하고 칸은 그대로 차지한다. 평가는 묶음의 mark_cut, 새 매수 한도에서 든 주식 값은 깎기 전(mark_full)으로 센다.
 - 하루에 든 종목(최대 10개)과 그날 신호만 본다(날마다 전체 종목 표를 만들지 않는다).
 - 결과의 trades·fills와 기록(trace)에는 자산 이름(asset)이 있다 — 메모리 안에서만 쓰고 공개 산출물에 옮기지 않는다.
@@ -228,10 +228,15 @@ class _Run:
         p = self.p
         return AtOpen(t, d, self.rt, p.o[t], p.open_ok[t], p.limit_open[t], p.limit_up_open[t], p.dead[t], p.mark_cut[max(t - 1, 0)])      # 첫날에는 든 종목이 없다
 
+    def _bar_ok(self, t, j) -> bool:
+        """장중 손절·목표를 판단하는 날인가: 거래됐고 시가·고가·저가가 유한한 양수이며 고가 >= 시가, 저가 <= 시가. 장중에는 그날 종가를 모르므로 종가까지 보는 Pack.live를 쓰지 않는다."""
+        p = self.p
+        return bool(p.traded[t, j] and BO.valid_bars(p.o[t, j], p.h[t, j], p.l[t, j], p.o[t, j]))      # 종가 자리에 시가를 넣어 시가·고가·저가만 본다
+
     def _low_first(self, x: _Pos, t) -> bool:
         """시가 단계에서 그날 저가를 보는 단 하나의 확인(#808 읽기: 시가가 목표 이상이어도 같은 날 저가가 손절선 이하면 손절). 목표에서 파는 판(P·PB)에만 쓴다.
-        실제로는 시가에 목표에서 먼저 팔리므로 전략에 불리한 쪽이다. 값이 깨진 날은 장중을 판단하지 않으므로 False."""
-        return bool(self.p.live[t, x.j]) and not BO._gt(float(self.p.l[t, x.j]), x.line(t))
+        실제로는 시가에 목표에서 먼저 팔리므로 전략에 불리한 쪽이다. 시가·고가·저가가 깨진 날은 장중을 판단하지 않으므로 False."""
+        return self._bar_ok(t, x.j) and not BO._gt(float(self.p.l[t, x.j]), x.line(t))
 
     def _hit(self, x: _Pos, price, t, d, rt) -> None:
         """목표에 닿음: 그 몫을 팔고 다음 날부터 매수가 손절선."""
@@ -264,10 +269,10 @@ class _Run:
                 self._hit(x, o, s.t, s.d, s.rate)
 
     def _intraday(self, t, d, rt) -> None:
-        """장중 손절·목표(오늘 시가에 산 것도). 값이 깨진 날과 전량 매도가 걸린 종목은 보지 않는다."""
+        """장중 손절·목표(오늘 시가에 산 것도). 시가·고가·저가가 깨진 날(_bar_ok)과 전량 매도가 걸린 종목은 보지 않는다."""
         p = self.p
         for x in list(self.pos):
-            if x.exit is not None or not p.live[t, x.j]:
+            if x.exit is not None or not self._bar_ok(t, x.j):
                 continue
             got = BO.day_fill(p.o[t, x.j], p.h[t, x.j], p.l[t, x.j], x.line(t), None if x.armed >= 0 else x.target)
             if got and got[0] == BO.STOP:
