@@ -8,7 +8,7 @@ import weakref
 import numpy as np
 import pandas as pd
 import pytest
-from bohelp import BO_WORDS, BO_YEARS, KR_LONG, Bars, BoStore, D, bo_pack, bo_raw, calm_walk
+from bohelp import BO_WORDS, BO_YEARS, KR_LONG, Bars, BoStore, Conn, D, bo_pack, bo_raw, calm_walk, post_bars, us_store
 from mixhelp import FakeConn
 
 from quant.lab.track import bodata as BD
@@ -163,6 +163,47 @@ def test_korea_tonight_us_value_is_caught(monkeypatch, name):
     _next_us(name, "tonight")(monkeypatch)
     s = shake(bo_pack("kr"))
     assert s["leaks"] > 0 and s["ok"] is False
+
+
+SELL_S = 800                                                                                  # 여덟 종목의 신호일 — 26일 뒤 종가가 상승 추세선을 깬다
+
+
+def _sell_near_signal(idx, seed, drift):
+    """추세선 이탈(신호 26일 뒤) 바로 앞날에 다른 종목의 신호가 나는 자료 — 매도 예약을 신호일 t에서 비교할 수 있다."""
+    if seed <= 8:
+        return post_bars(idx, SELL_S)
+    return Bars(idx).plant(SELL_S + (25 if seed <= 10 else 100)) if seed <= 11 else Bars(idx)
+
+
+@MARKETS
+def test_sell_decision_looking_ahead_is_caught(monkeypatch, market):
+    """추세선 매도 판단이 다음 날 종가를 보게 바꾼 코드: 매도 주문은 t 뒤에야 체결되므로 예약 자체를 비교해야 잡힌다."""
+    pack = bo_pack(market, make=_sell_near_signal, spy_ret=0.0004)
+    clean = shake(pack)
+    assert clean["ok"] is True and clean["leaks"] == 0
+
+    def ahead(self, t):
+        for x in self.pos:
+            if x.armed >= 0 and x.exit is None and BK.line_broken(self.p.c[t + 1, x.j], self.t.up[t, x.j]):
+                x.exit = "추세선"
+    monkeypatch.setattr(DB._Run, "_trend", ahead)
+    s = shake(pack)
+    assert s["leaks"] > 0 and s["ok"] is False
+
+
+@MARKETS
+def test_open_orders_are_recorded_until_t(market):
+    """t 종가에 걸려 있는 매도 주문(전량 매도 예약·내일의 손절선·목표)을 날마다 적는다."""
+    pack = bo_pack(market, make=_sell_near_signal, spy_ret=0.0004)
+    ctx = BX.Ctx(pack, BO_YEARS[market])
+    t = pack.cal[SELL_S + 26]
+    got = BG.book_until(pack, ctx.base(), "S", *ctx.bounds()[0], t)["open"]
+    assert max(r[0] for r in got) == t and min(r[0] for r in got) == pack.cal[SELL_S + 1]
+    of = lambda i: [r for r in got if r[0] == pack.cal[SELL_S + i] and r[1] == pack.cols[0]][0]  # noqa: E731
+    buy = float(pack.o[SELL_S + 1, 0])
+    assert of(26)[2] == "추세선" and of(25)[2] == ""
+    assert of(1)[3] == pytest.approx(float(pack.l[SELL_S, 0])) and of(1)[4] > buy                # 목표에 닿기 전: 신호일 저가와 2R
+    assert of(25)[3] == pytest.approx(buy) and np.isnan(of(25)[4])                               # 닿은 뒤(절반 매도 없는 판은 체결이 없음): 매수가 손절선, 목표 없음
 
 
 def test_same_when_pulled_fails(monkeypatch):
@@ -405,6 +446,23 @@ def test_gate_waits_when_data_cannot_be_read(tmp_path, monkeypatch):
         t = js["tests"][sid]
         assert t["pass"] is False and t["reasons"] and all(r.startswith(f"{TR.WAIT}: ") for r in t["reasons"]) and "gate_min" in t
     assert rc == 0 and not [w for w in BO_WORDS if w in "\n".join(said) + json.dumps(js, ensure_ascii=False)]
+
+
+def test_gate_output_has_no_names_when_stock_files_fail(tmp_path, monkeypatch):
+    """종목 파일 하나는 읽기 예외, 하나는 없음(실제 읽기 경로): 로그·gates.json·md에 종목 이름 없이 이유와 건수만 남는다."""
+    def tweak(st):
+        st.boom.add("prices/TEST02.parquet")
+        del st.frames["prices/TEST03.parquet"]
+    store, puts, said = us_store(3, tweak=tweak), {}, []
+    store.put_json = puts.__setitem__
+    monkeypatch.setattr(SP, "REGISTRY", {k: SP.REGISTRY[k] for k in BOTH})
+    assert G.run(Conn(), store, "sha", tmp_path, said.append, clock=Tick(0.01), code="CODE") == 0
+    assert "prices/TEST02.parquet" in store.asked and "prices/TEST03.parquet" in store.asked      # 이름이 샐 수 있는 길을 실제로 지났다
+    files = {p.name: p.read_text(encoding="utf-8") for p in tmp_path.iterdir()}
+    assert set(files) == {"track-gates.md", "track-gates.json"}
+    for text in ("\n".join(said), files["track-gates.md"], files["track-gates.json"], json.dumps(puts, ensure_ascii=False)):
+        assert "미국 종목 시세 1건(읽기 실패 RuntimeError)" in text and "미국 종목 시세 1건(파일 없음)" in text
+        assert not [w for w in BO_WORDS if w in text]
 
 
 def test_calm_walk_is_deterministic():

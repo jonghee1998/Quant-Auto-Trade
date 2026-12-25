@@ -229,11 +229,12 @@ class _Done(Exception):
 
 
 class _Trace(DB._Run):
-    """장부를 t까지만 돌리며 그날그날 정한 주문을 적는다."""
+    """장부를 t까지만 돌리며 그날그날 정한 매수 주문(asked)과 종가에 걸려 있는 매도 주문(open: 전량 매도 예약 이유·내일의 손절선·목표)을 적는다.
+    매도는 t 뒤에야 체결되므로 체결만 비교하면 t의 매도 판단이 다음 날 값을 봐도 드러나지 않는다."""
 
     def __init__(self, *a, stop, **k):
         super().__init__(*a, **k)
-        self.stop, self.asked = stop, []
+        self.stop, self.asked, self.open = stop, [], []
 
     def _judge(self, t):
         d = self.p.cal[t]
@@ -243,9 +244,13 @@ class _Trace(DB._Run):
         self.asked += [(d, self.p.cols[o["j"]], float(o["amt"]), float(o["ref"]), float(o["stop"])) for o in out]
         return out
 
+    def _trend(self, t):
+        super()._trend(t)
+        self.open += [(self.p.cal[t], x.col, x.exit or "", float(x.entry if x.armed >= 0 else x.stop), float("nan") if x.armed >= 0 else float(x.target)) for x in self.pos]
+
 
 def book_until(pack, table, name, a, z, t) -> dict:
-    """판 하나의 장부를 구간 (a, z)에서 t까지: 주문·체결 목록과 주식 체결 수. 한국은 t의 미국 체결(그날 밤)을 뺀다."""
+    """판 하나의 장부를 구간 (a, z)에서 t까지: 매수 주문·걸려 있는 매도 주문·체결 목록과 주식 체결 수. 한국은 t의 미국 체결(그날 밤)을 뺀다."""
     run = _Trace(pack, table, a, z, BK.PLATES[name], DB.Variant(), None, None, None, stop=t)
     try:
         run.run_us() if run.us else run.run_kr()
@@ -253,7 +258,7 @@ def book_until(pack, table, name, a, z, t) -> dict:
         pass
     tonight = lambda f: not run.us and f["date"] == t and (f["asset"] == R.SPX or f["why"] == "연말 세금")  # noqa: E731
     fills = [(f["date"], f["asset"], f["side"], f["why"], f["price"], f["qty"], f["krw"]) for f in run.fills if f["date"] <= t and not tonight(f)]
-    return {"asked": run.asked, "fills": fills, "stock": sum(1 for f in fills if f[1] != R.SPX)}
+    return {"asked": run.asked, "open": run.open, "fills": fills, "stock": sum(1 for f in fills if f[1] != R.SPX)}
 
 
 def _near(a, b) -> bool:
@@ -320,7 +325,7 @@ def shake(pack, ctx) -> dict:
         return {n: book_until(p, tab, n, *span[t], t) for n in SHAKE_PLATES}
 
     def same_books(x, y):
-        return all(_same_rows(x[n]["asked"], y[n]["asked"]) and _same_rows(x[n]["fills"], y[n]["fills"]) for n in SHAKE_PLATES)
+        return all(_same_rows(x[n][k], y[n][k]) for n in SHAKE_PLATES for k in ("asked", "open", "fills"))
     base = {t: books(pack, table, t) for t in days}
     for n in SHAKE_PLATES:
         out["stock_fills"][n] = sum(b[n]["stock"] for b in base.values())

@@ -26,6 +26,7 @@ from quant.lab.track import run as TR
 from quant.lab.track import spec as SP
 from quant.lab.track import tests_bo as TB
 from quant.lab.track import verdict as V
+from tests.test_track_conn import Net
 
 ROOT = Path(__file__).resolve().parents[1]
 IDS = {"us": "TK_RULE_10", "kr": "TK_RULE_11"}
@@ -181,6 +182,37 @@ def test_rule1_lock_does_not_block_rule10(packs, tmp_path):
     assert rc == 0 and conn.locks()[-1] == "TK_RULE_10_OOS_LOCK"
     from quant.kr import oneshot
     assert oneshot.taken(conn, "TK_RULE_1_OOS") == ["TK_RULE_1_OOS_LOCK", "TK_RULE_1_OOS_US_BOWL_M_rule"]      # 반대쪽도 막지 않는다
+
+
+def test_reopens_connection_after_every_long_step(packs, tmp_path, monkeypatch):
+    """자료 읽기·누적 시도 읽기·판 계산이 끝날 때마다 옛 연결이 끊겨도 잠금 1줄 + 장부 7줄이 새 연결로 남는다."""
+    net = Net(monkeypatch)
+    net.live.dead = True                                                                      # 관문을 확인하는 동안 이미 끊김
+    plate, prior = BX.plate, TR._prior_trials
+
+    def load(conn, store, market):
+        net.event("load")
+        assert conn is net.live and not conn.dead
+        net.live.dead = True
+        return packs[market, "losing"], []
+
+    def count(conn):
+        net.event("prior")
+        got = prior(conn)
+        net.live.dead = True
+        return got
+
+    def measure(ctx, name):
+        net.event("plate")
+        got = plate(ctx, name)
+        net.live.dead = True
+        return got
+    monkeypatch.setattr(BD, "load", load)
+    monkeypatch.setattr(TR, "_prior_trials", count)
+    monkeypatch.setattr(BX, "plate", measure)
+    rc = BX.run_oos(net.first, BoStore(gates_ok("TK_RULE_10")), SP.REGISTRY["TK_RULE_10"], "sha", "CODE", tmp_path, lambda s: None, years=BO_YEARS["us"], n_random=1)
+    assert rc == 0 and net.locks() == ["TK_RULE_10_OOS_LOCK"] and [r["strategy"] for r in net.results()] == [f"TK_RULE_10_OOS_{p}" for p in SEVEN]
+    assert net.events == ["fresh", "load", "fresh", "prior", "fresh", "lock"] + ["plate", "fresh", "row"] * 7
 
 
 def test_no_database_stops_before_measuring(packs, tmp_path, monkeypatch):
@@ -393,8 +425,9 @@ def test_budget_boundary(packs):
 
 
 @pytest.mark.parametrize("kind,rc0", [("losing", 0), ("winning", 0)])
-def test_budget_in_report_stage(packs, tmp_path, kind, rc0):
-    c, conn = Clock(), FakeConn()
+def test_budget_in_report_stage(packs, tmp_path, monkeypatch, kind, rc0):
+    c, conn, late, table = Clock(), FakeConn(), [], BK.table
+    monkeypatch.setattr(BK, "table", lambda *a, **k: late.append(c.t) or table(*a, **k))
 
     class Late(BoStore):
         def put_json(self, key, obj):
@@ -405,7 +438,7 @@ def test_budget_in_report_stage(packs, tmp_path, kind, rc0):
     assert rc == rc0 and last["status"] == first["status"] == (BX.US_LOST if kind == "losing" else "보류") and last["criteria"] == first["criteria"] and last["errors"] == {}
     assert set(last["report_errors"].values()) == {"TimeBudget"} and len(last["report_errors"]) == 5 + 1 + 6
     assert last["report_only"]["badges"] == [] and set(last["report_only"]["badges_unknown"]) == {BX.B_COST, BX.B_KNOB, BX.B_FEW, BX.B_LUCK}
-    assert len(conn.lines()) == 7
+    assert len(conn.lines()) == 7 and late == [0.0]                                           # 마감 뒤에는 이웃의 신호 표도 새로 만들지 않는다
 
 
 @pytest.mark.parametrize("before", [False, True])
@@ -446,6 +479,26 @@ def test_budget_while_measuring_plates(packs, tmp_path, monkeypatch):
     assert [r["strategy"][15:] for r in rows] == SEVEN and [r["metrics"]["error"] for r in rows] == [None, None] + ["TimeBudget"] * 5
     assert all(r["metrics"]["mean"] is None for r in rows[2:]) and all(r["metrics"]["mean"] is not None for r in rows[:2])
     assert rc == 3 and js["status"] == "측정 실패" and js["plates"]["S"]["error"] == "TimeBudget" and len(store.log) == 2
+
+
+@pytest.mark.parametrize("book,nth,done,calls", [("run_days", 1, 0, 1), ("run_days", 9, 4, 9), ("run_window", 1, 5, 1), ("run_window", 3, 6, 3)])
+def test_budget_inside_one_plate(packs, tmp_path, monkeypatch, book, nth, done, calls):
+    """판 하나의 첫 구간을 돈 뒤 160분이 지나면 그 판의 다음 구간을 돌지 않는다. done = 다 잰 판 수, calls = 장부를 부른 수."""
+    c, seen, mod = Clock(), [], {"run_days": DB, "run_window": B}[book]
+    real = getattr(mod, book)
+
+    def slow(*a, **k):
+        seen.append(1)
+        got = real(*a, **k)
+        c.t = OVER if len(seen) == nth else c.t
+        return got
+    monkeypatch.setattr(mod, book, slow)
+    rc, conn, store = run(packs["us", "winning"], tmp_path, clock=c)
+    rows, js = conn.lines(), saved(store)
+    assert len(seen) == calls and [r["strategy"][15:] for r in rows] == SEVEN
+    assert [r["metrics"]["error"] for r in rows] == [None] * done + ["TimeBudget"] * (7 - done)
+    assert all(r["metrics"]["mean"] is None and r["metrics"]["n_windows"] == 0 for r in rows[done:])
+    assert rc == 3 and js["status"] == "측정 실패" and set(js["errors"].values()) == {"TimeBudget"}
 
 
 def test_budget_after_representative_plate(packs, tmp_path, monkeypatch):

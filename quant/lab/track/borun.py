@@ -144,7 +144,6 @@ def harvest(ctx) -> dict:
 
 def random_means(ctx, runs, n: int) -> list[float]:
     """무작위 맞수 n개의 (연율 − S&P 보유 연율) 구간 평균. 씨앗 [808, 맞수 번호, 시작 해]. runs = 진짜 판(S)의 장부 결과."""
-    ctx.tick()
     if len(ctx.bounds()) != len(ctx.years) or set(runs) != set(ctx.years):
         raise ValueError("맞수 구간 모자람")
     out = []
@@ -435,8 +434,7 @@ def run_oos(conn, store, spec, sha, code, out, log, *, pack=None, years=None, n_
     for name, hypothesis in TB.PLATES.items():
         err = None
         try:
-            ctx.tick()
-            rows, run = plate(ctx, name)
+            rows, run = plate(ctx, name)                                      # 시간 마감은 구간마다 본다(day_rows·leader_rows)
             if len(rows) != len(years):
                 err = "Short"
             cells[name] = plate_summary(rows, run, n_trials)
