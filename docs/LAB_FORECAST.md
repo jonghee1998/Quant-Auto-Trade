@@ -474,6 +474,11 @@ gh workflow run lab-forecast.yml -f period=valid -f ids=C10,X04,...
 - **거래 하나의 셈**: 매수 한 번부터 전량이 없어질 때까지(구간 끝 청산·연말 세금용 비례 매도도 판 것). 손익(R) = 판 수량 비중으로 평균 낸 (판 값 − 산 값) ÷ R(비용 전 수정 가격). 원화 순손익 = 판 돈(비용·거래세 뺀 뒤, 연말 양도세 전) − 산 돈(비용 포함), 이긴 거래 = 원화 순손익 > 0. 보유일 = 산 날에서 마지막 매도 날까지 지난 그 시장 거래일 수(같은 날 팔면 0).
 - 가격 비교에는 상대 오차 10억분의 1을 둔다(배율을 곱해 생기는 끝자리 차이로 '같음'이 '넘음'이 되지 않게).
 
+### 코드 위치(TK_RULE_10·11, 2단계에서 연결)
+
+- 등록 `quant/lab/track/tests_bo.py`(판·가설·시작 해·조절값) · 신호 `breakout.py` · 장부 `daybook.py` · 자료 `bodata.py` · 관문 `bogates.py` · 확인 실행 `borun.py` · 통과 기준 `verdict.judge_bo`. `PLAN_ISSUE`는 808이고 앞 번호는 `quant/forecast/experiments.py`의 `TRACK_PLAN_ISSUES`에 있다.
+- 관문 항목·상태 문장·딱지·시간 마감은 `docs/LAB.md` '추세선 돌파 TK_RULE_10·11 등록·확인(#808 Step 2)', 실행 순서는 `docs/LAB_RUN.md`.
+
 ## 설계 S0 표 도구(quant/lab/s0.py)
 
 - **무엇**: 설계 Issue의 S0 표(LAB.md 규칙 6)를 수익 없이 계산한다. 쓰는 값은 칸의 년수·예상 TE·연 회전 비용·시도 수 N과 상한(c 또는 그릇 수)뿐이다. 평균 초과수익·사슬·승률은 읽지도 출력하지도 않는다. DB·R2·네트워크·환경변수도 읽지 않는다.
