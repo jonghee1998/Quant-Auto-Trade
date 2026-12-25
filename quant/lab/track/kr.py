@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 
 import numpy as np
@@ -268,45 +269,74 @@ def etf_flags(etf: dict, d) -> tuple[pd.Series, pd.Series]:
     return etf["buy_ok"].iloc[i], etf["sell_ok"].iloc[i]
 
 
-def kr_stock_load(conn, store):
-    """한국 주식(R2 kr/px 달 파일) → (자료 사전, 못 읽은 이름 목록). 상장폐지 종목도 들어 있다(그 날까지 줄이 있음).
-    자료 사전: panel(quant.kr.panel.Panel: 거래정지는 거래량 0, 상하한가 표시용 high·low) · ret(상장 뒤 빈 날 0, 폐지 뒤 마지막 값 그대로)."""
+def kr_stock_read(conn, store):
+    """한국 주식 긴 표 읽기(R2 kr/px 달 파일, 2025-06-30까지) → (긴 표, 못 읽은 이름 목록). 목록이 있으면 표는 None. conn은 쓰지 않는다."""
     from quant.kr import panel as P
     try:
         man = store.get_json("kr/px/manifest.json", {}) or {}
         months = sorted(k for k in man if isinstance(k, str) and len(k) == 7)
     except Exception as e:  # noqa: BLE001
-        return {}, [f"한국 주식 목록 읽기 실패({type(e).__name__})"]
+        return None, [f"한국 주식 목록 읽기 실패({type(e).__name__})"]
     try:
         months = [m for m in months if pd.Timestamp(m + "-01") <= R.LAST]
     except Exception:  # noqa: BLE001
-        return {}, ["한국 주식 달 목록 형식 오류"]
+        return None, ["한국 주식 달 목록 형식 오류"]
     if not months:
-        return {}, ["한국 주식 달 목록 없음"]
+        return None, ["한국 주식 달 목록 없음"]
     full = [str(p) for p in pd.period_range(months[0], months[-1], freq="M")]
     gaps = [m for m in full if m not in set(months)]
     if gaps:
-        return {}, [f"kr/px/{m}.parquet 목록에 없음" for m in gaps]          # 가운데 달이 빠지면 앞 달 종목이 후보로 새지 않게 통째로 못 읽음
+        return None, [f"kr/px/{m}.parquet 목록에 없음" for m in gaps]        # 가운데 달이 빠지면 앞 달 종목이 후보로 새지 않게 통째로 못 읽음
     try:
         px = P.load_prices(store, months, strict=True)
     except RuntimeError as e:
-        return {}, [str(e)]                                    # 메시지에는 달 파일 이름만 있다
+        return None, [str(e)]                                  # 메시지에는 달 파일 이름만 있다
     except Exception as e:  # noqa: BLE001
-        return {}, [f"한국 주식 읽기 실패({type(e).__name__})"]
+        return None, [f"한국 주식 읽기 실패({type(e).__name__})"]
     need = {"date", "code", "name", "market", "ret", "close", "value", "mcap"}
     if not need <= set(px.columns):
-        return {}, ["한국 주식 열 부족"]
+        return None, ["한국 주식 열 부족"]
     px = px[px["date"] <= R.LAST]
     if not len(px):
-        return {}, ["한국 주식 2025-06-30까지 자료 없음"]
+        return None, ["한국 주식 2025-06-30까지 자료 없음"]
+    if not px["market"].isin(P.MARKETS).any():
+        return None, ["한국 주식 시장 줄 없음"]
+    return px, []
+
+
+def _on_calendar(p, cal):
+    """Panel의 날짜 표를 달력 cal에 맞춘다: 없는 날은 NaN·False, 시총·지수는 앞 값을 잇는다."""
+    def fit(name, t):
+        if name in ("mcap", "adj"):
+            return t.reindex(t.index.union(cal)).ffill().reindex(cal)
+        return t.reindex(cal, fill_value=False) if name in ("traded", "listed") else t.reindex(cal)
+    tabs = {f.name: getattr(p, f.name) for f in dataclasses.fields(p)}
+    return dataclasses.replace(p, dates=cal, **{k: fit(k, t) for k, t in tabs.items() if isinstance(t, pd.DataFrame)})
+
+
+def kr_stock_make(px, cal=None, extra=False):
+    """긴 표 → 자료 사전: panel(quant.kr.panel.Panel: 거래정지는 거래량 0, 상하한가 표시용 high·low) · ret(상장 뒤 빈 날 0, 폐지 뒤 마지막 값 그대로) · dates · name.
+    cal을 주면 표를 모두 그 달력에 맞춘다(줄이 지워져도 거래일이 줄지 않게). extra=True면 chg(전일 대비)와 raw_mcap(앞 값으로 채우지 않은 그날 시총) 표를 더 준다."""
+    from quant.kr import panel as P
     p = P.Panel.build(px, traded_by="volume")
-    if not len(p.dates):
-        return {}, ["한국 주식 시장 줄 없음"]
+    if cal is not None:
+        p = _on_calendar(p, pd.DatetimeIndex(cal))
     ret = fill_life(p.ret.astype(float).where(p.listed), p.listed)
     # 날짜×코드 이름표(앞으로 채움): 보통주 판정을 결정일까지의 이름으로 한다(Panel.common은 마지막 이름이라 미래 값이 섞임)
     nm = px.drop_duplicates(["date", "code"], keep="last").pivot(index="date", columns="code", values="name")
     nm = nm.reindex(index=p.dates.union(nm.index)).sort_index().ffill().reindex(index=p.dates, columns=p.codes)
-    return {"panel": p, "ret": ret, "dates": p.dates, "name": nm}, []
+    out = {"panel": p, "ret": ret, "dates": p.dates, "name": nm}
+    if extra:
+        own = px[px["market"].isin(P.MARKETS)].drop_duplicates(["date", "code"])          # Panel.build가 고르는 줄과 같다
+        for k, c in (("chg", "chg"), ("raw_mcap", "mcap")):
+            out[k] = own.pivot(index="date", columns="code", values=c).reindex(index=p.dates, columns=p.codes)
+    return out
+
+
+def kr_stock_load(conn, store):
+    """한국 주식(R2 kr/px 달 파일) → (자료 사전, 못 읽은 이름 목록). 상장폐지 종목도 들어 있다(그 날까지 줄이 있음). 자료 사전은 kr_stock_make."""
+    px, bad = kr_stock_read(conn, store)
+    return ({}, bad) if bad else (kr_stock_make(px), [])
 
 
 def kr_load(conn, store):

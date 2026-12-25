@@ -7,7 +7,6 @@ import pandas as pd
 
 from quant import market_calendar as mc
 from quant.dl import members as M
-from quant.kr import panel as P
 from quant.lab.household import Costs5
 from quant.lab.track import rules as R
 
@@ -115,12 +114,20 @@ def arrays(bars):
 
 # ---------------------------------------------------------------- 묶음 원자료
 
+def shiller_of(idx, div):
+    """일 배당률(상수·시리즈)이 나오도록 하는 실러 월 값: 그달 거래일 수를 곱해 세 달 앞 달에 둔다."""
+    d = div if isinstance(div, pd.Series) else pd.Series(float(div), index=idx)
+    g = d.groupby(idx.to_period("M"))
+    s = g.mean() * g.size()
+    return pd.Series(s.to_numpy(dtype=float), index=(s.index - 3).to_timestamp())
+
+
 def common(idx, spy_ret=None, ratio=None, fx=1000.0, div=0.0):
-    """공통 원자료: SPY 일 수익·원/달러·실러 배당률·SPY 시가 ÷ 종가."""
+    """공통 원자료: SPY 일 수익·원/달러·실러 월 배당률(div = 바라는 일 배당률)·SPY 시가 ÷ 종가."""
     ser = lambda x, base: base.copy() if x is None else (x if isinstance(x, pd.Series) else pd.Series(float(x), index=idx))  # noqa: E731
     r = ser(spy_ret, pd.Series(0.0, index=idx)).copy()
     r.iloc[0] = np.nan
-    return {"spx": r, "fx": ser(fx, pd.Series(1000.0, index=idx)), "div": ser(div, pd.Series(0.0, index=idx)),
+    return {"spx": r, "fx": ser(fx, pd.Series(1000.0, index=idx)), "shiller": shiller_of(idx, div),
             "spx_open": ser(ratio, pd.Series(1.0, index=idx)), "dv": "가짜자료"}
 
 
@@ -131,29 +138,23 @@ def us_raw(bars: dict, *, spells=None, idx=US_IDX, **kw):
 
 
 def kr_long(bars: dict, mcap=None, tweak=None):
-    """코드 → Bars를 한국 원자료 긴 표로. ret = 종가 등락률(거래정지 0)."""
+    """코드 → Bars를 한국 원자료 긴 표로. ret = 종가 등락률(거래정지 0), chg = 종가 − 기준가, shares = 1000. Bars에 ret·chg·shares·cap 배열을 달면 그 값을 쓴다."""
     parts = []
     for i, (code, b) in enumerate(bars.items()):
         ret = np.r_[0.0, b.c[1:] / b.c[:-1] - 1.0]
         ret = getattr(b, "ret", ret)
-        mc_ = (mcap or {}).get(code, 1000.0 - i)
+        mc_ = getattr(b, "cap", (mcap or {}).get(code, 1000.0 - i))
         parts.append(pd.DataFrame({"date": b.idx, "code": code, "name": f"가짜종목{chr(65 + i % 26)}", "market": "KOSPI", "ret": ret, "open": b.o, "high": b.h,
-                                   "low": b.l, "close": b.c, "volume": b.v, "value": b.c * b.v, "mcap": mc_})[b.row])
+                                   "low": b.l, "close": b.c, "chg": getattr(b, "chg", b.c - b.c / (1.0 + ret)), "volume": b.v, "value": b.c * b.v,
+                                   "shares": getattr(b, "shares", 1000.0), "mcap": mc_})[b.row])
     df = pd.concat(parts, ignore_index=True)
     return tweak(df) if tweak else df
-
-
-def kr_stock(df):
-    p = P.Panel.build(df, traded_by="volume")
-    from quant.lab.track.kr import fill_life
-    nm = df.pivot(index="date", columns="code", values="name").ffill().reindex(index=p.dates, columns=p.codes)
-    return {"panel": p, "ret": fill_life(p.ret.astype(float).where(p.listed), p.listed), "dates": p.dates, "name": nm}
 
 
 def kr_raw(bars: dict, *, k=None, idx=KR_US_IDX, mcap=None, tweak=None, **kw):
     cal = next(iter(bars.values())).idx
     lvl = pd.Series(100.0, index=cal) if k is None else k
-    return {"market": "kr", "common": common(idx, **kw), "stock": kr_stock(kr_long(bars, mcap, tweak)), "k": lvl, "counts": {}, "dv": "가짜자료"}
+    return {"market": "kr", "common": common(idx, **kw), "kr_px": kr_long(bars, mcap, tweak), "kr_cal": cal, "k": lvl, "counts": {}, "dv": "가짜자료"}
 
 
 def up(idx, r=0.0005):
@@ -196,7 +197,8 @@ class Store:
 class Conn:
     """DB 흉내: SPY 수정 종가·SPY 시가·원/달러만 답하고 나머지 질의는 실패시킨다. sqls에 (질의, 인자)를 남긴다."""
 
-    def __init__(self, idx=LOAD_IDX, *, spy_open=True, open_gap=None, fx_until=None, spy_rows=None):
+    def __init__(self, idx=LOAD_IDX, *, spy_open=True, open_gap=None, fx_until=None, spy_rows=None, fx_bump=None, open_bump=None):
+        self.fx_bump, self.open_bump = (None if x is None else D(x) for x in (fx_bump, open_bump))         # 그날 값만 1% 바꿈
         self.idx, self.spy_open, self.open_gap, self.fx_until, self.spy_rows, self.sqls = idx, spy_open, open_gap, fx_until, spy_rows, []
 
     def cursor(self):
@@ -219,10 +221,10 @@ class _Cur:
         px = 100.0 * np.cumprod(np.full(len(db.idx), 1.0002))
         if "macro_series" in s:
             days = db.idx if db.fx_until is None else db.idx[db.idx <= D(db.fx_until)]
-            self.rows = [(d.date(), 1000.0) for d in days]
+            self.rows = [(d.date(), 1010.0 if d == db.fx_bump else 1000.0) for d in days]
         elif "prices_daily" in s and "p.open" in s:
             gap = None if db.open_gap is None else D(db.open_gap)
-            self.rows = [] if not db.spy_open else [(d.date(), None if d == gap else float(x) * 0.999, float(x)) for d, x in zip(db.idx, px)]
+            self.rows = [] if not db.spy_open else [(d.date(), None if d == gap else float(x) * (0.989 if d == db.open_bump else 0.999), float(x)) for d, x in zip(db.idx, px)]
         elif "prices_daily" in s:
             self.rows = [("SPY", d.date(), float(x)) for d, x in zip(db.idx, px)] if db.spy_rows is None else db.spy_rows
         else:
