@@ -524,6 +524,9 @@ def run_oos(conn, store, spec, sha, code, out, log, *, bundle=None, years=None, 
     if not TR._gate_ok(store, spec, log, code):
         TR._write(out, f"track-{sid}-oos", f"# {sid} 확인\n\n관문 미통과 — 잠그지 않음, 돌리지 않음\n", {"id": sid, "status": "관문 미통과", "pass": False})
         return 0
+    if not TR._cut_ok(store, spec, log, code):
+        TR._write(out, f"track-{sid}-oos", f"# {sid} 확인\n\n{TR.NO_CUT} — 잠그지 않음, 돌리지 않음\n", {"id": sid, "status": TR.NO_CUT, "pass": False})
+        return 0
     conn = TR._reopen(conn, log)
     if bundle is None:
         bundle, us_wait, kr_wait = MD.build_bundle(conn, store, spec, need_etf=info.main.kr_etf == "all", need_stock=info.main.stock)

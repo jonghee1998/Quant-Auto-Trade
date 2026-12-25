@@ -1,4 +1,4 @@
-"""추세선 돌파(Fable 설계 #808, 확정판 #816) 자료 묶음: 읽기(load_raw = 가공 전 자료와 달력)와 묶음 만들기(build, 순수 함수)를 나눠 둔다(관문의 흔들기는 가공 전 자료를 바꿔 다시 만든다).
+"""추세선 돌파(Fable 설계 #808, 확정판 #816) 자료 묶음: 읽기(load_raw = 가공 전 자료와 달력)와 묶음 만들기(build, 순수 함수)를 나눠 둔다(누수 관문 cutcheck는 가공 전 자료를 바꿔 다시 만든다).
 
 - 미국(TK_RULE_10): R2 prices/<기호>.parquet·members.csv·manifest.json(R2 클래스가 앞에 'dl/'을 붙인다), 2022-12-31까지. 한국(TK_RULE_11): R2 kr/px(kr.kr_stock_read)·
   코스피200(kr._k_levels). 공통: 켄 프렌치 달력·실러 배당·원/달러·SPY(data.load), SPY 시가(질의 하나). 종목 시세는 DB에서 읽지 않는다.
@@ -41,7 +41,6 @@ ID_MASK = {"WEN": "2008-09-30", "LSI": "2014-05-31", "AGN": "2015-03-31"}      #
 SHILLER_LAG = 3                                        # 그달에 쓰는 SPX 배당수익률 = 세 달 전 달의 실러 값
 SHARE_JUMP = 0.10                                      # 재개 뒤 GONE_DAYS 안에 주식수가 이보다 크게 바뀌면 건수(진단만)
 MONTH_DROP = 0.20                                      # 달별 종목 수가 앞 달보다 이보다 크게 준 달을 센다
-REUSE_DAYS = 365                                       # (옛 이름, 관문의 흔들기만 씀) 같은 기호의 지수 구간 사이가 이보다 길면 다른 회사일 수 있다
 DIV_MAX = 0.05                                         # 하루 배율 변화가 이보다 크면 분할로 본다
 TOP_N = 200                                            # 한국 후보: 시가총액 상위
 FIRST_YEAR = {"us": 2003, "kr": 2011}                  # 첫 시작 해 — 시장 필터(200거래일)를 위해 그 앞 해부터 SPX 값이 다 있어야 한다
@@ -331,24 +330,6 @@ def _load_us(store, sample_n: int):
 
 # ---------------------------------------------------------------- 묶음 만들기(순수)
 
-def reused(spells) -> set:
-    """(옛 이름) 지수 구간 사이가 365일을 넘게 떨어진 기호. build_us는 쓰지 않는다 — 관문의 흔들기만 쓴다(4단계가 지운다)."""
-    by, out = {}, set()
-    for s in spells:
-        by.setdefault(s.ticker, []).append(s)
-    for t, ss in by.items():
-        ss = sorted(ss, key=lambda s: s.start)
-        for a, b in zip(ss, ss[1:]):
-            if a.end is not None and (pd.Timestamp(b.start) - pd.Timestamp(a.end)).days > REUSE_DAYS:
-                out.add(t)
-    return out
-
-
-def stock_of(raw: dict) -> dict:
-    """한국 자료 사전: raw에 'stock'이 있으면(옛 흔들기가 바꾼 표) 그것, 없으면 긴 표에서 새로 만든다(4단계가 지운다)."""
-    return raw["stock"] if "stock" in raw else KR.kr_stock_make(raw["kr_px"], raw["kr_cal"], extra=True)
-
-
 def _cut_of(market: str, cut) -> float:
     x = CUT[market] if cut is None else float(cut)
     if not 0.0 <= x < 1.0:                                                           # NaN도 여기서 걸린다
@@ -534,7 +515,7 @@ def build_us(raw: dict, cut=None) -> Pack:
 
 def build_kr(raw: dict, top_n: int = TOP_N, cut=None) -> Pack:
     """한국 원자료 → 묶음. 후보 = 직전 달 마지막 한국 거래일의 시가총액 상위 top_n 보통주(FE.stock_candidates, 상장폐지 종목 포함). 거래일은 긴 표가 아니라 kr_cal이 정한다."""
-    cut, stock = _cut_of("kr", cut), stock_of(raw)
+    cut, stock = _cut_of("kr", cut), KR.kr_stock_make(raw["kr_px"], raw["kr_cal"], extra=True)
     p, cal = stock["panel"], stock["panel"].dates
     memo: dict[int, list] = {}
 

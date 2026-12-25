@@ -368,7 +368,7 @@ def test_gates_reopen_per_test_and_isolate_failure(monkeypatch, tmp_path, net):
     assert [t[i]["pass"] for i in ids] == [True] * 3 and net.calls == 3
     net.calls, net.fail, logs = 0, {2, 3, 4}, []                   # 둘째 테스트의 다시 열기만 끝까지 실패
     t = gates(logs, rc=3)
-    assert t["TK_RULE_2"] == {"pass": False, "reasons": ["관문 오류(FakeLost)"]}
+    assert (t["TK_RULE_2"]["pass"], t["TK_RULE_2"]["reasons"]) == (False, ["관문 오류(FakeLost)"])
     assert t[RULE]["pass"] is True and t["TK_RULE_3"]["pass"] is True
     assert_clean(logs)
     net.fail, net.passthrough, net.live = set(), True, Conn(net)     # 다시 열지 않으면 둘째부터 거짓 자료 대기

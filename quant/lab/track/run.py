@@ -40,6 +40,7 @@ WAIT = "자료 대기"
 CALC_ERROR = 3              # 종료 코드: 결과는 저장했지만 이번에 잰 판(관문은 테스트)에 계산 오류가 있거나(규칙 8 (23)) 확인이 '측정 실패'다(규칙 8 (25))
 PASSED, LOST, UNMEASURED = "통과", "탈락", "측정 실패"      # 확인 결과의 상태(oos_status)
 OOS_LABEL = {"": "미국 그릇 판", "etf": "미국 ETF 판", "kr": "한국"}      # 확인의 예측 저장 꼬리표 → 보여 줄 이름
+NO_CUT = "관문 미통과(누수 관문)"      # 확인이 누수 관문(_cut_ok)에서 멈췄을 때의 상태
 RETRY_WAITS = (5, 15)       # 연결 다시 열기·결과 저장: 실패하면 이 초만큼 쉬고 다시(모두 3번)
 
 
@@ -388,6 +389,21 @@ def _gate_ok(store, spec, log, code) -> bool:
         ok = False
     if not ok:
         log(f"{spec.id}: 관문 미통과(gates.json 없음·코드 지문 다름 포함) → 실행 안 함, 기록 없음")
+    return ok
+
+
+def _cut_ok(store, spec, log, code) -> bool:
+    """확인(oos)만 보는 누수 관문(cutcheck): gates.json의 이 테스트에 cut.ok가 정확히 True이고, cut.ver가 지금 VERSION이며, 관문이 잰 코드 지문이 지금 코드와 같을 때만 True.
+    gated가 False인 테스트도 예외가 아니다. 없음·읽기 예외·형식 오류는 모름 → False. 탐색은 보지 않는다."""
+    from quant.lab.track import cutcheck as CC
+    try:
+        js = store.get_json("lab/track/gates.json", None)
+        cut = js["tests"][spec.id]["cut"]
+        ok = cut["ok"] is True and type(cut["ver"]) is int and cut["ver"] == CC.VERSION and isinstance(code, str) and bool(code) and js["sha"] == code
+    except Exception:  # noqa: BLE001
+        ok = False
+    if not ok:
+        log(f"{spec.id}: {NO_CUT}(기록 없음·검사 안 됨·코드 지문이나 검사 버전 다름 포함) → 잠그지 않음, 돌리지 않음, 기록 없음")
     return ok
 
 
@@ -906,6 +922,9 @@ def _oos(conn, store, spec, sha, code, out, log) -> int:
     from quant.kr import oneshot
     if not _gate_ok(store, spec, log, code):
         _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n관문 미통과 — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": "관문 미통과", "pass": False})
+        return 0
+    if not _cut_ok(store, spec, log, code):
+        _write(out, f"track-{spec.id}-oos", f"# {spec.id} 확인\n\n{NO_CUT} — 잠그지 않음, 돌리지 않음\n", {"id": spec.id, "status": NO_CUT, "pass": False})
         return 0
     cells = _promising_cells(store, spec)
     if not cells:

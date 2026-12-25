@@ -1,6 +1,6 @@
 """추세선 돌파(Fable 설계 #808) 확인 실행(TK_RULE_10·11): 탐색 없이 '확인' 한 번뿐(잠금 '<id>_OOS' 1회, 장부 period 'oos_mix', id마다 판 7줄).
 
-흐름: 관문·맞수 수 확인 → 자료 읽기와 잠그기 전 점검(bogates.data_items) → 누적 시도 읽기 → 잠금 → 판 7개(잰 때마다 장부 한 줄) → 고루 들기·세금 중립·무작위 맞수 →
+흐름: 관문·누수 관문(run._cut_ok)·맞수 수 확인 → 자료 읽기와 잠그기 전 점검(bogates.data_items) → 누적 시도 읽기 → 잠금 → 판 7개(잰 때마다 장부 한 줄) → 고루 들기·세금 중립·무작위 맞수 →
 대표 판 S로 판정(verdict.judge_bo) → oos.json·md 저장 → 이웃·보고만 판·딱지 → 다시 저장.
 모름(읽기 실패·구간 모자람·계산 오류·시간 마감)은 통과가 아니다. json의 pass는 늘 False — 넷 다 충족해도 자동 통과가 없고 읽기 문장(status)만 남긴다.
 시작부터 160분이 넘으면 남은 계산은 'TimeBudget' 오류로 두고 저장한다(작업 제한 180분에 강제로 끊겨 결과가 사라지지 않게).
@@ -388,8 +388,8 @@ def gate_random(store, sid):
     return n if isinstance(n, int) and not isinstance(n, bool) and n in N_RANDOM_OK else None
 
 
-def _stop(out, sid, why) -> int:
-    TR._write(out, f"track-{sid}-oos", f"# {sid} 확인\n\n관문 미통과 — {why}, 잠그지 않음, 돌리지 않음\n", {"id": sid, "status": "관문 미통과", "pass": False})
+def _stop(out, sid, why, status="관문 미통과") -> int:
+    TR._write(out, f"track-{sid}-oos", f"# {sid} 확인\n\n{status} — {why}, 잠그지 않음, 돌리지 않음\n", {"id": sid, "status": status, "pass": False})
     return 0
 
 
@@ -413,6 +413,8 @@ def run_oos(conn, store, spec, sha, code, out, log, *, pack=None, years=None, n_
     start, sid, info = clock(), spec.id, TB.BO[spec.id]
     if not TR._gate_ok(store, spec, log, code):
         return _stop(out, sid, "관문 결과 없음·실패·코드 지문 다름")
+    if not TR._cut_ok(store, spec, log, code):
+        return _stop(out, sid, "누수 검사를 통과한 기록이 없음", TR.NO_CUT)
     n_gate = gate_random(store, sid)
     if n_gate is None:
         log(f"{sid}: 관문이 정한 무작위 맞수 수를 모름 → 잠그지 않음, 기록 없음")
