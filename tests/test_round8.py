@@ -32,7 +32,7 @@ def synth(n=1800, seed=3, codes=("SPY", "QQQ", "SHY")):
 
 
 def test_plan_and_trial_count():
-    assert PLAN_ISSUE == 701      # 지금은 통합 바구니(설계 #701)가 이 계획 번호를 쓴다(그 전 21차는 #556)
+    assert PLAN_ISSUE == 808      # 지금은 추세선 돌파(설계 #808)가 이 계획 번호를 쓴다(그 전 통합 바구니는 #701, 21차는 #556)
     assert R.N_COMBOS == 68 and R.PREV_TRIALS8 + R.N_COMBOS + 3 + 17 + 3 + R.RERUN_TRIALS8 == R.N_TRIALS8 == 205
     assert len({c["name"] for s in R.ROUND8 for c in s.combos}) == sum(len(s.combos) for s in R.ROUND8)   # 조합 이름이 겹치지 않는다
 
