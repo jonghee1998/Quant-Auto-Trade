@@ -1,9 +1,11 @@
 """추세선 돌파(#808) 시험 도우미: 합성 시세·가짜 저장소·가짜 연결. 인터넷·DB 없음(종목 기호·이름은 모두 가짜: TEST01·가짜종목A)."""
+import copy
 import json
 from datetime import date
 
 import numpy as np
 import pandas as pd
+from mixhelp import FakeConn, FakeCur
 
 from quant import market_calendar as mc
 from quant.dl import members as M
@@ -344,27 +346,137 @@ def bo_pack(market="us", **kw):
 
 
 class BoStore:
-    """R2 흉내: 관문 결과(gates.json)를 돌려주고, 저장한 것은 puts에 차례로는 log에 남긴다."""
+    """R2 흉내: 관문 결과(gates.json)를 돌려주고, 저장한 것은 puts에 차례로는 log에 남긴다. calls = 모든 읽기·복사·저장의 (일, 이름) 기록. old = 처음부터 있던 파일(첫 실행의 결과 등)."""
 
-    def __init__(self, gates=None, boom=(), fail_put=()):
+    def __init__(self, gates=None, boom=(), fail_put=(), old=None, fail_copy=None):
         self.gates, self.boom, self.fail_put, self.puts, self.log = gates, set(boom), set(fail_put), {}, []
+        self.old, self.fail_copy, self.calls = dict(old or {}), fail_copy, []
+
+    def _has(self, key):
+        return self.puts if key in self.puts else self.old if key in self.old else None
 
     def get_json(self, key, default=None):
+        self.calls.append(("get_json", key))
         if key in self.boom:
             raise RuntimeError("읽기 실패(가짜)")
-        return self.gates if key == "lab/track/gates.json" else self.puts.get(key, default)
+        if key == "lab/track/gates.json":
+            return self.gates
+        return self._has(key)[key] if self._has(key) is not None else default
 
     def get(self, key):
+        self.calls.append(("get", key))
         return None
 
     def get_frame(self, key):
+        self.calls.append(("get_frame", key))
         return None
 
+    def exists(self, key):
+        self.calls.append(("exists", key))
+        return self._has(key) is not None
+
+    def copy(self, key, new):
+        self.calls.append(("copy", key))
+        if self.fail_copy is not None:
+            raise self.fail_copy
+        if self._has(key) is None:
+            return False
+        self.old[new] = json.loads(json.dumps(self._has(key)[key]))
+        return True
+
+    def did(self, what):
+        return [k for w, k in self.calls if w == what]
+
     def put_json(self, key, obj):
+        self.calls.append(("put_json", key))
         if key in self.fail_put:
             raise OSError("저장 실패(가짜)")
         self.puts[key] = json.loads(json.dumps(obj))
         self.log.append((key, self.puts[key]))
+
+
+PLATES7 = ("P", "PA", "PB", "H", "S", "W_M", "W_Q")
+PERIOD_DEF = "CHECK ((period = ANY (ARRAY['oos'::text, 'oos_us'::text, 'oos_mix'::text])))"
+
+
+def ledger_row(strategy, *, period="oos_mix", final=False, **metrics):
+    return {"strategy": strategy, "params": {}, "period": period, "metrics": metrics, "final": final}
+
+
+def first_run(*ids):
+    """무효가 된 첫 실행의 장부: id마다 잠금 1줄 + 판 7줄(값은 가짜)."""
+    return [r for i in ids for r in (ledger_row(f"{i}_OOS_LOCK", locked=True), *(ledger_row(f"{i}_OOS_{p}", mean=0.5, n_windows=2, error=None) for p in PLATES7))]
+
+
+class BoSql:
+    """커서에 섞는 것: 확인 실행기의 준비 점검·무효 표시·누적 시도 문장. 문장의 이름·조건·표시 글자를 읽어 그대로 따른다. db.said에 한 일을 남긴다."""
+    rowcount = -1
+
+    def execute(self, sql, params=None):
+        s, db = " ".join(sql.split()), self.db
+        what = ("제약" if "pg_constraint" in s else "권한" if "has_table_privilege" in s else "옛 줄" if "group by strategy" in s
+                else "표시" if s.startswith("update experiments") else "누적" if "strategy <> all(%s)" in s else None)
+        if what is None:
+            return super().execute(sql, params)
+        db.said.append(what)
+        if what in db.fail:
+            raise db.fail[what]
+        if what == "제약":
+            self.rows = [(d,) for d in db.defs]
+        elif what == "권한":
+            assert "'insert'" in s and "'update'" in s
+            self.rows = [tuple(db.grants)]
+        elif what == "옛 줄":
+            assert "metrics" not in s                                    # 옛 줄의 값은 고르지 않는다
+            mine = [r for r in db.rows if r["strategy"] in params[0]]
+            self.rows = [(n, sum(r["strategy"] == n for r in mine), sum(r["strategy"] == n and r["period"] == "oos_mix" and not r["final"] for r in mine))
+                         for n in sorted({r["strategy"] for r in mine})]
+        elif what == "누적":
+            assert "not final" in s and "'%%!_LOCK'" in s
+            self.rows = [(sum(1 for r in db.rows if not r["final"] and not r["strategy"].endswith("_LOCK") and r["strategy"] not in params[0]),)]
+        else:
+            assert "returning" not in s and "period = 'oos_mix' and not final and not (metrics ? 'void')" in s
+            add = json.loads(s.split("metrics || '")[1].split("'::jsonb")[0])
+            hit = [r for r in db.rows if r["strategy"] in params[0] and r["period"] == "oos_mix" and not r["final"] and "void" not in r["metrics"]]
+            for r in hit:
+                r["metrics"] = {**r["metrics"], **add}
+            self.rowcount = len(hit)
+
+
+class BoCur(BoSql, FakeCur):
+    pass
+
+
+class BoConn(FakeConn):
+    """첫 실행의 줄이 이미 있는 장부. added·locks·lines는 이번 시험에서 더한 줄만. fail = {한 일: 예외}, defs = 구간 제약 정의, grants = (넣기, 고치기) 권한.
+    commit한 것만 확정이다: 진짜 연결이 닫힐 때처럼 drop()을 부르면 커밋하지 않은 변경이 사라진다."""
+
+    def __init__(self, rows=None, *, defs=(PERIOD_DEF,), grants=(True, True), fail=None):
+        super().__init__()
+        self.rows = first_run("TK_RULE_10", "TK_RULE_11") if rows is None else list(rows)
+        self.base, self.defs, self.grants, self.fail, self.said = len(self.rows), defs, grants, dict(fail or {}), []
+        self.kept = copy.deepcopy(self.rows)
+
+    def cursor(self):
+        return BoCur(self)
+
+    def commit(self):
+        self.kept = copy.deepcopy(self.rows)
+
+    def drop(self):
+        """연결이 닫힘: 마지막 커밋으로 되돌아간다."""
+        self.rows[:] = copy.deepcopy(self.kept)
+        return self
+
+    @property
+    def added(self):
+        return self.rows[self.base:]
+
+    def locks(self):
+        return [r["strategy"] for r in self.added if r["strategy"].endswith("_LOCK")]
+
+    def lines(self):
+        return [r for r in self.added if not r["strategy"].endswith("_LOCK")]
 
 
 def cut_ok():

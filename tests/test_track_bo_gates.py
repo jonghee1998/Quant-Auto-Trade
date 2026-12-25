@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
-from bohelp import BO_WORDS, BO_YEARS, KR_LONG, Bars, BoStore, Conn, D, bo_pack, bo_raw, calm_walk, gates_ok, post_bars, us_store
+from bohelp import BO_WORDS, BO_YEARS, KR_LONG, Bars, BoConn, BoStore, Conn, D, bo_pack, bo_raw, calm_walk, gates_ok, post_bars, us_store
 from cuthelp import shift
 from mixhelp import FakeConn
 
@@ -417,15 +417,15 @@ def test_too_slow_gate_blocks_the_lock(tmp_path, monkeypatch, clean_cut):
     monkeypatch.setattr(BD, "load", lambda conn, store, market: (bo_pack(market), []))
     monkeypatch.setattr(TB, "BO", {k: dataclasses.replace(v, years=tuple(BO_YEARS[v.market])) for k, v in TB.BO.items()})
     monkeypatch.setattr(BG, "STOP_MIN", 1e9)
-    store, conn = _Live(), FakeConn()
+    store, conn = _Live(), BoConn()
     assert G.run(conn, store, "sha", tmp_path, lambda s: None, clock=Tick(30.0), code="CODE") == 0
     assert store.puts["lab/track/gates.json"]["tests"]["TK_RULE_10"]["pass"] is False
-    assert BX.run_oos(conn, store, SP.REGISTRY["TK_RULE_10"], "sha", "CODE", tmp_path, lambda s: None, pack=bo_pack("us"), years=BO_YEARS["us"]) == 0 and conn.rows == []
+    assert BX.run_oos(conn, store, SP.REGISTRY["TK_RULE_10"], "sha", "CODE", tmp_path, lambda s: None, pack=bo_pack("us"), years=BO_YEARS["us"]) == 0 and conn.added == []
     assert G.run(conn, store, "sha", tmp_path, lambda s: None, clock=Tick(15.0), code="CODE") == 0
     seen = []
     monkeypatch.setattr(BX, "random_means", lambda ctx, runs, n: seen.append(n) or [0.0] * n)
     BX.run_oos(conn, store, SP.REGISTRY["TK_RULE_10"], "sha", "CODE", tmp_path, lambda s: None, pack=bo_pack("us"), years=BO_YEARS["us"])
-    assert seen == [100] and conn.locks() == ["TK_RULE_10_OOS_LOCK"]                          # 관문이 줄인 100개로 돈다
+    assert seen == [100, 100] and conn.locks() == ["TK_RULE_10_OOS2_LOCK"]                    # 관문이 줄인 100개로 두 판(대표·깎기 없는 판)을 돈다
 
 
 class _Live(BoStore):

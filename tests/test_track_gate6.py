@@ -22,8 +22,8 @@ GATES = "lab/track/gates.json"
 TRACKS = {"룰": "TK_RULE_1", "ML": "TK_ML_1", "DL": "TK_DL_1", "ETC": "TK_ETC_5", "통합 바구니": "TK_RULE_6", "추세선 돌파": "TK_RULE_10"}
 
 
-class Read(Exception):
-    """종목·시세 자료 읽기에 들어섰다는 표시."""
+class Read(BaseException):
+    """종목·시세 자료 읽기에 들어섰다는 표시. 실행기가 읽기 예외를 '잠그기 전 멈춤'으로 바꿔도 여기까지 온 것이 드러나게 Exception이 아니다."""
 
 
 class Store:

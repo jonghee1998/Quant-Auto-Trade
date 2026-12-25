@@ -1,5 +1,5 @@
-"""추세선 돌파(Fable 설계 #808) TK_RULE_10·11: 등록·확인 한 번(잠금·장부 7줄)·통과 기준·상태 문장·잠그기 전 멈춤·시간 마감·보고만 항목.
-합성 시세·가짜 종목·가짜 저장소/연결만 — 인터넷·DB 없음."""
+"""추세선 돌파(Fable 설계 #808) TK_RULE_10·11: 등록·확인 한 번(잠금·장부 7줄)·통과 기준(대표 판과 깎기 없는 판)·상태 문장·딱지·잠그기 전 멈춤·시간 마감·보고만 항목.
+한 번만 다시 재는 절차·무효 표시·차이 표는 test_track_rerun.py. 합성 시세·가짜 종목·가짜 저장소/연결만 — 인터넷·DB 없음."""
 import ast
 import dataclasses
 import importlib.util
@@ -12,8 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from bohelp import BO_WORDS, BO_YEARS, BoStore, Conn, D, bo_pack, gates_ok, ramp_after_signal, us_store
-from mixhelp import FakeConn
+from bohelp import BO_WORDS, BO_YEARS, BoConn, BoSql, BoStore, Conn, D, bo_pack, first_run, gates_ok, ramp_after_signal, us_store
 
 from quant.forecast import experiments as FEX
 from quant.lab.household import Costs5
@@ -26,7 +25,7 @@ from quant.lab.track import run as TR
 from quant.lab.track import spec as SP
 from quant.lab.track import tests_bo as TB
 from quant.lab.track import verdict as V
-from tests.test_track_conn import Net
+from tests import test_track_conn as TC
 
 ROOT = Path(__file__).resolve().parents[1]
 IDS = {"us": "TK_RULE_10", "kr": "TK_RULE_11"}
@@ -64,7 +63,7 @@ OVER = BX.BUDGET_SEC + 1.0
 def run(pack, out, market="us", *, store=None, conn=None, n_random=2, log=None, **kw):
     sid = IDS[market]
     store = store if store is not None else BoStore(gates_ok(sid))
-    conn = conn if conn is not None else FakeConn()
+    conn = conn if conn is not None else BoConn()
     rc = BX.run_oos(conn, store, SP.REGISTRY[sid], "sha", "CODE", out, log or (lambda s: None), pack=pack, years=BO_YEARS[market], n_random=n_random, **kw)
     return rc, conn, store
 
@@ -142,12 +141,12 @@ def test_production_defaults():
 # ---------------------------------------------------------------- ② 확인 한 번: 잠금 1줄 + 7줄
 
 def test_run_writes_one_lock_and_seven_lines(packs, tmp_path):
-    conn = FakeConn()
+    conn = BoConn()
     for market in ("us", "kr"):
         before, store = len(conn.rows), BoStore(gates_ok(IDS[market]))
         rc, conn, store = run(packs[market, "losing"], tmp_path, market, conn=conn, store=store)
         rows, sid = conn.rows[before:], IDS[market]
-        assert rc == 0 and [r["strategy"] for r in rows] == [f"{sid}_OOS_LOCK", *(f"{sid}_OOS_{p}" for p in SEVEN)]
+        assert rc == 0 and [r["strategy"] for r in rows] == [f"{sid}_OOS2_LOCK", *(f"{sid}_OOS2_{p}" for p in SEVEN)]
         assert all(r["period"] == "oos_mix" and r["final"] is False for r in rows)
         js = saved(store, market)
         for r in rows[1:]:
@@ -157,38 +156,34 @@ def test_run_writes_one_lock_and_seven_lines(packs, tmp_path):
         first, last = (x for _, x in store.log)
         assert first["report_only"] is None and last["report_only"] and first["status"] == last["status"]
         assert len(last["report_only"]["neighbors"]) == last["report_only"]["neighbors_measured"] == 6
-        assert last["errors"] == last["report_errors"] == {} and last["trials"] == {"prior": 678, "this": 14}
+        assert last["errors"] == last["report_errors"] == {} and last["trials"] == {"prior": 678, "this": 28}
         assert json.loads((tmp_path / f"track-{sid}-oos.json").read_text(encoding="utf-8")) == last
-    assert len(conn.locks()) == 2 and len(conn.lines()) == 14                                 # 맞수·고루 들기·이웃·보고만 판은 줄이 없다
-
-
-def test_second_run_blocked_until_reason(packs, tmp_path, monkeypatch):
-    pack = packs["us", "losing"]
-    _, conn, store = run(pack, tmp_path)
-    n = len(conn.rows)
-    with pytest.raises(SystemExit):
-        run(pack, tmp_path, conn=conn, store=store)
-    assert len(conn.rows) == n
-    monkeypatch.setenv("TK_RERUN", "가짜 이유")
-    run(pack, tmp_path, conn=conn, store=store)
-    assert len(conn.rows) == n + 8 and conn.rows[n]["params"]["rerun_reason"] == "가짜 이유" and saved(store)["rerun"] is True
+    assert len(conn.locks()) == 2 and len(conn.lines()) == 14                                 # 깎기 없는 판·맞수·고루 들기·이웃·보고만 판은 줄이 없다
 
 
 def test_rule1_lock_does_not_block_rule10(packs, tmp_path):
     lock = lambda s: {"strategy": s, "params": {}, "period": "oos_us", "metrics": {}, "final": False}  # noqa: E731
-    conn = FakeConn()
-    conn.rows += [lock("TK_RULE_1_OOS_LOCK"), lock("TK_RULE_1_OOS_US_BOWL_M_rule"), lock("TK_RULE_11_OOS_LOCK")]
-    rc, conn, _ = run(packs["us", "losing"], tmp_path, conn=conn)
-    assert rc == 0 and conn.locks()[-1] == "TK_RULE_10_OOS_LOCK"
+    others = [lock("TK_RULE_1_OOS2_LOCK"), lock("TK_RULE_1_OOS_US_BOWL_M_rule"), lock("TK_RULE_11_OOS2_LOCK")]
+    rc, conn, _ = run(packs["us", "losing"], tmp_path, conn=BoConn(first_run("TK_RULE_10") + others))
+    assert rc == 0 and conn.locks() == ["TK_RULE_10_OOS2_LOCK"]
     from quant.kr import oneshot
-    assert oneshot.taken(conn, "TK_RULE_1_OOS") == ["TK_RULE_1_OOS_LOCK", "TK_RULE_1_OOS_US_BOWL_M_rule"]      # 반대쪽도 막지 않는다
+    assert oneshot.taken(conn, "TK_RULE_1_OOS2") == ["TK_RULE_1_OOS2_LOCK"]                      # 반대쪽도 막지 않는다
+    assert len(oneshot.taken(conn, "TK_RULE_10_OOS")) == len(oneshot.taken(conn, "TK_RULE_10_OOS2")) == 8      # 옛 줄과 새 줄도 서로 섞이지 않는다
 
 
 def test_reopens_connection_after_every_long_step(packs, tmp_path, monkeypatch):
     """자료 읽기·누적 시도 읽기·판 계산이 끝날 때마다 옛 연결이 끊겨도 잠금 1줄 + 장부 7줄이 새 연결로 남는다."""
-    net = Net(monkeypatch)
+    net = TC.Net(monkeypatch)
+    net.rows += first_run("TK_RULE_10")
+
+    class Cur(BoSql, TC.Cur):
+        pass
+    monkeypatch.setattr(TC, "Cur", Cur)
+    for k, v in vars(BoConn()).items():
+        if k in ("said", "fail", "defs", "grants"):
+            monkeypatch.setattr(TC.Conn, k, v, raising=False)
     net.live.dead = True                                                                      # 관문을 확인하는 동안 이미 끊김
-    plate, prior = BX.plate, TR._prior_trials
+    plate, prior = BX.plate, BX.prior_trials
 
     def load(conn, store, market):
         net.event("load")
@@ -203,15 +198,17 @@ def test_reopens_connection_after_every_long_step(packs, tmp_path, monkeypatch):
         return got
 
     def measure(ctx, name):
-        net.event("plate")
         got = plate(ctx, name)
+        if ctx.p.cut == 0.0:                                                                  # 깎기 없는 판은 장부에 쓰지 않는다
+            return got
+        net.event("plate")
         net.live.dead = True
         return got
     monkeypatch.setattr(BD, "load", load)
-    monkeypatch.setattr(TR, "_prior_trials", count)
+    monkeypatch.setattr(BX, "prior_trials", count)
     monkeypatch.setattr(BX, "plate", measure)
     rc = BX.run_oos(net.first, BoStore(gates_ok("TK_RULE_10")), SP.REGISTRY["TK_RULE_10"], "sha", "CODE", tmp_path, lambda s: None, years=BO_YEARS["us"], n_random=1)
-    assert rc == 0 and net.locks() == ["TK_RULE_10_OOS_LOCK"] and [r["strategy"] for r in net.results()] == [f"TK_RULE_10_OOS_{p}" for p in SEVEN]
+    assert rc == 0 and net.locks() == ["TK_RULE_10_OOS_LOCK", "TK_RULE_10_OOS2_LOCK"] and [r["strategy"] for r in net.results()[7:]] == [f"TK_RULE_10_OOS2_{p}" for p in SEVEN]
     assert net.events == ["fresh", "load", "fresh", "prior", "fresh", "lock"] + ["plate", "fresh", "row"] * 7
 
 
@@ -221,24 +218,48 @@ def test_no_database_stops_before_measuring(packs, tmp_path, monkeypatch):
         BX.run_oos(None, BoStore(gates_ok("TK_RULE_10")), SP.REGISTRY["TK_RULE_10"], "sha", "CODE", tmp_path, lambda s: None, pack=packs["us", "losing"], years=BO_YEARS["us"])
 
 
-def test_prior_trials_failure_does_not_lock(packs, tmp_path, monkeypatch):
-    monkeypatch.setattr(TR, "_prior_trials", boom(RuntimeError))
-    conn = FakeConn()
-    with pytest.raises(RuntimeError):
-        run(packs["us", "losing"], tmp_path, conn=conn)
-    assert conn.rows == []
-
-
-def test_save_failure_is_not_success(packs, tmp_path):
-    store, conn = BoStore(gates_ok("TK_RULE_10"), fail_put=["lab/track/TK_RULE_10/oos.json"]), FakeConn()
-    with pytest.raises(TR.SaveError):
-        run(packs["us", "losing"], tmp_path, store=store, conn=conn)
-    assert len(conn.lines()) == 7 and store.puts == {}
-
-
 # ---------------------------------------------------------------- ③ 통과 기준
 
 GOOD = dict(mean_diff=0.01, eq_mean=0.01, rand_p90=0.005, tax_mean=0.01, n_windows=18, expected=18)
+M0 = 1 / 64                                                         # 2의 거듭제곱: 구간 평균에 반올림이 없어 '정확히 0'을 시험할 수 있다
+FINE = {"mean": M0, "eq": M0, "margin": M0 / 2, "tax": M0}
+
+
+def _ev(rep=None, uncut=None, n=18, n0=18):
+    """두 판의 값을 정한 판정 재료. evaluate가 실제로 만드는 모양 그대로(계산만 가짜)."""
+    a, b = {**FINE, **(rep or {})}, {**FINE, **(uncut or {})}
+    return _evaluate({"rep": a, "uncut": b}, 18, {"rep": n, "uncut": n0})[0]
+
+
+def _evaluate(want, years, n=None):
+    """evaluate를 진짜로 부른다: 판 S·고루 들기·세금 중립·맞수의 구간 값을 want대로 되게 만든 가짜만 끼운다. None = 그 계산이 오류."""
+    n = n or {"rep": years, "uncut": years}
+    who = lambda c: "uncut" if c.p.cut == 0.0 else "rep"  # noqa: E731
+    ys = list(range(2003, 2003 + years))
+
+    def rows(k):
+        m = want[k]["mean"]
+        if m is None:
+            raise ZeroDivisionError("가짜 오류")
+        return [{"year": y, "strat": 0.125 + m, "bench": 0.125, "diff": m} for y in ys[:n[k]]]
+
+    def other(k, field):
+        if want[k][field] is None:
+            raise ZeroDivisionError("가짜 오류")
+        return [{"year": y, "strat": 0.125 + want[k]["mean"] - want[k][field]} for y in ys]
+    ctx, plain = (type("C", (), {"p": type("P", (), {"cut": c})(), "years": ys})() for c in (0.3, 0.0))
+    errors = {}
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(BX, "plate", lambda c, name: (rows(who(c)), {"who": who(c)}))
+        m.setattr(BX, "equal_rows", lambda c: other(who(c), "eq"))
+        m.setattr(BX, "harvest", lambda c, round_trip_fx=False: {r["year"]: r["strat"] for r in other("rep", "tax")})
+        m.setattr(BX, "random_means", lambda c, run, k: [boom()() if want[run["who"]]["margin"] is None else want[run["who"]]["mean"] - want[run["who"]]["margin"]] * k)
+        try:
+            tabs = {"S": rows("rep")}
+        except ZeroDivisionError:
+            tabs, errors["plate_S"] = {}, "ZeroDivisionError"
+        got = BX.evaluate(ctx, plain, tabs, {"S": {"who": "rep"}}, 3, errors)
+    return got, errors
 
 
 def test_judge_bo_table():
@@ -274,11 +295,6 @@ def test_status_sentences(packs, tmp_path):
         assert "덜 들어서 이긴 것" in md and "덜 들어서 이긴 것" not in js["report_only"]["badges"]      # 문장으로만, 자동 딱지가 아니다
 
 
-def _ev(**kw):
-    v = {**GOOD, **kw}
-    return {**v, "verdict": V.judge_bo(**v)}
-
-
 def test_weak_leader_plate_asks_human(packs, tmp_path):
     _, _, store = run(packs["kr", "winning"], tmp_path, "kr")
     js = saved(store, "kr")
@@ -289,15 +305,139 @@ def test_weak_leader_plate_asks_human(packs, tmp_path):
 
 def test_sure_loss_wins_over_other_errors(packs, tmp_path, monkeypatch):
     for m, lost in (("us", BX.US_LOST), ("kr", "탈락")):
-        assert BX.status_of(m, _ev(mean_diff=-0.01, eq_mean=None, rand_p90=None, tax_mean=None), {"random": "X"}) == (lost, "탈락")
-        assert BX.status_of(m, _ev(eq_mean=0.0, rand_p90=None), {"random": "X"})[0] == lost
-        assert BX.status_of(m, _ev(rand_p90=0.01, tax_mean=None), {"tax_matched": "X"})[0] == lost
-        assert BX.status_of(m, _ev(tax_mean=-1e-9, eq_mean=float("nan")), {"equal_hold": "X"})[0] == lost
-        assert BX.status_of(m, _ev(mean_diff=-0.01, n_windows=17), {"plate_S": "Short"}) == ("측정 실패", "판정 불가")      # 구간이 모자라면 졌다고도 할 수 없다
+        assert BX.status_of(m, _ev(dict(mean=-0.01, eq=None, margin=None, tax=None)), {"random": "X"}) == (lost, "탈락")
+        assert BX.status_of(m, _ev(dict(eq=0.0, margin=None)), {"random": "X"})[0] == lost
+        assert BX.status_of(m, _ev(dict(margin=0.0, tax=None)), {"tax_matched": "X"})[0] == lost
+        assert BX.status_of(m, _ev(dict(tax=-1e-9, eq=float("nan"))), {"equal_hold": "X"})[0] == lost
+        assert BX.status_of(m, _ev(dict(mean=-0.01), n=17), {"plate_S": "Short"}) == ("측정 실패", "판정 불가")      # 구간이 모자라면 졌다고도 할 수 없다
     monkeypatch.setattr(BX, "random_means", boom())
     rc, conn, store = run(packs["us", "losing"], tmp_path)
     js = saved(store)
-    assert rc == 3 and js["status"] == BX.US_LOST and js["pass"] is False and js["errors"] == {"random": "ZeroDivisionError"} and len(conn.lines()) == 7
+    assert rc == 3 and js["status"] == BX.US_LOST and js["pass"] is False and js["errors"] == {"random": "ZeroDivisionError", "uncut_random": "ZeroDivisionError"} and len(conn.lines()) == 7
+
+
+def test_criteria_use_the_worse_side():
+    """②③은 두 판 가운데 나쁜 쪽: 한 판에서만 넘으면 미달. 대표에서만 넘었으면 '깎기 가정 덕' 딱지."""
+    ok, err = _evaluate({"rep": FINE, "uncut": FINE}, 18)
+    assert ok["verdict"]["pass"] is True and err == {} and BX.status_of("us", ok, err)[0] == "보류" and ok["rand_p90"] == M0 / 2
+    for field, c, badge in (("eq", "c2", BX.B_EQ), ("margin", "c3", BX.B_RAND)):
+        for bad in (0.0, -0.02):
+            for side in ("rep", "uncut"):
+                ev = _ev(**{side: {field: bad}})
+                assert [k for k, v in ev["verdict"].items() if not v] == [c, "pass"], (field, bad, side)
+                assert BX.status_of("kr", ev, {})[0] == "탈락"
+                on, unknown = BX.new_badges("kr", ev, {"stop_slip": 0.01, "tax_year": 0.01}, {})
+                assert (badge in on) is (side == "uncut") and unknown == []
+    assert BX.B_EQ == "② 깎기 가정 덕" and BX.B_RAND == "③ 깎기 가정 덕"
+    # ③은 90분위끼리가 아니라 판마다의 폭을 견준다: 깎기 없는 판이 더 높아도 그 맞수가 더 높으면 미달
+    ev = _ev(uncut={"mean": 0.05, "margin": -0.001})
+    assert ev["margin"] == pytest.approx(-0.001) and ev["rand_p90"] == pytest.approx(M0 + 0.001) and ev["verdict"]["c3"] is False
+    ev = _ev(uncut={"mean": 0.002, "margin": 0.001, "eq": 0.004})
+    assert ev["margin"] == pytest.approx(0.001) and ev["rand_p90"] == pytest.approx(M0 - 0.001) and ev["eq_mean"] == pytest.approx(0.004) and ev["verdict"]["pass"] is True
+    assert _ev(dict(margin=0.0), dict(margin=0.0))["verdict"]["c3"] is False                      # 두 판 폭이 모두 정확히 0
+
+
+def test_one_side_error_is_unmeasured_unless_other_lost():
+    for field, c, key in (("eq", "c2", {"rep": "equal_hold", "uncut": "uncut_equal_hold"}), ("margin", "c3", {"rep": "random", "uncut": "uncut_random"})):
+        for broken, other in (("rep", "uncut"), ("uncut", "rep")):
+            ev, err = _evaluate({broken: {**FINE, field: None}, other: FINE}, 18)
+            assert err == {key[broken]: "ZeroDivisionError"} and ev["eq_mean" if field == "eq" else "rand_p90"] is None and ev["verdict"][c] is False
+            assert BX.status_of("us", ev, err) == ("측정 실패", "판정 불가")                      # 다른 판이 양수
+            ev, err = _evaluate({broken: {**FINE, field: None}, other: {**FINE, field: -0.001}}, 18)
+            assert ev["eq_mean" if field == "eq" else "rand_p90"] is None and BX.status_of("us", ev, err) == (BX.US_LOST, "탈락")      # 다른 판이 이미 졌음
+    ev, err = _evaluate({"rep": FINE, "uncut": {**FINE, "mean": None}}, 18)                       # 깎기 없는 판 S 자체가 오류
+    assert err == {"uncut_S": "ZeroDivisionError"} and (ev["eq_mean"], ev["rand_p90"]) == (None, None) and BX.status_of("us", ev, err)[0] == "측정 실패"
+    ev, err = _evaluate({"rep": {**FINE, "mean": None}, "uncut": {**FINE, "eq": -0.001}}, 18)      # 대표 판이 오류여도 깎기 없는 판이 ②에서 졌음
+    assert BX.status_of("us", ev, err)[0] == BX.US_LOST
+
+
+def test_short_uncut_plate_is_unknown():
+    """깎기 없는 판의 구간이 모자라면 겹치는 해만의 평균으로 이기거나 지지 않는다."""
+    for bad in ({}, {"eq": -0.01}):
+        ev, err = _evaluate({"rep": FINE, "uncut": {**FINE, **bad}}, 18, {"rep": 18, "uncut": 17})
+        assert err["uncut_S"] == err["uncut_equal_hold"] == "Short" and ev["eq_mean"] is None and BX.status_of("us", ev, err)[0] == "측정 실패"
+        assert set(BX.new_badges("us", ev, {"stop_slip": 0.01}, IDENT)[1]) == {BX.B_EQ, BX.B_RAND}      # ①④는 대표가 넘어 '깎기 가정에 달림'은 확실히 아니다
+
+
+def test_margin_rounding_never_passes_a_loss():
+    """대표 평균 − 폭이 반올림돼도 폭이 0 이하면 늘 미달, 아주 큰 값도 오류가 아니다."""
+    for mean in (0.01, 1e-300, 1e300):
+        for margin in (0.0, -1e-320, -1e-30, -mean):
+            side = {"mean": mean, "margin": margin}
+            assert V.judge_bo(mean, 1.0, BX._minus(mean, BX._worse(side["margin"], 1.0)), 1.0, 18, 18)["c3"] is False
+    assert V.judge_bo(1e300, 1.0, BX._minus(1e300, 1e299), 1.0, 18, 18)["c3"] is True
+    assert BX._minus(1e308, -1e308) == float("inf") and V.judge_bo(1e308, 1.0, float("inf"), 1.0, 18, 18)["c3"] is False
+
+
+IDENT = {"지수 구간 둘 이상인 기호": 7, "정체 제외 구간": 3}
+
+
+def test_lost_only_because_of_cut_badge(packs, tmp_path, monkeypatch):
+    """①·④ 미달인데 깎기 없는 판이 넷 충족이면 딱지만 붙고 상태는 탈락 그대로다."""
+    on = lambda ev: BX.new_badges("us", ev, {"stop_slip": 0.01}, IDENT)[0]  # noqa: E731
+    for rep in ({"mean": -0.01}, {"tax": 0.0}, {"mean": 0.0, "tax": -0.01}):
+        high = {"mean": 4 * M0}                                                                  # 세금 중립 기준은 두 판이 같으므로 깎기 없는 판은 더 높아야 ④를 넘는다
+        ev = _ev(rep, high)
+        assert on(ev) == [BX.B_CUT] == ["탈락(깎기 가정에 달림)"] and BX.status_of("us", ev, {}) == (BX.US_LOST, "탈락")
+        for bad in ("eq", "margin"):
+            assert BX.B_CUT not in on(_ev(rep, {**high, bad: -0.01}))                                     # 깎기 없는 판도 하나라도 못 넘으면 아님
+        assert BX.B_CUT not in on(_ev({**rep, "tax": -0.5}, {"mean": -0.01}))
+    assert on(_ev()) == [] and on(_ev({"eq": -0.01})) == []                                       # 대표가 ①④를 넘었거나 ②만 미달
+    real = BX.plate                                                                               # 실행기 끝까지: 대표 판만 지게 만든다
+    monkeypatch.setattr(BX, "plate", lambda ctx, name: real(ctx, name) if name != "S" or ctx.p.cut == 0.0 else (
+        [{**r, "strat": r["strat"] - 1.0, "diff": r["diff"] - 1.0} for r in real(ctx, name)[0]], real(ctx, name)[1]))
+    _, _, store = run(packs["us", "winning"], tmp_path)
+    js = saved(store)
+    assert js["status"] == BX.US_LOST and js["verdict_hint"] == "탈락" and BX.B_CUT in js["report_only"]["badges"]
+    assert BX.B_CUT in (tmp_path / "track-TK_RULE_10-oos.md").read_text(encoding="utf-8")
+
+
+def test_new_badges_on_off_unknown():
+    us, kr = (lambda ev, slip=0.01, **c: BX.new_badges("us", ev, {"stop_slip": slip}, {**IDENT, **c})), (lambda ev, slip=0.01, tax=0.01: BX.new_badges("kr", ev, {"stop_slip": slip, "tax_year": tax}, {}))
+    assert us(_ev()) == ([], []) and kr(_ev()) == ([], [])
+    for f in (us, kr):
+        assert f(_ev(), 0.0) == (["손절 체결에 약함"], []) and f(_ev(), None) == f(_ev(), float("nan")) == ([], [BX.B_SLIP])
+    assert kr(_ev(), tax=0.0) == (["거래세 가정 덕"], []) and kr(_ev(), tax=None) == ([], [BX.B_KRTAX])
+    assert BX.B_KRTAX not in kr(_ev({"mean": -0.01}), tax=-0.02)[0] and kr(_ev({"mean": -0.01}, {"mean": -0.01}), tax=None) == ([], [])      # 대표가 이미 졌으면 거래세 덕이 아니다
+    # 기호 정체: 합 10은 꺼짐, 11은 켜짐, 모르면 모름. 한국에는 없다
+    assert us(_ev(), **{"정체 제외 구간": 4}) == (["기호 정체 미확인 큼"], []) and BX.ID_MAX == 10
+    assert us(_ev(), **{"정체 제외 구간": None}) == ([], [BX.B_ID]) and BX.new_badges("us", _ev(), {"stop_slip": 1}, {}) == ([], [BX.B_ID])
+    # 못 잰 판
+    assert kr(_ev({"mean": -0.01}, {"margin": None})) == ([], [BX.B_CUT, BX.B_RAND])
+    assert kr(_ev({"mean": -0.01}, {"margin": None, "eq": -0.01})) == ([BX.B_EQ], [BX.B_RAND])     # 다른 기준이 이미 졌으면 '깎기 가정에 달림'은 확실히 아니다
+    assert kr(_ev({"tax": None})) == ([], [BX.B_CUT]) and kr(_ev({"eq": None}, {"eq": None})) == ([], [BX.B_EQ])
+    assert kr(_ev({"eq": -0.01}, {"eq": None})) == ([], []) and kr(_ev({"eq": None})) == ([], [])     # 한쪽만으로 확실히 아닌 경우
+
+
+def test_tax_criterion_uses_benchmark_without_fx(packs, tmp_path):
+    from quant.lab.track import windows3 as W3
+    pack = packs["us", "winning"]
+    _, _, store = run(pack, tmp_path)
+    js, ctx = saved(store), BX.Ctx(pack, BO_YEARS["us"])
+    rows = BX.plate(ctx, "S")[0]
+    want = {fx: np.mean([r["strat"] - W3.harvest_bench(pack.rets[["SPX"]], pack.fx, pack.div, [r["year"]], us_calendar=True, round_trip_fx=fx)[r["year"]] for r in rows]) for fx in (False, True)}
+    assert js["values"]["tax_mean"] == js["values"]["sides"]["rep"]["tax"] == pytest.approx(want[False]) and js["report_only"]["tax_fx_mean"] == pytest.approx(want[True])
+    assert want[False] < want[True]                                                               # 환전비를 뺀 기준이 더 높아 통과가 더 어렵다
+    md = (tmp_path / "track-TK_RULE_10-oos.md").read_text(encoding="utf-8")
+    assert f"옛 방식(환전비를 낸 기준)의 기준 4 값: {want[True] * 100:+.2f}%p" in md and f"기준 4 세금 중립 기준(환전비 뺌) 대비 평균 {want[False] * 100:+.2f}%p" in md
+
+
+def test_uncut_side_is_measured_on_uncut_pack(packs, tmp_path):
+    """깎기 없는 판은 cut=0으로 만든 묶음에서 S·고루 들기·맞수(그 판의 기록을 따라 함)를 다시 잰 값이다."""
+    def make(idx, seed, drift):
+        return ramp_after_signal(idx, seed).cut(780 + 25 * seed + 6) if seed in (1, 3, 5) else ramp_after_signal(idx, seed)
+    from bohelp import bo_raw
+    raw = bo_raw("us", make=make, n=24, spy_ret=0.0004)
+    _, _, store = run(BD.build(raw), tmp_path, n_random=2)
+    side = saved(store)["values"]["sides"]
+    for who, cut in (("rep", None), ("uncut", 0)):
+        pack = BD.build(raw, cut)
+        ctx = BX.Ctx(pack, BO_YEARS["us"])
+        rows, runs = BX.plate(ctx, "S")
+        m, p90 = np.mean([r["diff"] for r in rows]), np.percentile(BX.random_means(ctx, runs, 2), 90)
+        eq = np.mean([r["strat"] - e["strat"] for r, e in zip(rows, BX.equal_rows(ctx))])
+        assert (side[who]["mean"], side[who]["eq"], side[who]["margin"]) == (pytest.approx(m), pytest.approx(eq), pytest.approx(m - p90))
+    assert side["uncut"]["mean"] > side["rep"]["mean"]
 
 
 @pytest.mark.parametrize("name", ["random_means", "equal_rows", "harvest"])
@@ -305,9 +445,11 @@ def test_calc_error_without_loss_is_unmeasured(packs, tmp_path, monkeypatch, nam
     monkeypatch.setattr(BX, name, boom())
     rc, conn, store = run(packs["us", "winning"], tmp_path)
     js = saved(store)
-    assert rc == 3 and (js["status"], js["verdict_hint"], js["pass"]) == ("측정 실패", "판정 불가", False) and list(js["errors"].values()) == ["ZeroDivisionError"]
-    assert sum(js["criteria"].values()) == 3 and conn.locks() == ["TK_RULE_10_OOS_LOCK"]      # 잠금은 그대로
-    assert "TK_RERUN" in (tmp_path / "track-TK_RULE_10-oos.md").read_text(encoding="utf-8")
+    keys = {"random_means": {"random", "uncut_random"}, "equal_rows": {"equal_hold", "uncut_equal_hold"}, "harvest": {"tax_matched"}}[name]
+    assert rc == 3 and (js["status"], js["verdict_hint"], js["pass"]) == ("측정 실패", "판정 불가", False) and js["errors"] == dict.fromkeys(keys, "ZeroDivisionError")
+    assert sum(js["criteria"].values()) == 3 and conn.locks() == ["TK_RULE_10_OOS2_LOCK"]     # 잠금은 그대로
+    md = (tmp_path / "track-TK_RULE_10-oos.md").read_text(encoding="utf-8")
+    assert "같은 구간으로 다시 재지 않는다(실시간 기록으로만)" in md and "TK_RERUN" not in md
 
 
 def test_plate_error_is_recorded(packs, tmp_path, monkeypatch):
@@ -315,7 +457,7 @@ def test_plate_error_is_recorded(packs, tmp_path, monkeypatch):
     monkeypatch.setattr(BX, "plate", lambda ctx, name: boom()() if name == "S" else orig(ctx, name))
     rc, conn, store = run(packs["us", "winning"], tmp_path)
     js = saved(store)
-    assert rc == 3 and js["status"] == "측정 실패" and js["errors"] == {"plate_S": "ZeroDivisionError"}
+    assert rc == 3 and js["status"] == "측정 실패" and js["errors"] == {"plate_S": "ZeroDivisionError", "uncut_S": "ZeroDivisionError"}
     assert [r["metrics"]["error"] for r in conn.lines()] == [None] * 4 + ["ZeroDivisionError"] + [None] * 2 and conn.lines()[4]["metrics"]["mean"] is None
     assert js["pairs"]["S − H"]["mean"] is None and js["pairs"]["S − H"]["holds"] is None and js["pairs"]["PA − P"]["n"] == 2
 
@@ -326,7 +468,7 @@ def test_short_equal_hold_is_unknown(packs, tmp_path, monkeypatch):
     monkeypatch.setattr(BX, "equal_rows", lambda ctx: orig(ctx)[:1])
     rc, _, store = run(packs["us", "winning"], tmp_path)
     js = saved(store)
-    assert rc == 3 and js["status"] == "측정 실패" and js["errors"] == {"equal_hold": "Short"} and js["values"]["eq_mean"] is None and js["criteria"]["c2"] is False
+    assert rc == 3 and js["status"] == "측정 실패" and js["errors"] == {"equal_hold": "Short", "uncut_equal_hold": "Short"} and js["values"]["eq_mean"] is None and js["criteria"]["c2"] is False
 
 
 # ---------------------------------------------------------------- ⑤ 잠그기 전에 멈춤
@@ -373,7 +515,7 @@ def test_stops_before_lock(packs, tmp_path, monkeypatch, case):
     pack = None if change == "없음" else packs["us", "losing"] if change is None else change(packs["us", "losing"])
     said = []
     rc, conn, store = run(pack, tmp_path, store=BoStore(**kw), log=said.append)
-    assert rc == 0 and conn.rows == [] and store.puts == {}                                   # 잠금 0줄·결과 0줄
+    assert rc == 0 and conn.added == [] and store.puts == {} and conn.said == [] and store.did("copy") == []      # 잠금 0줄·결과 0줄, 옛 기록도 건드리지 않음
     js = json.loads((tmp_path / "track-TK_RULE_10-oos.json").read_text(encoding="utf-8"))
     assert js["status"] == status and js["pass"] is False and said
     want = {"SPY 시가 빈 날": "SPY 시가(빈 날 1일)", "잘린 구간": "구간 1개 잘림(날짜 모자람)", "후보 수 모자람": "후보 5개 미만인 해 1개(2005)"}.get(case)
@@ -385,16 +527,16 @@ def test_stops_before_lock(packs, tmp_path, monkeypatch, case):
 def test_confirm_one_id_at_a_time(packs, tmp_path, monkeypatch):
     monkeypatch.setattr(BD, "load", boom(AssertionError))
     for ids in (["TK_RULE_10", "TK_RULE_11"], ["TK_RULE_10", "TK_RULE_1"], ["TK_RULE_5", "TK_RULE_11"]):
-        conn, store, said = FakeConn(), BoStore(gates_ok(*ids)), []
+        conn, store, said = BoConn(), BoStore(gates_ok(*ids)), []
         assert TR.run(conn, store, ids, "oos", "sha", tmp_path, said.append, code="CODE") == 2
-        assert conn.rows == [] and store.puts == {} and any("하나씩 돌린다" in s for s in said)
+        assert conn.added == [] and store.puts == {} and any("하나씩 돌린다" in s for s in said)
     asked = []
     monkeypatch.setattr(BD, "load", lambda conn, store, market: asked.append(market) or (packs[market, "losing"], []))
     monkeypatch.setattr(TB, "BO", {k: dataclasses.replace(v, years=tuple(BO_YEARS[v.market])) for k, v in TB.BO.items()})
     monkeypatch.setattr(BX, "N_RANDOM_OK", (2, 1))
-    conn, store = FakeConn(), BoStore(gates_ok("TK_RULE_10", "TK_RULE_11", n_random=2))
+    conn, store = BoConn(), BoStore(gates_ok("TK_RULE_10", "TK_RULE_11", n_random=2))
     assert TR.run(conn, store, ["TK_RULE_11"], "oos", "sha", tmp_path, lambda s: None, code="CODE") == 0
-    assert asked == ["kr"] and [r["strategy"] for r in conn.rows] == ["TK_RULE_11_OOS_LOCK", *(f"TK_RULE_11_OOS_{p}" for p in SEVEN)]
+    assert asked == ["kr"] and [r["strategy"] for r in conn.added] == ["TK_RULE_11_OOS2_LOCK", *(f"TK_RULE_11_OOS2_{p}" for p in SEVEN)]
     assert saved(store, "kr")["values"]["rand_n"] == 2                                       # 관문이 정한 맞수 수를 쓴다
 
 
@@ -407,9 +549,9 @@ def test_other_requests_unchanged(tmp_path, monkeypatch):
 
 def test_disc_does_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(TR, "_disc", boom(AssertionError))
-    conn, store, said = FakeConn(), BoStore(G10), []
+    conn, store, said = BoConn(), BoStore(G10), []
     assert TR.run(conn, store, ["TK_RULE_10"], "disc", "sha", tmp_path, said.append) == 0
-    assert conn.rows == [] and store.puts == {} and any("탐색 없음" in s for s in said)
+    assert conn.added == [] and store.puts == {} and any("탐색 없음" in s for s in said)
 
 
 # ---------------------------------------------------------------- ⑦ 시간 마감(160분)
@@ -426,7 +568,7 @@ def test_budget_boundary(packs):
 
 @pytest.mark.parametrize("kind,rc0", [("losing", 0), ("winning", 0)])
 def test_budget_in_report_stage(packs, tmp_path, monkeypatch, kind, rc0):
-    c, conn, late, table = Clock(), FakeConn(), [], BK.table
+    c, conn, late, table = Clock(), BoConn(), [], BK.table
     monkeypatch.setattr(BK, "table", lambda *a, **k: late.append(c.t) or table(*a, **k))
 
     class Late(BoStore):
@@ -436,9 +578,9 @@ def test_budget_in_report_stage(packs, tmp_path, monkeypatch, kind, rc0):
     rc, conn, store = run(packs["us", kind], tmp_path, store=Late(G10), conn=conn, clock=c)
     first, last = (x for _, x in store.log)
     assert rc == rc0 and last["status"] == first["status"] == (BX.US_LOST if kind == "losing" else "보류") and last["criteria"] == first["criteria"] and last["errors"] == {}
-    assert set(last["report_errors"].values()) == {"TimeBudget"} and len(last["report_errors"]) == 6 + 1 + 6
-    assert last["report_only"]["badges"] == [] and set(last["report_only"]["badges_unknown"]) == {BX.B_COST, BX.B_KNOB, BX.B_FEW, BX.B_LUCK}
-    assert len(conn.lines()) == 7 and late == [0.0]                                           # 마감 뒤에는 이웃의 신호 표도 새로 만들지 않는다
+    assert set(last["report_errors"].values()) == {"TimeBudget"} and len(last["report_errors"]) == 6 + 1 + 6 + 1
+    assert last["report_only"]["badges"] == [] and set(last["report_only"]["badges_unknown"]) == {BX.B_COST, BX.B_KNOB, BX.B_FEW, BX.B_LUCK, BX.B_SLIP}
+    assert len(conn.lines()) == 7 and late == [0.0, 0.0]                                      # 두 묶음의 기본 신호 표만. 마감 뒤에는 이웃의 신호 표도 새로 만들지 않는다
 
 
 @pytest.mark.parametrize("before", [False, True])
@@ -454,15 +596,15 @@ def test_budget_in_rivals(packs, tmp_path, monkeypatch, kind, status, before):
             c.t = OVER
         return real(*a, **k)
 
-    def slow_harvest(ctx):
-        got = harvest(ctx)
+    def slow_harvest(ctx, round_trip_fx=False):
+        got = harvest(ctx, round_trip_fx)
         c.t = OVER if before else c.t
         return got
     monkeypatch.setattr(DB, "run_random", rival)
     monkeypatch.setattr(BX, "harvest", slow_harvest)
     rc, conn, store = run(packs["us", kind], tmp_path, clock=c, n_random=5)
     js = saved(store)
-    assert rc == 3 and js["status"] == status and js["errors"] == {"random": "TimeBudget"} and js["values"]["rand_p90"] is None and js["pass"] is False
+    assert rc == 3 and js["status"] == status and js["errors"] == {"random": "TimeBudget", "uncut_S" if before else "uncut_random": "TimeBudget"} and js["values"]["rand_p90"] is None and js["pass"] is False
     assert len(calls) == (0 if before else 3) and len(conn.lines()) == 7
 
 
@@ -476,7 +618,7 @@ def test_budget_while_measuring_plates(packs, tmp_path, monkeypatch):
     monkeypatch.setattr(BX, "plate", slow)
     rc, conn, store = run(packs["us", "winning"], tmp_path, clock=c)
     rows, js = conn.lines(), saved(store)
-    assert [r["strategy"][15:] for r in rows] == SEVEN and [r["metrics"]["error"] for r in rows] == [None, None] + ["TimeBudget"] * 5
+    assert [r["strategy"][16:] for r in rows] == SEVEN and [r["metrics"]["error"] for r in rows] == [None, None] + ["TimeBudget"] * 5
     assert all(r["metrics"]["mean"] is None for r in rows[2:]) and all(r["metrics"]["mean"] is not None for r in rows[:2])
     assert rc == 3 and js["status"] == "측정 실패" and js["plates"]["S"]["error"] == "TimeBudget" and len(store.log) == 2
 
@@ -495,7 +637,7 @@ def test_budget_inside_one_plate(packs, tmp_path, monkeypatch, book, nth, done, 
     monkeypatch.setattr(mod, book, slow)
     rc, conn, store = run(packs["us", "winning"], tmp_path, clock=c)
     rows, js = conn.lines(), saved(store)
-    assert len(seen) == calls and [r["strategy"][15:] for r in rows] == SEVEN
+    assert len(seen) == calls and [r["strategy"][16:] for r in rows] == SEVEN
     assert [r["metrics"]["error"] for r in rows] == [None] * done + ["TimeBudget"] * (7 - done)
     assert all(r["metrics"]["mean"] is None and r["metrics"]["n_windows"] == 0 for r in rows[done:])
     assert rc == 3 and js["status"] == "측정 실패" and set(js["errors"].values()) == {"TimeBudget"}
@@ -514,7 +656,7 @@ def test_budget_after_representative_plate(packs, tmp_path, monkeypatch):
         c.t = 0.0
         rc, conn, store = run(packs["us", kind], tmp_path, clock=c)
         js = saved(store)
-        assert rc == 3 and js["status"] == status and set(js["errors"]) == {"plate_W_M", "plate_W_Q", "equal_hold", "tax_matched", "random"}
+        assert rc == 3 and js["status"] == status and set(js["errors"]) == {"plate_W_M", "plate_W_Q", "equal_hold", "tax_matched", "random", "uncut_S"}
         assert set(js["errors"].values()) == {"TimeBudget"} and js["values"]["mean_diff"] is not None
 
 
@@ -589,14 +731,14 @@ def test_neighbors_and_report_plates():
     assert names("kr") == [("cash", "S"), ("cost2", "S"), ("at_close", "S"), ("tax_year", "S"), ("stop_slip", "S"), ("post_size", "P")]
     var = {(m, k): v for m in ("us", "kr") for k, _, v in BX.report_plates(m)}
     assert var["us", "stop_slip"] == var["kr", "stop_slip"] == DB.Variant(stop_slip=0.002) and var["kr", "tax_year"] == DB.Variant(tax_by_year=True)
-    assert set(BX._NAMES) == {k for _, k in var} and DB.Variant() == DB.Variant(stop_slip=0.0, tax_by_year=False)      # 기본은 꺼짐
+    assert set(BX._NAMES) == {k for _, k in var} | {"best5_out"} and DB.Variant() == DB.Variant(stop_slip=0.0, tax_by_year=False)      # 기본은 꺼짐
 
 
 def test_neighbors_change_the_signal_table(packs):
     """이웃이 실제로 다른 신호 표·목표로 돈다(기본 판을 여섯 번 다시 재는 것이 아님)."""
     ctx, err = BX.Ctx(packs["us", "losing"], BO_YEARS["us"]), {}
-    _, runs = BX.plate(ctx, "S")
-    ro = BX.report_only(ctx, {"S": runs}, err, 2.0)
+    rows, runs = BX.plate(ctx, "S")
+    ro = BX.report_only(ctx, rows, {"S": runs}, _ev(), err, 2.0)
     assert err == {} and len(set(ro["neighbors"].values())) >= 5
     lo = BX.day_rows(ctx, dict(BX.neighbor_knobs())["pivot_lo"], BK.table(ctx.p.arrays(), n=3))[0]
     assert ro["neighbors"]["pivot_lo"] == pytest.approx(np.mean([r["diff"] for r in lo]))
@@ -634,7 +776,7 @@ def test_gone_trades_are_counted(tmp_path):
     pack = bo_pack("us", make=make, n=24, spy_ret=0.0004)
     _, _, store = run(pack, tmp_path, n_random=1)
     md = (tmp_path / "track-TK_RULE_10-oos.md").read_text(encoding="utf-8")
-    assert pack.counts["줄이 끝난 종목"] == 1 and saved(store)["plates"]["S"]["delisted_exits"] == 2      # 두 구간에 모두 있는 거래
+    assert pack.counts["줄이 끝난 종목"] == 1 and saved(store)["plates"]["S"]["사라짐 처리"] == saved(store)["report_only"]["gone"]["S"] == 2 and "delisted_exits" not in saved(store)["plates"]["S"]      # 두 구간에 모두 있는 거래
     assert "· 사라짐 처리 2건" in md and "· 줄이 끝난 종목 1개" in md and "끊긴 종목" not in md
 
 
@@ -663,6 +805,22 @@ def test_leader_rows_use_window_end_cut(packs, monkeypatch):
     (rets, kw), = seen
     assert rets.loc[z, pack.cols[0]] == pytest.approx((1 + pack.rets.loc[z, pack.cols[0]]) * 0.7 - 1) and rets.loc[z, pack.cols[1]] == pack.rets.loc[z, pack.cols[1]]
     assert kw["no_stop"] is pack.no_stop and kw["tax_skip"] is pack.tax_skip and kw["late_div"] is False
+
+
+def test_report_section(packs, tmp_path):
+    """보고만: 뒤돌아보기 표시, 가지별 건수(한국), 사라짐 처리 건수, 미국 시세 확보율."""
+    for market in ("us", "kr"):
+        pack = packs[market, "losing"]
+        _, _, store = run(pack, tmp_path, market, n_random=1)
+        ro, md = saved(store, market)["report_only"], (tmp_path / f"track-{IDS[market]}-oos.md").read_text(encoding="utf-8")
+        hind = [x for x in md.splitlines() if x.startswith("|") and "뒤돌아보기" in x]
+        assert [x.split(" | ")[0] for x in hind] == ["| 매수를 그날 종가로 한 판", "| 가장 좋은 거래 5% 뺀 판"] and "| 비고 |" in md
+        assert set(ro["gone"]) == {"P", "PA", "PB", "H", "S"} and "- 사라짐 처리 건수: P " in md
+        assert ro["branches"] == (None if market == "us" else {k: pack.counts[k] for k in BX.BRANCHES}) and ("거래 재개 가지별 건수: 재개 ① " in md) is (market == "kr")
+        from quant.lab.track import bogates as BG
+        assert ro["secured"] == (BG.secured(pack, range(2003, 2007)) if market == "us" else None) and ("미국 시세 확보율" in md) is (market == "us")
+        assert (f"지수 구간이 둘 이상인 기호 {pack.counts.get('지수 구간 둘 이상인 기호')}개 · 정체 제외 구간 3개" in md) is (market == "us")
+        assert ("tax_year" in ro) is (market == "kr") and ro["stop_slip"] is not None and ro["tax_fx_mean"] is not None
 
 
 # ---------------------------------------------------------------- ⑨ 산출물
