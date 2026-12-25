@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from quant.lab.track import cutcheck as CC
 from quant.lab.track import run as TR
 from quant.lab.track import scores_etc as ETC
 from quant.lab.track import spec as SP
@@ -324,6 +325,12 @@ def gate_world(w, **scores):
         TRN.register(w.mp, TRN.mk(sid, score=score, gated=True))
 
 
+def verdict_of(t):
+    """관문 결과의 pass·reasons만(다른 칸은 '연결 함수 없음' cut과 자료 지문뿐이어야 한다)."""
+    assert set(t) == {"pass", "reasons", "cut", "data_key"} and t["cut"] == {"ok": False, "ver": CC.VERSION, "why": "연결 함수 없음"}
+    return {"pass": t["pass"], "reasons": t["reasons"]}
+
+
 def boom_score(d, data, knobs, model):
     raise ValueError(f"원문 {SECRET}")
 
@@ -333,7 +340,7 @@ def test_gates_exception_returns_calc_error(w, bad, good):
     gate_world(w, **{bad: boom_score, good: TR2.clean_score})
     assert w.go("TK_GATES") == 3
     t = w.store.puts[GATES]["tests"]
-    assert t[bad] == {"pass": False, "reasons": ["관문 오류(ValueError)"]} and t[good]["pass"] is True
+    assert verdict_of(t[bad]) == {"pass": False, "reasons": ["관문 오류(ValueError)"]} and t[good]["pass"] is True
     assert "관문 오류(ValueError)" in (w.out / "track-gates.md").read_text(encoding="utf-8") and (w.out / "track-gates.json").exists()
     assert w.conn.rows == []
     w.assert_public_clean()
@@ -346,7 +353,7 @@ def test_gates_ordinary_failures_return_zero(w):
     assert w.go("TK_GATES") == 0
     t = w.store.puts[GATES]["tests"]
     assert t[R1]["pass"] is False and "흔들기" in t[R1]["reasons"][0]
-    assert t[R2] == {"pass": False, "reasons": [f"{TR.WAIT}: 재료 예측 없음"]} and t["TK_RULE_3"]["pass"] is True
+    assert verdict_of(t[R2]) == {"pass": False, "reasons": [f"{TR.WAIT}: 재료 예측 없음"]} and t["TK_RULE_3"]["pass"] is True
     TRN.patch_load(w.mp, TRN.disc_frame(), missing=["가짜자료"])
     assert w.go("TK_GATES") == 0
     assert all(v["pass"] is False and TR.WAIT in v["reasons"][0] for v in w.store.puts[GATES]["tests"].values())

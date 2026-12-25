@@ -1,13 +1,14 @@
 """추세선 돌파(#808) 시험 도우미: 합성 시세·가짜 저장소·가짜 연결. 인터넷·DB 없음(종목 기호·이름은 모두 가짜: TEST01·가짜종목A)."""
+import copy
 import json
 from datetime import date
 
 import numpy as np
 import pandas as pd
+from mixhelp import FakeConn, FakeCur
 
 from quant import market_calendar as mc
 from quant.dl import members as M
-from quant.kr import panel as P
 from quant.lab.household import Costs5
 from quant.lab.track import rules as R
 
@@ -115,12 +116,20 @@ def arrays(bars):
 
 # ---------------------------------------------------------------- 묶음 원자료
 
+def shiller_of(idx, div):
+    """일 배당률(상수·시리즈)이 나오도록 하는 실러 월 값: 그달 거래일 수를 곱해 세 달 앞 달에 둔다."""
+    d = div if isinstance(div, pd.Series) else pd.Series(float(div), index=idx)
+    g = d.groupby(idx.to_period("M"))
+    s = g.mean() * g.size()
+    return pd.Series(s.to_numpy(dtype=float), index=(s.index - 3).to_timestamp())
+
+
 def common(idx, spy_ret=None, ratio=None, fx=1000.0, div=0.0):
-    """공통 원자료: SPY 일 수익·원/달러·실러 배당률·SPY 시가 ÷ 종가."""
+    """공통 원자료: SPY 일 수익·원/달러·실러 월 배당률(div = 바라는 일 배당률)·SPY 시가 ÷ 종가."""
     ser = lambda x, base: base.copy() if x is None else (x if isinstance(x, pd.Series) else pd.Series(float(x), index=idx))  # noqa: E731
     r = ser(spy_ret, pd.Series(0.0, index=idx)).copy()
     r.iloc[0] = np.nan
-    return {"spx": r, "fx": ser(fx, pd.Series(1000.0, index=idx)), "div": ser(div, pd.Series(0.0, index=idx)),
+    return {"spx": r, "fx": ser(fx, pd.Series(1000.0, index=idx)), "shiller": shiller_of(idx, div),
             "spx_open": ser(ratio, pd.Series(1.0, index=idx)), "dv": "가짜자료"}
 
 
@@ -131,29 +140,23 @@ def us_raw(bars: dict, *, spells=None, idx=US_IDX, **kw):
 
 
 def kr_long(bars: dict, mcap=None, tweak=None):
-    """코드 → Bars를 한국 원자료 긴 표로. ret = 종가 등락률(거래정지 0)."""
+    """코드 → Bars를 한국 원자료 긴 표로. ret = 종가 등락률(거래정지 0), chg = 종가 − 기준가, shares = 1000. Bars에 ret·chg·shares·cap 배열을 달면 그 값을 쓴다."""
     parts = []
     for i, (code, b) in enumerate(bars.items()):
         ret = np.r_[0.0, b.c[1:] / b.c[:-1] - 1.0]
         ret = getattr(b, "ret", ret)
-        mc_ = (mcap or {}).get(code, 1000.0 - i)
+        mc_ = getattr(b, "cap", (mcap or {}).get(code, 1000.0 - i))
         parts.append(pd.DataFrame({"date": b.idx, "code": code, "name": f"가짜종목{chr(65 + i % 26)}", "market": "KOSPI", "ret": ret, "open": b.o, "high": b.h,
-                                   "low": b.l, "close": b.c, "volume": b.v, "value": b.c * b.v, "mcap": mc_})[b.row])
+                                   "low": b.l, "close": b.c, "chg": getattr(b, "chg", b.c - b.c / (1.0 + ret)), "volume": b.v, "value": b.c * b.v,
+                                   "shares": getattr(b, "shares", 1000.0), "mcap": mc_})[b.row])
     df = pd.concat(parts, ignore_index=True)
     return tweak(df) if tweak else df
-
-
-def kr_stock(df):
-    p = P.Panel.build(df, traded_by="volume")
-    from quant.lab.track.kr import fill_life
-    nm = df.pivot(index="date", columns="code", values="name").ffill().reindex(index=p.dates, columns=p.codes)
-    return {"panel": p, "ret": fill_life(p.ret.astype(float).where(p.listed), p.listed), "dates": p.dates, "name": nm}
 
 
 def kr_raw(bars: dict, *, k=None, idx=KR_US_IDX, mcap=None, tweak=None, **kw):
     cal = next(iter(bars.values())).idx
     lvl = pd.Series(100.0, index=cal) if k is None else k
-    return {"market": "kr", "common": common(idx, **kw), "stock": kr_stock(kr_long(bars, mcap, tweak)), "k": lvl, "counts": {}, "dv": "가짜자료"}
+    return {"market": "kr", "common": common(idx, **kw), "kr_px": kr_long(bars, mcap, tweak), "kr_cal": cal, "k": lvl, "counts": {}, "dv": "가짜자료"}
 
 
 def up(idx, r=0.0005):
@@ -196,7 +199,8 @@ class Store:
 class Conn:
     """DB 흉내: SPY 수정 종가·SPY 시가·원/달러만 답하고 나머지 질의는 실패시킨다. sqls에 (질의, 인자)를 남긴다."""
 
-    def __init__(self, idx=LOAD_IDX, *, spy_open=True, open_gap=None, fx_until=None, spy_rows=None):
+    def __init__(self, idx=LOAD_IDX, *, spy_open=True, open_gap=None, fx_until=None, spy_rows=None, fx_bump=None, open_bump=None):
+        self.fx_bump, self.open_bump = (None if x is None else D(x) for x in (fx_bump, open_bump))         # 그날 값만 1% 바꿈
         self.idx, self.spy_open, self.open_gap, self.fx_until, self.spy_rows, self.sqls = idx, spy_open, open_gap, fx_until, spy_rows, []
 
     def cursor(self):
@@ -219,10 +223,10 @@ class _Cur:
         px = 100.0 * np.cumprod(np.full(len(db.idx), 1.0002))
         if "macro_series" in s:
             days = db.idx if db.fx_until is None else db.idx[db.idx <= D(db.fx_until)]
-            self.rows = [(d.date(), 1000.0) for d in days]
+            self.rows = [(d.date(), 1010.0 if d == db.fx_bump else 1000.0) for d in days]
         elif "prices_daily" in s and "p.open" in s:
             gap = None if db.open_gap is None else D(db.open_gap)
-            self.rows = [] if not db.spy_open else [(d.date(), None if d == gap else float(x) * 0.999, float(x)) for d, x in zip(db.idx, px)]
+            self.rows = [] if not db.spy_open else [(d.date(), None if d == gap else float(x) * (0.989 if d == db.open_bump else 0.999), float(x)) for d, x in zip(db.idx, px)]
         elif "prices_daily" in s:
             self.rows = [("SPY", d.date(), float(x)) for d, x in zip(db.idx, px)] if db.spy_rows is None else db.spy_rows
         else:
@@ -342,28 +346,144 @@ def bo_pack(market="us", **kw):
 
 
 class BoStore:
-    """R2 흉내: 관문 결과(gates.json)를 돌려주고, 저장한 것은 puts에 차례로는 log에 남긴다."""
+    """R2 흉내: 관문 결과(gates.json)를 돌려주고, 저장한 것은 puts에 차례로는 log에 남긴다. calls = 모든 읽기·복사·저장의 (일, 이름) 기록. old = 처음부터 있던 파일(첫 실행의 결과 등)."""
 
-    def __init__(self, gates=None, boom=(), fail_put=()):
+    def __init__(self, gates=None, boom=(), fail_put=(), old=None, fail_copy=None):
         self.gates, self.boom, self.fail_put, self.puts, self.log = gates, set(boom), set(fail_put), {}, []
+        self.old, self.fail_copy, self.calls = dict(old or {}), fail_copy, []
+
+    def _has(self, key):
+        return self.puts if key in self.puts else self.old if key in self.old else None
 
     def get_json(self, key, default=None):
+        self.calls.append(("get_json", key))
         if key in self.boom:
             raise RuntimeError("읽기 실패(가짜)")
-        return self.gates if key == "lab/track/gates.json" else self.puts.get(key, default)
+        if key == "lab/track/gates.json":
+            return self.gates
+        return self._has(key)[key] if self._has(key) is not None else default
 
     def get(self, key):
+        self.calls.append(("get", key))
         return None
 
     def get_frame(self, key):
+        self.calls.append(("get_frame", key))
         return None
 
+    def exists(self, key):
+        self.calls.append(("exists", key))
+        return self._has(key) is not None
+
+    def copy(self, key, new):
+        self.calls.append(("copy", key))
+        if self.fail_copy is not None:
+            raise self.fail_copy
+        if self._has(key) is None:
+            return False
+        self.old[new] = json.loads(json.dumps(self._has(key)[key]))
+        return True
+
+    def did(self, what):
+        return [k for w, k in self.calls if w == what]
+
     def put_json(self, key, obj):
+        self.calls.append(("put_json", key))
         if key in self.fail_put:
             raise OSError("저장 실패(가짜)")
         self.puts[key] = json.loads(json.dumps(obj))
         self.log.append((key, self.puts[key]))
 
 
+PLATES7 = ("P", "PA", "PB", "H", "S", "W_M", "W_Q")
+PERIOD_DEF = "CHECK ((period = ANY (ARRAY['oos'::text, 'oos_us'::text, 'oos_mix'::text])))"
+
+
+def ledger_row(strategy, *, period="oos_mix", final=False, **metrics):
+    return {"strategy": strategy, "params": {}, "period": period, "metrics": metrics, "final": final}
+
+
+def first_run(*ids):
+    """무효가 된 첫 실행의 장부: id마다 잠금 1줄 + 판 7줄(값은 가짜)."""
+    return [r for i in ids for r in (ledger_row(f"{i}_OOS_LOCK", locked=True), *(ledger_row(f"{i}_OOS_{p}", mean=0.5, n_windows=2, error=None) for p in PLATES7))]
+
+
+class BoSql:
+    """커서에 섞는 것: 확인 실행기의 준비 점검·무효 표시·누적 시도 문장. 문장의 이름·조건·표시 글자를 읽어 그대로 따른다. db.said에 한 일을 남긴다."""
+    rowcount = -1
+
+    def execute(self, sql, params=None):
+        s, db = " ".join(sql.split()), self.db
+        what = ("제약" if "pg_constraint" in s else "권한" if "has_table_privilege" in s else "옛 줄" if "group by strategy" in s
+                else "표시" if s.startswith("update experiments") else "누적" if "strategy <> all(%s)" in s else None)
+        if what is None:
+            return super().execute(sql, params)
+        db.said.append(what)
+        if what in db.fail:
+            raise db.fail[what]
+        if what == "제약":
+            self.rows = [(d,) for d in db.defs]
+        elif what == "권한":
+            assert "'insert'" in s and "'update'" in s
+            self.rows = [tuple(db.grants)]
+        elif what == "옛 줄":
+            assert "metrics" not in s                                    # 옛 줄의 값은 고르지 않는다
+            mine = [r for r in db.rows if r["strategy"] in params[0]]
+            self.rows = [(n, sum(r["strategy"] == n for r in mine), sum(r["strategy"] == n and r["period"] == "oos_mix" and not r["final"] for r in mine))
+                         for n in sorted({r["strategy"] for r in mine})]
+        elif what == "누적":
+            assert "not final" in s and "'%%!_LOCK'" in s
+            self.rows = [(sum(1 for r in db.rows if not r["final"] and not r["strategy"].endswith("_LOCK") and r["strategy"] not in params[0]),)]
+        else:
+            assert "returning" not in s and "period = 'oos_mix' and not final and not (metrics ? 'void')" in s
+            add = json.loads(s.split("metrics || '")[1].split("'::jsonb")[0])
+            hit = [r for r in db.rows if r["strategy"] in params[0] and r["period"] == "oos_mix" and not r["final"] and "void" not in r["metrics"]]
+            for r in hit:
+                r["metrics"] = {**r["metrics"], **add}
+            self.rowcount = len(hit)
+
+
+class BoCur(BoSql, FakeCur):
+    pass
+
+
+class BoConn(FakeConn):
+    """첫 실행의 줄이 이미 있는 장부. added·locks·lines는 이번 시험에서 더한 줄만. fail = {한 일: 예외}, defs = 구간 제약 정의, grants = (넣기, 고치기) 권한.
+    commit한 것만 확정이다: 진짜 연결이 닫힐 때처럼 drop()을 부르면 커밋하지 않은 변경이 사라진다."""
+
+    def __init__(self, rows=None, *, defs=(PERIOD_DEF,), grants=(True, True), fail=None):
+        super().__init__()
+        self.rows = first_run("TK_RULE_10", "TK_RULE_11") if rows is None else list(rows)
+        self.base, self.defs, self.grants, self.fail, self.said = len(self.rows), defs, grants, dict(fail or {}), []
+        self.kept = copy.deepcopy(self.rows)
+
+    def cursor(self):
+        return BoCur(self)
+
+    def commit(self):
+        self.kept = copy.deepcopy(self.rows)
+
+    def drop(self):
+        """연결이 닫힘: 마지막 커밋으로 되돌아간다."""
+        self.rows[:] = copy.deepcopy(self.kept)
+        return self
+
+    @property
+    def added(self):
+        return self.rows[self.base:]
+
+    def locks(self):
+        return [r["strategy"] for r in self.added if r["strategy"].endswith("_LOCK")]
+
+    def lines(self):
+        return [r for r in self.added if not r["strategy"].endswith("_LOCK")]
+
+
+def cut_ok():
+    """누수 관문을 통과했다는 가짜 기록."""
+    from quant.lab.track import cutcheck as CC
+    return {"ok": True, "ver": CC.VERSION}
+
+
 def gates_ok(*ids, n_random=200, code="CODE"):
-    return {"sha": code, "tests": {i: {"pass": True, "time": {"ok": True, "n_random": n_random}} for i in ids}}
+    return {"sha": code, "tests": {i: {"pass": True, "time": {"ok": True, "n_random": n_random}, "cut": cut_ok()} for i in ids}}

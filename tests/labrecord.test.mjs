@@ -299,7 +299,104 @@ test('SQL 한 벌: tests/db/55 복사본이 상수 문장과 같다', () => {
   assert.ok(read('../quant/kr/oneshot.py').includes(`NOT_LOCK = "strategy not like '%!_LOCK' escape '!'"`));
   // 전송량: 긴 글자 칸과 params·metrics 통째는 읽지 않는다
   for (const col of ['hypothesis', 'data_version', 'code_version', 'created_at', '*,', 'select *']) assert.ok(!sql.includes(col), col);
-  assert.ok(!/\b(params|metrics)\b(?!->)/.test(sql), 'params·metrics 전체');
+  assert.ok(!/\b(params|metrics)\b(?!->| \? 'void')/.test(sql), 'params·metrics 전체(키 있는지 묻는 metrics ? \'void\'만 허용)');
+  // 추세선 돌파: oos_mix는 무효 표시나 _OOS2_ 이름이 있는 줄만, 평균은 보내지 않고, void 칸이 있다
+  assert.ok(sql.includes("period = 'oos_mix' and (metrics ? 'void' or strategy like '%!_OOS2!_%' escape '!')"), '무효·다시 잰 줄 조건');
+  assert.ok(sql.includes("case when period = 'oos_mix' then null else metrics->'mean' end as mean"), 'oos_mix 평균은 null');
+  assert.ok(sql.includes("(period = 'oos_mix' and metrics ? 'void') as void"), 'void 칸');
+  assert.ok(!sql.includes("period in ('disc', 'oos_us', 'oos_kr', 'oos_mix')"), '통합 바구니 oos_mix를 통째로 읽지 않는다');
+});
+
+/** 무효 7줄(첫 확인), 다시 잰 7줄. mean은 화면으로 안 오지만 일부러 양수를 넣어 무시하는지 본다 */
+const PLATES = ['P', 'PA', 'PB', 'H', 'S', 'W_M', 'W_Q'];
+const mix = (id, key, voidFlag, mean = GOOD) => PLATES.map((p) => ({ strategy: `${id}${key}_${p}`, period: 'oos_mix', test_id: id, rebal: null, train: null, neighbor: null, knobs: null, mean, clean: true, void: voidFlag }));
+const voided = (id = 'TK_RULE_10', mean = GOOD) => mix(id, '_OOS', true, mean);
+const redone = (id = 'TK_RULE_10') => mix(id, '_OOS2', false, null);
+const VOID = '계산 오류로 무효(미래 정보)';
+
+test('recordExps 무효: 무효 줄만 있으면 상태 무효 하나', () => {
+  for (const mean of [GOOD, BAD, null]) {
+    const out = recordExps(voided('TK_RULE_10', mean));
+    assert.deepEqual(out, [{ id: 'TK_RULE_10', track: 'rule', name: '미국 주식 추세선 돌파', status: '무효', note: VOID }], `평균 ${mean}`);
+    assert.deepEqual(trackTally(out).total, { tries: 1, promising: 0, passed: 0 });
+  }
+  // 줄이 7개보다 적어도 한 줄이라도 있으면 무효 하나
+  assert.equal(recordExps(voided().slice(0, 1)).length, 1);
+  // 두 id가 따로 나온다
+  assert.deepEqual(recordExps([...voided('TK_RULE_11'), ...voided('TK_RULE_10')]).map((e) => [e.id, e.status]), [['TK_RULE_10', '무효'], ['TK_RULE_11', '무효']]);
+  // 탐색 줄이 다 모인 테스트에 무효 줄이 있어도 무효 하나(유망으로 세지 않음)
+  const both = recordExps([...rule('TK_RULE_10'), ...voided('TK_RULE_10')]);
+  assert.deepEqual(both.map((e) => [e.status, e.note]), [['무효', VOID]]);
+});
+
+test('recordExps 무효: _OOS2_ 줄이 있으면 판정 전 문구, 판정이 있으면 판정 문구', () => {
+  const rows = [...voided(), ...redone()];
+  assert.deepEqual(recordExps(rows).map((e) => [e.status, e.note]), [['무효', `첫 확인은 ${VOID} · 다시 잰 기록 있음, 판정 전`]]);
+  const withVerdict = (verdict) => recordExps(rows, [{ test_id: 'TK_RULE_10', verdict }]).map((e) => [e.status, e.note]);
+  assert.deepEqual(withVerdict('탈락'), [['탈락', `첫 확인은 ${VOID} · 다시 잰 판정 탈락`]]);
+  assert.deepEqual(withVerdict('보류'), [['무효', `첫 확인은 ${VOID} · 다시 잰 판정 보류`]]);
+  assert.deepEqual(withVerdict('후보'), [['무효', `첫 확인은 ${VOID} · 다시 잰 판정 후보`]]);
+  assert.deepEqual(withVerdict('판정 불가'), recordExps(rows).map((e) => [e.status, e.note]), '판정 불가는 판정이 아니다');
+  assert.deepEqual(trackTally(recordExps(rows, [{ test_id: 'TK_RULE_10', verdict: '후보' }])).total, { tries: 1, promising: 0, passed: 0 });
+});
+
+test('recordExps 무효: 판정은 _OOS2_ 줄이 있을 때만 읽는다', () => {
+  for (const verdict of ['탈락', '보류', '후보']) {
+    assert.deepEqual(recordExps(voided(), [{ test_id: 'TK_RULE_10', verdict }]), recordExps(voided()), `다시 재기 전의 ${verdict}`);
+  }
+  assert.deepEqual(recordExps(voided(), [{ test_id: 'TK_RULE_10', verdict: '탈락' }]).map((e) => [e.status, e.note]), [['무효', VOID]]);
+  for (const v of [null, undefined, {}, 'rows', 3, [], [null, 7, { test_id: 'TK_RULE_10' }, { test_id: 'TK_RULE_10', verdict: '' }]]) {
+    assert.deepEqual(recordExps([...voided(), ...redone()], v).map((e) => e.note), [`첫 확인은 ${VOID} · 다시 잰 기록 있음, 판정 전`]);
+  }
+  // 다른 테스트의 판정은 상관없다
+  assert.equal(recordExps([...voided(), ...redone()], [{ test_id: 'TK_RULE_11', verdict: '탈락' }])[0].status, '무효');
+});
+
+test('recordExps 무효: 무효 줄 없이 _OOS2_ 줄만 있으면 내지 않는다', () => {
+  assert.deepEqual(recordExps(redone()), []);
+  assert.deepEqual(recordExps(redone(), [{ test_id: 'TK_RULE_10', verdict: '탈락' }]), []);
+  // 다른 id의 _OOS2_ 줄은 이 id의 다시 잰 기록이 아니다
+  assert.equal(recordExps([...voided('TK_RULE_10'), ...redone('TK_RULE_11')])[0].note, VOID);
+  // 이름이 id로 시작하지 않는 줄(통합 바구니 등)
+  assert.deepEqual(recordExps(redone().map((r) => ({ ...r, strategy: r.strategy.replace('TK_RULE_10_OOS2', 'TK_RULE_10X_OOS2') }))), []);
+  assert.equal(recordExps([...voided(), ...redone().map((r) => ({ ...r, strategy: `X${r.strategy}` }))])[0].note, VOID);
+});
+
+test('recordExps 무효: 줄 순서와 상관없다', () => {
+  const rows = [...voided(), ...redone()];
+  const verdicts = [{ test_id: 'TK_RULE_10', verdict: '탈락' }];
+  assert.deepEqual(recordExps([...rows].reverse(), verdicts), recordExps(rows, verdicts));
+  assert.deepEqual(recordExps([...redone(), ...voided()], verdicts), recordExps(rows, verdicts));
+});
+
+test('recordExps 무효: 다른 테스트의 결과는 그대로', () => {
+  const others = [...rule('TK_RULE_901'), ...disc('TK_ML_901', MODEL_CELLS, 0)];
+  const want = recordExps(others);
+  const out = recordExps([...voided(), ...redone('TK_RULE_11'), ...others]);
+  assert.deepEqual(out.filter((e) => e.id.endsWith('901')), want);
+  assert.deepEqual(out.map((e) => e.id), ['TK_RULE_10', 'TK_RULE_901', 'TK_ML_901']);
+  assert.equal(out.find((e) => e.id === 'TK_RULE_901').status, '유망');
+});
+
+test('recordExps 무효: 모양이 틀린 줄이 섞여도 예외가 없고 통합 바구니 oos_mix 줄은 나오지 않는다', () => {
+  const basket = mix('TK_RULE_10', '_BASKET', false);
+  assert.deepEqual(recordExps(basket), [], '무효 표시도 _OOS2_ 이름도 없는 oos_mix 줄');
+  assert.deepEqual(recordExps([...basket, ...rule()]), recordExps(rule()));
+  // void 칸이 없는 옛 모양 줄, 참거짓이 아닌 void
+  for (const v of [undefined, null, 'true', 1, 0, '', {}, []]) {
+    assert.deepEqual(recordExps(voided().map((r) => ({ ...r, void: v }))), [], `void ${JSON.stringify(v)}`);
+    assert.deepEqual(recordExps(redone().map((r) => ({ ...r, void: v }))), [], `다시 잰 줄 void ${JSON.stringify(v)}`);
+    assert.equal(recordExps([...voided(), ...redone().map((r) => ({ ...r, void: v }))])[0].note, VOID, `틀린 void의 _OOS2_ 줄은 다시 잰 기록이 아니다 ${JSON.stringify(v)}`);
+  }
+  const old = voided().map(({ void: _, ...r }) => r);
+  assert.deepEqual(recordExps(old), []);
+  // 무효가 아닌 줄의 void 칸은 보지 않는다
+  assert.deepEqual(recordExps(rule().map((r) => ({ ...r, void: 'x' }))), recordExps(rule()));
+  const broken = [null, 7, 'x', [], {}, { period: 'oos_mix', void: true }, { period: 'oos_mix', void: true, test_id: 'TK_RULE_10' }, { period: 'oos_mix', void: true, test_id: 'TK_RULE_10', strategy: ' ' }, ...voided('TK_RULE_X'), ...voided('TK_FOO_1')];
+  assert.deepEqual(recordExps(broken), []);
+  assert.deepEqual(recordExps([...broken, ...voided()]), recordExps(voided()));
+  // 평균 칸이 글자여도 oos_mix 줄은 평균을 읽지 않으니 영향이 없다
+  assert.equal(recordExps(voided().map((r) => ({ ...r, mean: 'x' }))).length, 1);
 });
 
 let hooked = false;

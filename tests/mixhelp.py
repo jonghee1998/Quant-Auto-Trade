@@ -74,7 +74,8 @@ class FakeStore:
 
     def get_json(self, key, default=None):
         if key == "lab/track/gates.json":
-            return {"sha": self.code, "tests": {i: {"pass": True} for i in self.gate_ids}}
+            from quant.lab.track import cutcheck as CC
+            return {"sha": self.code, "tests": {i: {"pass": True, "cut": {"ok": True, "ver": CC.VERSION}} for i in self.gate_ids}}
         return self.puts.get(key, default)
 
     def put_json(self, key, obj):

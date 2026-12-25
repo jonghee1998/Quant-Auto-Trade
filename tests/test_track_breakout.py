@@ -337,11 +337,11 @@ def test_docs_keep_the_fixed_design():
     for mark in "가나다라마바사아자차카타파하":
         assert f"- ({mark}) " in sec, mark
     for s in ("TK_RULE_10", "TK_RULE_11", "2003~2020", "2011~2022", "장부 14줄", "1.0·3.0", "3·10일", "1R·3R", "현금 판", "비용 2배", "그날 종가로", "환전 넣은 판",
-              "−100%", "게시물 크기 판", "후보 고루 들기", "무작위 맞수", "200개", "bench_window_harvest", "90분위", "보류", "사람 결정", "주문 없는 실시간 기록 후보"):
+              "상장폐지 −100% 판은 없앴다", "게시물 크기 판", "후보 고루 들기", "무작위 맞수", "200개", "bench_window_harvest", "90분위", "보류", "사람 결정", "주문 없는 실시간 기록 후보"):
         assert s in sec, s
     assert "국내 상장 ETF 갈아타기" not in sec
     res = (ROOT / "docs/LAB_RESULTS.md").read_text(encoding="utf-8")
-    assert "추세선 돌파 TK_RULE_10·11 — 실행 전 기록, 아직 안 잼, 시도 0" in res
+    assert "추세선 돌파 TK_RULE_10·11 — 첫 확인 실행(2026-12-25)은 미래 정보 오류로 무효, 숫자는 아무도 안 봄, 고친 뒤 한 번 더 잼(장부 28줄로 셈)" in res
     assert max(int(x) for x in re.findall(r"누적 시도 (\d+)", res)) == 678
     lab = (ROOT / "docs/LAB.md").read_text(encoding="utf-8")
     part = lab[lab.index("### 규칙 8 보강: 추세선 돌파 장부(#808 Step 1)"):]

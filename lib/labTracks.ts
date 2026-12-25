@@ -2,7 +2,7 @@
 // TRACK_EXPS에는 옛 기록과 사람이 확인한 '통과'만 적고, 화면은 mergeExps로 둘을 합쳐 쓴다. 옛 기준 라운드 기록은 lib/labRounds.ts.
 
 export type TrackId = 'rule' | 'ml' | 'dl' | 'etc';
-export type TrackStatus = '통과' | '유망' | '탈락';
+export type TrackStatus = '통과' | '유망' | '탈락' | '무효';
 export type TrackExp = { id: string; track: TrackId; name: string; status: TrackStatus; note: string; planIssue?: number; /** 같은 규칙을 새 기준으로 다시 잰 테스트 id */ remeasuredAs?: string };
 export type CellClass = 'cand' | 'hold' | '';
 
@@ -136,8 +136,9 @@ export function trackCells(track: TrackId, exps: TrackExp[] = TRACK_EXPS): CellC
   return exps.filter((e) => e.track === track).map((e) => (e.status === '통과' ? 'cand' : e.status === '유망' ? 'hold' : ''));
 }
 
-/** 주요 실험: 통과 → 유망 → 탈락 순서로 최대 3개. */
+/** 주요 실험: 통과 → 유망 → 탈락 순서로 최대 3개, 그 뒤에 무효를 모두 붙인다(3개에 밀려 안 보이지 않게). */
 export function trackHighlights(track: TrackId, exps: TrackExp[] = TRACK_EXPS): TrackExp[] {
   const mine = exps.filter((e) => e.track === track);
-  return (['통과', '유망', '탈락'] as const).flatMap((s) => mine.filter((e) => e.status === s)).slice(0, 3);
+  const top = (['통과', '유망', '탈락'] as const).flatMap((s) => mine.filter((e) => e.status === s)).slice(0, 3);
+  return [...top, ...mine.filter((e) => e.status === '무효')];
 }

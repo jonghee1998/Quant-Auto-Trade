@@ -70,3 +70,26 @@ def test_expected_combos_match_registry():
     for tid, spec in SP.REGISTRY.items():
         track = tid.split("_")[1].lower()                                       # 화면처럼 id 접두로 정한다
         assert len(SP.variants(spec)) == expected[track], tid
+
+
+def test_void_names_and_key_match_screen():
+    """추세선 돌파 화면(무효 문구): 새 장부 이름 '<id>_OOS2_<판>'·옛 이름 '<id>_OOS_<판>'과 무효 표시 키·글자가 화면 SQL·문구와 같다. 가짜 id만."""
+    from quant.lab.track import borun as BX
+    from quant.lab.track import tests_bo as TB
+
+    sql = " ".join(VIEW_TS.split("export const TRACK_RECORD_SQL = `")[1].split("`;")[0].split())
+    new, old = TB.ledger_names("TK_RULE_901"), TB.ledger_names("TK_RULE_901", TB.OLD_KEY)
+    assert new == [f"TK_RULE_901_OOS2_{p}" for p in TB.PLATES] and len(new) == 7
+    assert old == [f"TK_RULE_901_OOS_{p}" for p in TB.PLATES]
+    like = TB.NEW_KEY.replace("_", "!_") + "!_"                         # '_OOS2_'를 like 문장으로
+    assert f"strategy like '%{like}%' escape '!'" in sql, like
+    assert all(n.startswith("TK_RULE_901" + TB.NEW_KEY + "_") for n in new)
+    assert f"'{TB.NEW_KEY}'" not in sql and TB.OLD_KEY != TB.NEW_KEY
+    assert TB.NEW_KEY.endswith("OOS2") and BX.PERIOD == "oos_mix"
+    assert f"period = '{BX.PERIOD}'" in sql
+    # 무효 표시 키: 파이썬이 metrics에 더하는 키 = 화면이 묻는 키, 글자는 화면 문구와 같다
+    mark = json.loads(re.search(r"'(\{.*?\})'::jsonb", BX.SQL_VOID, re.S).group(1))
+    assert list(mark) == ["void"] and f"metrics ? '{next(iter(mark))}'" in sql
+    assert f"const VOID_NOTE = '{mark['void']}';" in VIEW_TS
+    assert "(period = 'oos_mix' and metrics ? 'void') as void" in sql
+    assert f"and period = '{BX.PERIOD}'" in BX.SQL_VOID and "not (metrics ? 'void')" in BX.SQL_VOID
