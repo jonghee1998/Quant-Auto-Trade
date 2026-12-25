@@ -285,3 +285,85 @@ def kr_store(df, *, k_days=None, tweak=None):
     if tweak:
         tweak(st)
     return st
+
+
+# ---------------------------------------------------------------- 확인·관문 시험용 묶음(구간 2개, 신호·체결이 여러 번 있음)
+
+BO_YEARS = {"us": [2003, 2004], "kr": [2011, 2012]}
+US_LONG = pd.DatetimeIndex(mc.us_sessions(date(2001, 1, 1), date(2006, 12, 31)))
+KR_US_LONG = pd.DatetimeIndex(mc.us_sessions(date(2009, 6, 1), date(2014, 12, 31)))
+KR_LONG = pd.bdate_range("2009-06-01", "2015-01-30")
+BO_WORDS = ("TEST", "가짜종목", "US_", "KS_", *(f"9{i:04d}0" for i in range(1, 13)))      # 합성 종목의 코드·이름 — 공개 산출물에 나오면 안 된다
+
+
+def calm_walk(idx, seed, drift=0.0006):
+    """고점 가까이에서 신호가 자주 나는 합성 시세(변동이 작고 오르는 쪽)."""
+    rng, n = np.random.default_rng([7, seed]), len(idx)
+    b = Bars(idx)
+    b.c = 100 * np.cumprod(1 + rng.normal(drift, 0.012, n))
+    b.o = np.r_[b.c[0], b.c[:-1]] * (1 + rng.normal(0, 0.002, n))
+    b.h = np.maximum(b.o, b.c) * (1 + np.abs(rng.normal(0, 0.004, n)))
+    b.l = np.minimum(b.o, b.c) * (1 - np.abs(rng.normal(0, 0.004, n)))
+    b.v = np.exp(rng.normal(10, 0.7, n))
+    return b
+
+
+def ramp_after_signal(idx, seed, drift=0.0):
+    """대표 판이 네 기준을 모두 이기는 모양: 홀수 종목만 신호가 한 번 나고 그 뒤 60일 오른다(짝수 종목은 평평 — 맞수가 고르면 얻는 것이 없음)."""
+    b = Bars(idx)
+    if seed % 2 == 0:
+        return b
+    s = 780 + 25 * seed                          # 두 구간에 모두 들어가는 날(셋째 해 뒤)
+    b.plant(s)
+    for k in range(60):
+        o, c = 100.0 + 2.0 * max(k - 1, 0), 100.0 + 2.0 * k
+        b.bar(s + 1 + k, o=o, h=c + 0.5, l=min(o, c) - 0.5, c=c)
+    return b.flat(s + 61, 218.0)
+
+
+def bo_raw(market="us", *, n=12, drift=0.0006, spy=0.0004, make=calm_walk, **kw):
+    """관문·확인 시험용 원자료. 미국에는 편출된 종목과 나중에 편입된 종목이 하나씩 있다."""
+    idx = US_LONG if market == "us" else KR_US_LONG
+    r = np.random.default_rng(11).normal(spy, 0.006, len(idx))
+    kw = {"spy_ret": pd.Series(r, index=idx), "fx": pd.Series(1100.0 + 40 * np.sin(np.arange(len(idx)) / 90), index=idx), "div": 0.00007, "ratio": 0.999, **kw}
+    if market == "us":
+        bars = {f"TEST{i:02d}": make(idx, i, drift) for i in range(1, n + 1)}
+        names = list(bars)
+        sp = [M.Spell(t, "1996-01-02", None) for t in names[:-2]] + [M.Spell(names[-2], "1996-01-02", "2005-03-01"), M.Spell(names[-1], "2004-06-01", None)]
+        return us_raw(bars, idx=idx, spells=sp, **kw)
+    bars = {f"9{i:04d}0": make(KR_LONG, i, drift) for i in range(1, n + 1)}
+    k = pd.Series(100 * np.cumprod(1 + np.random.default_rng(12).normal(spy, 0.006, len(KR_LONG))), index=KR_LONG)
+    return kr_raw(bars, idx=idx, **{"k": k, **kw})
+
+
+def bo_pack(market="us", **kw):
+    from quant.lab.track import bodata as BD
+    return BD.build(bo_raw(market, **kw))
+
+
+class BoStore:
+    """R2 흉내: 관문 결과(gates.json)를 돌려주고, 저장한 것은 puts에 차례로는 log에 남긴다."""
+
+    def __init__(self, gates=None, boom=(), fail_put=()):
+        self.gates, self.boom, self.fail_put, self.puts, self.log = gates, set(boom), set(fail_put), {}, []
+
+    def get_json(self, key, default=None):
+        if key in self.boom:
+            raise RuntimeError("읽기 실패(가짜)")
+        return self.gates if key == "lab/track/gates.json" else self.puts.get(key, default)
+
+    def get(self, key):
+        return None
+
+    def get_frame(self, key):
+        return None
+
+    def put_json(self, key, obj):
+        if key in self.fail_put:
+            raise OSError("저장 실패(가짜)")
+        self.puts[key] = json.loads(json.dumps(obj))
+        self.log.append((key, self.puts[key]))
+
+
+def gates_ok(*ids, n_random=200, code="CODE"):
+    return {"sha": code, "tests": {i: {"pass": True, "time": {"ok": True, "n_random": n_random}} for i in ids}}
