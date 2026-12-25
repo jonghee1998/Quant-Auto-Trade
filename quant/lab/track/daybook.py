@@ -100,7 +100,7 @@ class _Run:
         self.y = _Yield(cols, pack.div[cols].loc[W].to_numpy(dtype=float))
         self.yl = {i for i in range(len(W) - 1) if W[i].year != W[i + 1].year}
         self.gate = pack.gate
-        self.sig = table.hit
+        self.sig = table.hit & pack.cand                      # 신호일에 후보였던 종목만(읽기 (마)) — Table.hit는 후보를 거르지 않는다
         self.row = {SPX: float(self.spx[0])}
         self.rt = float(self.rate[0])
         self.pos: list[_Pos] = []

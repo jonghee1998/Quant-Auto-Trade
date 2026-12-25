@@ -494,6 +494,69 @@ def test_signal_only_when_candidate_on_signal_day():
     assert DB.leader_decide(kr, tab)(d) == {"SPX": 0.0} and kgo(kr)["trades"] == []
 
 
+def test_membership_edges_decide_entry_in_every_plate():
+    day = lambda i: str(US_IDX[i].date())  # noqa: E731
+    old = "1996-01-02"
+    spells = [M.Spell("TEST01", day(S), None), M.Spell("TEST02", day(S + 1), None),                          # 편입일 = 신호일 / 다음 날
+              M.Spell("TEST03", old, day(S)), M.Spell("TEST04", old, day(S + 1)),                            # 편출일 = 신호일 / 다음 날
+              M.Spell("TEST05", old, day(S - 5)), M.Spell("TEST05", day(S + 5), None)]                       # 신호일이 두 구간 사이
+    pack = us_pack({f"TEST0{i}": planted() for i in range(1, 6)}, spells=spells, spy_ret=up(US_IDX))
+    assert pack.gate[S] and BO.table(pack.arrays()).hit[S].all()
+    for plate in BO.PLATES:
+        res = go(pack, plate)
+        assert {t["asset"] for t in res["trades"]} == {"US_TEST01", "US_TEST04"} and res["signals"] == 2 and res["skips"] == {}, plate
+        assert {t["why"] for t in res["trades"]} == {"구간 끝"}                              # 산 뒤에 지수에서 빠져도 규칙대로 들고 간다
+
+
+def test_non_candidates_do_not_take_slots():
+    ins, outs = [f"TEST{i}" for i in range(10, 13)], [f"TEST{i}" for i in range(20, 32)]    # 비후보 12개의 거래대금 배수가 더 크다
+    spells = [M.Spell(t, "1996-01-02", None) for t in ins] + [M.Spell(t, str(US_IDX[S + 1].date()), None) for t in outs]
+    bars = {t: planted(vol=3.0) for t in ins}
+    pack = us_pack({**bars, **{t: planted(vol=9.0) for t in outs}}, spells=spells, spy_ret=up(US_IDX))
+    quiet = us_pack({**bars, **{t: Bars(US_IDX) for t in outs}}, spells=spells, spy_ret=up(US_IDX))             # 비후보가 신호를 내지 않는 묶음
+    for plate in BO.PLATES:
+        res, want = go(pack, plate), go(quiet, plate)
+        assert sorted(t["asset"] for t in res["trades"]) == [f"US_{t}" for t in ins], plate
+        assert (res["liq"], res["signals"], res["skips"]) == (want["liq"], 3, {}), plate
+
+    def cap(df):                                                                           # 신호 달의 시총 상위 2는 신호가 없는 두 종목
+        df.loc[(df["code"] >= "900120") & (df["date"] > KR_IDX[K]), "mcap"] = 9e9
+        return df
+    many = {f"9001{i}0": kb(vol=9.0) for i in range(2, 9)}
+    kr = BD.build_kr(kr_raw({"900100": kb(vol=3.0), "900110": Bars(KR_IDX), **many}, tweak=cap, k=up(KR_IDX).add(1).cumprod()), top_n=2)
+    assert BO.table(kr.arrays()).hit[K].sum() >= 3 and kr.gate[K]
+    for plate in BO.PLATES:
+        res = kgo(kr, plate)
+        assert [t["asset"] for t in res["trades"]] == ["KS_900100"] and res["signals"] == 1 and res["skips"] == {}, plate
+
+
+def test_no_plate_or_rival_buys_non_candidates():
+    """후보가 달마다·종목마다 바뀌는 무작위 시세 60종목: 다섯 판과 무작위 맞수가 산 종목은 모두 신호일 후보이고, 신호 건수는 따로 센 수와 같다."""
+    codes = [f"9{i:04d}0" for i in range(60)]
+    spells = [M.Spell(t, str(US_IDX[260 + 9 * i].date()), str(US_IDX[260 + 9 * i + 330].date())) for i, t in enumerate(codes)]
+
+    def cap(df):                                                                           # 시총 순위가 달마다 뒤섞임
+        i, m = df["code"].str[1:5].astype(int), df["date"].dt.year * 12 + df["date"].dt.month
+        return df.assign(mcap=1.0 + (i * 7 + m * 13) % 60)
+    us = us_pack({t: walk(US_IDX, i) for i, t in enumerate(codes)}, spells=spells, spy_ret=up(US_IDX))
+    kr = BD.build_kr(kr_raw({t: walk(KR_IDX, i) for i, t in enumerate(codes)}, tweak=cap, k=up(KR_IDX).add(1).cumprod()), top_n=20)
+    for pack, start, end in ((us, US_START, US_END), (kr, KR_START, KR_END)):
+        tab = BO.table(pack.arrays())
+        a, b = pack.cal.searchsorted(start), pack.cal.searchsorted(end)
+        assert pack.gate[a:b].any() and (tab.hit & ~pack.cand)[a:b].sum() > 30                # 걸러야 할 신호가 실제로 있다
+        for plate, k in BO.PLATES.items():
+            res = go(pack, plate, None, start, end)
+            bad = [t for t in res["trades"] if not pack.cand[pack.pos(t["signal"]), pack.cols.index(t["asset"])]]
+            assert len(res["trades"]) > 10 and bad == [], (pack.market, plate, len(bad))
+            want = [(i, j) for i, j in zip(*np.nonzero(tab.hit & pack.cand)) if a <= i < b and (not k.gate or pack.gate[i])
+                    and (k.near is None or BO.near_high(tab, pack.c, i, j, k.near))]
+            assert res["signals"] == len(want), (pack.market, plate)
+        for n in range(3):                                                                 # res = 마지막 판(S)
+            rival = DB.run_random(pack, tab, start, end, res, n)
+            assert {t["signal"] for t in rival["trades"]} <= {t["signal"] for t in res["trades"]} and len(rival["trades"]) > 10
+            assert all(pack.cand[pack.pos(t["signal"]), pack.cols.index(t["asset"])] for t in rival["trades"])
+
+
 def test_us_stock_dividend_tax_is_paid():
     b = planted()
     b.f[S + 10:] *= 1.02                                                                    # 든 동안 배율이 하루 2% 오름 = 배당
