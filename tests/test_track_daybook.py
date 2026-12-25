@@ -885,6 +885,52 @@ def test_broken_bar_day_fills_at_open_only():
     assert sells(top, "US_TEST01") == [(US_IDX[S + 2], 111.0, "목표")]
 
 
+HIT = {                                                                                      # 이름 → (신호 뒤 며칠째, 그날 시가·고가·저가, 판 P의 그날 매도, 앞날 막대)
+    "손절": (3, (100.0, 101.0, 94.0), [(95.0, "손절")], None),
+    "산 날 손절": (1, (100.0, 101.0, 94.0), [(95.0, "손절")], None),
+    "목표": (3, (100.0, 111.0, 99.0), [(110.0, "목표")], None),
+    "목표와 손절선 둘 다": (3, (100.0, 111.0, 94.0), [(95.0, "손절")], None),
+    "갭 목표": (3, (111.0, 112.0, 104.0), [(111.0, "목표")], None),
+    "갭 목표인데 저가가 손절선 아래": (3, (111.0, 112.0, 94.0), [(95.0, "손절")], None),
+    "목표 다음 날 매수가 손절선": (4, (104.0, 105.0, 99.0), [(100.0, "손절")], dict(h=111.0, l=99.5, c=104.0)),
+}
+
+
+@MARKETS
+@pytest.mark.parametrize("kind", list(HIT))
+def test_close_outside_the_bar_does_not_change_the_day(market, kind):
+    """종가만 다른 날(고가와 저가 사이·고가보다 높음·저가보다 낮음): 장중에는 종가를 모르므로 그날 매도가 어느 판에서나 같다."""
+    k, (o, h, low), want, before = HIT[kind]
+    day, looks = IDXS[market][AT[market] + k], []
+    for c in ((h + low) / 2, h * 1.002, low * 0.998, h * 1.1, low * 0.9):
+        b = mplant(market).bar(AT[market] + k, o=o, h=h, l=low, c=c)
+        if before:
+            b.bar(AT[market] + k - 1, **before)
+        pack = pack_of(market, b, Bars(IDXS[market]))
+        assert pack.live[AT[market] + k, 0] == (low <= c <= h)
+        looks.append([[x[1:] for x in sells(mgo(pack, plate), pack.cols[0], UNIT[market]) if x[0] == day] for plate in ("P", "PA", "PB")])
+    assert looks[0][0] == want and all(x == looks[0] for x in looks[1:])
+
+
+def test_intraday_bar_needs_open_high_low_only():
+    """장중에 판단하는 날 = 거래됐고 시가·고가·저가가 유한한 양수이며 고가 >= 시가, 저가 <= 시가. 종가는 어떤 값이든 상관없다."""
+    nan, inf, tiny = float("nan"), float("inf"), 1.0 + 1e-13
+    cases = [((100, 101, 99), True), ((100, 100, 100), True), ((100, 100 / tiny, 100 * tiny), True), ((1e-300, 1.1e-300, 0.9e-300), True), ((1e300, 1.1e300, 0.9e300), True),
+             ((100, 99.9, 99), False), ((100, 101, 100.1), False), ((100, 101, 0), False), ((100, 101, -1), False), ((0, 101, 0), False), ((100, nan, 99), False), ((100, 101, nan), False),
+             ((nan, 101, 99), False), ((100, inf, 99), False), ((inf, inf, 99), False)]
+    o, h, low = (np.array([[x[i]] for x, _ in cases], dtype=float) for i in range(3))
+    pack = us_pack({"TEST01": planted()})
+    run = object.__new__(DB._Run)
+    for c in (100.0, 1e6, 1e-6, nan):
+        for traded in (True, False):
+            run.p = dataclasses.replace(pack, o=o, h=h, l=low, c=np.full(o.shape, c), traded=np.full(o.shape, traded), live=np.zeros(o.shape, dtype=bool))
+            assert [run._bar_ok(t, 0) for t in range(len(cases))] == [ok and traded for _, ok in cases], (c, traded)
+    quiet = planted().bar(S + 2, l=94.0, v=0.0)                                              # 가격은 있지만 거래량 0
+    assert sells(go(us_pack({"TEST01": quiet})), "US_TEST01") == [(US_END, 100.0, "구간 끝")]
+    under = planted().bar(S + 2, o=100.0, h=99.0, l=94.0, c=98.0)                             # 고가 < 시가: 값이 깨진 날의 저가는 보지 않는다
+    assert sells(go(us_pack({"TEST01": under})), "US_TEST01") == [(US_END, 100.0, "구간 끝")]
+
+
 def test_low_check_touches_only_target_sellers(monkeypatch):
     both = us_pack({"TEST01": planted().bar(S + 2, o=111.0, h=112.0, l=94.0, c=100.0)}, spy_ret=up(US_IDX))
     for plate in BO.PLATES:
@@ -1199,7 +1245,8 @@ def test_pack_names_used_exist():
     fields = {f.name for f in dataclasses.fields(BD.Pack)}
     known = fields | {k for k, v in vars(BD.Pack).items() if callable(v)}
     book_, data = _pack_reads(DB), _pack_reads(BD)
-    assert {"open_ok", "limit_open", "limit_up_open", "dead", "mark_cut", "mark_full", "tax_skip", "rets_until", "cut", "traded", "live", "cand"} <= book_ <= known, book_ - known
+    assert {"open_ok", "limit_open", "limit_up_open", "dead", "mark_cut", "mark_full", "tax_skip", "rets_until", "cut", "traded", "cand"} <= book_ <= known, book_ - known
+    assert "live" not in book_                                                                 # 그날 종가까지 보는 표라 장부는 읽지 않는다
     assert {"rets", "blank", "off", "cols"} <= data <= known, data - known
     assert _pack_reads(BO) <= known
 
