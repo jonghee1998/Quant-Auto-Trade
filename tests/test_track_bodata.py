@@ -264,7 +264,7 @@ def test_rows_after_end_are_dropped(us):
     pack, st, _ = us
     assert st.frames["prices/TEST01.parquet"]["date"].max() > "2023-03-01"
     assert pack.cal[-1] <= BD.US_LAST and max(x.index.max() for x in pack.raw["px"].values()) <= BD.US_LAST
-    assert pack.rets.index[-1] <= BD.US_LAST and pack.delist == {}                           # 2022년 끝까지 줄이 있으면 끊긴 것이 아님
+    assert pack.rets.index[-1] <= BD.US_LAST and pack.counts["줄이 끝난 종목"] == 0             # 2022년 끝까지 줄이 있으면 끝난 것이 아님
     late = pd.bdate_range("2010-01-04", "2025-09-30")
     kr, bad = BD.load(Conn(pd.bdate_range("2000-01-03", "2025-09-30")), kr_store(kr_long({"900100": Bars(late)})), "kr")
     assert bad == [] and kr.cal[-1] <= R.LAST and kr.rets.index[-1] <= R.LAST and kr.fx.index[-1] <= R.LAST
@@ -337,7 +337,7 @@ def test_cut_symbol_tables():
     up = Bars(KR_IDX).halt(50).bar(60, o=0.0)                                                 # 60번째 날은 거래는 있지만 시가가 깨짐
     pack = BD.build_kr(kr_raw({"900100": dead, "900110": up}))
     gone = KR_IDX[cut - 1]
-    assert pack.delist == {"KS_900100": gone} and list(pack.end) == [cut - 1, -1]
+    assert pack.counts["줄이 끝난 종목"] == 1 and list(pack.dead.any(axis=0)) == [True, False]
     r, sell = pack.rets["KS_900100"], pack.tradable["sell"]["KS_900100"]
     died = KR_IDX[cut - 1 + 21]                                                               # 마지막 줄 날 + 21거래일
     assert r[r.index > gone][r != 0.0].to_dict() == {KR_IDX[cut]: -0.5}                       # 줄이 없는 첫날 한 번만 깎임
@@ -349,10 +349,10 @@ def test_cut_symbol_tables():
     assert closed and not pack.tradable["buy"].loc[closed].to_numpy().any()                  # 한국 휴장일은 못 사고판다
     assert 0 not in [j for d in KR_IDX[cut:cut + 40] for j in pack.candidates(d)]
     us = BD.build_us(us_raw({"TEST01": Bars(US_IDX).cut(700), "TEST02": Bars(US_IDX).drop(700)}))
-    assert us.delist == {"US_TEST01": US_IDX[699]} and us.rets["US_TEST01"].iloc[700] == pytest.approx(-0.3) and (us.rets["US_TEST01"].iloc[701:] == 0.0).all()
+    assert us.counts["줄이 끝난 종목"] == 1 and us.rets["US_TEST01"].iloc[700] == pytest.approx(-0.3) and (us.rets["US_TEST01"].iloc[701:] == 0.0).all()
     sell = us.tradable["sell"]["US_TEST01"]
     assert sell.iloc[720:].all() and not sell.iloc[700:720].any() and not us.tradable["buy"]["US_TEST01"].iloc[700:].any()
-    assert not us.tradable["sell"]["US_TEST02"].iloc[700] and us.last[700, 1] == 96.0 and us.mark_cut[700, 1] == pytest.approx(96 * 0.7)
+    assert not us.tradable["sell"]["US_TEST02"].iloc[700] and us.mark_full[700, 1] == 96.0 and us.mark_cut[700, 1] == pytest.approx(96 * 0.7)
 
 
 def test_kr_scale_lock_and_gate():
@@ -366,7 +366,7 @@ def test_kr_scale_lock_and_gate():
     k.iloc[600:] = 50.0
     pack = BD.build_kr(kr_raw({"900100": b}, k=k))
     assert pack.c[399, 0] == pytest.approx(pack.c[400, 0]) and pack.o[401, 0] == pytest.approx(1.0)
-    assert pack.lock[500, 0] and not pack.lock[501, 0] and pack.lock.sum() == 1                # −16.7%이고 고가 = 저가인 날만 종일 하한가
+    assert list(np.flatnonzero(pack.limit_open[:, 0])) == [500, 501]                          # −16.7%·−17.5%: 시가만 보고 정한다(501번째 날은 그 뒤 풀렸다)
     assert not pack.gate[198] and pack.gate[199] and pack.gate[599] and not pack.gate[600]     # 값 200개째부터 열릴 수 있고, 평균 아래면 닫힘
     holes = k.drop(k.index[300])
     assert not BD.build_kr(kr_raw({"900100": b}, k=holes)).gate[300]                          # 그날 지수 값을 모르면 닫힘
@@ -719,9 +719,9 @@ def test_stock_load_is_read_plus_make(two):
 
 def test_every_pack_field_has_a_value_row():
     fields = {f.name for f in dataclasses.fields(BD.Pack)}
-    groups = [set(BD.FIELD_V), set(BD.FIELD_META), set(BD.FIELD_OLD)]
+    groups = [set(BD.FIELD_V), set(BD.FIELD_META)]
     assert set.union(*groups) == fields and sum(map(len, groups)) == len(fields)               # 새 필드는 언제 아는 값인지 표에 적어야 한다
-    assert set(BD.FIELD_META) == {"market", "codes", "cols", "counts", "dv", "raw"} and set(BD.FIELD_OLD) == {"last", "end", "delist", "lock"}
+    assert set(BD.FIELD_META) == {"market", "codes", "cols", "counts", "dv", "raw"}
     text = (Path(__file__).parents[1] / "docs" / "LAB_FORECAST.md").read_text(encoding="utf-8")
     part = text[text.index("### 2026-12-25 확정판(#816): 결과 보기 전"):]
     part = part[:part.index("\n## ")]

@@ -436,7 +436,7 @@ def test_budget_in_report_stage(packs, tmp_path, monkeypatch, kind, rc0):
     rc, conn, store = run(packs["us", kind], tmp_path, store=Late(G10), conn=conn, clock=c)
     first, last = (x for _, x in store.log)
     assert rc == rc0 and last["status"] == first["status"] == (BX.US_LOST if kind == "losing" else "보류") and last["criteria"] == first["criteria"] and last["errors"] == {}
-    assert set(last["report_errors"].values()) == {"TimeBudget"} and len(last["report_errors"]) == 5 + 1 + 6
+    assert set(last["report_errors"].values()) == {"TimeBudget"} and len(last["report_errors"]) == 6 + 1 + 6
     assert last["report_only"]["badges"] == [] and set(last["report_only"]["badges_unknown"]) == {BX.B_COST, BX.B_KNOB, BX.B_FEW, BX.B_LUCK}
     assert len(conn.lines()) == 7 and late == [0.0]                                           # 마감 뒤에는 이웃의 신호 표도 새로 만들지 않는다
 
@@ -527,7 +527,7 @@ def test_report_error_keeps_verdict(packs, tmp_path, monkeypatch):
             rc, conn, store = run(packs["us", kind], tmp_path)
         a, b = saved(clean), saved(store)
         assert rc == rc0 == 0 and a["status"] == b["status"] and a["criteria"] == b["criteria"] and b["errors"] == {} and len(conn.lines()) == 7
-        assert b["report_errors"] == {k: "ZeroDivisionError" for k in ("cash", "cost2", "at_close", "fx_swap", "post_size", "best5_out")}
+        assert b["report_errors"] == {k: "ZeroDivisionError" for k in ("cash", "cost2", "at_close", "fx_swap", "stop_slip", "post_size", "best5_out")}
         assert b["report_only"]["neighbors"] == a["report_only"]["neighbors"] and BX.B_COST in b["report_only"]["badges_unknown"]
 
 
@@ -585,8 +585,11 @@ def test_neighbors_and_report_plates():
     assert got == {"vol_mult_lo": (1.0, 5, 2.0), "vol_mult_hi": (3.0, 5, 2.0), "pivot_lo": (1.5, 3, 2.0), "pivot_hi": (1.5, 10, 2.0), "target_r_lo": (1.5, 5, 1.0), "target_r_hi": (1.5, 5, 3.0)}
     assert all((v.sell, v.near, v.gate) == (0.0, 0.85, True) for _, v in BX.neighbor_knobs())
     names = lambda m: [(k, p) for k, p, _ in BX.report_plates(m)]  # noqa: E731
-    assert names("us") == [("cash", "S"), ("cost2", "S"), ("at_close", "S"), ("fx_swap", "S"), ("post_size", "P")]
-    assert names("kr") == [("cash", "S"), ("cost2", "S"), ("at_close", "S"), ("delist_zero", "S"), ("post_size", "P")]
+    assert names("us") == [("cash", "S"), ("cost2", "S"), ("at_close", "S"), ("fx_swap", "S"), ("stop_slip", "S"), ("post_size", "P")]
+    assert names("kr") == [("cash", "S"), ("cost2", "S"), ("at_close", "S"), ("tax_year", "S"), ("stop_slip", "S"), ("post_size", "P")]
+    var = {(m, k): v for m in ("us", "kr") for k, _, v in BX.report_plates(m)}
+    assert var["us", "stop_slip"] == var["kr", "stop_slip"] == DB.Variant(stop_slip=0.002) and var["kr", "tax_year"] == DB.Variant(tax_by_year=True)
+    assert set(BX._NAMES) == {k for _, k in var} and DB.Variant() == DB.Variant(stop_slip=0.0, tax_by_year=False)      # 기본은 꺼짐
 
 
 def test_neighbors_change_the_signal_table(packs):
@@ -624,15 +627,42 @@ def test_trade_statistics(packs):
     assert got["dsr_overlap"] == V.report(nine, n_trials=692)["dsr_overlap"] is not None and got["nonoverlap_t"] == V.nonoverlap_t({r["year"]: r["diff"] for r in nine})
 
 
+def test_gone_trades_are_counted(tmp_path):
+    """산 뒤 줄이 끊긴 종목: '사라짐 처리' 건수와 '줄이 끝난 종목' 수가 결과 글에 나온다."""
+    def make(idx, seed, drift):
+        return ramp_after_signal(idx, seed).cut(780 + 25 * seed + 6) if seed == 1 else ramp_after_signal(idx, seed)
+    pack = bo_pack("us", make=make, n=24, spy_ret=0.0004)
+    _, _, store = run(pack, tmp_path, n_random=1)
+    md = (tmp_path / "track-TK_RULE_10-oos.md").read_text(encoding="utf-8")
+    assert pack.counts["줄이 끝난 종목"] == 1 and saved(store)["plates"]["S"]["delisted_exits"] == 2      # 두 구간에 모두 있는 거래
+    assert "· 사라짐 처리 2건" in md and "· 줄이 끝난 종목 1개" in md and "끊긴 종목" not in md
+
+
 def test_leader_plates_run_in_window_book(packs):
     for market in ("us", "kr"):
         pack = packs[market, "losing"]
         ctx = BX.Ctx(pack, BO_YEARS[market])
         a, z = ctx.bounds()[0]
         for rebal in "MQ":
-            want = B.run_window(pack.rets, pack.fx, pack.div, a, z, DB.leader_decide(pack, ctx.base()), 1, 10, rebal, pack.kind_of,
-                                kr_buy_lag=1 if market == "kr" else 0, tradable=pack.tradable)
+            want = B.run_window(pack.rets_until(z), pack.fx, pack.div, a, z, DB.leader_decide(pack, ctx.base()), 1, 10, rebal, pack.kind_of,
+                                kr_buy_lag=1 if market == "kr" else 0, tradable=pack.tradable, no_stop=pack.no_stop, tax_skip=pack.tax_skip, late_div=market == "kr")
             assert BX.plate(ctx, f"W_{rebal}")[0][0]["strat"] == pytest.approx(B.annualized(want["liq"]), rel=1e-12)
+
+
+def test_leader_rows_use_window_end_cut(packs, monkeypatch):
+    """W 판은 구간 끝 날 거래가 없는 종목을 한 번 깎은 수익표와 손절 멈춤·연말 제외 표를 쓴다."""
+    pack = packs["us", "losing"]
+    ctx = BX.Ctx(pack, [2003])
+    z, seen = ctx.bounds()[0][1], []
+    traded = pack.traded.copy()
+    traded[pack.pos(z), 0] = False
+    ctx.p = dataclasses.replace(pack, traded=traded)
+    real = B.run_window
+    monkeypatch.setattr(B, "run_window", lambda rets, *a, **k: seen.append((rets, k)) or real(rets, *a, **k))
+    BX.leader_rows(ctx, "Q")
+    (rets, kw), = seen
+    assert rets.loc[z, pack.cols[0]] == pytest.approx((1 + pack.rets.loc[z, pack.cols[0]]) * 0.7 - 1) and rets.loc[z, pack.cols[1]] == pack.rets.loc[z, pack.cols[1]]
+    assert kw["no_stop"] is pack.no_stop and kw["tax_skip"] is pack.tax_skip and kw["late_div"] is False
 
 
 # ---------------------------------------------------------------- ⑨ 산출물

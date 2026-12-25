@@ -23,10 +23,10 @@ def start_years(stage: str, first_year: int) -> list[int]:
     raise ValueError(f"stage는 disc·oos_us·oos_kr·oos_mix 중 하나: {stage!r}")
 
 
-def harvest_bench(rets, fx, div_yield, years, *, costs=None, us_calendar: bool = False) -> dict:
-    """보고만: 시작 해 → 세금 맞춘 기준(해마다 팔았다 다시 사는 SPX) 연율. years는 구간표에 실린 시작 해.
-    table과 같은 window_bounds로 구간을 고른다. 오류는 삼키지 않는다(부른 쪽이 None으로 처리)."""
-    return {int(a.year): annualized(bench_window_harvest(rets, fx, div_yield, a, z, costs=costs))
+def harvest_bench(rets, fx, div_yield, years, *, costs=None, us_calendar: bool = False, round_trip_fx: bool = True) -> dict:
+    """시작 해 → 세금 맞춘 기준(해마다 팔았다 다시 사는 SPX) 연율. years는 구간표에 실린 시작 해.
+    table과 같은 window_bounds로 구간을 고른다. 오류는 삼키지 않는다(부른 쪽이 None으로 처리). round_trip_fx=False면 해마다의 왕복에 환전비를 물리지 않는다."""
+    return {int(a.year): annualized(bench_window_harvest(rets, fx, div_yield, a, z, costs=costs, round_trip_fx=round_trip_fx))
             for a, z in window_bounds(rets.index, years, us_calendar=us_calendar)}
 
 
