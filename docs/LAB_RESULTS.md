@@ -1213,10 +1213,12 @@ PM_HANDOFF '반영 권한'은 'CI 통과 + Codex 지적 없음'인데, 오늘 �
 - 누적 시도 줄: **실행 때 DB의 장부 줄 수(잠금 줄 제외)로 센다** — 이 문서에는 숫자를 미리 쓰지 않는다. 지금은 678(+0). 실행 뒤 최대 +14.
 - ML_6~8은 등록하지 않았다(바탕 탈락, 시도 0).
 
-### 추세선 돌파 TK_RULE_10·11 — 실행 전 기록, 아직 안 잼, 시도 0
+### 추세선 돌파 TK_RULE_10·11 — 첫 확인 실행(2026-12-25)은 미래 정보 오류로 무효, 숫자는 아무도 안 봄, 고친 뒤 한 번 더 잼(장부 28줄로 셈)
 
-- Fable 설계 #808(2026-12-25). 신호(`quant/lab/track/breakout.py`)·매일 장부(`daybook.py`)·자료 읽기(`bodata.py`)와 합성 값 테스트(`tests/test_track_breakout.py`·`test_track_daybook.py`·`test_track_bodata.py`)를 만들고(Step 1), 등록(`tests_bo.py`)·관문(`bogates.py`)·확인 실행기(`borun.py`)·통과 기준(`verdict.judge_bo`)과 테스트(`tests/test_track_bo.py`·`test_track_bo_gates.py`)까지 끝났다(Step 2). 실제 자료로 돌리지 않았다. 규칙·판 7개 × 자료 2개·이웃 6개·통과 기준 넷은 `docs/LAB_FORECAST.md` '추세선 돌파 규칙 판 TK_RULE_10·11'에 결과를 보기 전에 고정했다.
-- 잰 칸 없음, 시도 0, 누적 시도 678 그대로. 실행하면 확인 한 번씩(잠금 `TK_RULE_10_OOS`·`TK_RULE_11_OOS` 각 1회, period `oos_mix`)에 장부 최대 +14줄(자료마다 판 7개)이 쌓이고, 실행 때 DB의 장부 줄 수로 센다. 고루 들기·무작위 맞수·이웃·보고만 판은 줄이 없다.
+- **무효**: 첫 확인 실행은 그 시각에 모르던 값을 쓰는 계산 오류(미래 정보)가 있어 **무효**다. 그 숫자(결과 파일·장부 앞 줄·로그)는 아무도 보지 않았고 판정·딱지에 쓰지 않는다. 첫 확인의 장부 7줄씩에는 metrics의 `void` 표시를 더해 화면에 '계산 오류로 무효(미래 정보)'로 보인다. 고친 설계는 Fable #816(2026-12-25)이고 매매 규칙·판 7개·통과 기준은 그대로다.
+- **한 번 더 잼**: 사용자 승인(2026-12-25)대로 id마다 한 번씩만 다시 잰다(순서 `TK_GATES` → `TK_RULE_11` → `TK_RULE_10`, 잠금 `<id>_OOS2_LOCK`, 장부 `<id>_OOS2_<판>` 7줄). 세 번째는 없다. 우연 보정(DSR)의 시도 수는 옛 줄 14줄과 새 줄 14줄을 합친 장부 28줄로 세고 실행 때 DB로 센다. **다시 잰 숫자는 아직 없다.**
+- (이전 기록) Fable 설계 #808(2026-12-25). 신호(`quant/lab/track/breakout.py`)·매일 장부(`daybook.py`)·자료 읽기(`bodata.py`)와 합성 값 테스트(`tests/test_track_breakout.py`·`test_track_daybook.py`·`test_track_bodata.py`)를 만들고(Step 1), 등록(`tests_bo.py`)·관문(`bogates.py`)·확인 실행기(`borun.py`)·통과 기준(`verdict.judge_bo`)과 테스트(`tests/test_track_bo.py`·`test_track_bo_gates.py`)까지 끝났다(Step 2). 규칙·판 7개 × 자료 2개·이웃 6개·통과 기준 넷은 `docs/LAB_FORECAST.md` '추세선 돌파 규칙 판 TK_RULE_10·11'에 결과를 보기 전에 고정했다.
+- 누적 시도 678 그대로(고친 뒤 다시 재기 전). 확인은 잠금 1줄과 장부 7줄(period `oos_mix`)씩이고, 고루 들기·무작위 맞수·이웃·보고만 판은 줄이 없다.
 
 ## 실시간 줄 판정기(실험 아님, 시도 0)
 2026-12에 실시간 12줄(10차 2 · 후보 5 · 16차 4 · 18차 1, B_SPX 빼고)의 판정 규칙을 `quant/forecast/live_judge.py`(명령 `python -m quant.forecast.live_judge`)로 옮겼다. 과거 자료로 새로 잰 칸이 없어 누적 시도 수는 그대로이고, 실시간 결과는 아직 하나도 보지 않았다 — 2027-12-01 전에는 '기록만' 단계라 줄마다 기록 날 수·첫 날·마지막 날만 R2 `ledger/judge/v1/<날>.json`에 적고 수익을 계산하지 않는다. 첫 '보고만' 2027-12, 첫 판정 2028-12 뒤(1년 구간 13개 이상). 시도 수 N = 12 고정 등 수익을 보기 전에 정한 구현 선택은 `docs/LAB.md` '판정기'의 구현 고정 목록(판정 검토 대상).
