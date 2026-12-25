@@ -169,8 +169,9 @@ class _Acct:
     def val(self, t, row, rate) -> float:
         return float(row[t]) * (1.0 if t in self.hh.krw else rate)
 
-    def sell(self, t, row, rate, d, amt=None, qty=None) -> float:
-        """t를 qty주(또는 amt 원화 평가액)어치, 둘 다 None이면 전부 판다. 받은 돈(비용·즉시 세금 뺀 뒤)."""
+    def sell(self, t, row, rate, d, amt=None, qty=None, no_fx=False) -> float:
+        """t를 qty주(또는 amt 원화 평가액)어치, 둘 다 None이면 전부 판다. 받은 돈(비용·즉시 세금 뺀 뒤).
+        no_fx=True: 달러 자산끼리 바로 갈아탈 때 환전 비용을 빼고 계산한다(기본값은 예전과 같음)."""
         b, hh = self.b, self.hh
         if b.q.get(t, 0) <= 0:
             return 0.0
@@ -199,30 +200,30 @@ class _Acct:
                 self._mark()
             return net
         t0 = b.taxes
-        hh.sell(b, t, amt or 0.0, row, rate, d, qty=qty)
-        self._sell_cost(t, q0 - b.q.get(t, 0.0), row, rate)
+        hh.sell(b, t, amt or 0.0, row, rate, d, qty=qty, no_fx=no_fx)
+        self._sell_cost(t, q0 - b.q.get(t, 0.0), row, rate, no_fx)
         self._tx(self._cls(t), self._tk(t), b.taxes - t0)       # ②는 팔 때 15.4%, ①은 0(연말·청산에서)
         if len(hh.trades) > ntr:
             self._mark()
         return b.cash - before
 
-    def buy(self, t, amt, row, rate, d) -> None:
+    def buy(self, t, amt, row, rate, d, no_fx=False) -> None:
         if not _num(row[t]):
             raise ValueError(f"{t}: 체결일 가격 없음")
         self.at(d)
         ntr, cash0 = len(self.hh.trades), self.b.cash
-        self.hh.buy(self.b, t, amt, row, rate, d)
+        self.hh.buy(self.b, t, amt, row, rate, d, no_fx=no_fx)
         if len(self.hh.trades) > ntr:
             self._mark()
             spend, c = cash0 - self.b.cash, self.hh.c
-            fx = 0.0 if t in self.hh.krw else c.fx_spread
+            fx = 0.0 if t in self.hh.krw or no_fx else c.fx_spread
             self.cost_kind[self.kinds[t]] += spend - spend / (1 + c.fee + c.slippage + fx)
 
-    def _sell_cost(self, t, qty_sold, row, rate) -> None:
+    def _sell_cost(self, t, qty_sold, row, rate, no_fx=False) -> None:
         """보고만: 판 수량의 비용(수수료·호가·환전) = 평가액 − 받은 돈(세금 전)."""
         if qty_sold <= 0:
             return
-        c, k = self.hh.c, t in self.hh.krw
+        c, k = self.hh.c, t in self.hh.krw or no_fx
         gross = qty_sold * self.val(t, row, rate)
         self.cost_kind[self.kinds[t]] += gross - gross * (1 - c.fee - c.slippage) * (1.0 if k else 1 - c.fx_spread)
 

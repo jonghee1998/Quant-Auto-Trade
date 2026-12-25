@@ -2,7 +2,7 @@
 
 테스트마다: 자료 파일·SHA(못 읽음 없음), 2025-07 뒤 0줄, 특성 첫 날·탐색 구간 수, ETF 첫 날, 한국 이음새(한국 확인 가능 여부),
 흔들기 검사(결정 날 t 뒤 자료를 바꿔도 t까지 점수가 같고, 하루 당긴 자료에서는 달라야 함), 시간 관문(판 하나·테스트 하나 시간 어림, 150분 넘는 판은 실행 불가).
-확인 단계의 자료 점검(빈 날·잘린 달력·한국 원본 구멍, 규칙 8 (24))은 oos_data로 미리 보고만 한다(pass에 넣지 않음).
+추세선 돌파(TK_RULE_10·11)의 관문은 bogates.py에 있다. 확인 단계의 자료 점검(빈 날·잘린 달력·한국 원본 구멍, 규칙 8 (24))은 oos_data로 미리 보고만 한다(pass에 넣지 않음).
 하나라도 실패하면 pass False — 그 테스트의 탐색·확인(gated 스펙)은 돌지 않는다. 모르면(예외·자료 없음) 실패.
 공개 산출물에는 건수·날짜·분·이름만(한국 자산 이름·키 없음)."""
 from __future__ import annotations
@@ -511,20 +511,22 @@ def run(conn, store, sha, out, log=print, clock=time.monotonic, code=None) -> in
     gates.json의 sha 자리에는 실행기가 비교하는 코드 지문(code, None이면 sha)을, commit에는 커밋 번호를 적는다.
     종료 코드: 예외로 '관문 오류'가 된 테스트가 있으면 모두 저장한 뒤 TR.CALC_ERROR, 보통 실패(자료 대기·흔들기·시간 초과)는 0."""
     tests, rc = {}, 0
+    from quant.lab.track import bogates as BG
+    from quant.lab.track import tests_bo as TB
     from quant.lab.track import tests_mix as TM
     for sid in sorted(SP.REGISTRY):
         try:
             conn = TR._reopen(conn, log)                 # 앞 테스트를 재는 동안 끊겼으면 자료 읽기가 거짓 '자료 대기'가 된다
-            tests[sid] = (_one_mix if TM.is_mix(sid) else _one)(conn, store, SP.REGISTRY[sid], clock)      # 통합 판(RULE_5~9)은 한국 자료 관문
+            tests[sid] = (BG.one if TB.is_bo(sid) else _one_mix if TM.is_mix(sid) else _one)(conn, store, SP.REGISTRY[sid], clock)      # 추세선 돌파(RULE_10·11)·통합 판(RULE_5~9)은 저마다의 관문
         except TR.ETC.IngredientWait:                    # ETC_5: 관문은 재료 예측 저장을 읽지 않는다 → 계산 오류가 아니라 자료 대기(gated가 아니라 탐색을 막지 않음)
             tests[sid] = {"pass": False, "reasons": [f"{TR.WAIT}: 재료 예측 없음"]}
         except Exception as e:  # noqa: BLE001 — 모르면 실패
             tests[sid] = {"pass": False, "reasons": [f"관문 오류({type(e).__name__})"]}
             rc = TR.CALC_ERROR
-        log(f"{sid} 관문: {'통과' if tests[sid]['pass'] else '실패 — ' + '; '.join(tests[sid]['reasons'])}" + _oos_note(tests[sid]))
+        log(f"{sid} 관문: {'통과' if tests[sid]['pass'] else '실패 — ' + '; '.join(tests[sid]['reasons'])}" + _oos_note(tests[sid]) + (BG.note(tests[sid]) if TB.is_bo(sid) else ""))
     js = TR._clean({"sha": sha if code is None else code, "commit": sha, "limit_min": LIMIT_MIN, "trials": 0, "tests": tests})
     store.put_json("lab/track/gates.json", js)
     lines = [f"- {k}: {'통과' if v['pass'] else '실패'}" + (f" · {'; '.join(v['reasons'])}" if v["reasons"] else "")
-             + (f" · 탐색 구간 {v['disc_windows']}" if v.get("disc_windows") else "") + _oos_note(v) for k, v in tests.items()]
+             + (f" · 탐색 구간 {v['disc_windows']}" if v.get("disc_windows") else "") + _oos_note(v) + (BG.note(v) if TB.is_bo(k) else "") for k, v in tests.items()]
     TR._write(out, "track-gates", "# 관문(시도 0, 장부 기록 없음)\n\n" + "\n".join(lines) + "\n", js)
     return rc
