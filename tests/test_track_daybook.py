@@ -1,4 +1,7 @@
-"""추세선 돌파 매일 장부(Fable 설계 #808 Step 1): 체결 순서·칸·변형·한국 처리·무작위 맞수·고루 들기. 합성 시세·가짜 종목만, 인터넷·DB 없음."""
+"""추세선 돌파 매일 장부(Fable 설계 #808 Step 1, 확정판 #816): 체결 순서·칸·변형·한국 처리·무작위 맞수·고루 들기. 합성 시세·가짜 종목만, 인터넷·DB 없음."""
+import ast
+import dataclasses
+import inspect
 from collections import Counter
 
 import numpy as np
@@ -41,6 +44,11 @@ def kgo(pack, plate="P", costs=ZERO, **kw):
     return go(pack, plate, costs, KR_START, KR_END, **kw)
 
 
+def book(tr):
+    """기록(trace)의 체결만 사전으로."""
+    return [{"date": x.date, "stage": x.stage, "ticker": x.asset, "side": x.value[0], "price": x.value[1], "qty": x.value[2], "krw": x.value[3]} for x in tr if x.kind == "체결"]
+
+
 def of(res, asset, side=None, why=None):
     return [f for f in res["fills"] if f["asset"] == asset and side in (None, f["side"]) and why in (None, f["why"])]
 
@@ -48,10 +56,12 @@ def of(res, asset, side=None, why=None):
 # ---------------------------------------------------------------- 기준과의 관계
 
 def test_no_signal_equals_bench():
+    """신호가 없으면 S&P 보유와 같다. 미국 장부의 배당세는 전 거래일 환율로 세므로(기준은 그날 환율) 환율이 움직이면 배당이 없을 때만 똑같다."""
     rng = np.random.default_rng(3)
-    for idx, raw, start, end in ((US_IDX, us_raw, US_START, US_END), (KR_US_IDX, kr_raw, KR_START, KR_END)):
-        kw = dict(spy_ret=pd.Series(rng.normal(0.0004, 0.01, len(idx)), index=idx), fx=pd.Series(1000 * np.cumprod(1 + rng.normal(0, 0.004, len(idx))), index=idx),
-                  div=pd.Series(0.00007, index=idx))
+    for idx, raw, start, end, flat, div in ((US_IDX, us_raw, US_START, US_END, True, 0.00007), (US_IDX, us_raw, US_START, US_END, False, 0.0),
+                                            (KR_US_IDX, kr_raw, KR_START, KR_END, False, 0.00007)):
+        kw = dict(spy_ret=pd.Series(rng.normal(0.0004, 0.01, len(idx)), index=idx), fx=pd.Series(1000 * np.cumprod(1 + rng.normal(0, 0.0 if flat else 0.004, len(idx))), index=idx),
+                  div=pd.Series(div, index=idx))
         bars = {"900100": Bars(US_IDX if raw is us_raw else KR_IDX)}
         pack = BD.build(raw(bars, **kw))
         res = go(pack, "S", None, start, end)
@@ -211,16 +221,6 @@ def test_variants_change_one_thing():
     assert skipped["trades"] == [] and skipped["skips"] == {"정한 건너뜀": 1} and len(skipped["fills"]) == 1
 
 
-def test_us_cut_symbol_is_liquidated():
-    bars = {"TEST01": planted().cut(S + 5), "TEST02": planted(S + 1).drop(S + 6)}          # TEST02는 하루만 빠짐
-    pack = us_pack(bars)
-    res = go(pack)
-    f, = of(res, "US_TEST01", "sell")
-    assert (f["date"], f["price"], f["why"]) == (US_IDX[S + 5], pytest.approx(100.0), "끊긴 종목")
-    assert pack.delist == {"US_TEST01": US_IDX[S + 4]} and pack.counts["끊긴 종목"] == 1
-    assert [t["why"] for t in res["trades"]] == ["끊긴 종목", "구간 끝"]
-
-
 # ---------------------------------------------------------------- 한국
 
 def kb(s=K, **kw):
@@ -293,27 +293,17 @@ def test_kr_halt_and_limit_down_defer_sale():
     res = kgo(kr_pack({"900100": b, **OTHER}), "PA")
     f, = of(res, "KS_900100", "sell")
     assert (f["date"], f["price"] * 96, f["why"]) == (KR_IDX[K + 29], pytest.approx(117.0), "추세선")
-    lock = kb().flat(K + 3, 98.0).bar(K + 2, o=85.0, h=85.0, l=85.0, c=85.0)                # 종일 하한가(−15%): 손절선을 지났지만 못 판다
-    res = kgo(kr_pack({"900100": lock, **OTHER}))
-    f, = of(res, "KS_900100", "sell")
-    assert (f["date"], f["price"] * 96, f["why"]) == (KR_IDX[K + 3], pytest.approx(98.0), "손절")    # 다음 날 시가가 손절선 위여도 판다
-    fall = kb().flat(K + 3, 98.0).bar(K + 2, o=85.0, h=86.0, l=85.0, c=85.0)                # 하한가로 끝났지만 값이 움직인 날은 팔 수 있다
+    for high in (85.0, 99.0):                                                              # 시가 하한가(−15%): 손절선을 지났지만 못 판다. 그 뒤 풀리든(고가 99) 종일 잠기든 시가에는 모르는 일
+        lock = kb().flat(K + 3, 98.0).bar(K + 2, o=85.0, h=high, l=85.0, c=85.0)
+        res = kgo(kr_pack({"900100": lock, **OTHER}))
+        f, = of(res, "KS_900100", "sell")
+        assert (f["date"], f["price"] * 96, f["why"]) == (KR_IDX[K + 3], pytest.approx(85.0), "손절") and res["counts"]["시가 하한가로 미룸"] == 1      # 다음 날 시가 98이 아니라 묶인 첫날 시가
+    fall = kb().flat(K + 3, 98.0).bar(K + 2, o=86.0, h=86.0, l=85.0, c=85.0)                # 하한가로 끝났지만 시가는 하한가가 아닌 날은 시가에 판다
     f, = of(kgo(kr_pack({"900100": fall, **OTHER})), "KS_900100", "sell")
-    assert (f["date"], f["price"] * 96) == (KR_IDX[K + 2], pytest.approx(85.0))
+    assert (f["date"], f["price"] * 96) == (KR_IDX[K + 2], pytest.approx(86.0))
     stopped = kb().halt(K + 2).flat(K + 3, 94.0)
     f, = of(kgo(kr_pack({"900100": stopped, **OTHER})), "KS_900100", "sell")
     assert (f["date"], f["price"] * 96, f["why"]) == (KR_IDX[K + 3], pytest.approx(94.0), "손절")
-
-
-def test_kr_delist_last_close_and_zero_variant():
-    pack = kr_pack({"900100": kb().bar(K + 4, h=101.0, c=101.0).cut(K + 5), **OTHER})
-    res, zero = kgo(pack), kgo(pack, variant=DB.Variant(delist_zero=True))
-    f, = of(res, "KS_900100", "sell")
-    assert (f["date"], f["price"] * 96, f["why"]) == (KR_IDX[K + 5], pytest.approx(101.0), "끊긴 종목")
-    z, = of(zero, "KS_900100", "sell")
-    t, = zero["trades"]
-    assert (z["date"], z["price"], z["krw"]) == (KR_IDX[K + 5], 0.0, 0.0) and t["pnl"] == pytest.approx(-t["paid"])
-    assert res["liq"] - zero["liq"] == pytest.approx(f["krw"])
 
 
 def test_kr_sell_tax_only():
@@ -360,7 +350,7 @@ def test_random_rival_matches_days_counts_widths_and_seed():
     again = DB.run_random(pack, tab, US_START, US_END, real, 0, costs=ZERO)
     assert names(again) == names(runs[0]) and again["liq"] == runs[0]["liq"]
     assert len({tuple(names(r)) for r in runs}) > 1
-    plan = lambda p, n: go(p, "S", plan={S: [0.05] * n}, rng=np.random.default_rng(1))  # noqa: E731
+    plan = lambda p, n: go(p, "S", plan={S: (n, [0.05] * n)}, rng=np.random.default_rng(1))  # noqa: E731
     few = plan(us_pack({f"TEST{i}": Bars(US_IDX) for i in range(10, 16)}), 8)               # 후보가 모자라면 있는 만큼만, 건수로 센다
     assert len({t["asset"] for t in few["trades"]}) == len(few["trades"]) == 6 and few["skips"] == {"후보 모자람": 2}
     full = plan(pack, 12)
@@ -373,6 +363,7 @@ def test_equal_hold_monthly_half_over_n():
     spells = [M.Spell(t, "1996-01-02", None) for t in list(bars)[:4]] + [M.Spell("TEST05", "2003-02-05", None)]
     pack, tr = us_pack(bars, spells=spells), []
     liq = DB.equal_hold_window(pack, US_START, US_END, costs=FX_ONLY, trace=tr)
+    tr = book(tr)
     day = lambda d: {t["ticker"]: (t["side"], round(t["krw"])) for t in tr if t["date"] == D(d)}  # noqa: E731
     assert day("2003-01-02") == {"SPX": ("buy", 5_000_000), **{f"US_TEST0{i}": ("buy", 1_250_000) for i in range(1, 5)}}       # 전 거래일 후보로 첫날 종가
     u = 1.25e6 / 1.001                                                                      # 첫날은 환전 비용을 낸다
@@ -388,11 +379,11 @@ def test_equal_hold_no_candidates_all_spx():
     pack = us_pack({"TEST01": Bars(US_IDX)}, spells=[M.Spell("TEST01", "1996-01-02", "1999-01-04")], spy_ret=up(US_IDX), div=0.00007)
     tr = []
     liq = DB.equal_hold_window(pack, US_START, US_END, trace=tr)
-    assert liq == pytest.approx(B.bench_window(pack.rets[["SPX"]], pack.fx, pack.div, US_START, US_END), rel=1e-12) and {t["ticker"] for t in tr} == {"SPX"}
+    assert liq == pytest.approx(B.bench_window(pack.rets[["SPX"]], pack.fx, pack.div, US_START, US_END), rel=1e-12) and {t["ticker"] for t in book(tr)} == {"SPX"}
     left = us_pack({"TEST01": Bars(US_IDX)}, spells=[M.Spell("TEST01", "1996-01-02", "2003-02-05")])      # 있던 후보가 없어지면 다 팔고 전부 SPX
     tr = []
     DB.equal_hold_window(left, US_START, US_END, costs=ZERO, trace=tr)
-    assert [(t["date"], t["ticker"], t["side"], round(t["krw"])) for t in tr if t["date"] > US_START] == [
+    assert [(t["date"], t["ticker"], t["side"], round(t["krw"])) for t in book(tr) if t["date"] > US_START] == [
         (D("2003-03-03"), "US_TEST01", "sell", 5_000_000), (D("2003-03-03"), "SPX", "buy", 5_000_000)]
 
 
@@ -402,9 +393,9 @@ def test_equal_hold_kr_buys_two_days_later():
     bars = {"900100": Bars(KR_IDX), "900110": Bars(KR_IDX).halt(KR_IDX.get_loc(D("2011-03-02")))}
     tr = []
     DB.equal_hold_window(kr_pack(bars, spy_ret=r), KR_START, KR_END, costs=ZERO, trace=tr)
-    got = [(t["date"], t["ticker"], t["side"], round(t["krw"])) for t in tr if D("2011-02-01") < t["date"] < D("2011-03-31")]
+    got = [(t["date"], t["ticker"], t["side"], round(t["krw"])) for t in book(tr) if D("2011-02-01") < t["date"] < D("2011-03-31")]
     assert got == [(D("2011-03-01"), "SPX", "sell", 500_000), (D("2011-03-02"), "KS_900100", "buy", 250_000), (D("2011-03-03"), "KS_900110", "buy", 250_000)]
-    assert {(t["date"], t["ticker"]) for t in tr if t["date"] < D("2011-02-01")} == {(KR_START, x) for x in ("SPX", "KS_900100", "KS_900110")}
+    assert {(t["date"], t["ticker"]) for t in book(tr) if t["date"] < D("2011-02-01")} == {(KR_START, x) for x in ("SPX", "KS_900100", "KS_900110")}
 
 
 def test_equal_hold_kr_waiting_money_shared_by_ratio():
@@ -412,7 +403,7 @@ def test_equal_hold_kr_waiting_money_shared_by_ratio():
     r.loc["2011-02-10"] = 0.2
     tr = []
     DB.equal_hold_window(kr_pack({"900100": Bars(KR_IDX), "900110": Bars(KR_IDX)}, spy_ret=r, div=0.0004), KR_START, KR_END, costs=ZERO, trace=tr)
-    one, two = [t["krw"] for t in tr if t["date"] == D("2011-03-02") and t["side"] == "buy"]
+    one, two = [t["krw"] for t in book(tr) if t["date"] == D("2011-03-02") and t["side"] == "buy"]
     assert one == pytest.approx(two, rel=1e-4)                                                        # 기다리는 동안 빠진 배당세를 살 몫대로 나눠 진다
     r.loc["2011-11-10"] = 49.0                                                              # 연말 세금이 크고, 거래정지로 못 산 대기 돈이 있음
     stuck = Bars(KR_IDX)
@@ -420,7 +411,7 @@ def test_equal_hold_kr_waiting_money_shared_by_ratio():
         stuck.halt(i)
     tr = []
     DB.equal_hold_window(kr_pack({"900100": Bars(KR_IDX), "900110": stuck}, spy_ret=r), KR_START, KR_END, costs=ZERO, trace=tr)
-    assert {t["ticker"] for t in tr if t["date"] == D("2011-12-30")} == {"SPX", "KS_900100", "KS_900110"}      # 대기 돈으로 먼저 다 내지 않고 보유분도 비례로 판다
+    assert {t["ticker"] for t in book(tr) if t["date"] == D("2011-12-30")} == {"SPX", "KS_900100", "KS_900110"}      # 대기 돈으로 먼저 다 내지 않고 보유분도 비례로 판다
 
 
 def test_leader_decide_runs_in_window_book():
@@ -594,7 +585,7 @@ def test_kr_pending_sale_waits_through_limit_down():
     x = round(b.c[K + 26] * 0.85, 2)
     b.bar(K + 27, o=x, h=x, l=x, c=x).flat(K + 28, 97.0)
     f, = of(kgo(kr_pack({"900100": b, **OTHER}), "PA"), "KS_900100", "sell")
-    assert (f["date"], f["price"] * 96, f["why"]) == (KR_IDX[K + 28], pytest.approx(97.0), "추세선")
+    assert (f["date"], f["price"] * 96, f["why"]) == (KR_IDX[K + 28], pytest.approx(x), "손절")      # 시가 97은 매수가 손절선(100) 아래 → 시가 손절, 값은 묶인 첫날 시가가 더 낮음
     two = kb().bar(K + 2, o=85.0, h=85.0, l=85.0, c=85.0).bar(K + 3, o=72.0, h=72.0, l=72.0, c=72.0).flat(K + 4, 70.0)      # 이틀 이어 종일 하한가
     f, = of(kgo(kr_pack({"900100": two, **OTHER})), "KS_900100", "sell")
     assert (f["date"], f["price"] * 96, f["why"]) == (KR_IDX[K + 4], pytest.approx(70.0), "손절")
@@ -634,15 +625,14 @@ def test_random_rival_skips_held_and_untradable():
     bars = {f"TEST{i}": Bars(US_IDX) for i in range(10, 14)}
     pack = us_pack(bars)
     for k in range(6):
-        res = rival(pack, {S: [0.05] * 2, S + 1: [0.05] * 2}, k)
+        res = rival(pack, {S: (2, [0.05] * 2), S + 1: (2, [0.05] * 2)}, k)
         assert len(res["trades"]) == len({t["asset"] for t in res["trades"]}) == 4 and res["skips"] == {}      # 이틀 연속 2개씩, 겹치지 않음
     bars["TEST10"].drop(S + 1)                                                              # 신호일에는 후보지만 다음 날 줄이 없음
     gone = us_pack(bars)
     assert 0 in gone.candidates(US_IDX[S])
     for k in range(6):
-        res = rival(gone, {S: [0.05] * 4}, k)
-        assert {t["asset"] for t in res["trades"]} == {"US_TEST11", "US_TEST12", "US_TEST13"} and res["skips"] == {"후보 모자람": 1}
-        assert len(rival(gone, {S: [0.05] * 3}, k)["trades"]) == 3                          # 거래되는 3개로 매수 수를 지킨다
+        res = rival(gone, {S: (4, [0.05] * 4)}, k)
+        assert {t["asset"] for t in res["trades"]} == {"US_TEST11", "US_TEST12", "US_TEST13"} and res["skips"] == {"거래 없음": 1}      # 고를 때는 모르고 체결일에 못 산다
 
 
 def test_equal_hold_kr_blocked_sale_waits():
@@ -650,7 +640,7 @@ def test_equal_hold_kr_blocked_sale_waits():
     up2 = Bars(KR_IDX).flat(KR_IDX.get_loc(D("2011-02-15")), 192.0).halt(a).halt(b)         # 값이 두 배 → 3월 첫 체결일에 줄여야 하는데 이틀 거래정지
     tr = []
     DB.equal_hold_window(kr_pack({"900100": up2, "900110": Bars(KR_IDX)}), KR_START, KR_END, costs=ZERO, trace=tr)
-    got = {(t["date"], t["ticker"], t["side"]) for t in tr if D("2011-02-20") < t["date"] < D("2011-03-20")}
+    got = {(t["date"], t["ticker"], t["side"]) for t in book(tr) if D("2011-02-20") < t["date"] < D("2011-03-20")}
     day = D("2011-03-03")
     assert got == {(day, "KS_900100", "sell"), (day, "KS_900110", "buy"), (day, "SPX", "buy")}
 
@@ -669,3 +659,563 @@ def test_run_days_rejects_unknown_inputs():
     bad.spx_open.iloc[S + 1] = np.nan                                                      # 살 날의 SPX 시가를 모르면 오류(모름은 실패)
     with pytest.raises(ValueError):
         go(bad)
+
+
+# ---------------------------------------------------------------- 확정판(#816): 거래 없는 날·사라짐·구간 끝
+
+IDXS = {"us": US_IDX, "kr": KR_IDX}
+AT = {"us": S, "kr": K}
+KEEP = {"us": 0.7, "kr": 0.5}                                                              # 1 − 깎기
+SPAN = {"us": (US_START, US_END), "kr": (KR_START, KR_END)}
+MARKETS = pytest.mark.parametrize("market", ["us", "kr"])
+UNIT = {"us": 1.0, "kr": 96.0}                                                              # 한국 수정 가격 → 원래 가격(첫 줄 종가 96이 지수 1)
+
+
+def pack_of(market, *bars, **kw):
+    """Bars 목록 → 묶음(0번부터 차례로 US_TEST01… / KS_900100…)."""
+    return us_pack({f"TEST{i + 1:02d}": b for i, b in enumerate(bars)}, **kw) if market == "us" else kr_pack({f"9{i + 1001:04d}0": b for i, b in enumerate(bars)}, **kw)
+
+
+def mgo(pack, plate="P", costs=ZERO, **kw):
+    return go(pack, plate, costs, *SPAN[pack.market], **kw)
+
+
+def mplant(market, i=0, **kw):
+    return Bars(IDXS[market]).plant(AT[market] + i, **kw)
+
+
+def sells(res, asset, unit=1.0):
+    return [(f["date"], round(f["price"] * unit, 6), f["why"]) for f in of(res, asset, "sell")]
+
+
+def same(a, b):
+    """기록 두 개가 같은가(NaN끼리는 같음)."""
+    return repr(a) == repr(b)
+
+
+@MARKETS
+def test_one_missing_line_next_day_sells_nothing(market):
+    idx, s = IDXS[market], AT[market]
+    i = next(k for k in range(s + 3, s + 10) if idx[k].dayofweek == 0)                      # 월요일까지 똑같은 두 종목, 하나만 화요일 줄이 빠짐
+    pack, quiet = pack_of(market, mplant(market), mplant(market).drop(i + 1)), pack_of(market, mplant(market), mplant(market))
+    res, base = mgo(pack), mgo(quiet)
+    assert idx[i + 1].dayofweek == 1 and [t["why"] for t in res["trades"]] == ["구간 끝"] * 2      # 둘 다 화요일에 팔리지 않는다
+    drop = (base["nav"] - res["nav"]).round(4)
+    assert drop[drop != 0].to_dict() == {idx[i + 1]: pytest.approx(500_000 * (1 - KEEP[market]))}      # 그날 평가만 깎이고 다음 날 되돌아온다
+    assert res["liq"] == pytest.approx(base["liq"])
+
+
+@MARKETS
+def test_gone_after_twenty_blank_days_at_cut_value(market):
+    idx, s = IDXS[market], AT[market]
+    last = s + 4                                                                            # L
+    later = [mplant(market, 12) for _ in range(12)]                                         # L+8에 신호 12개: 칸은 그대로 하나 차 있다
+    pack = pack_of(market, mplant(market).cut(last + 1), *later)
+    res = mgo(pack)
+    gone = pack.cols[0]
+    assert sells(res, gone, UNIT[market]) == [(idx[last + 21], 100 * KEEP[market], "사라짐 처리")] and res["counts"]["사라짐 처리"] == 1
+    assert sum(t["signal"] == idx[s + 12] for t in res["trades"]) == 9 and res["skips"]["빈 칸 없음"] == 3
+    free = BD.build(pack.raw, 0.0)
+    assert sells(mgo(free), gone, UNIT[market]) == [(idx[last + 21], 100.0, "사라짐 처리")]      # 깎기 없는 판
+
+
+@MARKETS
+def test_gone_day_takes_lower_open(market):
+    idx, s = IDXS[market], AT[market]
+    keep = 100 * KEEP[market]
+    for back, want in ((keep - 10, keep - 10), (keep + 10, keep)):                           # L+21에 돌아옴: 시가가 평가값보다 낮음·높음
+        b = mplant(market)
+        b.row[s + 5:s + 25] = False
+        b.flat(s + 25, back)
+        pack = pack_of(market, b, Bars(idx))
+        assert pack.open_ok[s + 25, 0] and pack.dead[s + 25, 0]
+        assert sells(mgo(pack), pack.cols[0], UNIT[market]) == [(idx[s + 25], pytest.approx(want), "사라짐 처리")]
+
+
+def _rest(b, days, kind):
+    for d in days:
+        b.drop(d) if kind == "빈 날" else b.halt(d)
+    return b
+
+
+@MARKETS
+@pytest.mark.parametrize("kind", ["거래됨", "빈 날", "정지", "오래 정지"])
+def test_window_end_cuts_untraded_holding_once(market, kind, monkeypatch):
+    monkeypatch.setattr(R, "KR_SELL_TAX", 0.0)
+    idx, (start, end) = IDXS[market], SPAN[market]
+    e = int(idx.searchsorted(end, side="right")) - 1                                        # 한국은 끝 날(12-31)이 휴장 → 마지막 한국 거래일 12-30으로 판단
+    days = {"거래됨": [], "빈 날": [e], "정지": [e], "오래 정지": range(e - 40, e + 1)}[kind]
+    keep = 1.0 if kind == "거래됨" else KEEP[market]
+    pack = pack_of(market, _rest(mplant(market), days, kind), Bars(idx))
+    a = pack.cols[0]
+    res = mgo(pack)
+    assert (idx[e] == end) is (market == "us") and sells(res, a, UNIT[market]) == [(end, pytest.approx(100 * keep), "구간 끝")]
+    assert res["liq"] == pytest.approx(9.5e6 + 5e5 * keep) == res["nav"].iloc[-1] and res["counts"]["구간 끝에 거래 없던 보유"] == int(keep < 1)
+    before = keep if kind == "오래 정지" or (kind, market) == ("빈 날", "kr") else 1.0        # 21일 넘게 쉰 것(한국 12-30 빈 날도)은 이미 깎여 있고 끝에서 또 깎지 않는다
+    assert res["nav"].iloc[-2] == pytest.approx(9.5e6 + 5e5 * before)
+    flat = pack_of(market, _rest(Bars(idx), days, kind), Bars(idx))                          # W·고루 들기: 첫날부터 든다
+    w = B.run_window(flat.rets_until(end), flat.fx, flat.div, start, end, lambda d: {"SPX": 0.0, a: 1.0}, 1, 10, "M", flat.kind_of, costs=ZERO, fee_gap=0.0,
+                     tradable=flat.tradable, no_stop=flat.no_stop, tax_skip=flat.tax_skip)
+    assert w["liq"] == pytest.approx(9.5e6 + 5e5 * keep)
+    assert DB.equal_hold_window(flat, start, end, costs=ZERO) == pytest.approx(7.5e6 + 2.5e6 * keep)
+
+
+@MARKETS
+def test_window_end_on_first_dead_day_takes_lower_value(market):
+    """구간 끝 날이 바로 L+21(죽은 첫날)이고 그날 줄이 돌아옴: 시가가 깎은 평가값보다 낮으면 시가, 높으면 깎은 평가값으로 청산한다."""
+    idx, start = IDXS[market], SPAN[market][0]
+    end = {"us": US_END, "kr": D("2012-06-29")}[market]                                     # 두 시장 모두 끝 날이 그 시장 거래일
+    e, keep = idx.get_loc(end), 100 * KEEP[market]
+    for back, want in ((keep - 10, keep - 10), (keep + 10, keep)):
+        b = mplant(market)
+        b.row[e - 20:e] = False                                                             # 빈 날 20일(L = e − 21)
+        b.flat(e, back)
+        pack = pack_of(market, b, Bars(idx))
+        assert pack.dead[e, 0] and not pack.dead[e - 1, 0] and pack.traded[e, 0] and pack.open_ok[e, 0]
+        res = go(pack, "P", ZERO, start, end)
+        assert sells(res, pack.cols[0], UNIT[market]) == [(end, pytest.approx(want), "구간 끝")]
+        tax = R.KR_SELL_TAX if market == "kr" else 0.0
+        assert res["nav"].iloc[-1] == pytest.approx(9.5e6 + 5000 * want) and res["liq"] == pytest.approx(9.5e6 + 5000 * want * (1 - tax))
+        assert (res["counts"]["구간 끝에 거래 없던 보유"], res["counts"]["사라짐 처리"]) == (0, 0)
+
+
+def test_cut_slot_does_not_add_room():
+    """순자산 100·주식 50·한 칸 5가 절반 깎인 날의 새 신호: 여유는 1.25가 아니라 0."""
+    bars = [planted(), *(planted().flat(S + 2, 125.0) for _ in range(8)), planted(S + 10)]      # 50만 + 62.5만 × 8 = 550만, SPX 550만
+    raw = us_raw({f"TEST{i:02d}": b for i, b in enumerate([bars[0].drop(S + 10), *bars[1:]], 1)})
+    res = go(BD.build(raw, 0.5), "PA")
+    assert res["nav"].loc[US_IDX[S + 10]] == pytest.approx(1.1e7 - 2.5e5) and US_IDX[S + 10] not in res["orders"]
+    assert res["skips"] == {"한도": 1} and of(res, "US_TEST10") == []
+
+
+@MARKETS
+def test_resume_gap_fills_at_open(market):
+    idx, s = IDXS[market], AT[market]
+    b = _rest(mplant(market), range(s + 5, s + 8), "정지")
+    b.bar(s + 5, c=100.0).bar(s + 6, c=100.0).bar(s + 7, c=100.0).flat(s + 9, 72.0).bar(s + 8, o=60.0, h=75.0, l=58.0, c=72.0)      # 기준가 100 그대로
+    pack = pack_of(market, b, Bars(idx))
+    res = mgo(pack)
+    day = idx[s + 8] if market == "us" else idx[s + 9]                                      # 한국은 −40% 시가가 하한가 문턱을 넘어 하루 미루고, 값은 min(다음 시가 72, 60)
+    assert sells(res, pack.cols[0], UNIT[market]) == [(day, 60.0, "손절")] and res["trades"][0]["pnl_r"] == pytest.approx(-8.0)
+
+
+# ---------------------------------------------------------------- 확정판(#816): 시가 시점
+
+def _until_open(tr, d):
+    """d일 시가 단계까지의 기록."""
+    return [x for x in tr if x.date < d or (x.date == d and x.stage == "시가")]
+
+
+def test_open_stage_ignores_rest_of_day():
+    looks = []
+    for h, c in ((99.0, 98.0), (84.0, 84.0)):                                                # 장중에 풀림 / 종일 잠김
+        tr = []
+        kgo(kr_pack({"900100": kb().bar(K + 2, o=84.0, h=h, l=84.0, c=c), **OTHER}), trace=tr)
+        looks.append(_until_open(tr, KR_IDX[K + 2]))
+    assert same(*looks) and [x.kind for x in looks[0] if x.date == KR_IDX[K + 2]] == ["미룸"]
+    for market in ("us", "kr"):                                                             # 무작위 시세: 그날 고가·저가·종가를 시가 하나로 눌러도 시가 단계는 같다
+        pack = pack_of(market, *(walk(IDXS[market], i) for i in range(40)))
+        for plate in ("PA", "S"):
+            k = BO.PLATES[plate]
+            table = BO.table(pack.arrays())
+            table.hit[:] &= pack.cand
+            full = dataclasses.replace(pack, gate=np.ones_like(pack.gate))
+            run = lambda p: (lambda tr: (DB.run_days(p, table, *SPAN[market], k, trace=tr), tr)[1])([])  # noqa: B023,E731
+            base = run(full)
+            days = sorted({x.date for x in base if x.stage == "시가" and x.kind == "체결" and x.value[-1] in ("손절", "추세선")})
+            assert len(days) > 5
+            moved = 0
+            for d in days[:: len(days) // 4]:
+                t = pack.pos(d)
+                alt = {}
+                for f in ("h", "l", "c", "mark_cut", "mark_full"):
+                    alt[f] = getattr(pack, f).copy()
+                    alt[f][t] = np.where(pack.open_ok[t], pack.o[t], alt[f][t])
+                other = run(dataclasses.replace(full, **alt))
+                assert same(_until_open(base, d), _until_open(other, d)), (market, plate, d)
+                moved += not same(base, other)
+            assert moved, (market, plate)                                                     # 바꾼 값이 그 뒤에는 실제로 쓰인다
+
+
+def test_two_day_limit_open_fills_at_lower_open():
+    for back, want in ((90.0, 84.0), (62.0, 62.0)):                                          # 그 시가와 첫날 시가 중 낮은 값
+        b = kb().bar(K + 2, o=84.0, h=99.0, l=84.0, c=84.0).bar(K + 3, o=71.0, h=99.0, l=71.0, c=71.0).flat(K + 4, back)
+        tr, pack = [], kr_pack({"900100": b, **OTHER})
+        assert list(pack.limit_open[K + 1:K + 5, 0]) == [False, True, True, False]
+        res = kgo(pack, trace=tr)
+        assert sells(res, "KS_900100", 96) == [(KR_IDX[K + 4], want, "손절")] and res["counts"]["시가 하한가로 미룸"] == 1
+        assert [x.date for x in tr if x.kind == "미룸"] == [KR_IDX[K + 2], KR_IDX[K + 3]]
+
+
+def test_locked_line_sale_keeps_its_reason():
+    b = post_bars(KR_IDX, K)                                                                # K+26 추세선 이탈 → K+27 매도 예정인데 시가 하한가
+    x = round(b.c[K + 26] * 0.85, 2)
+    b.bar(K + 27, o=x, h=x, l=x, c=x).flat(K + 28, 105.0)
+    res = kgo(kr_pack({"900100": b, **OTHER}), "PA", variant=DB.Variant(stop_slip=0.002))
+    assert sells(res, "KS_900100", 96) == [(KR_IDX[K + 28], pytest.approx(x), "추세선")]        # 시가 105가 손절선(100) 위면 원래 까닭 그대로, 손절용 불리함도 붙지 않는다
+
+
+def test_year_end_counts_limit_open_stock():
+    y = KR_IDX.get_loc(D("2011-12-29"))
+    r = pd.Series(0.0, index=KR_US_IDX)
+    r.loc["2011-02-10"] = 49.0
+    for o, n in ((97.0, 1), (99.0, 0)):                                                      # 114 → 97 = −14.9%(시가 하한가) / −13.2%
+        b = kb(low=92.5).flat(K + 2, 114.0).bar(y, o=o, h=99.0, l=95.0, c=98.0)
+        res = kgo(kr_pack({"900100": b, **OTHER}, spy_ret=r))
+        assert [f["price"] * 96 for f in of(res, "KS_900100", "sell", "연말 세금")] == [pytest.approx(98.0)]
+        assert (res["counts"]["연말 세금으로 판 한국 주식"], res["counts"]["연말 세금으로 판 정지·시가 하한가 종목"]) == (1, n)
+
+
+def test_limit_open_above_stop_keeps_intraday():
+    b = kb(low=92.5).flat(K + 2, 114.0).bar(K + 3, o=97.0, h=98.0, l=92.0, c=95.0)            # 114 → 97 = −14.9%, 손절선 92.5 위
+    pack = kr_pack({"900100": b, **OTHER})
+    res = kgo(pack)
+    assert pack.limit_open[K + 3, 0] and sells(res, "KS_900100", 96) == [(KR_IDX[K + 3], 92.5, "손절")] and res["counts"]["시가 하한가로 미룸"] == 0
+
+
+def test_broken_bar_day_fills_at_open_only():
+    nan = float("nan")
+    first = go(us_pack({"TEST01": planted().bar(S + 1, h=nan, l=nan)}))
+    assert of(first, "US_TEST01", "buy")[0]["date"] == US_IDX[S + 1]                          # 산 날의 고가·저가가 비어도 시가에 산다
+    gap = go(us_pack({"TEST01": planted().bar(S + 2, o=94.0, h=nan, l=nan)}))
+    assert sells(gap, "US_TEST01") == [(US_IDX[S + 2], 94.0, "손절")]
+    day = go(us_pack({"TEST01": planted().bar(S + 2, h=nan, l=50.0).bar(S + 3, l=94.5)}))
+    assert sells(day, "US_TEST01") == [(US_IDX[S + 3], 95.0, "손절")]                          # 깨진 날의 저가 50은 보지 않고 다음 정상 날에 판단
+    top = go(us_pack({"TEST01": planted().bar(S + 2, o=111.0, h=nan, l=50.0).flat(S + 3, 111.0)}), "PB")
+    assert sells(top, "US_TEST01") == [(US_IDX[S + 2], 111.0, "목표")]
+
+
+def test_low_check_touches_only_target_sellers(monkeypatch):
+    both = us_pack({"TEST01": planted().bar(S + 2, o=111.0, h=112.0, l=94.0, c=100.0)}, spy_ret=up(US_IDX))
+    for plate in BO.PLATES:
+        res = go(both, plate)
+        assert sells(res, "US_TEST01") == [(US_IDX[S + 2], 95.0, "손절")], plate               # 목표 위 시가라도 같은 날 저가가 손절선 이하면 손절
+        assert (res["trades"][0]["target"] is None) is (plate in ("P", "PB")), plate
+    high = us_pack({"TEST01": planted().bar(S + 2, o=111.0, h=112.0, l=100.0, c=111.0).flat(S + 3, 111.0)})
+    assert sells(go(high), "US_TEST01")[0] == (US_IDX[S + 2], 111.0, "목표")
+
+    def no(*a):
+        raise AssertionError("저가를 봄")
+    monkeypatch.setattr(DB._Run, "_low_first", no)
+    for plate in ("PA", "H", "S"):
+        go(both, plate)
+    with pytest.raises(AssertionError):
+        go(both, "P")
+
+
+def test_stop_slip_hits_stops_only():
+    bars = {"TEST01": planted().bar(S + 2, l=94.0), "TEST02": planted().bar(S + 2, o=94.0, l=94.0, c=95.0), "TEST03": planted().bar(S + 2, h=111.0)}
+    pack = us_pack(bars)
+    res, slip = go(pack, "PB"), go(pack, "PB", variant=DB.Variant(stop_slip=0.002))
+    assert [sells(res, f"US_TEST0{i}")[0][1:] for i in (1, 2, 3)] == [(95.0, "손절"), (94.0, "손절"), (110.0, "목표")]
+    assert [sells(slip, f"US_TEST0{i}")[0][1:] for i in (1, 2, 3)] == [(95 * 0.998, "손절"), (94 * 0.998, "손절"), (110.0, "목표")]
+
+
+def test_tax_by_year_variant_reaches_every_kr_sale(monkeypatch):
+    """해마다의 거래세 판: 보통 매도·연말 세금 매도·구간 끝 청산이 모두 그해 세율을 낸다. 기본 판은 0.20% 하나."""
+    def check(res, rates):
+        out = [f for f in res["fills"] if f["asset"].startswith("KS_") and f["side"] == "sell"]
+        for f in out:
+            assert f["krw"] == pytest.approx(f["qty"] * f["price"] * (1 - rates(f["date"].year)), rel=1e-12), (f["date"], f["why"])
+        assert res["taxes_by_kind"]["kr_stock"] == pytest.approx(sum(f["qty"] * f["price"] * rates(f["date"].year) for f in out))
+        assert sum(t["got"] for t in res["trades"]) == pytest.approx(sum(f["krw"] for f in out))
+        return [(f["date"].year, f["why"]) for f in out]
+    year, base = DB.Variant(tax_by_year=True), lambda y: 0.0020
+    sold = kr_pack({"900100": kb().flat(K + 3, 110.0).bar(K + 2, o=100.0, h=110.0, l=100.0, c=110.0), "900110": kb(), **OTHER})      # 하나는 2011년 목표 매도, 하나는 끝까지
+    r = pd.Series(0.0, index=KR_US_IDX)
+    r.loc["2011-02-10"] = 49.0
+    taxed = kr_pack({"900100": kb(), **OTHER}, spy_ret=r)
+    for table in (DB.KR_TAX_BY_YEAR, {2011: 0.0030, 2012: 0.0070, 2013: 0.0010}):             # 둘째 표: 해마다 달라 '그해' 세율인지 본다
+        monkeypatch.setattr(DB, "KR_TAX_BY_YEAR", table)
+        for variant, rates in ((year, table.__getitem__), (DB.Variant(), base)):
+            res = kgo(sold, "PB", variant=variant)
+            assert check(res, rates) == [(2011, "목표"), (2013, "구간 끝")]
+            assert res["liq"] == pytest.approx(R.CAPITAL + sum(t["pnl"] for t in res["trades"]) - res["taxes_by_kind"].get("foreign", 0.0), rel=1e-12)
+            assert check(kgo(taxed, variant=variant), rates) == [(2011, "연말 세금"), (2013, "구간 끝")]
+
+
+# ---------------------------------------------------------------- 확정판(#816): 환율·배당세
+
+def _wild_fx(idx, seed=5):
+    return pd.Series(1000.0 * np.cumprod(1 + np.random.default_rng(seed).normal(0, 0.01, len(idx))), index=idx)
+
+
+def test_us_prior_rate_before_close():
+    fx, tr = _wild_fx(US_IDX), []
+    res = go(hand_pack(fx=fx, div=0.0001), trace=tr)
+    fills = [x for x in tr if x.kind == "체결" and x.date > US_START]
+    seen = {x.stage for x in fills if x.value[-1] != "구간 끝"}
+    assert seen == {"시가", "장중", "종가"} and len(fills) >= 6
+    for x in fills:
+        side, price, qty, krw, why = x.value
+        i = US_IDX.get_loc(x.date)
+        rate = fx.iloc[i if x.stage == "종가" else i - 1]
+        assert krw == pytest.approx(qty * price * rate, rel=1e-12), (x.stage, why)            # 시가·장중은 전 거래일 환율, 종가는 그날 환율
+    first = next(x for x in tr if x.kind == "세금")
+    q = of(res, "SPX", "buy")[0]["qty"]
+    assert (first.date, first.stage) == (US_IDX[US_IDX.get_loc(US_START) + 1], "시가") and first.value[0] == pytest.approx(q * fx.loc[US_START] * 0.0001 * 0.15)
+    close = []
+    go(hand_pack(fx=fx), variant=DB.Variant(at_close=True), trace=close)
+    x = next(x for x in close if x.kind == "체결" and x.asset == "US_TEST01")
+    assert x.stage == "종가" and x.value[3] == pytest.approx(x.value[2] * x.value[1] * fx.iloc[S + 1])      # 종가에 사는 판은 그날 환율
+    nav = res["nav"].iloc[0]
+    assert nav == pytest.approx(R.CAPITAL)
+
+
+def test_equal_hold_dividend_tax_rate_by_market():
+    """고루 들기의 배당세: 미국은 전 거래일 환율(시가 앞에 아는 값), 한국의 SPX는 그날 밤 환율. 끝 날도 같다."""
+    for market, idx in (("us", US_IDX), ("kr", KR_US_IDX)):
+        fx, tr, (start, end) = _wild_fx(idx), [], SPAN[market]
+        pack = pack_of(market, Bars(IDXS[market]), fx=fx, div=0.0001)
+        DB.equal_hold_window(pack, start, end, costs=ZERO, trace=tr)
+        q = next(t["qty"] for t in book(tr) if t["ticker"] == "SPX")
+        i, tax = idx.get_loc(start) + 1, [x for x in tr if x.kind == "세금" and x.asset == "foreign"]
+        lag = 1 if market == "us" else 0
+        assert tax[0].date == idx[i] and tax[0].value[0] == pytest.approx(q * 0.0001 * 0.15 * fx.iloc[i - lag])
+        nights = [x for x in tax if x.date == end]
+        held = q + sum(t["qty"] * (1 if t["side"] == "buy" else -1) for t in book(tr) if t["ticker"] == "SPX" and t["date"] > start)
+        assert nights[0].value[0] == pytest.approx(held * 0.0001 * 0.15 * fx.iloc[idx.get_loc(end) - lag])
+
+
+def _tonight(raw_kw, d):
+    """d일 밤의 SPY 수익·환율만 바꾼 인자 둘."""
+    r, fx = raw_kw["spy_ret"].copy(), raw_kw["fx"].copy()
+    r.loc[d], fx.loc[d] = r.loc[d] + 0.2, fx.loc[d] * 1.4
+    return [{**raw_kw, "spy_ret": r}, {**raw_kw, "fx": fx}]
+
+
+def test_equal_hold_kr_quantity_ignores_tonight():
+    bars = {f"9{i:04d}0": walk(KR_IDX, i) for i in range(6)}
+    bars["900000"].halt(KR_IDX.get_loc(D("2011-04-01")))
+    kw = dict(spy_ret=pd.Series(np.random.default_rng(1).normal(0.0004, 0.01, len(KR_US_IDX)), index=KR_US_IDX), fx=_wild_fx(KR_US_IDX), div=0.0004)
+
+    def run(**k):
+        tr = []
+        DB.equal_hold_window(kr_pack(bars, **k), KR_START, KR_END, costs=Costs5(), trace=tr)
+        return tr
+    korean = lambda tr, d: [x for x in tr if x.kind == "체결" and x.asset != "SPX" and x.date <= d]  # noqa: E731
+    base = run(**kw)
+    days = sorted({x.date for x in base if x.kind == "체결" and x.asset != "SPX" and D("2011-02-15") < x.date < D("2011-06-15")})
+    assert len(days) >= 5 and {x.value[0] for x in korean(base, days[-1])} == {"buy", "sell"}
+    for d in days:
+        for k in _tonight(kw, d):
+            other = run(**k)
+            assert same(korean(base, d), korean(other, d)) and len(korean(base, d)) > 3, d
+            assert not same(base, other)
+    # 한국 종가의 순자산은 전 미국 거래일 값: 그날 밤 배당세는 한국 매매 뒤에 한 번 빠진다
+    for d in days:
+        kinds = [x.stage for x in base if x.date == d and x.kind == "체결"]
+        assert kinds == sorted(kinds, key=("종가", "미국 밤").index)
+
+
+def test_equal_hold_kr_buys_only_after_spx_is_sold():
+    """SPX를 파는 날에는 같은 날 판 한국 주식 돈이 있어도 한국 주식을 사지 않는다(SPX는 그날 밤에야 팔린다)."""
+    r = pd.Series(0.0, index=KR_US_IDX)
+    r.loc["2011-02-10"] = 0.6
+    bars = {"900100": Bars(KR_IDX).flat(KR_IDX.get_loc(D("2011-02-15")), 192.0), **{f"9001{i}0": Bars(KR_IDX) for i in (1, 2, 3)}}
+    tr = []
+    DB.equal_hold_window(kr_pack(bars, spy_ret=r), KR_START, KR_END, costs=ZERO, trace=tr)
+    got = [(t["date"], t["ticker"], t["side"]) for t in book(tr) if D("2011-02-20") < t["date"] < D("2011-03-20")]
+    assert got == [(D("2011-03-01"), "KS_900100", "sell"), (D("2011-03-01"), "SPX", "sell"), *((D("2011-03-02"), f"KS_9001{i}0", "buy") for i in (1, 2, 3))]
+
+
+def test_equal_hold_kr_all_spx_equals_bench():
+    """후보가 한 번도 없는 한국 판은 S&P 보유와 같다: 늦게 빼는 배당세가 끝 날까지 날마다 한 번씩 빠진다."""
+    halted = Bars(KR_IDX)
+    halted.v[:] = 0.0
+    pack = kr_pack({"900100": halted}, spy_ret=0.0004, fx=_wild_fx(KR_US_IDX), div=0.0004)
+    assert not pack.cand.any()
+    assert DB.equal_hold_window(pack, KR_START, KR_END) == pytest.approx(B.bench_window(pack.rets[["SPX"]], pack.fx, pack.div, KR_START, KR_END), rel=1e-12)
+
+
+@MARKETS
+def test_year_end_skips_blank_day_stock(market):
+    """연말 세금이 큰 해: 그날 줄이 없는 종목은 팔지 않고, 정지 종목은 평가값으로 판다(매일 장부·고루 들기·W)."""
+    idx, us_idx = IDXS[market], {"us": US_IDX, "kr": KR_US_IDX}[market]
+    start, end = SPAN[market]
+    last = us_idx[us_idx.year == start.year][-1]
+    y = int(idx.searchsorted(last, side="right")) - 1                                       # 그 해 마지막 이 시장 거래일(한국 2011-12-29)
+    r = pd.Series(0.0, index=us_idx)
+    r.loc[us_idx[us_idx.searchsorted(start) + 20]] = 49.0
+    pack = pack_of(market, mplant(market), mplant(market).drop(y), mplant(market).halt(y), spy_ret=r)
+    res = mgo(pack)
+    taxed = {f["asset"]: f for f in res["fills"] if f["why"] == "연말 세금"}
+    assert set(taxed) == {"SPX", pack.cols[0], pack.cols[2]} and {f["date"] for f in taxed.values()} == {last}
+    assert taxed[pack.cols[2]]["price"] * UNIT[market] == pytest.approx(100.0)               # 정지 하루째: 평가값 그대로
+    assert (res["counts"]["연말 세금으로 판 한국 주식"], res["counts"]["연말 세금으로 판 정지·시가 하한가 종목"]) == ((2, 1) if market == "kr" else (0, 0))
+    r.iloc[:] = 0.0
+    r.loc[us_idx[us_idx.searchsorted(start) + 200]] = 49.0
+    flat = pack_of(market, Bars(idx), Bars(idx).drop(y), Bars(idx).halt(y), spy_ret=r)
+    tr = []
+    DB.equal_hold_window(flat, start, end, costs=ZERO, trace=tr)
+    sold = lambda tr: {x.asset for x in tr if x.kind == "체결" and x.date == last and x.value[0] == "sell"}  # noqa: E731
+    assert sold(tr) == {"SPX", flat.cols[0], flat.cols[2]}
+    r.iloc[:] = 0.0
+    r.loc[us_idx[us_idx.searchsorted(start) + 1]] = 49.0
+    flat = pack_of(market, Bars(idx), Bars(idx).drop(y), Bars(idx).halt(y), spy_ret=r)
+    go_out = lambda d: {"SPX": 0.0 if d < last - pd.Timedelta(days=60) else 0.5, **{a: 1.0 for a in flat.cols}, "E": 1.0 if d < last - pd.Timedelta(days=60) else -1.0}  # noqa: E731
+    rets = flat.rets_until(end).assign(E=r)                                                  # 해마다 이익을 실현시키는 가짜 미국 ETF
+    kinds = lambda c: "us_etf" if c == "E" else flat.kind_of(c)  # noqa: E731
+    for skip, want in ((flat.tax_skip, {flat.cols[0], flat.cols[2]}), (None, set(flat.cols))):
+        tr = []
+        B.run_window(rets, flat.fx, flat.div, start, end, go_out, 1, 3, "M", kinds, costs=ZERO, fee_gap=0.0, stock_stop=False, tradable=flat.tradable, tax_skip=skip, trace=tr)
+        assert sold(tr) - {"SPX", "E"} == want
+
+
+@MARKETS
+def test_one_day_hole_does_not_stop_leader(market):
+    idx, (start, end) = IDXS[market], SPAN[market]
+    i = AT[market]
+    for after, stops in ((96.0, 0), (80.0, 1)):                                              # 하루 구멍 뒤 제값 / 실제로 −17%
+        pack = pack_of(market, Bars(idx).flat(i + 1, after).drop(i), Bars(idx))
+        a = pack.cols[0]
+        run = lambda **kw: B.run_window(pack.rets_until(end), pack.fx, pack.div, start, end, lambda d: {"SPX": 0.0, a: 1.0}, 1, 10, "M", pack.kind_of,  # noqa: B023,E731
+                                        costs=ZERO, fee_gap=0.0, tradable=pack.tradable, **kw)
+        got = run(no_stop=pack.no_stop)["stops"]
+        assert len(got) == stops and all(x["date"] == idx[i + 1] for x in got)                 # 다시 거래된 날 실제 값으로 본다
+        assert [x["date"] for x in run()["stops"]][:1] == [idx[i]]                             # 표가 없으면 깎인 평가로 손절이 켜졌다
+
+
+# ---------------------------------------------------------------- 확정판(#816): 무작위 맞수
+
+def _pool(market, n=8, **swap):
+    """신호가 없는 평평한 후보 n개(swap = {번호: Bars})."""
+    return pack_of(market, *(swap.get(str(i)) or Bars(IDXS[market]) for i in range(n)))
+
+
+@MARKETS
+def test_rival_choice_ignores_next_day_lines(market):
+    s, plan = AT[market], {AT[market]: (3, [0.05] * 3)}
+
+    def run(pack, k):
+        tr = []
+        mgo(pack, "S", plan=plan, rng=np.random.default_rng(k), trace=tr)
+        return tr
+    for k in range(4):
+        base = run(_pool(market), k)
+        chosen = [x.asset for x in base if x.kind == "맞수 선택"]
+        assert len(chosen) == len(set(chosen)) == 3
+        gone = {str(i): Bars(IDXS[market]).drop(s + 1) for i, c in enumerate(_pool(market).cols) if c in chosen[:2]}
+        other = run(_pool(market, **gone), k)
+        signal = lambda tr: [x for x in tr if x.kind in ("맞수 선택", "주문", "미리 판 금액")]  # noqa: E731
+        assert same(signal(base), signal(other))                                             # 다음 날 줄이 없는 것을 골라도 신호일에는 모른다
+        bought = [x.asset for x in other if x.kind == "체결" and x.value[-1] == "매수"]
+        assert bought == [chosen[2]]                                                         # 다른 종목으로 채우지 않는다
+
+
+@MARKETS
+def test_rival_stops_at_real_count_and_returns_rest(market):
+    s, idx = AT[market], IDXS[market]
+    plan = {s: (4, [0.03, 0.06])}                                                            # 진짜 판: 주문 4개, 산 것 2개
+    run = lambda pack, tr: mgo(pack, "S", FX_ONLY, plan=plan, rng=np.random.default_rng(3), trace=tr)  # noqa: E731
+    look = []
+    run(_pool(market), look)
+    chosen = [x.asset for x in look if x.kind == "맞수 선택"]
+    halted = str(_pool(market).cols.index(chosen[0]))
+    pack, tr = _pool(market, **{halted: Bars(idx).halt(s + 1)}), []
+    res = run(pack, tr)
+    buys = [f for f in res["fills"] if f["why"] == "매수"]
+    assert [f["asset"] for f in buys] == chosen[1:3] and {f["date"] for f in buys} == {idx[s + 1]}      # 고른 순서대로, 두 개에서 멈춤
+    assert res["skips"] == {"거래 없음": 1, "진짜 판만큼 삼": 1} and sorted(t["width"] for t in res["trades"]) == pytest.approx([0.03, 0.06])
+    sale = [f for f in of(res, "SPX", "sell") if f["why"] == "주식 살 돈"]
+    if market == "us":
+        assert len(sale) == 2                                                               # 미국은 살 때 시가에 판다 — 되돌릴 돈이 없다
+        return
+    back, = [f for f in of(res, "SPX", "buy") if f["date"] > KR_START]
+    assert len(sale) == 4 and {f["date"] for f in sale} == {idx[s]}                          # 주문 수만큼 신호일 밤에 미리 판다
+    assert back["date"] == idx[s + 1] and back["krw"] == pytest.approx(sum(f["krw"] for f in sale[:2]))      # 못 산 두 몫은 다음 미국 종가에 SPX로
+    assert back["qty"] == pytest.approx(sum(f["qty"] for f in sale[:2]) * 0.999 / 1.001)     # 왕복 환전비
+
+
+@MARKETS
+def test_rival_on_day_real_bought_nothing(market):
+    s, idx = AT[market], IDXS[market]
+    pack = pack_of(market, mplant(market, after=105.0), mplant(market, after=106.0), *(Bars(idx) for _ in range(5)))      # 신호 둘, 다음 날 시가가 둘 다 +6%
+    real = mgo(pack)
+    assert real["trades"] == [] and real["orders"] == {idx[s]: 2} and DB.random_plan(pack, real) == {s: (2, [])}
+    tr = []
+    res = DB.run_random(pack, BO.table(pack.arrays()), *SPAN[market], real, 0, costs=FX_ONLY, trace=tr)
+    assert res["trades"] == [] and sum(x.kind == "맞수 선택" for x in tr) == 2 and res["skips"] == {"진짜 판만큼 삼": 2}
+    moved = [(f["date"], f["side"]) for f in of(res, "SPX") if f["date"] > SPAN[market][0]]
+    assert moved == ([] if market == "us" else [(idx[s], "sell")] * 2 + [(idx[s + 1], "buy")])
+
+
+def test_rival_buys_at_limit_up_open():
+    pack = kr_pack({"900100": Bars(KR_IDX).flat(K + 1, 112.0)})                              # 96 → 112 = +16.7%
+    assert pack.limit_up_open[K + 1, 0]
+    res = kgo(pack, "S", plan={K: (1, [0.05])}, rng=np.random.default_rng(0))
+    assert of(res, "KS_900100", "buy")[0]["price"] * 96 == pytest.approx(112.0) and res["counts"]["맞수의 상한가 시가 매수"] == 1
+
+
+def test_random_plan_keeps_orders_and_bought_widths():
+    bars = [planted(low=95.0), planted(low=94.0), planted(after=105.0), planted(S + 3, low=93.0)]
+    pack = pack_of("us", *bars)
+    real = go(pack)
+    assert real["orders"] == {US_IDX[S]: 3, US_IDX[S + 3]: 1}
+    assert DB.random_plan(pack, real) == {S: (3, [pytest.approx(0.05), pytest.approx(0.06)]), S + 3: (1, [pytest.approx(0.07)])}
+
+
+# ---------------------------------------------------------------- 확정판(#816): 기록과 옛 이름
+
+@MARKETS
+def test_trace_does_not_change_numbers(market):
+    pack = pack_of(market, *(walk(IDXS[market], i) for i in range(25)), div=0.0001, spy_ret=0.0006)
+    table, span = BO.table(pack.arrays()), SPAN[market]
+    real, tr = mgo(pack, "P", None), []
+    with_ = mgo(pack, "P", None, trace=tr)
+    assert with_["liq"] == real["liq"] and with_["fills"] == real["fills"] and len(real["trades"]) > 30
+    assert {"주문", "체결", "걸린 매도", "순자산", "비용", "세금", "건너뜀" if market == "us" else "미리 판 금액"} <= {x.kind for x in tr} and {x.stage for x in tr} == {"시가", "장중", "종가", *(["미국 밤"] if market == "kr" else [])}
+    assert sum(x.kind == "체결" for x in tr) == len(real["fills"]) and sum(x.kind == "순자산" for x in tr) == len(real["nav"])
+    assert sum(x.value[0] for x in tr if x.kind == "비용") == pytest.approx(sum(real["costs_by_kind"].values())) and sum(x.value[0] for x in tr if x.kind == "세금") == pytest.approx(sum(real["taxes_by_kind"].values()))
+    assert DB.run_random(pack, table, *span, real, 1, trace=[])["liq"] == DB.run_random(pack, table, *span, real, 1)["liq"]
+    tr = []
+    assert DB.equal_hold_window(pack, *span, trace=tr) == DB.equal_hold_window(pack, *span) and {"목표", "체결", "대기 매수"} - {x.kind for x in tr} <= ({"대기 매수"} if market == "us" else set())
+    tr, dec = [], DB.leader_decide(pack, table)
+    args = (pack.rets, pack.fx, pack.div, *span, dec, 1, 10, "M", pack.kind_of)
+    kw = dict(kr_buy_lag=int(market == "kr"), tradable=pack.tradable, late_div=market == "kr")
+    assert B.run_window(*args, **kw, trace=tr)["liq"] == B.run_window(*args, **kw)["liq"] and {"목표", "대기 매도", "체결"} <= {x.kind for x in tr}
+
+
+def _pack_reads(name):
+    """소스에서 묶음을 읽는 속성 이름: pack.x, self.p.x, p = self.p인 함수의 p.x, Pack 안의 self.x."""
+    tree = ast.parse(inspect.getsource(name))
+    out = set()
+
+    def is_pack(x, names):
+        return (isinstance(x, ast.Name) and x.id in names) or (isinstance(x, ast.Attribute) and x.attr == "p" and isinstance(x.value, ast.Name) and x.value.id == "self")
+    for scope in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef))]:
+        names = {"pack"}
+        if isinstance(scope, ast.ClassDef):
+            names = {"self"} if scope.name == "Pack" else set()
+        for n in ast.walk(scope):
+            if isinstance(n, ast.Assign):
+                pairs = zip(n.targets[0].elts, n.value.elts) if isinstance(n.targets[0], ast.Tuple) and isinstance(n.value, ast.Tuple) else [(n.targets[0], n.value)]
+                names |= {a.id for a, b in pairs if isinstance(a, ast.Name) and is_pack(b, {"pack"})}
+        out |= {n.attr for n in ast.walk(scope) if isinstance(n, ast.Attribute) and is_pack(n.value, names)}
+    return out
+
+
+def test_pack_names_used_exist():
+    fields = {f.name for f in dataclasses.fields(BD.Pack)}
+    known = fields | {k for k, v in vars(BD.Pack).items() if callable(v)}
+    book_, data = _pack_reads(DB), _pack_reads(BD)
+    assert {"open_ok", "limit_open", "limit_up_open", "dead", "mark_cut", "mark_full", "tax_skip", "rets_until", "cut", "traded", "live", "cand"} <= book_ <= known, book_ - known
+    assert {"rets", "blank", "off", "cols"} <= data <= known, data - known
+    assert _pack_reads(BO) <= known
+
+    class Seen(dict):
+        def __getitem__(self, k):
+            asked.add(k)
+            return super().__getitem__(k)
+    asked, pack = set(), us_pack({"TEST01": planted()})
+    BO.table(Seen(pack.arrays()))
+    assert asked == set(pack.arrays()) and asked <= fields                                     # breakout은 배열 사전으로 읽는다
+
+
+def test_old_names_are_gone():
+    assert not {"last", "end", "delist", "lock"} & {f.name for f in dataclasses.fields(BD.Pack)}
+    for mod in (BD, DB):
+        names = {x for n in ast.walk(ast.parse(inspect.getsource(mod))) for x in (getattr(n, "id", None), getattr(n, "attr", None), getattr(n, "name", None), getattr(n, "arg", None),
+                                                                                  n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None)}
+        assert not {"_ends", "_after_end", "delist_zero", "delist", "FIELD_OLD"} & names, mod.__name__
+    assert not hasattr(DB.Variant(), "delist_zero")

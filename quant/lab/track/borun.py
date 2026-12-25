@@ -103,7 +103,7 @@ def day_rows(ctx, knobs, table, variant=DB.Variant()):
         ctx.tick()
         res = DB.run_days(ctx.p, table, a, z, knobs, variant=variant)
         rows.append(ctx.row(a, z, res, len(res["trades"]), costs))
-        runs[int(a.year)] = {k: res[k] for k in ("trades", "signals", "skips", "stock_weight")}
+        runs[int(a.year)] = {k: res[k] for k in ("trades", "signals", "orders", "skips", "stock_weight")}      # orders = 신호일별 주문 수(무작위 맞수가 쓴다)
     return rows, runs
 
 
@@ -112,7 +112,8 @@ def leader_rows(ctx, rebal) -> list[dict]:
     p, decide, out = ctx.p, DB.leader_decide(ctx.p, ctx.base()), []
     for a, z in ctx.bounds():
         ctx.tick()
-        res = B.run_window(p.rets, p.fx, p.div, a, z, decide, 1, 10, rebal, p.kind_of, kr_buy_lag=int(p.market == "kr"), tradable=p.tradable)
+        res = B.run_window(p.rets_until(z), p.fx, p.div, a, z, decide, 1, 10, rebal, p.kind_of, kr_buy_lag=int(p.market == "kr"), tradable=p.tradable,
+                           no_stop=p.no_stop, tax_skip=p.tax_skip, late_div=p.market == "kr")
         out.append({**ctx.row(a, z, res, res["swaps"]), "stops": len(res["stops"])})
     return out
 
@@ -173,10 +174,10 @@ def neighbor_knobs() -> list[tuple]:
 
 
 def report_plates(market) -> list[tuple]:
-    """보고만 판: (이름, 판, 변형)."""
-    own = ("fx_swap", "S", DB.Variant(fx_swap=True)) if market == "us" else ("delist_zero", "S", DB.Variant(delist_zero=True))
+    """보고만 판: (이름, 판, 변형). 두 시장 모두 6개."""
+    own = ("fx_swap", "S", DB.Variant(fx_swap=True)) if market == "us" else ("tax_year", "S", DB.Variant(tax_by_year=True))
     return [("cash", "S", DB.Variant(cash=True)), ("cost2", "S", DB.Variant(cost_mult=2.0)), ("at_close", "S", DB.Variant(at_close=True)), own,
-            ("post_size", "P", DB.Variant(post_size=True))]
+            ("stop_slip", "S", DB.Variant(stop_slip=DB.STOP_SLIP)), ("post_size", "P", DB.Variant(post_size=True))]
 
 
 # ---------------------------------------------------------------- 통계
@@ -191,7 +192,7 @@ def trade_stats(rows, runs) -> dict:
     avg = lambda f: float(np.mean([f(x) for x in ts])) if ts else None  # noqa: E731
     return {"trades": n, "win_rate": avg(lambda x: bool(x["win"])), "avg_r": avg(lambda x: x["pnl_r"]), "avg_days": avg(lambda x: x["days"]),
             "narrow_share": avg(lambda x: x["width"] < NARROW), "signals": sum(int(r["signals"]) for r in runs.values()), "skips": skips,
-            "stock_weight": MX._mean([r["stock_weight"] for r in runs.values()]), "delisted_exits": sum(x["why"] == "끊긴 종목" for x in ts)}
+            "stock_weight": MX._mean([r["stock_weight"] for r in runs.values()]), "delisted_exits": sum(x["why"] == DB.GONE for x in ts)}
 
 
 def plate_summary(rows, runs, n_trials) -> dict:
@@ -309,7 +310,7 @@ def report_only(ctx, runs, errors, t) -> dict:
 # ---------------------------------------------------------------- 결과 문장
 
 _NAMES = {"cash": "안 산 돈 현금 판", "cost2": "비용 2배 판(기준도 같은 비용)", "at_close": "매수를 그날 종가로 한 판", "fx_swap": "환전 넣은 판",
-          "delist_zero": "상장폐지 −100% 판", "post_size": "게시물 크기 판(P)"}
+          "stop_slip": "손절 체결 값을 0.2% 불리하게 한 판", "tax_year": "거래세를 해마다의 세율로 한 판", "post_size": "게시물 크기 판(P)"}
 
 
 def _rate(x):
@@ -326,7 +327,7 @@ def _cells(name, c) -> list[str]:
     if "trades" in c:
         post = f"(게시물 {TB.POST_WIN[name] * 100:.1f}%)" if name in TB.POST_WIN else ""
         out.append(f"  - 거래 {c['trades']}건 · 승률 {_rate(c['win_rate'])}{post} · 평균 손익 {MX._f(c['avg_r'])}R · 평균 보유 {MX._f(c['avg_days'], 1)}일 · 손절폭 1% 미만 {_rate(c['narrow_share'])}"
-                   f" · 평균 주식 비중 {_rate(c['stock_weight'])} · 끊긴 종목 청산 {c['delisted_exits']}건")
+                   f" · 평균 주식 비중 {_rate(c['stock_weight'])} · {DB.GONE} {c['delisted_exits']}건")
         out.append(f"  - 신호 {c['signals']}건 · 건너뜀 " + (", ".join(f"{k} {v}건" for k, v in sorted(c["skips"].items())) or "없음"))
     return out
 
@@ -363,7 +364,7 @@ def to_md(js) -> str:
         lines.append(f"- 이웃 6개 중 양수 {ro['neighbors_positive']}개(잰 것 {ro['neighbors_measured']}개): " + ", ".join(f"{k} {MX._pct(x)}" for k, x in ro["neighbors"].items()))
         lines += [f"- {_NAMES[k]}: {MX._pct(ro[k])}" for k, _, _ in report_plates(info.market)] + [f"- 가장 좋은 거래 5% 뺀 값: {MX._pct(ro['best5_out'])}"]
     n = js["counts"]
-    lines.append(f"- 자료: 종목 {n.get('종목', 0)}개 · 뺀 기호(다른 회사가 다시 씀) {n.get('기호 다시 씀', 0)}개 · 시세 없는 종목 {n.get('시세 없음', 0)}개 · 끊긴 종목 {n.get('끊긴 종목', 0)}개")
+    lines.append(f"- 자료: 종목 {n.get('종목', 0)}개 · 뺀 기호(다른 회사가 다시 씀) {n.get('기호 다시 씀', 0)}개 · 시세 없는 종목 {n.get('시세 없음', 0)}개 · 줄이 끝난 종목 {n.get('줄이 끝난 종목', 0)}개")
     lines.append(f"- DSR의 시도 수: 앞 누적 {js['trials']['prior']} + 이번 {js['trials']['this']}")
     if info.market == "us":
         lines.append("- 미국 배율에는 배당이 들어 있어 실제 차트와 배당만큼 다르다.")

@@ -248,7 +248,7 @@ def test_rebuilds_at_most_four_times(monkeypatch, market):
         gc.collect()
         assert not [w for w in live if w() is not None]                                       # 앞에 바꾼 묶음은 이미 메모리에서 사라짐(한 번에 하나만)
         got = real(raw)
-        live.append(weakref.ref(got.last))
+        live.append(weakref.ref(got.mark_full))
         return got
     monkeypatch.setattr(BD, "build", build)
     t = gate(pack)
@@ -360,14 +360,14 @@ def test_time_limit_boundaries():
     assert n == 100 and m == pytest.approx(46 * 100 / 60)
     assert BG.pick_random(est(90)) == (100, 150.0) and BG.pick_random(est(91))[0] is None
     assert BG.pick_random(lambda n: float("nan"))[0] is None                                   # 모르면 실행 불가
-    one = dict.fromkeys(sec, 1.0)                                                             # 판 7 + 이웃 6 + 보고만 5 + 뺀 판 1 + 고루 들기 1 + 맞수를 모두 셈
-    assert BG.estimate_min(one, 18, 200, 5) == pytest.approx((1 + 5 + 18 * (7 + 6 + 5 + 1 + 1 + 200)) / 60)
-    assert len(BX.report_plates("us")) == len(BX.report_plates("kr")) == 5
+    one = dict.fromkeys(sec, 1.0)                                                             # 판 7 + 이웃 6 + 보고만 6 + 뺀 판 1 + 고루 들기 1 + 맞수를 모두 셈
+    assert BG.estimate_min(one, 18, 200, 6) == pytest.approx((1 + 5 + 18 * (7 + 6 + 6 + 1 + 1 + 200)) / 60)
+    assert len(BX.report_plates("us")) == len(BX.report_plates("kr")) == 6
 
 
 def test_time_gate_with_fake_clock():
     pack = bo_pack("us")
-    total = lambda n: 5 + 2 * (20 + n)  # noqa: E731                                            한 항목이 1초일 때 구간 2개의 전체 초
+    total = lambda n: 5 + 2 * (21 + n)  # noqa: E731                                            한 항목이 1초일 때 구간 2개의 전체 초
     for step, n in ((9000 / total(200) * 0.999, 200), (9000 / total(200) * 1.001, 100), (9000 / total(100) * 0.999, 100), (9000 / total(100) * 1.001, None)):
         t = gate(pack, Tick(step))
         assert t["time"]["n_random"] == n and t["pass"] is (n is not None) and t["time"]["ok"] is (n is not None)

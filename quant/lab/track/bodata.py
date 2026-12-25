@@ -60,7 +60,6 @@ FIELD_V = {
     "no_stop": (29,), "tax_skip": (23,), "rets": (16, 18, 29), "div": (19, 20), "fx": (17,), "spx_open": (18,), "tradable": (29,), "kinds": (21,), "w_lists": (6, 29),
 }
 FIELD_META = ("market", "codes", "cols", "counts", "dv", "raw")
-FIELD_OLD = ("last", "end", "delist", "lock")          # 장부가 아직 읽는 옛 필드(2단계가 지운다)
 
 
 @dataclass
@@ -74,13 +73,10 @@ class Pack:
     h: np.ndarray
     l: np.ndarray                   # noqa: E741
     c: np.ndarray                   # 수정 종가(줄이 없는 날 NaN)
-    last: np.ndarray                # (옛 필드) 깎기 전 평가값
     turn: np.ndarray                # 거래대금
     traded: np.ndarray              # 줄이 있고 거래량 > 0
     live: np.ndarray                # 거래됐고 값이 깨지지 않은 날(종가로 사고팔 수 있는 날)
-    lock: np.ndarray                # (옛 필드) 종일 하한가(한국만)
     cand: np.ndarray                # 그날 후보(지수 안 / 직전 달 끝 시총 상위 · 거래됨 · 거래된 날 252개 이상 · 죽지 않음)
-    end: np.ndarray                 # (옛 필드) 끊긴 종목의 마지막 줄 날 번호(자료 끝까지 있으면 -1)
     gate: np.ndarray                # 시장 필터(지수 종가 > 200거래일 평균)
     open_ok: np.ndarray             # 시가에 체결할 수 있는 날: 줄이 있고 시가가 유한한 양수이고 거래됨(고가·저가·종가는 안 봄)
     limit_open: np.ndarray          # 시가가 하한가(기준가 대비, 한국만)
@@ -99,7 +95,6 @@ class Pack:
     spx_open: pd.Series             # SPX 시가 ÷ 종가
     tradable: dict                  # {'buy','sell'} 표(미국 달력 × 종목). 죽은 날부터는 마지막 값으로 팔 수 있다
     kinds: dict
-    delist: dict                    # (옛 필드) 자산 → 마지막 줄 날(끊긴 종목)
     counts: dict
     dv: str
     w_lists: dict | None = None     # 한국 W 판: 한국 달력 날 번호 → 후보 열 번호(FE.stock_candidates 그대로)
@@ -361,17 +356,6 @@ def _cut_of(market: str, cut) -> float:
     return x
 
 
-def _ends(row: np.ndarray) -> np.ndarray:
-    """종목마다 마지막 줄 날 번호. 자료 끝 날에도 줄이 있으면 -1(끊긴 것이 아님)."""
-    T = len(row)
-    out = np.full(row.shape[1], -1, dtype=int)
-    for j in range(row.shape[1]):
-        i = np.flatnonzero(row[:, j])
-        if len(i) and i[-1] < T - 1:
-            out[j] = i[-1]
-    return out
-
-
 def _positive(x) -> np.ndarray:
     return np.isfinite(x) & (x > 0)
 
@@ -458,7 +442,7 @@ def _change(level: np.ndarray) -> np.ndarray:
     return r
 
 
-def _finish(raw, cal, codes, prefix, kind, a, *, cut, line, value, opened, univ, gate, div, buy, sell, counts, lock=None, limits=None, w_lists=None) -> Pack:
+def _finish(raw, cal, codes, prefix, kind, a, *, cut, line, value, opened, univ, gate, div, buy, sell, counts, limits=None, w_lists=None) -> Pack:
     """시장마다 만든 표 → 묶음. value = 줄이 있는 날의 깎기 전 평가값, div·buy·sell = 이 시장 달력 표(죽음은 여기서 넣는다)."""
     com, N = raw["common"], len(codes)
     idx, cols = com["spx"].index, [prefix + str(c) for c in codes]
@@ -484,20 +468,18 @@ def _finish(raw, cal, codes, prefix, kind, a, *, cut, line, value, opened, univ,
     gone_us = carry(dead, False)
     tab = {k: pd.concat([pd.DataFrame({SPX: s}), t], axis=1) for k, s, t in (
         ("rets", com["spx"], table(_change(carry(mark, np.nan)))), ("div", spx_div(com["shiller"], idx), own(np.where(dead, 0.0, div), 0.0)))}
-    end = _ends(line)
-    lost = {cols[j]: cal[end[j]] for j in range(N) if end[j] >= 0}
     holes = np.zeros(line.shape, dtype=int)
     holes[1:] = np.where(line[1:], gone[:-1], 0)                                     # 줄이 돌아온 날에 앞의 빈 날 수
     no = np.zeros(line.shape, dtype=bool)
     low, high = limits if limits is not None else (no, no)
     low, high = low & opened, high & opened
-    counts = {**raw.get("counts", {}), **counts, "종목": N, "끊긴 종목": len(lost), "줄이 끝난 종목": len(lost), "1~19일 구멍": int(((holes > 0) & (holes < GONE_DAYS)).sum()),
+    counts = {**raw.get("counts", {}), **counts, "종목": N, "줄이 끝난 종목": int((line.any(axis=0) & ~line[-1:].any(axis=0)).sum()), "1~19일 구멍": int(((holes > 0) & (holes < GONE_DAYS)).sum()),
               "20거래일 넘게 비었다 돌아온 종목": int((holes >= GONE_DAYS).any(axis=0).sum()), "쉰 날 21일 이상": int((off > GONE_DAYS).sum()),
               "시가 하한가": int(low.sum()), "시가 상한가": int(high.sum()), "시가만 정상인 날": int((opened & ~bars).sum())}
-    return Pack(market=raw["market"], cal=cal, codes=list(codes), cols=cols, o=a["o"], h=a["h"], l=a["l"], c=a["c"], last=full, turn=a["turn"], traded=a["traded"], live=live,
-                lock=no if lock is None else lock, cand=cand, end=end, gate=gate, open_ok=opened, limit_open=low, limit_up_open=high, blank=blank, off=off, dead=dead,
+    return Pack(market=raw["market"], cal=cal, codes=list(codes), cols=cols, o=a["o"], h=a["h"], l=a["l"], c=a["c"], turn=a["turn"], traded=a["traded"], live=live,
+                cand=cand, gate=gate, open_ok=opened, limit_open=low, limit_up_open=high, blank=blank, off=off, dead=dead,
                 mark_full=full, mark_cut=mark, cut=cut, no_stop=table(carry(state, False)), tax_skip=table(carry(blank, False)), rets=tab["rets"], div=tab["div"], fx=com["fx"],
-                spx_open=com["spx_open"], tradable={"buy": own(buy & ~dead, False), "sell": own(sell, False) | gone_us}, kinds={SPX: "spx", **{c: kind for c in cols}}, delist=lost,
+                spx_open=com["spx_open"], tradable={"buy": own(buy & ~dead, False), "sell": own(sell, False) | gone_us}, kinds={SPX: "spx", **{c: kind for c in cols}},
                 counts=counts, dv=f"{com['dv']}|{raw['dv']}", w_lists=None if w_lists is None else {i: [j for j in js if not dead[i, j]] for i, js in w_lists.items()}, raw=raw)
 
 
@@ -574,7 +556,6 @@ def build_kr(raw: dict, top_n: int = TOP_N, cut=None) -> Pack:
     width = np.array([KR.limit_width(d) for d in cal]).reshape(-1, 1)
     with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         a = {"o": o * fac, "h": high * fac, "l": low * fac, "c": value, "turn": arr(p.value), "traded": traded}
-        lock = (high == low) & (arr(p.ret) <= -width)                                # 종일 하한가: 못 판다
         jump = o / base - 1.0
         limits = jump <= -width, jump >= width
     univ = np.zeros((len(cal), len(codes)), dtype=bool)
@@ -584,7 +565,7 @@ def build_kr(raw: dict, top_n: int = TOP_N, cut=None) -> Pack:
     counts["종목 수 급감 달"] = int((per[1:] < (1.0 - MONTH_DROP) * per[:-1]).sum())
     live = traded & BO.valid_bars(a["o"], a["h"], a["l"], a["c"])
     buy, sell = (t.to_numpy(bool) & live for t in MD._stock_flags(p, codes))
-    return _finish(raw, cal, codes, "KS_", "kr_stock", a, cut=cut, line=line, value=value, opened=traded & _positive(o), univ=univ, lock=lock, limits=limits,
+    return _finish(raw, cal, codes, "KS_", "kr_stock", a, cut=cut, line=line, value=value, opened=traded & _positive(o), univ=univ, limits=limits,
                    gate=BO.index_gate(raw["k"]).reindex(cal, fill_value=False).to_numpy(bool), div=np.zeros(line.shape), buy=buy, sell=sell, counts=counts,
                    w_lists={i: [at[c] for c in top(i)] for i in decide})
 
