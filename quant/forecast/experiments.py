@@ -20,8 +20,10 @@ from .strategy import ForecastRanker, MarketTimer
 # 17차 #335(ETF 좌수 설정·환매 — round17.py, etf_shares.py).
 # 18차 #341(국내 6개 업종 F·국내 ETF 좌수 K — round18.py, 실시간 줄 ledger18.py).
 # 지금 번호 348 = 19차(그릇의 반기 계절성 S1 + 조건부 M1·M2 — round19.py).
-# 새 기준 트랙 통합 바구니(TK_RULE_5~9, quant/lab/track/mixrun.py)는 Fable 설계 #701 — 지금 돌 라운드의 설계 Issue.
-PLAN_ISSUE: int | None = 701
+# 새 기준 트랙 1차 14개는 #626, 통합 바구니(TK_RULE_5~9, quant/lab/track/mixrun.py)는 #701(그 앞 21차는 #556).
+# 지금 번호 808 = 추세선 돌파(TK_RULE_10·11, quant/lab/track/borun.py) — 지금 돌 라운드의 설계 Issue.
+PLAN_ISSUE: int | None = 808
+TRACK_PLAN_ISSUES = {"tests14": 626, "tests_mix": 701, "tests_bo": 808}      # 새 기준 트랙의 등록 파일 → 그 설계 Issue
 
 UNIVERSE = ["SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU", "XLB", "XLRE", "XLC",
             "SOXX", "EFA", "EEM", "EWJ", "VGK", "EWY", "EWT", "EWZ", "MCHI", "INDA", "TLT", "IEF", "GLD", "VNQ"]

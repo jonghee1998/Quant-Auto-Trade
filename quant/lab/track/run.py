@@ -1049,7 +1049,7 @@ def _parse_ids(wanted):
 
 
 def run(conn, store, ids, stage, sha, out, log=print, code=None) -> int:
-    """종료 코드: 0 정상(자료 대기·유망 아님 포함), 1 DB 없음(탐색), 2 모르는 TK id, 3 계산 오류(탐색·관문·확인)나 확인의 '측정 실패'(뒤 id까지 돌고 저장한 뒤). 확인에서 DB 없음·잠김은 SystemExit(oneshot.acquire).
+    """종료 코드: 0 정상(자료 대기·유망 아님 포함), 1 DB 없음(탐색), 2 모르는 TK id·추세선 돌파 확인을 다른 id와 함께 부름, 3 계산 오류(탐색·관문·확인)나 확인의 '측정 실패'(뒤 id까지 돌고 저장한 뒤). 확인에서 DB 없음·잠김은 SystemExit(oneshot.acquire).
     ids에 'TK_GATES'(혼자)면 관문 모드(시도 0, 장부 기록 없음). 'TK_X@M_all'은 탐색에서 그 판만(확인 단계에서는 id의 전체 판을 쓴다).
     sha = 커밋 번호(장부·잠금 줄에 적음), code = 코드 지문(관문·판 합치기·예측 저장을 이어 쓸지 가림, None이면 sha)."""
     code = sha if code is None else code
@@ -1067,6 +1067,10 @@ def run(conn, store, ids, stage, sha, out, log=print, code=None) -> int:
     if stage not in ("disc", "oos"):
         log(f"stage는 disc·oos: {stage!r}")
         return 2
+    from quant.lab.track import tests_bo as TB
+    if stage == "oos" and len(jobs) > 1 and any(TB.is_bo(i) for i in jobs):
+        log("추세선 돌파(TK_RULE_10·11) 확인은 하나씩 돌린다(180분 제한) — 다른 id와 함께 부르지 않는다. 아무것도 돌리지 않음, 잠그지 않음")
+        return 2
     rc = 0
     todo = [_at(i, c) for i, cells in jobs.items() for c in SP.variants(SP.REGISTRY[i]) if cells is None or c in cells]      # 도는 순서 그대로
     for i, cells in jobs.items():
@@ -1078,6 +1082,13 @@ def run(conn, store, ids, stage, sha, out, log=print, code=None) -> int:
                 continue
             from quant.lab.track import mixrun as MX
             rc = max(rc, MX.run_oos(conn, store, spec, sha, code, out, log))
+            continue
+        if TB.is_bo(i):                                   # 추세선 돌파(#808) RULE_10·11: 탐색 없음, 확인은 borun이 한 번만 잰다
+            if stage == "disc":
+                log(f"{i}: 탐색 없음(확인만 있는 테스트) → 돌리지 않음, 기록 없음")
+                continue
+            from quant.lab.track import borun as BX
+            rc = max(rc, BX.run_oos(conn, store, spec, sha, code, out, log))
             continue
         rc = max(rc, _disc(conn, store, spec, sha, code, out, log, cells, todo) if stage == "disc" else _oos(conn, store, spec, sha, code, out, log))
     return rc

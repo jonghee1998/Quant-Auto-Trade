@@ -19,6 +19,8 @@ export const TRACK_TEST_NAMES: Record<string, string> = {
   TK_RULE_2: '퀄리티·저변동 모멘텀·추세',
   TK_RULE_3: '가치·모멘텀·추세 순위 + 시장 추세 필터',
   TK_RULE_4: '업종 10개 모멘텀·추세 순위',
+  TK_RULE_10: '미국 주식 추세선 돌파',
+  TK_RULE_11: '한국 주식 추세선 돌파',
   TK_ML_1: '릿지 회귀',
   TK_ML_2: '트리 부스팅',
   TK_ML_3: '트리 부스팅 + 거시 지표',

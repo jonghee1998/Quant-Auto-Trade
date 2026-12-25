@@ -153,6 +153,16 @@ def judge_mix(*, mean_diff, pair_mean, eq_mean, rand_p90, tax_mean, n_windows, e
     return {**flags, "pass": all(flags.values())}
 
 
+def judge_bo(mean_diff, eq_mean, rand_p90, tax_mean, n_windows, expected) -> dict:
+    """추세선 돌파(#808, TK_RULE_10·11) 통과 판정: 대표 판 S 하나로, 넷 모두. 모름(None·NaN·inf)·정확히 0·구간 0개·구간 모자람은 미달.
+    1. S&P 보유 대비 구간 평균 > 0  2. 후보 고루 들기 대비 평균 > 0  3. 무작위 맞수의 90분위(rand_p90)보다 높음  4. 세금 중립 기준 대비 평균 > 0."""
+    ok_n = (isinstance(n_windows, int) and not isinstance(n_windows, bool) and isinstance(expected, int)
+            and not isinstance(expected, bool) and expected > 0 and n_windows == expected)
+    flags = {"c1": bool(ok_n and _pos(mean_diff)), "c2": bool(ok_n and _pos(eq_mean)),
+             "c3": bool(ok_n and _num(mean_diff) and _num(rand_p90) and mean_diff > rand_p90), "c4": bool(ok_n and _pos(tax_mean))}
+    return {**flags, "pass": all(flags.values())}
+
+
 def nonoverlap_t(diffs_by_year: dict):
     """보고만(#738 방식): 3년 구간이 안 겹치게 시작 해를 3년 간격으로 골라 평균의 t값. 표본이 3개 미만이거나 모르는 값이 있으면 None."""
     ys = sorted(diffs_by_year)[::R.WINDOW_YEARS]
