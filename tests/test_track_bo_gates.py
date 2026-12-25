@@ -1,7 +1,9 @@
 """추세선 돌파(Fable 설계 #808) 관문: 흔들기·자료 항목·시간·gates.run 연결. 합성 시세·가짜 종목·가짜 저장소만 — 인터넷·DB 없음."""
 import dataclasses
+import gc
 import json
 import re
+import weakref
 
 import numpy as np
 import pandas as pd
@@ -196,11 +198,35 @@ def test_rebuilds_at_most_four_times(monkeypatch, market):
     pack, real, live = bo_pack(market), BD.build, []
 
     def build(raw):
-        live.append(1)
-        return real(raw)
+        gc.collect()
+        assert not [w for w in live if w() is not None]                                       # 앞에 바꾼 묶음은 이미 메모리에서 사라짐(한 번에 하나만)
+        got = real(raw)
+        live.append(weakref.ref(got.last))
+        return got
     monkeypatch.setattr(BD, "build", build)
     t = gate(pack)
     assert len(live) == t["shake"]["rebuilds"] == 4 and t["pass"] is True
+
+
+def test_same_signals_compares_every_item():
+    """고점·저점·선·신호·후보·시장 필터를 하나씩 바꿔 본다: t 이하가 다르면 다름, t 뒤만 다르면 같음."""
+    pack = bo_pack("us")
+    tab, t = BX.Ctx(pack, BO_YEARS["us"]).base(), D("2004-06-15")
+    i = pack.pos(t)
+    assert BG.same_signals(pack, tab, pack, tab, t) is True
+    for own, names in ((pack, ("gate", "cand")), (tab, ("hit", "peak", "trough", "down", "up", "ratio", "high252"))):
+        for name in names:
+            for row, same in ((i, False), (i + 1, True)):
+                x = getattr(own, name).copy()
+                x[row] = ~x[row] if x.dtype == bool else np.where(np.isfinite(x[row]), x[row] + 1, 1)
+                alt = dataclasses.replace(own, **{name: x})
+                got = BG.same_signals(pack, tab, alt, tab, t) if own is pack else BG.same_signals(pack, tab, pack, alt, t)
+                assert got is same, (name, row)
+    kr = bo_pack("kr")
+    tab = BX.Ctx(kr, BO_YEARS["kr"]).base()
+    t = D("2012-06-29")                                                                       # 결정일(미국 달 마지막 거래일): W 판 후보도 본다
+    alt = dataclasses.replace(kr, w_lists={**kr.w_lists, kr.pos(t): kr.w_lists[kr.pos(t)][1:]})
+    assert BG.same_signals(kr, tab, kr, tab, t) is True and BG.same_signals(kr, tab, alt, tab, t) is False
 
 
 def test_check_days_first_middle_last():
