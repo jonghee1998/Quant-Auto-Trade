@@ -918,6 +918,25 @@ def test_docs_step6_wording():
     assert "관문" in top and nxt.index("TK_GATES") < nxt.index("TK_RULE_11") < nxt.index("TK_RULE_10") < nxt.index("judge")
     for s in ("chg", "shares", "mcap", "volume", "WEN", "LSI", "AGN", "세 달"):
         assert s in d["DATA_SOURCES.md"], s
+    # 수정 1회차: 시도 수·깎기 조건·자리 표시 문장·관문 항목·종료 코드·TK_RERUN·PM 현재 상태가 코드와 맞는다
+    assert "두 테스트의 옛·새 판 28개 이름을 뺀 누적(최소 678) + 28" in lab and "누적 + 14" not in lab and "누적 + 14" not in fc
+    assert "뒤 단계가 잇는다" not in fc and "그 코드를 만드는 단계가" not in fc
+    for s in ("daybook.py", "book.py", "cutcheck.py", "bogates.py", "borun.py"):
+        assert s in fc[fc.index("**C1~C12 요지**"):], s
+    for c in ("C2", "C6", "C8", "C9", "C11", "C12"):
+        assert re.search(rf"^- \*\*{c}\b", fc, re.M), c
+    full = d["LAB_FORECAST.md"]
+    assert full.count("오늘이 빈 날이거나 쉰 날 수가 21 이상") >= 3
+    rule9 = full[full.index("9. **한국 처리**"):].split("\n", 1)[0]
+    reading = full[full.index("- (타) 미국도"):].split("\n", 1)[0]
+    assert "오늘이 빈 날이거나 쉰 날 수가 21 이상" in rule9 and "오늘이 빈 날이면 바로 깎" in reading and "쉰 날 수가 21 이상" in reading
+    assert "흔들기" not in runs[runs.index("추세선 돌파(`TK_RULE_10·11`)는 자기 관문"):][:200]
+    assert "건수 문턱" in runs and "누수 검사(cutcheck)" in runs and "연결 함수가 없" in runs
+    assert "SystemExit(종료 코드 1)" in runs and "탈락이어도" in runs and "다른 id와 달리 `TK_RERUN`에 이유를 적어도 잠금이 풀리지 않는다" in runs
+    assert "효과가 없다" not in runs
+    cur = d["PM_HANDOFF.md"]
+    cur = cur[cur.index("2026-12-25 추세선 돌파(#808 Step 2)"):].split("\n", 1)[0]
+    assert "+14" not in cur and "실제 자료로 돌리지 않음" not in cur and "무효" in cur
     # 앞 실행의 수익률·연율 숫자가 문서에 없다: 추세선 돌파 절의 '무효' 글 근처에 %가 붙은 수가 없어야 한다
     res = d["LAB_RESULTS.md"]
     part = res[res.index("### 추세선 돌파 TK_RULE_10·11"):]
