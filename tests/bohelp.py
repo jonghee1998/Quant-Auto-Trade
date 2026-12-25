@@ -367,5 +367,11 @@ class BoStore:
         self.log.append((key, self.puts[key]))
 
 
+def cut_ok():
+    """누수 관문을 통과했다는 가짜 기록."""
+    from quant.lab.track import cutcheck as CC
+    return {"ok": True, "ver": CC.VERSION}
+
+
 def gates_ok(*ids, n_random=200, code="CODE"):
-    return {"sha": code, "tests": {i: {"pass": True, "time": {"ok": True, "n_random": n_random}} for i in ids}}
+    return {"sha": code, "tests": {i: {"pass": True, "time": {"ok": True, "n_random": n_random}, "cut": cut_ok()} for i in ids}}

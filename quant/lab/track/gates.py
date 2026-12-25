@@ -2,17 +2,20 @@
 
 테스트마다: 자료 파일·SHA(못 읽음 없음), 2025-07 뒤 0줄, 특성 첫 날·탐색 구간 수, ETF 첫 날, 한국 이음새(한국 확인 가능 여부),
 흔들기 검사(결정 날 t 뒤 자료를 바꿔도 t까지 점수가 같고, 하루 당긴 자료에서는 달라야 함), 시간 관문(판 하나·테스트 하나 시간 어림, 150분 넘는 판은 실행 불가).
-추세선 돌파(TK_RULE_10·11)의 관문은 bogates.py에 있다. 확인 단계의 자료 점검(빈 날·잘린 달력·한국 원본 구멍, 규칙 8 (24))은 oos_data로 미리 보고만 한다(pass에 넣지 않음).
+추세선 돌파(TK_RULE_10·11)의 관문은 bogates.py에 있다. 180분 안에 다 못 재면 partial로 남기고 다음 실행이 이어서 잰다(run). 확인 단계의 자료 점검(빈 날·잘린 달력·한국 원본 구멍, 규칙 8 (24))은 oos_data로 미리 보고만 한다(pass에 넣지 않음).
 하나라도 실패하면 pass False — 그 테스트의 탐색·확인(gated 스펙)은 돌지 않는다. 모르면(예외·자료 없음) 실패.
 공개 산출물에는 건수·날짜·분·이름만(한국 자산 이름·키 없음)."""
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 
 import numpy as np
 import pandas as pd
 
 from quant.lab.track import book as B
+from quant.lab.track import cutcheck as CC
 from quant.lab.track import rules as R
 from quant.lab.track import run as TR
 from quant.lab.track import schedule as SC
@@ -506,27 +509,147 @@ def _oos_note(t) -> str:
     return f" · 확인 때 {TR.WAIT}: {', '.join(pub)}" if pub else ""
 
 
+# ---------------------------------------------------------------- 실행: 덜 끝난 관문을 이어서 잰다
+
+GATES = "lab/track/gates.json"
+LEFT = "관문 덜 끝남"
+ERROR = "관문 오류"
+NO_LINK = "연결 함수 없음"
+_SHA_FILES = ("ff", "longrun")                          # manifest의 sha256 값만 본다
+_DAY_FILES = ("kr/px", "kr/etf_all", "kr/idx", "kr/etf")      # manifest의 키(달 또는 날짜)가 봉인 달까지인 항목만 본다
+
+
+def data_key(store) -> str | None:
+    """14개·통합 바구니의 자료 지문: 저장소 manifest의 해시(파일이 없으면 '없음'). 하나라도 예외·모양 틀림이면 None(모름) — None끼리도 같은 것으로 치지 않는다."""
+    none, last = object(), R.LAST.strftime("%Y-%m")
+
+    def read(root, pick):
+        man = store.get_json(f"{root}/manifest.json", none)
+        if man is none:
+            return "없음"
+        if not isinstance(man, dict):
+            raise ValueError("모양 틀림")
+        return pick(man)
+    def shas(man):
+        got = {k: v["sha256"] for k, v in man.items()}
+        if not all(isinstance(x, str) and x for x in got.values()):
+            raise ValueError("해시 없음")
+        return got
+    try:
+        got = {r: read(r, shas) for r in _SHA_FILES}
+        got |= {r: read(r, lambda m: {k: v for k, v in m.items() if k[:7] <= last}) for r in _DAY_FILES}
+        return hashlib.sha256(json.dumps(got, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _saved(store, code) -> dict:
+    """이어 쓸 앞 실행의 {id: 결과}: gates.json이 partial이고 코드 지문·누수 검사 VERSION이 지금과 같을 때만. 읽기 실패·모양 틀림·그 밖은 {}(처음부터)."""
+    try:
+        js = store.get_json(GATES, None)
+        ok = js["partial"] is True and isinstance(code, str) and bool(code) and js["sha"] == code and type(js["cut_ver"]) is int and js["cut_ver"] == CC.VERSION
+        return dict(js["tests"]) if ok and isinstance(js["tests"], dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _starts(t, *heads) -> bool:
+    return any(r.startswith(heads) for r in t["reasons"])
+
+
+def _rank(t, bo: bool, code, key):
+    """앞 결과 하나를 이번에 어떻게 다룰지 → 도는 순서(0 끊긴 묶음이 있음 · 1 결과가 없거나 덜 끝남 · 2 끝난 추세선 돌파의 자료 점검 · 3 오류·자료 대기라 다시 잼) 또는 None(그대로 이어 씀)."""
+    from quant.lab.track import bogates as BG
+    if not (isinstance(t, dict) and isinstance(t.get("pass"), bool) and isinstance(t.get("reasons"), list) and all(isinstance(r, str) for r in t["reasons"]) and t["pass"] is not bool(t["reasons"])):
+        return 1
+    if bo and BG.interrupted(t, code):
+        return 0
+    if _starts(t, LEFT, BG.LEFT):
+        return 1
+    if _starts(t, ERROR, TR.WAIT):
+        return 3
+    if bo:
+        return 2 if BG.same_cut(t.get("cut"), code) else 1
+    return None if key is not None and t.get("data_key") == key else 1
+
+
+def _no_link() -> dict:
+    return {"ok": False, "ver": CC.VERSION, "why": NO_LINK}
+
+
 def run(conn, store, sha, out, log=print, clock=time.monotonic, code=None) -> int:
     """모든 등록 테스트의 관문을 재고 gates.json에 쓴다. 장부(experiments)에는 아무것도 쓰지 않는다(시도 0).
     gates.json의 sha 자리에는 실행기가 비교하는 코드 지문(code, None이면 sha)을, commit에는 커밋 번호를 적는다.
-    종료 코드: 예외로 '관문 오류'가 된 테스트가 있으면 모두 저장한 뒤 TR.CALC_ERROR, 보통 실패(자료 대기·흔들기·시간 초과)는 0."""
-    tests, rc = {}, 0
+    작업 제한(180분) 안에 다 못 재면 partial true로 남기고 끝낸다. 다음 실행은 partial이고 코드 지문·누수 검사 VERSION이 같을 때만 이어 쓴다:
+    14개·통합 바구니는 그것을 잰 실행의 자료 지문(data_key)이 지금과 같을 때, 추세선 돌파는 자료를 다시 읽어 자료 버전이 같은 묶음만. 오류·자료 대기로 끝난 것은 맨 뒤에 다시 잰다.
+    종료 코드: 이번 실행에서 잰 테스트에 '관문 오류'가 있으면 모두 저장한 뒤 TR.CALC_ERROR, 보통 실패(자료 대기·흔들기·시간 초과)와 덜 끝남은 0. 저장 실패는 예외(TR.SaveError)."""
     from quant.lab.track import bogates as BG
     from quant.lab.track import tests_bo as TB
     from quant.lab.track import tests_mix as TM
-    for sid in sorted(SP.REGISTRY):
+    start, code = clock(), sha if code is None else code
+    key, old = data_key(store), _saved(store, code)
+    rank = {sid: _rank(old.get(sid), TB.is_bo(sid), code, key) for sid in sorted(SP.REGISTRY)}
+    tests, measured, rc = {}, set(), 0
+
+    def wait_for(sid) -> dict:
+        """아직 재지 않은 테스트의 결과. 오류·자료 대기로 끝난 것과 자료 점검만 남은 것은 앞 결과 그대로, 나머지는 '덜 끝남'(추세선 돌파의 끝난 묶음은 남긴다). 자료 지문이 다른 옛 결과는 버린다."""
+        t = old.get(sid)
+        if rank[sid] in (2, 3):
+            return t
+        kept = t if TB.is_bo(sid) and isinstance(t, dict) and BG.same_cut(t.get("cut"), code) else {}
+        return {**kept, "pass": False, "reasons": [f"{LEFT} — {BG.AGAIN}"], "cut": {**kept["cut"], "ok": False} if kept else BG.fresh_cut(code) if TB.is_bo(sid) else _no_link()}
+
+    def save(partial: bool) -> dict:
+        js = TR._clean({"sha": code, "commit": sha, "limit_min": LIMIT_MIN, "trials": 0, "partial": partial, "cut_ver": CC.VERSION, "tests": tests})
+        TR._save(store, GATES, js, log, "gates.json 저장 실패 → 멈춤(마지막으로 저장한 뒤에 잰 것은 남지 않음)")
+        return js
+
+    def measure(sid) -> dict:
+        nonlocal conn, rc
+        turn = None
+
+        def keep(t):
+            tests[sid] = t
+            save(True)
         try:
             conn = TR._reopen(conn, log)                 # 앞 테스트를 재는 동안 끊겼으면 자료 읽기가 거짓 '자료 대기'가 된다
-            tests[sid] = (BG.one if TB.is_bo(sid) else _one_mix if TM.is_mix(sid) else _one)(conn, store, SP.REGISTRY[sid], clock)      # 추세선 돌파(RULE_10·11)·통합 판(RULE_5~9)은 저마다의 관문
+            if TB.is_bo(sid):                            # 추세선 돌파(RULE_10·11)·통합 판(RULE_5~9)은 저마다의 관문
+                turn = BG.Turn(clock, start, code, old.get(sid), keep, lambda m: log(f"{sid} {m}"))
+                return BG.one(conn, store, SP.REGISTRY[sid], clock, turn)
+            t = (_one_mix if TM.is_mix(sid) else _one)(conn, store, SP.REGISTRY[sid], clock)
+        except TR.SaveError:                             # 저장 실패는 이 테스트의 오류로 삼키지 않는다
+            raise
         except TR.ETC.IngredientWait:                    # ETC_5: 관문은 재료 예측 저장을 읽지 않는다 → 계산 오류가 아니라 자료 대기(gated가 아니라 탐색을 막지 않음)
-            tests[sid] = {"pass": False, "reasons": [f"{TR.WAIT}: 재료 예측 없음"]}
+            t = {"pass": False, "reasons": [f"{TR.WAIT}: 재료 예측 없음"]}
         except Exception as e:  # noqa: BLE001 — 모르면 실패
-            tests[sid] = {"pass": False, "reasons": [f"관문 오류({type(e).__name__})"]}
+            t = {"pass": False, "reasons": [f"{ERROR}({type(e).__name__})"]}
             rc = TR.CALC_ERROR
-        log(f"{sid} 관문: {'통과' if tests[sid]['pass'] else '실패 — ' + '; '.join(tests[sid]['reasons'])}" + _oos_note(tests[sid]) + (BG.note(tests[sid]) if TB.is_bo(sid) else ""))
-    js = TR._clean({"sha": sha if code is None else code, "commit": sha, "limit_min": LIMIT_MIN, "trials": 0, "tests": tests})
-    store.put_json("lab/track/gates.json", js)
-    lines = [f"- {k}: {'통과' if v['pass'] else '실패'}" + (f" · {'; '.join(v['reasons'])}" if v["reasons"] else "")
-             + (f" · 탐색 구간 {v['disc_windows']}" if v.get("disc_windows") else "") + _oos_note(v) + (BG.note(v) if TB.is_bo(k) else "") for k, v in tests.items()]
-    TR._write(out, "track-gates", "# 관문(시도 0, 장부 기록 없음)\n\n" + "\n".join(lines) + "\n", js)
+        if TB.is_bo(sid):
+            return {**t, "cut": BG.fresh_cut(code) if turn is None else {**turn.cut, "ok": False}}
+        return {**t, "cut": _no_link(), "data_key": key}      # 누수 검사(cutcheck)에 가공 전 자료를 넘길 연결 함수가 없는 줄기 — 확인은 이 cut 때문에 돌지 않는다. pass·reasons는 그대로
+
+    def line(sid) -> str:
+        t = tests[sid]
+        return ("통과" if t["pass"] else "실패 — " + "; ".join(t["reasons"])) + _oos_note(t) + (BG.note(t) if TB.is_bo(sid) else " · 확인 실행 불가(누수 관문 연결 없음)")
+    tests.update({sid: old[sid] if r is None else wait_for(sid) for sid, r in rank.items()})
+    for sid in sorted((s for s, r in rank.items() if r is not None), key=lambda s: (rank[s], s)):
+        if measured and (clock() - start) / 60.0 >= BG.STOP_MIN:
+            break
+        tests[sid] = measure(sid)
+        measured.add(sid)
+        save(True)
+        log(f"{sid} 관문: {line(sid)}")
+        if TB.is_bo(sid):
+            for x in BG.count_lines(tests[sid]):
+                log(f"{sid} {x}")
+    for sid, r in rank.items():
+        if sid not in measured:
+            log(f"{sid} 관문: {'앞 실행 결과를 이어 씀' if r is None else '이번에 다시 재지 못해 앞 결과를 둠' if r in (2, 3) else '이번에 재지 못함'} — {line(sid)}")
+    partial = any(r is not None and sid not in measured for sid, r in rank.items()) or any(_starts(t, LEFT, BG.LEFT) for t in tests.values())
+    js = save(partial)
+    md = [f"- {sid}: {line(sid)}" + (f" · 탐색 구간 {t['disc_windows']}" if t.get("disc_windows") else "") for sid, t in tests.items()]
+    md += [f"  - {sid} {x}" for sid, t in tests.items() if TB.is_bo(sid) for x in BG.count_lines(t)]
+    if partial:
+        log(f"관문 덜 끝남 — {BG.AGAIN}")
+    TR._write(out, "track-gates", "# 관문(시도 0, 장부 기록 없음)\n\n" + (f"덜 끝남 — {BG.AGAIN}\n\n" if partial else "") + "\n".join(md) + "\n", js)
     return rc
