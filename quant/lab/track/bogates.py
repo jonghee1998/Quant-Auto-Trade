@@ -31,7 +31,7 @@ TOL = 1e-9
 MAX_DATES = 3
 SHAKE_PLATES = ("P", "S")
 _PANEL = ("open", "high", "low", "close", "adj", "ret", "value", "mcap", "traded", "listed")      # 흔들기가 바꾸는 한국 원자료 표
-_COMMON = ("spx", "fx", "div", "spx_open")
+_COMMON = ("spx", "fx", "shiller", "spx_open")
 
 
 # ---------------------------------------------------------------- 자료 항목(관문과 잠그기 전 점검이 함께 씀)
@@ -48,8 +48,7 @@ def rows_after_seal(pack) -> int:
     n = sum(_late(raw["common"][k], R.LAST) for k in _COMMON) + _late(pack.rets, R.LAST) + _late(pack.fx, R.LAST) + _late(pack.div, R.LAST)
     if pack.market == "us":
         return n + sum(_late(f, BD.US_LAST) for f in raw["px"].values()) + int((pack.cal > BD.US_LAST).sum())
-    p = raw["stock"]["panel"]
-    return n + sum(_late(t, R.LAST) for t in (*(getattr(p, a) for a in _PANEL), raw["stock"]["ret"], raw["stock"]["name"], raw["k"])) + int((pack.cal > R.LAST).sum())
+    return n + int((raw["kr_px"]["date"] > R.LAST).sum()) + int((raw["kr_cal"] > R.LAST).sum()) + _late(raw["k"], R.LAST) + int((pack.cal > R.LAST).sum())
 
 
 def _blank(s, inside) -> int:
@@ -117,15 +116,16 @@ def _set(x, m, v):
     return y
 
 
-def _common_after(com, m, up: bool) -> dict:
-    """미국 공통 자료의 m줄을 바꾼다: SPY 수익(첫 줄은 시장 필터가 뒤집힐 만큼)·SPY 시가 비율·환율·배당률. 모두 쓸 수 있는 값으로 남긴다."""
-    r = com["spx"].copy()
+def _common_after(com, m, up: bool, t) -> dict:
+    """미국 공통 자료의 m줄을 바꾼다: SPY 수익(첫 줄은 시장 필터가 뒤집힐 만큼)·SPY 시가 비율·환율. 실러 월 값은 t의 두 달 전 달부터(t의 달까지는 세 달 전 달 값을 쓴다). 모두 쓸 수 있는 값으로 남긴다."""
+    r, y = com["spx"].copy(), com["shiller"]
+    late = np.asarray(y.index.to_period("M") >= t.to_period("M") - (BD.SHILLER_LAG - 1))
     i = np.flatnonzero(m)
     if len(i):
         r.iloc[i] = 0.003 - r.iloc[i].fillna(0.0) * 0.5
         r.iloc[i[0]] = -0.6 if up else 1.5
     return {**com, "spx": r, "spx_open": _set(com["spx_open"], m, com["spx_open"][m] * 1.07), "fx": _set(com["fx"], m, com["fx"][m] * 1.37),
-            "div": _set(com["div"], m, com["div"][m] * 2.0 + 1e-5)}
+            "shiller": _set(y, late, y[late] * 2.0 + 1e-5)}
 
 
 def _bars(rng, c):
@@ -195,10 +195,10 @@ def perturb_after(raw, t, up: bool) -> dict:
     t, com = pd.Timestamp(t), raw["common"]
     idx = com["spx"].index
     if raw["market"] == "us":
-        return {**raw, "common": _common_after(com, np.asarray(idx > t), up), "px": {k: _px_after(f, t, 10 + j) for j, (k, f) in enumerate(sorted(raw["px"].items()))},
+        return {**raw, "common": _common_after(com, np.asarray(idx > t), up, t), "px": {k: _px_after(f, t, 10 + j) for j, (k, f) in enumerate(sorted(raw["px"].items()))},
                 "spells": _spells_after(raw["spells"], t)}
-    k = raw["k"].astype(float)
-    return {**raw, "common": _common_after(com, np.asarray(idx >= t), up), "stock": _panel_after(raw["stock"], np.asarray(raw["stock"]["panel"].dates > t), t),
+    k, stock = raw["k"].astype(float), BD.stock_of(raw)
+    return {**raw, "common": _common_after(com, np.asarray(idx >= t), up, t), "stock": _panel_after(stock, np.asarray(stock["panel"].dates > t), t),
             "k": _set(k, np.asarray(k.index > t), k[k.index > t] * (0.3 if up else 3.0))}
 
 
@@ -216,10 +216,11 @@ def pull_one_day(raw) -> dict:
     if raw["market"] == "us":
         day = lambda x: None if x is None else str((pd.Timestamp(x) - pd.Timedelta(days=1)).date())  # noqa: E731
         return {**out, "px": {k: _back(f) for k, f in raw["px"].items()}, "spells": [M.Spell(s.ticker, day(s.start), day(s.end)) for s in raw["spells"]]}
-    q = copy.copy(raw["stock"]["panel"])
+    stock = BD.stock_of(raw)
+    q = copy.copy(stock["panel"])
     for a in _PANEL:
         setattr(q, a, _back(getattr(q, a)))
-    return {**out, "stock": {**raw["stock"], "panel": q, "ret": _back(raw["stock"]["ret"]), "name": _back(raw["stock"]["name"])}, "k": _back(raw["k"])}
+    return {**out, "stock": {**stock, "panel": q, "ret": _back(stock["ret"]), "name": _back(stock["name"])}, "k": _back(raw["k"])}
 
 
 # ---------------------------------------------------------------- 흔들기: 비교

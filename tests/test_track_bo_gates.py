@@ -67,8 +67,10 @@ def test_perturbed_raw_keeps_rows_until_t():
     t = D("2004-06-15")
     raw = bo_raw("us")
     alt = BG.perturb_after(raw, t, True)
-    for a, b in ((raw["common"][k], alt["common"][k]) for k in ("spx", "fx", "div", "spx_open")):
+    for a, b in ((raw["common"][k], alt["common"][k]) for k in ("spx", "fx", "spx_open")):
         assert a[a.index <= t].equals(b[b.index <= t]) and (a[a.index > t] != b[b.index > t]).all()
+    y, z, two = raw["common"]["shiller"], alt["common"]["shiller"], D("2004-04-01")          # 6월까지는 3월 값을 쓴다 → 두 달 전 달(4월)부터 바뀐다
+    assert y[y.index < two].equals(z[z.index < two]) and (y[y.index >= two] != z[z.index >= two]).all() and z.index.max() > two
     f, g = raw["px"]["TEST01"], alt["px"]["TEST01"]
     assert f[f.index <= t].equals(g[g.index <= t]) and (f[f.index > t] != g[g.index > t]).all().all()
     inside = lambda sp, d: {s.ticker for s in sp if s.start <= d and (s.end is None or d < s.end)}  # noqa: E731
@@ -79,28 +81,32 @@ def test_perturbed_raw_keeps_rows_until_t():
     raw = bo_raw("kr")
     alt = BG.perturb_after(raw, D("2012-06-15"), True)
     t = D("2012-06-15")
-    for k in ("spx", "fx", "div", "spx_open"):
+    for k in ("spx", "fx", "spx_open"):
         a, b = raw["common"][k], alt["common"][k]
         assert a[a.index < t].equals(b[b.index < t]) and (a[a.index >= t] != b[b.index >= t]).all()
-    p, q = raw["stock"]["panel"], alt["stock"]["panel"]
+    old, two = BD.stock_of(raw), D("2012-04-01")
+    y, z = raw["common"]["shiller"], alt["common"]["shiller"]
+    assert y[y.index < two].equals(z[z.index < two]) and (y[y.index >= two] != z[z.index >= two]).all()
+    p, q = old["panel"], alt["stock"]["panel"]
     for k in ("open", "high", "low", "close", "adj", "ret", "value", "mcap"):
         a, b = getattr(p, k), getattr(q, k)
         assert a[a.index <= t].equals(b[b.index <= t]) and (a[a.index > t] != b[b.index > t]).to_numpy().mean() > 0.9, k
     for k in ("listed", "traded"):
         a, b = getattr(p, k), getattr(q, k)
         assert a[a.index <= t].equals(b[b.index <= t]) and not a.equals(b), k
-    n0, n1 = raw["stock"]["name"], alt["stock"]["name"]
+    n0, n1 = old["name"], alt["stock"]["name"]
     assert n0[n0.index <= t].equals(n1[n1.index <= t]) and (n1[n1.index > t] == "변경").all().all()
     assert (raw["k"][raw["k"].index > t] != alt["k"][alt["k"].index > t]).all() and raw["k"].loc[:t].equals(alt["k"].loc[:t])
 
 
-def test_reused_symbol_list_is_kept():
-    """기호 다시 씀으로 빠지는 종목은 전체 구간으로 정하는 자료 거르기라, 바꾼 자료에서도 같은 종목이 빠져야 거짓 누수가 안 난다."""
+def test_far_apart_spells_do_not_leak():
+    """구간 사이가 1년 넘게 떨어진 기호도 이제 구간마다 후보다. 바꾼 자료에서도 t까지의 후보가 같아 거짓 누수가 안 난다."""
     from quant.dl import members as M
     raw = bo_raw("us")
     raw["spells"] = [*raw["spells"][1:], M.Spell("TEST01", "1996-01-02", "2003-06-02"), M.Spell("TEST01", "2005-06-01", None)]
     pack = BD.build(raw)
-    assert pack.counts["기호 다시 씀"] == 1 and "TEST01" not in pack.codes
+    j = pack.codes.index("TEST01")
+    assert pack.counts["지수 구간 둘 이상인 기호"] == 1 and [bool(pack.cand[pack.pos(d), j]) for d in ("2003-05-01", "2004-05-03", "2006-05-01")] == [True, False, True]
     for t in (D("2003-03-10"), D("2004-03-10"), D("2006-03-10")):
         assert BD.reused(BG.perturb_after(raw, t, True)["spells"]) == {"TEST01"}
     assert shake(pack)["leaks"] == 0
