@@ -1,6 +1,6 @@
 # 오케스트레이터 운영 매뉴얼
 
-> **새 엔진(2026-12-26부터)**: 일은 카드(Issue)에 `orch:go`를 붙이면 새 엔진이 합니다. 화면이 바뀌면 사진을 보고 `orch:screen-ok`를 붙일 때까지 기다리고, 멈추기는 `orch:human`, 그만두기는 `orch:cancel`입니다. 돈·주문·데이터 삭제 일은 옛 엔진에 맡깁니다: 옛 워크플로 파일은 남겨 두고 Actions에서 꺼 두었으니, 그 일을 할 때만 `orch.yml`을 끄고 옛것을 켭니다. 아래 글은 옛 엔진 설명입니다.
+> **새 엔진(2026-12-26부터)**: 일은 카드(Issue)에 `orch:go`를 붙이면 새 엔진이 합니다. 화면이 바뀌거나 되돌리기 어려운 일이면 합치기 전에 한 번 여쭙고, 채팅에서 답을 받은 Claude가 `orch:go`를 붙입니다. 멈추기는 `orch:human`, 그만두기는 `orch:cancel`입니다. 돈·주문·데이터 삭제 일은 옛 엔진에 맡깁니다: 옛 워크플로 파일은 남겨 두고 Actions에서 꺼 두었으니, 그 일을 할 때만 `orch.yml`을 끄고 옛것을 켭니다. 아래 글은 옛 엔진 설명입니다.
 
 이 저장소는 [ai-orchestrator](https://github.com/jonghee1998/ai-orchestrator) 엔진을 그대로 씁니다. 운영 방법(계획 Issue, `orch:go`, ON/OFF, 승인, 멈췄을 때)은 원본 매뉴얼을 따릅니다: https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md
 
