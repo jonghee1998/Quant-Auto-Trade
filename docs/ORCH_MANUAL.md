@@ -4,9 +4,9 @@
 
 이 저장소는 [ai-orchestrator](https://github.com/jonghee1998/ai-orchestrator) 엔진을 그대로 씁니다. 운영 방법(계획 Issue, `orch:go`, ON/OFF, 승인, 멈췄을 때)은 원본 매뉴얼을 따릅니다: https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md
 
-이 저장소만의 차이: 공개 저장소라 실데이터·비밀값 금지(CLAUDE.md), CI에 개인정보 검사(허브 엔진 `pii-scan`), Python 패키지(`requirements.txt`)를 구현·검수·CI 환경이 설치합니다. CI는 pip 내려받기를 캐시하고(`setup-python` `cache: pip`), `npm test`의 pytest는 CPU 수만큼 나눠 돌립니다(`-n auto`, `pytest-xdist` — 2026-12-12, 내 컴퓨터 4코어 기준 11분 52초 → 3분 42초, 테스트 수 그대로). 화면·문서만 바꿔 데이터 테스트를 건너뛰는 PR에서, 그 파일을 글자로 읽는 파이썬 테스트만 돌릴 때는 `requirements.txt` 전체 대신 pytest만 설치해 돌리고(허브 엔진 `light-pytest.mjs`, 2.102.0 — 설치 45~50초 → 1초), 패키지가 없어 못 돈 흔적(ModuleNotFoundError·importorskip 건너뜀)이 있으면 그때 전체를 설치해 다시 돌립니다. 데이터를 건드린 PR은 전처럼 전체 설치 뒤 파이썬 테스트 전체를 도는데, 2026-12-22부터 CI는 이를 `pytest` 작업 6개(2026-12-23부터, 처음엔 3개)로 나눠 동시에 돌립니다(`PYTEST_SHARD=1/6…6/6`, `tests/conftest.py`가 모든 테스트를 이름 순으로 세워 k번째를 k % 6 몫에 줌 — 모두 합치면 빠짐·겹침 없이 전체, `tests/test_shard.py`). 타입·node 테스트·고른 파이썬 테스트·빌드는 `checks` 작업, 필수 검사 이름 `test`는 둘이 모두 통과해야 통과하는 모음 작업이 맡습니다(저장소 필수 검사 목록은 그대로). 로컬 `npm test`는 전처럼 전체를 한 번에 돕니다. 지킴이: `tests/ci-speed.test.mjs`. 사용량 측정·아이디어함은 ai-orchestrator에서만 합니다.
+이 저장소만의 차이: 공개 저장소라 실데이터·비밀값 금지(CLAUDE.md), CI에 개인정보 검사(허브 `engine/secrets.mjs`), Python 패키지(`requirements.txt`)를 구현·검수·CI 환경이 설치합니다. CI는 pip 내려받기를 캐시하고(`setup-python` `cache: pip`), `npm test`의 pytest는 CPU 수만큼 나눠 돌립니다(`-n auto`, `pytest-xdist` — 2026-12-12, 내 컴퓨터 4코어 기준 11분 52초 → 3분 42초, 테스트 수 그대로). 무엇을 바꿨든 전체 설치 뒤 파이썬 테스트 전체를 도는데, 2026-12-22부터 CI는 이를 `pytest` 작업 6개(2026-12-23부터, 처음엔 3개)로 나눠 동시에 돌립니다(`PYTEST_SHARD=1/6…6/6`, `tests/conftest.py`가 모든 테스트를 이름 순으로 세워 k번째를 k % 6 몫에 줌 — 모두 합치면 빠짐·겹침 없이 전체, `tests/test_shard.py`). 타입·node 테스트·빌드는 `checks` 작업, 필수 검사 이름 `test`는 둘이 모두 통과해야 통과하는 모음 작업이 맡습니다(저장소 필수 검사 목록은 그대로). 로컬 `npm test`는 전처럼 전체를 한 번에 돕니다. 지킴이: `tests/ci-speed.test.mjs`. 사용량 측정·아이디어함은 ai-orchestrator에서만 합니다.
 
-엔진 전환(2026-12-11, 허브 엔진 2.23.2): 옛 엔진 복사본 `scripts/orch/`를 지우고 허브 엔진을 `@engine-stable` 호출 파일로 부릅니다(허브 카나리를 통과한 엔진만 옵니다). CI의 `doc-sync`·`pii-scan`·`screens-needed`는 허브 엔진 액션으로 받습니다. 화면 파일 경로는 `docs/impact-map.json` `uiPaths`(바꾼 스텝은 impeccable 필수, 엔진 2.20.0), 화면과 무관한 경로는 `screensSkipPaths`(그것만 바뀐 PR은 화면 테스트를 건너뜀, 엔진 2.18.0). 동시 실행은 엔진 기본 2라 이 저장소에 변수를 넣지 않습니다(끄려면 Variable `ORCH_PARALLEL`=1, 엔진 2.23.3 — 허브 매뉴얼 8장). 토큰 점검은 순찰이 함(엔진 2.23.2).
+엔진 전환(2026-12-11, 허브 엔진 2.23.2): 옛 엔진 복사본 `scripts/orch/`를 지우고 허브 엔진을 `@engine-stable` 호출 파일로 부릅니다(허브 카나리를 통과한 엔진만 옵니다). 자동 검사가 쓰는 도구(비밀값, 브라우저 깔기, 사진 확인)는 새 엔진의 `run: tools`로 받습니다. 동시 실행은 엔진 기본 2라 이 저장소에 변수를 넣지 않습니다(끄려면 Variable `ORCH_PARALLEL`=1, 엔진 2.23.3 — 허브 매뉴얼 8장). 토큰 점검은 순찰이 함(엔진 2.23.2).
 
 CI `screens` 잡의 스크린샷 업로드(`actions/upload-artifact@v4`)는 `.screens/`가 숨김 폴더라 `include-hidden-files: true`가 있어야 남습니다(빠지면 "No files were found"로 사진 0장, 2026-12-18 고침, 허브 엔진 2.104.1 — 허브 설정 점검 6번이 빠지면 알려 줌).
 
@@ -49,7 +49,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 ## 이 저장소 설정
 
-공통 설정(엔진 Secrets·스위치 Variables·상황판)은 [허브 매뉴얼 8장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다. 아래는 이 저장소에서 쓰는 이름 전체입니다(값은 쓰지 않음). CI `doc-sync`가 코드·워크플로가 읽는 이름이 이 표에 모두 있는지 확인합니다. 데이터 출처별 설명은 [DATA_SOURCES.md](DATA_SOURCES.md), 구조 변경 규칙은 `docs/impact-map.json`과 [허브 매뉴얼 11장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업).
+공통 설정(엔진 Secrets·스위치 Variables·상황판)은 [허브 매뉴얼 8장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다. 아래는 이 저장소에서 쓰는 이름 전체입니다(값은 쓰지 않음). CI `doc-sync`가 코드·워크플로가 읽는 이름이 이 표에 모두 있는지 확인합니다. 데이터 출처별 설명은 [DATA_SOURCES.md](DATA_SOURCES.md), 구조 변경 규칙은 [허브 매뉴얼 11장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업).
 
 | 이름 | 종류 · 설정 위치 | 쓰는 곳 | 없거나 틀리면 |
 | --- | --- | --- | --- |

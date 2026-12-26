@@ -299,7 +299,3 @@ test('재발 방지: app·components·lib 전체에서 화면 글의 오늘은 �
   assert.equal(count(stripComments(files['components/ui.tsx'])), 1);
   assert.equal(count(stripComments(files['app/data/page.tsx'])), 1);
 });
-
-test('impact-map에 briefAge가 있다', () => {
-  assert.ok(JSON.parse(read('docs/impact-map.json')).lightTestPaths.includes('lib/briefAge.ts'));
-});
