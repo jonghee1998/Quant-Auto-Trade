@@ -39,6 +39,7 @@ function RelatedRows({ title, rows }: { title: string; rows: Related[] }) {
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 14, display: 'flex', gap: 6, alignItems: 'baseline', flexWrap: 'wrap' }}>{r.name}{r.tags?.map((t) => <span key={t} className="tag">{t}</span>)}</div>
               <div className="sub">{r.why ?? `${r.state}, ${r.date} 값`}</div>
+              {r.why && <div className="sub">{r.date} 값</div>}
               {c && <div className="sub">{c}</div>}
             </div>
             <div style={{ textAlign: 'right' }}><div className="b" style={{ fontSize: 14 }}>{num(r.value, 2)}</div><div className="sub">{m}</div></div>
