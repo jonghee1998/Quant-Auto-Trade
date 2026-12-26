@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-python@v5
         if: steps.need.outputs.full == 'false' && steps.need.outputs.tests != ''
         with:
-          python-version: '3.12'
+          python-version-file: .python-version
           cache: pip   # 패키지(torch 등) 내려받기 재사용 — 검사 시간 줄이기(2026-12-12)
           cache-dependency-path: requirements.txt
       - run: npm ci
@@ -82,7 +82,7 @@ jobs:
         id: py
         if: steps.need.outputs.full != 'false'
         with:
-          python-version: '3.12'
+          python-version-file: .python-version
           cache: pip   # 패키지(torch 등) 내려받기 재사용 — 검사 시간 줄이기(2026-12-12)
           cache-dependency-path: requirements.txt
       # 2026-12-23: 엔진 구현 잡이 이 저장소에 보관해 둔 설치된 가상 환경(허브 엔진 2.109.0, 같은 requirements.txt·파이썬 판)을 꺼내 쓴다.
@@ -239,7 +239,7 @@ jobs:
           for t in $(ls tests/db/*.test.sql 2>/dev/null | sort); do echo "test $t"; psql -v ON_ERROR_STOP=1 -q -f "$t"; done
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version-file: .python-version
           cache: pip   # 패키지(torch 등) 내려받기 재사용 — 검사 시간 줄이기(2026-12-12)
           cache-dependency-path: requirements.txt
       - name: Python DB tests (store upsert)
