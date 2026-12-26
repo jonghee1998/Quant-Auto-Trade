@@ -4,10 +4,10 @@
 |---|---|---|
 | 아이디어 넣기 | Issue를 쓰고 `lab:idea` 라벨 | 나(저장소 주인만 동작) |
 | 검토 | `lab-idea` 워크플로가 Fable 검토 댓글(판정·다듬은 가설·주의·겹침·시험 계획) | Fable(ORCH_FABLE off면 Opus) |
-| 시험 승인 | `lab:approve` 라벨 → `[카드] 실험: …` Issue 생성(`orch:go`까지) → 엔진 구현 | 나 / 자동 아이디어는 '시험할 만함'이면 자동 |
+| 시험 승인 | `lab:approve` 라벨 → `[카드] 실험: …` Issue 생성(`orch:go`까지) → 엔진 구현 | 나 |
 | 실행 | Actions → `lab-run` → 전략 이름·dev/valid·Issue 번호 → 결과 표가 댓글로 | 코드(AI 아님), DB 필요 |
 | 새 기준 트랙 테스트 | `lab-kr mode=run ids=TK_… period=dev`(탐색)/`valid`(확인, 테스트마다 한 번 — 다시 재려면 `TK_RERUN`에 이유). 1차 14개·288줄 등록됨(`quant/lab/track/tests14.py`), 실행 순서는 아래 '새 기준 트랙 실행 순서' | 코드(AI 아님), DB·R2 필요 |
-| 자동 아이디어 | 변수 `LAB_AUTO=on`이면 매주 월 09:23 KST Fable이 2개 제출(`lab:auto`) | Fable |
+| 자동 아이디어 | 변수 `LAB_AUTO=on`이면 매주 월 09:23 KST Fable이 2개 제출(`lab:auto`). 검토 댓글까지만 저절로 가고 목록에 남는다 | Fable |
 
 - **새 기준 트랙 실행 순서**: `lab-kr`에서 `mode=run`, `period=dev`로 `TK_GATES` → `TK_RULE_1~4` → `TK_ML_1·2·3·5` → `TK_DL_1~5`(작업 제한 180분이라 판 단위 `@` 권장) → `TK_ETC_5`(`ids`에는 `TK_RULE_1,TK_RULE_2`처럼 id를 하나씩 쉼표로 적는다). `quant/` 코드나 `requirements.txt`가 바뀐 머지, 또는 설치된 라이브러리 버전이 바뀐 날이 끼면 `TK_GATES`부터 다시 돌린다(문서·화면만 바뀐 머지는 이어서 돌려도 된다). 설치 버전은 코드 지문이 가려내지 못하고 실행 log에도 나오지 않으므로(`pip install -q`) 사람이 판단한다. 확인(`period=valid`)은 테스트마다 한 번.
 - 새 기준 트랙 판 하나만 돌리기: `ids=TK_DL_3@M_all`처럼 `@<rebal>_<train|rule>`(예 `M_all`·`Q_y5`·룰은 `M_rule`)을 붙이면 그 판(기본 + 이웃)만 돌고 R2 `lab/track/<id>/disc.json`에 판 단위로 합친다. 모든 판이 모이기 전에는 테스트 전체 `promising`이 확정되지 않아 확인(`valid`)이 잠그지 않는다. 같은 판을 다시 돌리면 그 판 줄이 덮어써지고 장부에는 줄이 또 쌓인다. 판마다 코드 지문(`ident.sha` 자리, `src-…` — `quant/` 아래 `.py`와 `requirements.txt`의 내용, 커밋 번호가 아님)·조절값·자료 지문(`ident`)을 적어 두고, 지금과 다른 옛 판은 이어 쓰지 않는다(다시 돌려야 함). 예측 저장(캐시) 키에도 자료 지문이 들어가 자료가 고쳐지면 다시 학습한다. 짝 비교는 상대 테스트 id의 판 이름으로 찾고(상대가 룰이면 같은 rebal의 `rule` 판), 시간 관문은 보고만 'HITEC 뺀 판'의 재학습 1회를 더해 어림한다. 워크플로 입력은 늘리지 않았다(기존 `ids` 입력에 그대로 적는다). **탐색이 중간에 끊기면** 아래 '탐색 재개' 절차로 남은 판만 이어 돌린다.

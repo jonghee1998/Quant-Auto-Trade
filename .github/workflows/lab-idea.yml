@@ -1,7 +1,7 @@
 name: lab-idea
 # 실험실 아이디어 흐름 (docs/LAB.md "아이디어가 실험이 되는 길")
-# 1) Issue에 lab:idea 라벨(저장소 주인만) → Fable이 검토 댓글. 자동 아이디어(lab:auto)는 '시험할 만함'이면 바로 lab:approve.
-# 2) lab:approve 라벨 → Fable이 새 엔진의 할 일 카드(실험: …)를 씀 → 엔진이 카드를 읽어 구현. 카드의 모양은 엔진 card.mjs 하나가 정하고, 여기서도 그것으로 확인한다.
+# 1) Issue에 lab:idea 라벨(저장소 주인만) → Fable이 검토 댓글. 여기까지만 저절로 간다.
+# 2) 사용자가 하라고 한 아이디어에만 lab:approve 라벨 → Fable이 새 엔진의 할 일 카드(실험: …)를 씀 → 엔진이 카드를 읽어 구현. 카드의 모양은 엔진 card.mjs 하나가 정하고, 여기서도 그것으로 확인한다.
 # 3) 매주 월요일(LAB_AUTO=on일 때만) Fable이 새 아이디어 2개를 lab:idea + lab:auto Issue로 낸다.
 # 모델·실행 여부: 상황판 스위치와 주간 잠금(새 엔진 `run: allow` — 전체 멈춤, 꺼 둔 모델은 다음 모델로). 건너뛰면 Issue에 알림(다시 켠 뒤 라벨을 다시 붙이면 재시도). 월 계획 수 상한 LAB_MONTHLY_PLANS(기본 10).
 run-name: "lab-idea ${{ github.event.label.name || 'auto' }} #${{ github.event.issue.number }}"
@@ -94,15 +94,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.event.issue.number }}
-          AUTO_APPROVE: ${{ contains(github.event.issue.labels.*.name, 'lab:auto') }}
-          BOT_PAT: ${{ secrets.BOT_PAT }}
         run: |
           if [ ! -s .orch/LAB_REVIEW.md ]; then gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "검토를 쓰지 못했어요(사용량 한도 또는 오류). 라벨을 다시 붙이면 재시도합니다."; exit 0; fi
           { echo "### Fable 검토"; echo; cat .orch/LAB_REVIEW.md; echo; echo "---"; echo "시험하려면 \`lab:approve\` 라벨을 붙이세요. 고치려면 본문을 고친 뒤 \`lab:idea\`를 다시 붙이세요."; } > .orch/comment.md
           gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body-file .orch/comment.md
-          if [ "$AUTO_APPROVE" = "true" ] && head -1 .orch/LAB_REVIEW.md | grep -q "시험할 만함" && [ -n "$BOT_PAT" ]; then
-            GH_TOKEN="$BOT_PAT" gh issue edit "$N" --repo "$GITHUB_REPOSITORY" --add-label lab:approve
-          fi
 
   plan:
     if: github.event_name == 'issues' && github.event.label.name == 'lab:approve' && github.event.sender.login == github.repository_owner
@@ -151,8 +146,10 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"
           gh issue view "$N" --repo "$GITHUB_REPOSITORY" --json title,body,comments --jq '"# " + .title + "\n\n" + (.body // "") + "\n\n" + ([.comments[] | select(.body | startswith("### Fable 검토")) | .body] | last // "")' > .orch/IDEA.md
       - uses: jonghee1998/ai-orchestrator/engine@engine-live
+        if: steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
         with: { run: tools }
       - name: 카드의 모양 (엔진 것 그대로)
+        if: steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
         run: mkdir -p .orch/form && cp "$ORCH/card.mjs" "$ORCH/scope.mjs" .orch/form/
       - uses: anthropics/claude-code-action@v1
         if: steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
