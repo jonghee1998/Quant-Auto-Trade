@@ -202,11 +202,11 @@ def test_prelock_errors_leave_reason_and_no_lock(packs, tmp_path, case):
 def test_connection_or_lock_error_is_reported(packs, tmp_path, monkeypatch):
     calls, real = [], TR._reopen
 
-    def reopen(conn, log):
+    def reopen(conn, log, connector=None):
         calls.append(1)
         if len(calls) == bad:
             raise BOOM
-        return real(conn, log)
+        return real(conn, log, connector)
     monkeypatch.setattr(TR, "_reopen", reopen)
     for bad in (1, 2, 3):                                                                         # 관문 뒤·자료 읽은 뒤·잠그기 바로 전
         calls.clear()
@@ -259,7 +259,7 @@ def _voided(conn):
 
 def test_void_mark_is_committed_before_reconnect(packs, tmp_path, monkeypatch):
     """연결을 다시 열면 옛 연결의 커밋 안 된 변경은 사라진다(fresh_conn이 옛 연결을 닫음). 그래도 무효 표시와 잠금·새 7줄이 모두 남는다."""
-    monkeypatch.setattr(TR, "_reopen", lambda conn, log: conn.drop())
+    monkeypatch.setattr(TR, "_reopen", lambda conn, log, connector=None: conn.drop())
     conn = BoConn()
     assert go(packs, tmp_path, conn=conn, store=store_with_old()) == 0
     conn.drop()                                                                                   # 실행이 끝나 연결이 닫힘
@@ -268,7 +268,7 @@ def test_void_mark_is_committed_before_reconnect(packs, tmp_path, monkeypatch):
 
 def test_void_mark_stays_when_next_step_fails(packs, tmp_path, monkeypatch):
     """표시 바로 다음 단계(누적 시도 읽기)에서 멈춰 연결이 닫혀도 표시는 확정돼 있다."""
-    monkeypatch.setattr(TR, "_reopen", lambda conn, log: conn.drop())
+    monkeypatch.setattr(TR, "_reopen", lambda conn, log, connector=None: conn.drop())
     conn = BoConn(fail={"누적": BOOM})
     assert go(packs, tmp_path, conn=conn, store=store_with_old()) == 3
     conn.drop()
@@ -304,7 +304,7 @@ def test_old_result_is_read_only_after_new_verdict_is_saved(packs, tmp_path):
     go(packs, tmp_path, conn=conn, store=store, log=said.append)
     saves = [i for i, c in enumerate(store.calls) if c == ("put_json", OOS)]
     reads = [i for i, (w, k) in enumerate(store.calls) if w in ("get", "get_json", "get_frame") and k in (OOS, VOID1)]
-    assert len(saves) == 2 and reads and min(reads) > saves[0] and ("get_json", VOID1) in store.calls
+    assert len(saves) == 2 and reads and min(reads) > saves[0] and {store.calls[i] for i in reads} == {("get_json", VOID1)}      # 저장소의 oos.json은 읽지 않는다
     assert store.log[0][1]["void_diff"] is None and store.log[0][1]["status"] == store.log[1][1]["status"] and store.log[0][1]["criteria"] == store.log[1][1]["criteria"]
     js, md = result(tmp_path)
     head = "## 참고: 무효가 된 첫 실행과의 차이"
@@ -327,13 +327,16 @@ def test_missing_old_file_is_unknown_in_diff(packs, tmp_path):
     assert all(r["old"] is None and r["diff"] is None for r in js["void_diff"]) and "| 판 S 평균 차이 | 모름 | +1.00%p | 모름 |" in md
 
 
-def test_save_failure_makes_no_diff_table(packs, tmp_path):
-    conn, store, said = BoConn(), store_with_old(fail_put=[OOS]), []
-    with pytest.raises(TR.SaveError):
-        go(packs, tmp_path, conn=conn, store=store, log=said.append)
+def test_save_failure_keeps_result_in_files(packs, tmp_path, monkeypatch):
+    """R2가 끝까지 실패해도 멈추지 않는다: 종료 코드 3, 결과 글에 새 판정·보고만·차이 표가 모두 있다. 옛 결과(void1)는 새 판정을 출력 폴더에 쓴 뒤에만 읽고 저장소의 oos.json은 읽지 않는다."""
+    conn, store, said, seen = BoConn(), store_with_old(fail_put=[OOS]), [], []
+    real = store.get_json
+    monkeypatch.setattr(store, "get_json", lambda key, default=None: (seen.append(result(tmp_path)[0]["status"]) if key == VOID1 else None, real(key, default))[1])
+    assert go(packs, tmp_path, conn=conn, store=store, log=said.append) == 3
     js, md = result(tmp_path)                                                                     # 다시 잴 수 없으므로 결과 글은 남는다
-    assert len(conn.lines()) == 7 and js["void_diff"] is None and "무효가 된 첫 실행과의 차이" not in md and js["status"] == "보류"
-    assert not [c for c in store.calls if c in (("get_json", OOS), ("get_json", VOID1))]
+    assert len(conn.lines()) == 7 and js["status"] == "보류" and all(js["criteria"].values()) and js["report_only"]["badges"] is not None and store.puts == {}
+    assert "| 판 S 평균 차이 | +2.00%p | +1.00%p | -1.00%p |" in md and "| 매수를 그날 종가로 한 판 |" in md
+    assert seen == ["보류"] and ("get_json", OOS) not in store.calls                              # 읽는 순간 출력 폴더에 이미 새 판정이 있었다
     assert any(BX.NO_MORE in x for x in said) and not any("TK_RERUN" in x for x in said)
 
 

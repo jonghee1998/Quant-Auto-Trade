@@ -52,6 +52,7 @@ class Net:
 
     def __init__(self, monkeypatch):
         self.rows, self.events, self.calls, self.fail, self.passthrough, self.boom_row = [], [], 0, set(), False, None
+        self.connectors = []                                      # 다시 열 때 받은 접속 함수(추세선 돌파 확인만 준다)
         self.live = self.first = Conn(self)
         monkeypatch.setattr(KR, "fresh_conn", self.fresh)
 
@@ -59,8 +60,9 @@ class Net:
         if not self.events or self.events[-1] != name:           # 이어진 같은 일은 한 번으로
             self.events.append(name)
 
-    def fresh(self, old=None):
+    def fresh(self, old=None, connector=None):
         self.calls += 1
+        self.connectors.append(connector)
         if self.calls in self.fail:
             raise FakeLost(f"접속 실패 {HOST}")
         self.event("fresh")
@@ -303,7 +305,7 @@ def test_oos_order_fresh_lock_score_fresh_row(monkeypatch, tmp_path, net):
     assert go(net, store, [RULE], tmp_path, "oos") == 0
     assert net.events == ["fresh", "load", "fresh", "lock"] + ["score", "fresh", "row"] * 3
     assert net.locks() == ["TK_RULE_1_OOS_LOCK"] and [r["period"] for r in net.results()] == ["oos_us", "oos_us", "oos_kr"]
-    assert "lab/track/TK_RULE_1/oos.json" in store.puts
+    assert "lab/track/TK_RULE_1/oos.json" in store.puts and net.connectors == [None] * 5
     n = sc.n
     with pytest.raises(SystemExit):
         go(net, store, [RULE], tmp_path, "oos")
@@ -365,7 +367,7 @@ def test_gates_reopen_per_test_and_isolate_failure(monkeypatch, tmp_path, net):
         assert go(net, store, ["TK_GATES"], tmp_path, logs=logs) == rc and net.rows == []
         return store.puts["lab/track/gates.json"]["tests"]
     t = gates([])
-    assert [t[i]["pass"] for i in ids] == [True] * 3 and net.calls == 3
+    assert [t[i]["pass"] for i in ids] == [True] * 3 and net.calls == 3 and net.connectors == [None] * 3
     net.calls, net.fail, logs = 0, {2, 3, 4}, []                   # 둘째 테스트의 다시 열기만 끝까지 실패
     t = gates(logs, rc=3)
     assert (t["TK_RULE_2"]["pass"], t["TK_RULE_2"]["reasons"]) == (False, ["관문 오류(FakeLost)"])

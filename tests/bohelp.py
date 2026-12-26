@@ -480,9 +480,9 @@ class BoConn(FakeConn):
 
 
 def cut_ok():
-    """누수 관문을 통과했다는 가짜 기록."""
+    """누수 관문을 통과했다는 가짜 기록. dv = 이 파일의 합성 묶음의 자료 버전."""
     from quant.lab.track import cutcheck as CC
-    return {"ok": True, "ver": CC.VERSION}
+    return {"ok": True, "ver": CC.VERSION, "dv": "가짜자료|가짜자료"}
 
 
 def gates_ok(*ids, n_random=200, code="CODE"):
