@@ -30,6 +30,32 @@ def connect(url: str | None, connector: Callable[[str], Any] | None = None) -> A
     raise DbConnectError(f"DB 연결 실패({kind})") from None
 
 
+CONNECT_SEC = 20            # limited: 접속을 기다리는 초
+STATEMENT_SEC = 60          # limited: 문장 하나의 최대 초
+
+
+def limit_statement(conn: Any) -> None:
+    """지금 트랜잭션에만 문장 시간 제한을 건다. set local이라 커밋·되돌리기로 풀린다(풀러를 거쳐도 다른 일의 연결에 남지 않게) — 커밋한 뒤에는 다시 부른다."""
+    with conn.cursor() as cur:
+        cur.execute(f"set local statement_timeout = '{STATEMENT_SEC}s'")
+
+
+def limited(url: str) -> Any:
+    """접속·응답·문장마다 시간 제한이 있는 연결. connect(url, connector=limited)로만 쓴다(오류 원문은 connect가 종류만 남긴다)."""
+    import psycopg
+
+    conn = psycopg.connect(url, connect_timeout=CONNECT_SEC, keepalives=1, keepalives_idle=20, keepalives_interval=10, keepalives_count=3, tcp_user_timeout=60000)
+    try:
+        limit_statement(conn)
+    except Exception:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001 — 닫기 실패가 처음 예외를 가리지 않게
+            pass
+        raise
+    return conn
+
+
 def is_lost(conn: Any) -> bool:
     """연결이 끊겨 다시 쓸 수 없는지(psycopg 3의 closed·broken).
 

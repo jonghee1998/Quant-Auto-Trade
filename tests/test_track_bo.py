@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 from bohelp import BO_WORDS, BO_YEARS, BoConn, BoSql, BoStore, Conn, D, bo_pack, first_run, gates_ok, ramp_after_signal, us_store
 
+from quant import dbconn
 from quant.forecast import experiments as FEX
 from quant.lab.household import Costs5
 from quant.lab.track import bodata as BD
@@ -209,7 +210,7 @@ def test_reopens_connection_after_every_long_step(packs, tmp_path, monkeypatch):
     monkeypatch.setattr(BX, "plate", measure)
     rc = BX.run_oos(net.first, BoStore(gates_ok("TK_RULE_10")), SP.REGISTRY["TK_RULE_10"], "sha", "CODE", tmp_path, lambda s: None, years=BO_YEARS["us"], n_random=1)
     assert rc == 0 and net.locks() == ["TK_RULE_10_OOS_LOCK", "TK_RULE_10_OOS2_LOCK"] and [r["strategy"] for r in net.results()[7:]] == [f"TK_RULE_10_OOS2_{p}" for p in SEVEN]
-    assert net.events == ["fresh", "load", "fresh", "prior", "fresh", "lock"] + ["plate", "fresh", "row"] * 7
+    assert net.events == ["fresh", "load", "fresh", "prior", "fresh", "lock"] + ["plate", "fresh", "row"] * 7 and net.connectors == [dbconn.limited] * 10
 
 
 def test_no_database_stops_before_measuring(packs, tmp_path, monkeypatch):
@@ -289,7 +290,7 @@ def test_status_sentences(packs, tmp_path):
         assert rc == 0 and (js["status"], js["verdict_hint"], js["pass"]) == (status, hint, False) and f"상태: {status}\n" in md
         assert set(js["criteria"]) == {"c1", "c2", "c3", "c4"} and all(js["criteria"].values()) is (kind == "winning")
         assert ("한국 넷 충족 + 미국 넷 충족" in md) is (kind == "winning")
-        assert ("39%" in md) is ((market, kind) == ("us", "winning")) and ("배당만큼 다르다" in md) is (market == "us")
+        assert ("39%뿐" in md) is ((market, kind) == ("us", "winning")) and ("배당만큼 다르다" in md) is (market == "us")
         weak = [w for w in ("W_M", "W_Q") if js["plates"][w]["mean"] <= 0]
         assert ("기준을 매일 신호로 넓힐지" in md) is (kind == "winning" and bool(weak))
         assert "덜 들어서 이긴 것" in md and "덜 들어서 이긴 것" not in js["report_only"]["badges"]      # 문장으로만, 자동 딱지가 아니다
@@ -767,6 +768,83 @@ def test_trade_statistics(packs):
     nine = [{**rows[0], "year": 2003 + i, "diff": 0.01 + 0.002 * (i % 3)} for i in range(9)]
     got = BX.plate_summary(nine, {}, 692)
     assert got["dsr_overlap"] == V.report(nine, n_trials=692)["dsr_overlap"] is not None and got["nonoverlap_t"] == V.nonoverlap_t({r["year"]: r["diff"] for r in nine})
+
+
+@MARKETS
+def test_window_values_match_the_old_ones(packs, tmp_path, market):
+    """다시 잴 수 없어 남기는 구간별 값: 구간표·장부 결과와 같고, 기존 값(windows·trades·win_rate)과 맞는다."""
+    _, conn, store = run(packs[market, "losing"], tmp_path, market, n_random=1)
+    ctx = BX.Ctx(packs[market, "losing"], BO_YEARS[market])
+    for name, c in saved(store, market)["plates"].items():
+        rows, runs = BX.plate(ctx, name)
+        by, avg = c["by_window"], c["avg"]
+        assert list(by) == [str(y) for y in BO_YEARS[market]] == list(c["windows"]) and set(avg) == {"strat", "bench", "mdd_worst", "trades", "win_rate"}
+        for r in rows:
+            w = by[str(r["year"])]
+            assert set(w) == {"strat", "bench", "mdd", "trades", "win_rate"} and (w["strat"], w["bench"], w["mdd"]) == (r["strat"], r["bench"], r["mdd"])
+            assert w["strat"] - w["bench"] == pytest.approx(c["windows"][str(r["year"])])
+            if name in BX.DAY_PLATES:
+                ts = runs[r["year"]]["trades"]
+                assert w["trades"] == len(ts) and w["win_rate"] == (pytest.approx(np.mean([t["win"] for t in ts])) if ts else None)
+            else:
+                assert w["trades"] == r["swaps"] > 0 and w["win_rate"] is None
+        assert avg["mdd_worst"] == min(w["mdd"] for w in by.values()) == c["mdd_worst"] and avg["trades"] == sum(w["trades"] for w in by.values()) / 2
+        assert avg["strat"] == pytest.approx(np.mean([r["strat"] for r in rows])) and avg["strat"] - avg["bench"] == pytest.approx(c["mean"])
+        if name in BX.DAY_PLATES:
+            assert sum(w["trades"] for w in by.values()) == c["trades"] > 0
+        else:
+            assert avg["win_rate"] is None
+    assert all(set(r["metrics"]) == {"mean", "n_windows", "error"} for r in conn.lines())       # 장부 DB 줄에는 더 넣지 않는다
+
+
+def test_window_values_edges(recwarn):
+    row = lambda y, **k: {"year": y, "strat": 0.5, "bench": 0.25, "diff": 0.25, "mdd": -0.1, "mdd_spx": -0.2, "swaps": 3, "stops": 0, "tax": {}, "cost": {}, **k}  # noqa: E731
+    game = lambda *wins: {"trades": [{"win": w} for w in wins]}  # noqa: E731
+    by, avg = BX.window_values([row(2003), row(2004, strat=0.25, mdd=-0.3), row(2005)], {2003: game(True, False), 2004: game(), 2005: game(True)})
+    assert by["2004"] == {"strat": 0.25, "bench": 0.25, "mdd": -0.3, "trades": 0, "win_rate": None}      # 거래 0건
+    assert avg == {"strat": pytest.approx(1.25 / 3), "bench": 0.25, "mdd_worst": -0.3, "trades": 1.0, "win_rate": 0.75}      # 승률은 아는 두 구간의 평균
+    by, avg = BX.window_values([row(2003), row(2004)], {2003: game(True)})                        # 장부 결과에 그 해가 없음
+    assert (by["2004"]["trades"], by["2004"]["win_rate"]) == (None, None) and avg["trades"] is None and avg["win_rate"] == 1.0
+    assert BX.window_values([row(2003)], {2003: game()})[1]["win_rate"] is None                    # 모두 모름
+    by, avg = BX.window_values([row(2003), row(2004, swaps=6)], None)                             # W 판: 교체 횟수
+    assert [w["trades"] for w in by.values()] == [3, 6] and avg["trades"] == 4.5 and avg["win_rate"] is None
+    for k, a in (("strat", "strat"), ("bench", "bench"), ("mdd", "mdd_worst")):
+        for bad in (float("nan"), float("inf"), float("-inf"), None):
+            by, avg = BX.window_values([row(2003, **{k: bad}), row(2004)], None)
+            assert by["2003"][k] is None and avg[a] is None and sum(v is None for v in avg.values()) == 2, (k, bad)
+    assert BX.window_values([row(2003, strat=1e308), row(2004, strat=1e308)], None)[1]["strat"] is None      # 합이 넘치면 모름
+    none = dict.fromkeys(("strat", "bench", "mdd_worst", "trades", "win_rate"))
+    for runs in ({}, None):
+        assert BX.window_values([], runs) == ({}, none)
+        s = BX.plate_summary([], runs, 692)
+        assert (s["by_window"], s["avg"], s["mean"], s["n_windows"]) == ({}, none, None, 0)
+    assert not recwarn.list
+
+
+@MARKETS
+def test_md_has_data_version_averages_and_plate_notes(packs, tmp_path, market):
+    _, _, store = run(packs[market, "losing"], tmp_path, market, n_random=1)
+    js, md = saved(store, market), (tmp_path / f"track-{IDS[market]}-oos.md").read_text(encoding="utf-8")
+    assert js["data_version"] == packs[market, "losing"].dv and f"- 자료 버전: {js['data_version']}\n" in md
+    lines = [x for x in md.splitlines() if "세후 연율 구간 평균: " in x]
+    assert len(lines) == 7
+    for name, x in zip(SEVEN, lines):
+        a = js["plates"][name]["avg"]
+        unit = f"구간당 교체 {a['trades']:.1f}회" if name.startswith("W_") else f"구간당 거래 {a['trades']:.1f}건"
+        assert f"전략 {a['strat'] * 100:+.2f}% · S&P 보유 {a['bench'] * 100:+.2f}% · 가장 나쁜 낙폭 {a['mdd_worst'] * 100:.1f}%" in x and unit in x
+        assert x.endswith("구간 평균 승률 " + ("모름" if a["win_rate"] is None else f"{a['win_rate'] * 100:.1f}%"))
+    notes = md[md.index("## 판 설명"):md.index("## 판 7개")]
+    assert [x.split(":")[0][2:] for x in notes.splitlines() if x.startswith("- ")] == SEVEN == list(TB.PLATES) == list(BX.PLATE_NOTES) and all(v in notes for v in BX.PLATE_NOTES.values())
+    broken = BX.to_md({**js, "plates": {**js["plates"], "S": {"mean": None, "n_windows": 0, "error": "TimeBudget"}}})      # 요약을 못 만든 판(by_window 없음)
+    assert "- 판 S: 모름(TimeBudget)" in broken and broken.count("세후 연율 구간 평균: ") == 6
+
+
+def test_plate_notes_match_the_rules():
+    """판 설명의 뜻이 장부가 쓰는 조절값과 같다."""
+    k, n = BK.PLATES, BX.PLATE_NOTES
+    assert [k[p].sell for p in SEVEN[:5]] == [0.5, 0.0, 1.0, 0.0, 0.0] and [k[p].near for p in SEVEN[:5]] == [None, None, None, 0.85, 0.85] and [k[p].gate for p in SEVEN[:5]] == [False] * 4 + [True]
+    assert "절반 매도)" in n["P"] and "절반 매도 없음" in n["PA"] and "전량 매도" in n["PB"] and "85%" in n["H"] and f"{BK.HIGH_DAYS}거래일" in n["H"] and f"{BK.INDEX_DAYS}일 평균" in n["S"] and "대표" in n["S"]
+    assert "월 교체" in n["W_M"] and "분기 교체" in n["W_Q"] and all(x.target == 2.0 for x in k.values()) and "2R" in n["P"] and "2R" in n["PB"]
 
 
 def test_gone_trades_are_counted(tmp_path):

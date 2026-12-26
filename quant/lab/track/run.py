@@ -60,14 +60,14 @@ def _retry(what, f, log):
         time.sleep(wait)
 
 
-def _reopen(conn, log):
-    """긴 계산 뒤 쓸 새 DB 연결. conn이 None이면 접속하지 않고 None(DB 없이 도는 실행이 몰래 접속하지 않게)."""
+def _reopen(conn, log, connector=None):
+    """긴 계산 뒤 쓸 새 DB 연결. conn이 None이면 접속하지 않고 None(DB 없이 도는 실행이 몰래 접속하지 않게). connector = 접속 함수(추세선 돌파 확인만 준다)."""
     if conn is None:
         return None
 
     def fresh():
         from quant.kr import run as KR
-        return KR.fresh_conn(conn)
+        return KR.fresh_conn(conn) if connector is None else KR.fresh_conn(conn, connector=connector)
     return _retry("DB 연결 다시 열기", fresh, log)
 
 
