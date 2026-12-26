@@ -1,0 +1,29 @@
+# 새 엔진 호출 파일. 본문은 jonghee1998/ai-orchestrator 의 .github/workflows/next.yml 에 있다.
+name: orch
+run-name: "${{ inputs.issue && format('card #{0} {1}', inputs.issue, inputs.phase) || 'desk' }}"
+on:
+  issues:
+    types: [labeled, closed]
+  schedule:
+    - cron: "*/20 * * * *"
+  repository_dispatch:
+    types: [orch-patrol]
+  workflow_dispatch:
+    inputs:
+      issue: { description: "카드 번호(비우면 다음 할 일을 정함)", required: false, type: string }
+      phase: { description: "make·check·settle", required: false, type: string }
+permissions: {}
+concurrency:
+  group: ${{ inputs.issue && format('orch-card-{0}', inputs.issue) || format('orch-desk-{0}', github.run_id) }}
+  cancel-in-progress: false
+jobs:
+  engine:
+    if: github.event_name != 'issues' || startsWith(github.event.label.name, 'orch:') || github.event.action == 'closed'
+    uses: jonghee1998/ai-orchestrator/.github/workflows/next.yml@engine-live
+    permissions: { actions: write, checks: read, contents: read, issues: read, pull-requests: read }
+    secrets:
+      BOT_PAT: ${{ secrets.BOT_PAT }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    with:
+      issue: ${{ inputs.issue }}
+      phase: ${{ inputs.phase }}
