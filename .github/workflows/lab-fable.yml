@@ -2,7 +2,7 @@ name: lab-fable
 # 실험실의 처음과 끝은 Fable이 한다(사용자 결정).
 # - judge : lab-forecast가 끝날 때마다 자동으로 결과·코드를 읽고 판정 → Issue(lab:judgment). 수동으로 지난 실행도 판정 가능.
 # - design: 다음 라운드 실험 계획 → Issue(lab:fable-plan). lab-forecast는 이 라벨이 붙은 계획 Issue가 없으면 돌지 않는다.
-# 모델·실행 여부: 상황판 스위치(허브 엔진 gate.mjs — 일시정지·시간대·Fable/Opus OFF 대체). 코드는 바꾸지 않고 글만 쓴다(Read·Write만, 웹 없음).
+# 모델·실행 여부: 상황판 스위치와 주간 잠금(새 엔진 `run: allow` — 전체 멈춤, 꺼 둔 모델은 다음 모델로). 코드는 바꾸지 않고 글만 쓴다(Read·Write만, 웹 없음).
 run-name: "lab-fable ${{ github.event_name == 'workflow_run' && 'judge' || inputs.task }}"
 on:
   workflow_run:
@@ -32,17 +32,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
-      - name: 상황판 스위치 확인 (허브 엔진 gate.mjs)
+      - name: AI를 불러도 되는지, 어느 모델로 할지 (상황판 스위치와 주간 잠금)
         id: gate
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: fable }
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          READ_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: node "$RUNNER_TEMP/orch/gate.mjs" fable
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
       - name: Results
         if: steps.gate.outputs.run == 'true'
         id: ctx
@@ -93,19 +92,10 @@ jobs:
             --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
       - name: AI 사용량 기록 (lab-judge)
-        id: tokens
         if: always() && steps.gate.outputs.run == 'true'
         continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-judge "$RUNNER_TEMP/claude-execution-output.json"
-      - name: AI 사용량 올리기
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: lab-judge }
       - name: Post
         if: steps.gate.outputs.run == 'true'
         env:
@@ -133,17 +123,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
-      - name: 상황판 스위치 확인 (허브 엔진 gate.mjs)
+      - name: AI를 불러도 되는지, 어느 모델로 할지 (상황판 스위치와 주간 잠금)
         id: gate
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: fable }
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          READ_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: node "$RUNNER_TEMP/orch/gate.mjs" fable
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
       - name: Context
         if: steps.gate.outputs.run == 'true'
         id: ctx
@@ -187,19 +176,10 @@ jobs:
             --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
       - name: AI 사용량 기록 (lab-design)
-        id: tokens
         if: always() && steps.gate.outputs.run == 'true'
         continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-design "$RUNNER_TEMP/claude-execution-output.json"
-      - name: AI 사용량 올리기
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: lab-design }
       - name: Post
         if: steps.gate.outputs.run == 'true'
         env:

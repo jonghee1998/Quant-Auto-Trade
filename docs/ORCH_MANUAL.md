@@ -54,7 +54,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 | 이름 | 종류 · 설정 위치 | 쓰는 곳 | 없거나 틀리면 |
 | --- | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN`·`BOT_PAT`·`CODEX_AUTH_KEY` | Secret · 이 저장소 | 엔진, `brief`·`lab-fable`·`lab-idea` | 허브 8장 |
-| `ORCH_SONNET`·`ORCH_OPUS`·`ORCH_FABLE`·`ORCH_CODEX`·`ORCH_PAUSED`·`ORCH_CODEX_DEV`·`ORCH_AUTO`·`ORCH_WINDOW`·`ORCH_DAILY_PLANS` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(허브 엔진 액션이 받아 둔 `$RUNNER_TEMP/orch/gate.mjs` — `brief`·`lab-fable`·`lab-idea`) | 허브 4장 기본값 |
+| `ORCH_PAUSED`·`ORCH_FABLE`·`ORCH_OPUS`·`ORCH_SONNET` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(엔진의 `run: allow` — `brief`·`lab-fable`·`lab-idea`) | 허브 4장 기본값 |
 | `ORCH_PARALLEL` | Variable · 선택(넣지 않음 — 엔진 기본 2, 끄려면 1) | 엔진(동시 실행 스텝 수) | 허브 8장 |
 | `LAB_AUTO` | Variable · 선택 | `lab-idea` 주간 자동 아이디어(`on`일 때만) | 자동 아이디어 없음 |
 | `LAB_COST_CHECKS` | 환경변수 · 선택(`0`이면 끔, 넣지 않으면 켬) | 새 기준 트랙 실행기(`quant/lab/track/run.py`)의 보고만 비용 검사(비용 2배·1975-05 전 0.50%·5거래일 늦춤) | 켬(판정·장부엔 영향 없음) |
@@ -72,7 +72,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 연결 관계: 수집 워크플로(Secrets) → Neon·R2 → `brief`(AI, 관문 통과 시) → `daily_brief` → 화면(Worker 비밀값 `DATABASE_URL`). `ledger`(한국 시각 화~토 11:17, AI 없음·주문 없음)는 KRX 일별 ETF를 받은 뒤 10차 기준 3줄, 13·14차 후보 5줄, 16차 실시간 줄 P2·P3·P4, 18차 실시간 줄 K1의 그날 신호를 R2에만 적고, 공개 로그에는 날짜·건수만 남깁니다. 상황판 스위치는 엔진과 `brief`·`lab-*`에 똑같이 적용됩니다. 키가 실제로 들어갔는지는 '사람 할 일' Issue에서 확인하며, 확인 전에는 미확인입니다.
 
-엔진 밖에서 Claude를 직접 부르는 워크플로(`brief`·`lab-fable`·`lab-idea`)는 단계마다 `CLAUDE_CODE_PROMPT_CACHE_TTL: 5m`·`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'`·`--tools`(허용한 도구와 Agent만)를 넣고, 바로 다음 두 단계에서 엔진 `tokens.mjs`로 사용량을 기록하고 올립니다(아티팩트 `orch-tokens_brief-write_…`·`orch-tokens_lab-…`). 빠지면 `tests/workflow-ai-cost.test.mjs`가 실패합니다.
+엔진 밖에서 Claude를 직접 부르는 워크플로(`brief`·`lab-fable`·`lab-idea`)는 단계마다 `CLAUDE_CODE_PROMPT_CACHE_TTL: 5m`·`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'`·`--tools`(허용한 도구와 Agent만)를 넣고, 바로 다음 단계에서 엔진의 `run: spent`로 사용량을 기록하고 올립니다(아티팩트 `orch-tokens_brief-write_…`·`orch-tokens_lab-…`). 빠지면 `tests/workflow-ai-cost.test.mjs`가 실패합니다.
 
 `lab-fable`의 판정 글 끝에는 '테스트별 최종 판정' 표가 있고, 글을 올리기 전에 `scripts/lab_verdicts.py check`가 표를 확인합니다(틀리면 글은 올리고 실행을 실패로 끝냄). `ingest`는 수집·요약 뒤에 `scripts/lab_verdicts.py save`로 새 판정을 DB `lab_verdicts`에 넣어, 떨어진 테스트가 실험실 화면의 유망에서 빠집니다(하루 두 번, AI 없음, 권한은 그대로 `contents: read`). 표가 틀린 판정 Issue가 있으면 `ingest`의 마지막 단계만 실패하고, 그 Issue의 표를 고치면 풀립니다. 새 기준 트랙 결과가 없던 실행의 글은 표가 없고, 올릴 때 TK_ 글자를 빼므로 걸리지 않습니다. 이미 저장된 줄은 Issue를 고쳐도 바뀌지 않습니다. 이 연결이 끊기거나 판정 지시의 표를 읽는 코드가 못 읽게 되면 `tests/lab-verdict-workflow.test.mjs`·`tests/test_lab_verdict_prompt.py`가 실패합니다.
 

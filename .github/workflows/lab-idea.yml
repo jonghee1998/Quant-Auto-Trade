@@ -3,7 +3,7 @@ name: lab-idea
 # 1) Issue에 lab:idea 라벨(저장소 주인만) → Fable이 검토 댓글. 자동 아이디어(lab:auto)는 '시험할 만함'이면 바로 lab:approve.
 # 2) lab:approve 라벨 → Fable이 오케스트레이터 계획 Issue([plan] 실험: …)를 씀 → plan-review → 엔진이 구현.
 # 3) 매주 월요일(LAB_AUTO=on일 때만) Fable이 새 아이디어 2개를 lab:idea + lab:auto Issue로 낸다.
-# 모델·실행 여부: 상황판 스위치(허브 엔진 gate.mjs — 일시정지·시간대·Fable/Opus OFF 대체). 건너뛰면 Issue에 알림(다시 켠 뒤 라벨을 다시 붙이면 재시도). 월 계획 수 상한 LAB_MONTHLY_PLANS(기본 10).
+# 모델·실행 여부: 상황판 스위치와 주간 잠금(새 엔진 `run: allow` — 전체 멈춤, 꺼 둔 모델은 다음 모델로). 건너뛰면 Issue에 알림(다시 켠 뒤 라벨을 다시 붙이면 재시도). 월 계획 수 상한 LAB_MONTHLY_PLANS(기본 10).
 run-name: "lab-idea ${{ github.event.label.name || 'auto' }} #${{ github.event.issue.number }}"
 on:
   issues:
@@ -28,17 +28,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
-      - name: 상황판 스위치 확인 (허브 엔진 gate.mjs)
+      - name: AI를 불러도 되는지, 어느 모델로 할지 (상황판 스위치와 주간 잠금)
         id: gate
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: fable }
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          READ_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: node "$RUNNER_TEMP/orch/gate.mjs" fable
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
       - name: 스위치 때문에 건너뜀 알림
         if: steps.gate.outputs.run != 'true'
         env:
@@ -86,19 +85,10 @@ jobs:
             --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
       - name: AI 사용량 기록 (lab-idea-review)
-        id: tokens
         if: always() && steps.gate.outputs.run == 'true'
         continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-idea-review "$RUNNER_TEMP/claude-execution-output.json"
-      - name: AI 사용량 올리기
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: lab-idea-review }
       - name: Post review
         if: steps.gate.outputs.run == 'true'
         env:
@@ -126,17 +116,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
-      - name: 상황판 스위치 확인 (허브 엔진 gate.mjs)
+      - name: AI를 불러도 되는지, 어느 모델로 할지 (상황판 스위치와 주간 잠금)
         id: gate
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: fable }
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          READ_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: node "$RUNNER_TEMP/orch/gate.mjs" fable
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
       - name: 스위치 때문에 건너뜀 알림
         if: steps.gate.outputs.run != 'true'
         env:
@@ -183,19 +172,10 @@ jobs:
             --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
       - name: AI 사용량 기록 (lab-idea-plan)
-        id: tokens
         if: always() && steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
         continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-idea-plan "$RUNNER_TEMP/claude-execution-output.json"
-      - name: AI 사용량 올리기
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: lab-idea-plan }
       - name: Open plan Issue (owner token)
         if: steps.gate.outputs.run == 'true' && steps.ctx.outputs.skip == 'false'
         env:
@@ -221,17 +201,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
-      - name: 상황판 스위치 확인 (허브 엔진 gate.mjs)
+      - name: AI를 불러도 되는지, 어느 모델로 할지 (상황판 스위치와 주간 잠금)
         id: gate
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: fable }
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          READ_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: node "$RUNNER_TEMP/orch/gate.mjs" fable
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
       - name: Context
         id: ctx
         if: steps.gate.outputs.run == 'true'
@@ -260,19 +239,10 @@ jobs:
             --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
       - name: AI 사용량 기록 (lab-idea-auto)
-        id: tokens
         if: always() && steps.gate.outputs.run == 'true'
         continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-idea-auto "$RUNNER_TEMP/claude-execution-output.json"
-      - name: AI 사용량 올리기
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: lab-idea-auto }
       - name: Open idea Issues (owner token → review runs)
         if: steps.gate.outputs.run == 'true'
         env:
