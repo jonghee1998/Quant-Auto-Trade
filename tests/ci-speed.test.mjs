@@ -32,9 +32,8 @@ test('CI의 Python 준비 단계는 모두 pip 캐시를 쓴다', () => {
   }
 });
 
-// 2026-12-18 (엔진 2.102.0): 화면·문서만 바꾼 스텝의 파이썬 테스트는 pytest만 설치해 돌린다(전체 설치 45~50초 절약).
-// 대신 데이터를 건드린 스텝(full)은 여전히 전체 설치 뒤 전체 테스트를 돌려야 한다 — 그게 약해지지 않게 지킨다.
-// 2026-12-22: 작업을 checks(타입·node·고른 파이썬·빌드) / pytest(전체 파이썬 나눔) / test(필수 검사 이름, 둘을 모음)로 나눴다.
+// 2026-12-26: 바뀐 파일을 보고 테스트를 고르던 길을 없앴다. 언제나 전체를 돈다.
+// 2026-12-22: 작업을 checks(타입·node·빌드) / pytest(전체 파이썬 나눔) / test(필수 검사 이름, 둘을 모음)로 나눴다.
 const jobOf = (name) => { const yml = read('.github/workflows/ci.yml'); const m = new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [a-z][a-z-]*:\\n|$)`).exec(yml); assert.ok(m, `${name} 작업이 있어야 한다`); return m[1]; };
 const testJob = () => stepsOf(jobOf('checks'));
 const shardJob = () => stepsOf(jobOf('pytest'));
@@ -55,7 +54,6 @@ test('전체 파이썬 테스트는 pytest 작업 6개로 나눠 돌고, 모두 
   // 2026-12-23: 갈래 안 분배는 worksteal — 기본 load로 돌아가면 무거운 테스트가 한 작업자에 줄 선다(가장 늦은 갈래 평균 238초 대 154초).
   assert.match(args, /\s--dist worksteal\b/, '갈래 안 분배는 worksteal');
   assert.equal(/PYTEST_SHARD: \$\{\{ matrix\.shard \}\}\/(\d+)/.exec(step)?.[1], String(shards.length));
-  assert.equal(cond(step), "steps.need.outputs.full != 'false'");
 });
 
 test('CI의 전체 파이썬 테스트는 수학 라이브러리 스레드를 1개로 둔다(병렬 작업끼리 CPU 다툼 방지)', () => {
@@ -63,13 +61,13 @@ test('CI의 전체 파이썬 테스트는 수학 라이브러리 스레드를 1�
   for (const k of ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS']) assert.match(step, new RegExp(`\\n\\s+${k}:\\s*'?1'?\\b`));
 });
 
-test('전체 테스트 길: requirements 전체 설치가 전체 파이썬 테스트보다 먼저, 같은 조건(full)으로 돈다', () => {
+test('파이썬 테스트를 고르거나 건너뛰는 조건이 없다', () => assert.deepEqual([...shardJob(), ...testJob()].filter((x) => cond(x)), []));
+
+test('전체 테스트 길: requirements 전체 설치가 전체 파이썬 테스트보다 먼저 돈다', () => {
   const steps = shardJob();
   const iInstall = steps.findIndex((s) => /pip install (-q )?-r requirements\.txt\s*$/m.test(s));
   const iTest = steps.findIndex((s) => /run: python3 -m pytest/.test(s));
   assert.ok(iInstall >= 0 && iTest > iInstall, '전체 설치가 테스트보다 앞서야 한다');
-  assert.equal(cond(steps[iInstall]), "steps.need.outputs.full != 'false'");
-  assert.equal(cond(steps.find((s) => /uses: actions\/setup-python/.test(s))), "steps.need.outputs.full != 'false'");
 });
 
 test('2026-12-23 전체 테스트 길: 엔진이 보관한 가상 환경(~/.orch-venv)을 설치 앞에서 꺼내 쓰고(같은 열쇠), 없거나 못 꺼내도 설치로 계속, 여기서는 보관하지 않음', () => {
@@ -80,11 +78,9 @@ test('2026-12-23 전체 테스트 길: 엔진이 보관한 가상 환경(~/.orch
   assert.ok(iRestore >= 0 && iRestore < iInstall && iInstall < iTest, '꺼내기 → 설치 → 테스트 순서');
   const restore = steps[iRestore];
   assert.match(restore, /continue-on-error: true/, '못 꺼내도 설치로 계속');
-  assert.equal(cond(restore), "steps.need.outputs.full != 'false'");
   assert.match(restore, /path: ~\/\.orch-venv/);
-  // 허브 엔진 engine-claude-work.yml(2.109.0)이 보관하는 열쇠와 글자까지 같아야 꺼내진다
-  assert.match(restore, /key: orch-venv-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-py\$\{\{ steps\.py\.outputs\.python-version \}\}-\$\{\{ hashFiles\('requirements\.txt'\) \}\}/);
-  assert.ok(steps.some((s) => /uses: actions\/setup-python/.test(s) && /\n\s+id: py\b/.test(s)), 'setup-python에 id: py(열쇠의 파이썬 판)');
+  // 허브 엔진 next.yml의 만들기 자리가 보관하는 열쇠와 글자까지 같아야 꺼내진다
+  assert.match(restore, /key: orch-next-venv-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('\.python-version', 'requirements\.txt'\) \}\}/);
   const install = steps[iInstall];
   assert.match(install, /\[ -x ~\/\.orch-venv\/bin\/python \] \|\| python -m venv ~\/\.orch-venv/, '없으면 새로 만듦');
   assert.match(install, /~\/\.orch-venv\/bin\/python -m pip install -q -r requirements\.txt/, '있어도 requirements를 다시 맞춤');
@@ -106,20 +102,4 @@ test('checks 작업은 node 테스트·타입·빌드를 늘 돈다', () => {
   const job = jobOf('checks');
   for (const r of [/run: npm run typecheck/, /run: npm run test:node\s*$/m, /run: npm run build/]) assert.match(job, r);
   assert.doesNotMatch(job, /run: npm test\s*$/m, '전체 파이썬 테스트는 pytest 작업에서만(두 번 돌지 않게)');
-});
-
-test('checks의 파이썬 준비(setup-python)는 고른 파이썬 테스트가 있을 때만 돈다', () => {
-  const step = testJob().find((s) => /^\s*uses: actions\/setup-python/m.test(s));
-  assert.match(step, /if: steps\.need\.outputs\.full == 'false' && steps\.need\.outputs\.tests != ''/);
-});
-
-test('고른 테스트 길: light-pytest로 돌리고, 옛 엔진이면 전체 설치 뒤 돌린다', () => {
-  const step = testJob().find((s) => /outputs\.tests/.test(s) && /pytest|light-pytest/.test(s) && !/setup-python/.test(s));
-  assert.ok(step, '고른 파이썬 테스트 단계가 있어야 한다');
-  assert.match(step, /if: steps\.need\.outputs\.full == 'false' && steps\.need\.outputs\.tests != ''/);
-  assert.match(step, /TESTS: \$\{\{ steps\.need\.outputs\.tests \}\}/);
-  assert.match(step, /node "\$RUNNER_TEMP\/orch\/light-pytest\.mjs"; exit \$\?/);
-  const after = step.slice(step.indexOf('light-pytest.mjs"; exit'));
-  assert.ok(after.indexOf('pip install -r requirements.txt') < after.indexOf('pytest -q $TESTS'), '옛 엔진 길은 전체 설치가 먼저');
-  assert.match(after, /pytest -q \$TESTS/);
 });
