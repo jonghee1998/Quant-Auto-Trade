@@ -1,5 +1,7 @@
 # 오케스트레이터 운영 매뉴얼
 
+> **새 엔진(2026-12-26부터)**: 일은 카드(Issue)에 `orch:go`를 붙이면 새 엔진이 합니다. 화면이 바뀌면 사진을 보고 `orch:screen-ok`를 붙일 때까지 기다리고, 멈추기는 `orch:human`, 그만두기는 `orch:cancel`입니다. 돈·주문·데이터 삭제 일은 옛 엔진에 맡깁니다: 옛 워크플로 파일은 남겨 두고 Actions에서 꺼 두었으니, 그 일을 할 때만 `orch.yml`을 끄고 옛것을 켭니다. 아래 글은 옛 엔진 설명입니다.
+
 이 저장소는 [ai-orchestrator](https://github.com/jonghee1998/ai-orchestrator) 엔진을 그대로 씁니다. 운영 방법(계획 Issue, `orch:go`, ON/OFF, 승인, 멈췄을 때)은 원본 매뉴얼을 따릅니다: https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md
 
 이 저장소만의 차이: 공개 저장소라 실데이터·비밀값 금지(CLAUDE.md), CI에 개인정보 검사(허브 엔진 `pii-scan`), Python 패키지(`requirements.txt`)를 구현·검수·CI 환경이 설치합니다. CI는 pip 내려받기를 캐시하고(`setup-python` `cache: pip`), `npm test`의 pytest는 CPU 수만큼 나눠 돌립니다(`-n auto`, `pytest-xdist` — 2026-12-12, 내 컴퓨터 4코어 기준 11분 52초 → 3분 42초, 테스트 수 그대로). 화면·문서만 바꿔 데이터 테스트를 건너뛰는 PR에서, 그 파일을 글자로 읽는 파이썬 테스트만 돌릴 때는 `requirements.txt` 전체 대신 pytest만 설치해 돌리고(허브 엔진 `light-pytest.mjs`, 2.102.0 — 설치 45~50초 → 1초), 패키지가 없어 못 돈 흔적(ModuleNotFoundError·importorskip 건너뜀)이 있으면 그때 전체를 설치해 다시 돌립니다. 데이터를 건드린 PR은 전처럼 전체 설치 뒤 파이썬 테스트 전체를 도는데, 2026-12-22부터 CI는 이를 `pytest` 작업 6개(2026-12-23부터, 처음엔 3개)로 나눠 동시에 돌립니다(`PYTEST_SHARD=1/6…6/6`, `tests/conftest.py`가 모든 테스트를 이름 순으로 세워 k번째를 k % 6 몫에 줌 — 모두 합치면 빠짐·겹침 없이 전체, `tests/test_shard.py`). 타입·node 테스트·고른 파이썬 테스트·빌드는 `checks` 작업, 필수 검사 이름 `test`는 둘이 모두 통과해야 통과하는 모음 작업이 맡습니다(저장소 필수 검사 목록은 그대로). 로컬 `npm test`는 전처럼 전체를 한 번에 돕니다. 지킴이: `tests/ci-speed.test.mjs`. 사용량 측정·아이디어함은 ai-orchestrator에서만 합니다.
