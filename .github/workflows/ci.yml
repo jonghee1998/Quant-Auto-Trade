@@ -106,6 +106,8 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
         run: node "$ORCH/secrets.mjs" "$BASE"
+      # 구조 그림(docs/figure-source.json)에 코드의 규칙이 빠짐없이 설명됐는지, docs/figure.json이 지금 코드와 같은지
+      - run: node "$ORCH/explain.mjs"
 
   # 결과 화면 테스트(scripts/screens/run.mjs).
   # 가짜 데이터만 쓰므로 비밀값이 필요 없다.
