@@ -1,0 +1,554 @@
+{
+  "schema": 1,
+  "repo": "jonghee1998/Quant-Auto-Trade",
+  "pr": 0,
+  "sha": "d35d35686c49b8dd0f4853c299aa0a4693a4bcef",
+  "dir": "main/d35d356",
+  "runId": "51758760324",
+  "publishedAt": "2026-12-25T08:59:23.658Z",
+  "files": [
+    {
+      "name": "admin-webkit-390.png",
+      "path": "main/d35d356/admin-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "admin",
+      "bytes": 7237
+    },
+    {
+      "name": "data-webkit-390.png",
+      "path": "main/d35d356/data-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "data",
+      "bytes": 15915
+    },
+    {
+      "name": "home-webkit-390.png",
+      "path": "main/d35d356/home-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "home",
+      "bytes": 22801
+    },
+    {
+      "name": "indicator-screens-sample-webkit-390.png",
+      "path": "main/d35d356/indicator-screens-sample-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "indicator-screens-sample",
+      "bytes": 23903
+    },
+    {
+      "name": "invest-webkit-390.png",
+      "path": "main/d35d356/invest-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "invest",
+      "bytes": 134397
+    },
+    {
+      "name": "lab-archive-webkit-390.png",
+      "path": "main/d35d356/lab-archive-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "lab-archive",
+      "bytes": 435651
+    },
+    {
+      "name": "lab-webkit-390.png",
+      "path": "main/d35d356/lab-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "lab",
+      "bytes": 297157
+    },
+    {
+      "name": "login-webkit-390.png",
+      "path": "main/d35d356/login-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "login",
+      "bytes": 16725
+    },
+    {
+      "name": "me-webkit-390.png",
+      "path": "main/d35d356/me-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "me",
+      "bytes": 27092
+    },
+    {
+      "name": "news-screens-sample-webkit-390.png",
+      "path": "main/d35d356/news-screens-sample-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "news-screens-sample",
+      "bytes": 14207
+    },
+    {
+      "name": "recover-webkit-390.png",
+      "path": "main/d35d356/recover-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "recover",
+      "bytes": 32816
+    },
+    {
+      "name": "signup-webkit-390.png",
+      "path": "main/d35d356/signup-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "signup",
+      "bytes": 27079
+    },
+    {
+      "name": "stock-005930-webkit-390.png",
+      "path": "main/d35d356/stock-005930-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "stock-005930",
+      "bytes": 23742
+    },
+    {
+      "name": "terms-webkit-390.png",
+      "path": "main/d35d356/terms-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "terms",
+      "bytes": 70095
+    },
+    {
+      "name": "trend-webkit-390.png",
+      "path": "main/d35d356/trend-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "trend",
+      "bytes": 35824
+    },
+    {
+      "name": "admin-webkit-360.png",
+      "path": "main/d35d356/admin-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "admin",
+      "bytes": 7451
+    },
+    {
+      "name": "data-webkit-360.png",
+      "path": "main/d35d356/data-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "data",
+      "bytes": 15976
+    },
+    {
+      "name": "home-webkit-360.png",
+      "path": "main/d35d356/home-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "home",
+      "bytes": 22631
+    },
+    {
+      "name": "indicator-screens-sample-webkit-360.png",
+      "path": "main/d35d356/indicator-screens-sample-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "indicator-screens-sample",
+      "bytes": 23882
+    },
+    {
+      "name": "invest-webkit-360.png",
+      "path": "main/d35d356/invest-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "invest",
+      "bytes": 129260
+    },
+    {
+      "name": "lab-archive-webkit-360.png",
+      "path": "main/d35d356/lab-archive-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "lab-archive",
+      "bytes": 434148
+    },
+    {
+      "name": "lab-webkit-360.png",
+      "path": "main/d35d356/lab-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "lab",
+      "bytes": 292972
+    },
+    {
+      "name": "login-webkit-360.png",
+      "path": "main/d35d356/login-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "login",
+      "bytes": 16813
+    },
+    {
+      "name": "me-webkit-360.png",
+      "path": "main/d35d356/me-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "me",
+      "bytes": 26628
+    },
+    {
+      "name": "news-screens-sample-webkit-360.png",
+      "path": "main/d35d356/news-screens-sample-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "news-screens-sample",
+      "bytes": 14240
+    },
+    {
+      "name": "recover-webkit-360.png",
+      "path": "main/d35d356/recover-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "recover",
+      "bytes": 32704
+    },
+    {
+      "name": "signup-webkit-360.png",
+      "path": "main/d35d356/signup-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "signup",
+      "bytes": 27160
+    },
+    {
+      "name": "stock-005930-webkit-360.png",
+      "path": "main/d35d356/stock-005930-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "stock-005930",
+      "bytes": 23679
+    },
+    {
+      "name": "terms-webkit-360.png",
+      "path": "main/d35d356/terms-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "terms",
+      "bytes": 69646
+    },
+    {
+      "name": "trend-webkit-360.png",
+      "path": "main/d35d356/trend-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "trend",
+      "bytes": 35884
+    },
+    {
+      "name": "admin-390.png",
+      "path": "main/d35d356/admin-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "admin",
+      "bytes": 6138
+    },
+    {
+      "name": "data-390.png",
+      "path": "main/d35d356/data-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "data",
+      "bytes": 12309
+    },
+    {
+      "name": "home-390.png",
+      "path": "main/d35d356/home-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "home",
+      "bytes": 18180
+    },
+    {
+      "name": "indicator-screens-sample-390.png",
+      "path": "main/d35d356/indicator-screens-sample-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "indicator-screens-sample",
+      "bytes": 18879
+    },
+    {
+      "name": "invest-390.png",
+      "path": "main/d35d356/invest-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "invest",
+      "bytes": 91065
+    },
+    {
+      "name": "lab-390.png",
+      "path": "main/d35d356/lab-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "lab",
+      "bytes": 208057
+    },
+    {
+      "name": "lab-archive-390.png",
+      "path": "main/d35d356/lab-archive-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "lab-archive",
+      "bytes": 291186
+    },
+    {
+      "name": "login-390.png",
+      "path": "main/d35d356/login-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "login",
+      "bytes": 12933
+    },
+    {
+      "name": "me-390.png",
+      "path": "main/d35d356/me-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "me",
+      "bytes": 21086
+    },
+    {
+      "name": "news-screens-sample-390.png",
+      "path": "main/d35d356/news-screens-sample-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "news-screens-sample",
+      "bytes": 11089
+    },
+    {
+      "name": "recover-390.png",
+      "path": "main/d35d356/recover-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "recover",
+      "bytes": 24068
+    },
+    {
+      "name": "signup-390.png",
+      "path": "main/d35d356/signup-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "signup",
+      "bytes": 20882
+    },
+    {
+      "name": "stock-005930-390.png",
+      "path": "main/d35d356/stock-005930-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "stock-005930",
+      "bytes": 18685
+    },
+    {
+      "name": "terms-390.png",
+      "path": "main/d35d356/terms-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "terms",
+      "bytes": 46105
+    },
+    {
+      "name": "trend-390.png",
+      "path": "main/d35d356/trend-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "trend",
+      "bytes": 27356
+    }
+  ],
+  "skipped": [],
+  "shots": [
+    {
+      "name": "admin-390.png",
+      "pixels": "44fdc8ae07580408223d8f96d1c66684ed36a2487e5c7473957b4213d0e81ad6"
+    },
+    {
+      "name": "admin-webkit-360.png",
+      "pixels": "060acd17a7694bc9e2d77d58b36cfdbf8a6f72a96b11757f11811e1671e1361d"
+    },
+    {
+      "name": "admin-webkit-390.png",
+      "pixels": "95eb2640bcb30ba4cdbb9171c69893d8dfcaef3f70a114a86ecc6b5119c49759"
+    },
+    {
+      "name": "data-390.png",
+      "pixels": "327b5ee7305b73a914bcde942ac398e234cb217021f7fd7217276b62cc97d8a0"
+    },
+    {
+      "name": "data-webkit-360.png",
+      "pixels": "9741397c181a948f1e51b2315ca3e1e6d71b1d75863cf4cdd2d53f03e404a949"
+    },
+    {
+      "name": "data-webkit-390.png",
+      "pixels": "087707a41ed046834d74f3a1f0f666196a76a8283c205e4c74080ce244f799dc"
+    },
+    {
+      "name": "home-390.png",
+      "pixels": "70a4da0c58c2ff08d4605165d4023b87f6b1bb6aa45c837cf592456d7b77f8e0"
+    },
+    {
+      "name": "home-webkit-360.png",
+      "pixels": "8bdbf7a525adb234252b171883f13dc7b491c3370f2294f6715992b33dbc8403"
+    },
+    {
+      "name": "home-webkit-390.png",
+      "pixels": "0e03002983def0b255b98b9d1d1d40a418f4b851cde49b055bc58bcdcc89e0b4"
+    },
+    {
+      "name": "indicator-screens-sample-390.png",
+      "pixels": "ee83c4ac91069c013e1771ce3a67e24433464977d3a7927af2a4be9546d128da"
+    },
+    {
+      "name": "indicator-screens-sample-webkit-360.png",
+      "pixels": "649cf40c3ac936f648b9bf03af82afbcc26eb94794bda12cccea3bee0061ec26"
+    },
+    {
+      "name": "indicator-screens-sample-webkit-390.png",
+      "pixels": "65bf60ad91e55e31a4145f6496e3874fef3880d0afc51646613de860a687ae75"
+    },
+    {
+      "name": "invest-390.png",
+      "pixels": "c2c5fb97b642e10f4047d7e1a9ff6ae998182a6693525923fd0b05007c44f2f6"
+    },
+    {
+      "name": "invest-webkit-360.png",
+      "pixels": "777ea60fd2d15506d307bbd35711bfb7350090f5dc20e96cdefe668246c5f8da"
+    },
+    {
+      "name": "invest-webkit-390.png",
+      "pixels": "8a3c84daa8845d220225279d2511e528200e8620d07ea054e2a085e58d761ace"
+    },
+    {
+      "name": "lab-390.png",
+      "pixels": "e6df20cd4bfc31bc3316b35a1096880112e05e7fcc83a4f187a810064588dfe1"
+    },
+    {
+      "name": "lab-archive-390.png",
+      "pixels": "8ecf698f4767855943e8c63dcf071b9e948e68cc83174eec98db0143c96b5ba7"
+    },
+    {
+      "name": "lab-archive-webkit-360.png",
+      "pixels": "d328729a34a0919c9f7c0fcbfb23036f0b7431bace58d5935f3cc6262b946aeb"
+    },
+    {
+      "name": "lab-archive-webkit-390.png",
+      "pixels": "18fb2dc9658aea9c9bbe4b1b7789bc7f04753900381c27589d22d03215f7a275"
+    },
+    {
+      "name": "lab-webkit-360.png",
+      "pixels": "9c43d638f15a2dd56df5557bcd87852ffb7f9d7fabf736d9da0d32bec55a7724"
+    },
+    {
+      "name": "lab-webkit-390.png",
+      "pixels": "5e1bf9f7008883c415875911175794a5cac34a70a19f1bf38ea7c27a23261329"
+    },
+    {
+      "name": "login-390.png",
+      "pixels": "8f810e4bb5dfddf95d4c104c6c7e037d93513f103bec8b3945c82a32e6a9dea9"
+    },
+    {
+      "name": "login-webkit-360.png",
+      "pixels": "b8e2a3f28e976e7445363418b5a5bf7046a04f249a8b10d2604d123f7eb8b5fd"
+    },
+    {
+      "name": "login-webkit-390.png",
+      "pixels": "2ebce7c397ee7d1ac5221297699ccecc86dbbef50c1e917e35258ac9b07a3cb0"
+    },
+    {
+      "name": "me-390.png",
+      "pixels": "4646f831c0ec395d56b4130a467f68d4a2cff49e219f42b990596ab8a37cb585"
+    },
+    {
+      "name": "me-webkit-360.png",
+      "pixels": "fe325151a8d212bf485886acbafe4b3b228c3c6c522b9f12fe81efd8a71f7cb0"
+    },
+    {
+      "name": "me-webkit-390.png",
+      "pixels": "62648a3fecc674b0eef543a3eb29f6b5f7488de00506d65c0722195bd58e0808"
+    },
+    {
+      "name": "news-screens-sample-390.png",
+      "pixels": "fcd3faeb03fc399f9f30ff8d1940a8da28da4fed5cf3fa3176d4415c5ae639f2"
+    },
+    {
+      "name": "news-screens-sample-webkit-360.png",
+      "pixels": "96a427dc64bb5617deb5a9c845b3a296e7fc25d68f016174dc9e740155698752"
+    },
+    {
+      "name": "news-screens-sample-webkit-390.png",
+      "pixels": "c6e336af62a5c034e409e80f3fab0b615bf746b2ba70b4999af100db6da189ed"
+    },
+    {
+      "name": "recover-390.png",
+      "pixels": "4836d4334fa39c3c479da5998b8e2a20f92288fdd7646b6e65f6cdc402a20269"
+    },
+    {
+      "name": "recover-webkit-360.png",
+      "pixels": "336c5b9f7bd37ac26f17a60fd6c4cf90d0df313bdfa9861e4ef38ee966e0e429"
+    },
+    {
+      "name": "recover-webkit-390.png",
+      "pixels": "05318b6c90fd1f3db0429cd77a473c93ed3725384269092398b8cd30a41016ac"
+    },
+    {
+      "name": "signup-390.png",
+      "pixels": "bb66408c9da3f3addcc6376398cd43d60ece8e3ddc50852bccc428b7b45f5677"
+    },
+    {
+      "name": "signup-webkit-360.png",
+      "pixels": "f324d9ad36ecf4c86b8de9303fd65047bbaf762062a8207550f7e9e162161a8a"
+    },
+    {
+      "name": "signup-webkit-390.png",
+      "pixels": "5c4e69fa02ac83073cb0cad1da5bf6c474edd0684c0e7817c2f1b3b744f29e02"
+    },
+    {
+      "name": "stock-005930-390.png",
+      "pixels": "f15882282a8df9df7c884edd4a7f774e6a7030015d4fde133d2a1dcef5590109"
+    },
+    {
+      "name": "stock-005930-webkit-360.png",
+      "pixels": "3352a6f603fac72514fc5864a0fc5f54827827b077f01a580af05f0d29e553b2"
+    },
+    {
+      "name": "stock-005930-webkit-390.png",
+      "pixels": "3349f5c5ee9cf2110a7c546b3517a96c8d41bea202b916cf910a4f02b3c5ca40"
+    },
+    {
+      "name": "terms-390.png",
+      "pixels": "c7fd8b9112f52cd3bd0b7f7fccafd16a5533057212e8def78d8fcc9b0805f027"
+    },
+    {
+      "name": "terms-webkit-360.png",
+      "pixels": "5695cf0056f534eafa59f7af1d4ea709fa120c574b01b0653eab6b15d5acae3e"
+    },
+    {
+      "name": "terms-webkit-390.png",
+      "pixels": "16fc9d99ef9cf41effc0d7fb3cc9ccbbf4f02d47eaca0fd7df429f4b7c030b7d"
+    },
+    {
+      "name": "trend-390.png",
+      "pixels": "2f073fb41aacafcbbd96111d4324ce9d7f2b8ad73980348696a6b362cd8c452c"
+    },
+    {
+      "name": "trend-webkit-360.png",
+      "pixels": "29f640e25bf949c4e9e874d4878acf2f3736323eee6accda13fae571b7cee735"
+    },
+    {
+      "name": "trend-webkit-390.png",
+      "pixels": "91680379e64d5a02a50d2b527746722e286b691f59559dfb2d99a306a919d2c1"
+    }
+  ]
+}
