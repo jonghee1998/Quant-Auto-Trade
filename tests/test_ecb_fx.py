@@ -262,7 +262,7 @@ def test_detail_links_and_price_like():
 
 
 def test_summary_line_empty_wording():
-    assert SN.summary_line([]) == "아직 들어온 값이 없어요."
+    assert SN.summary_line([]) == "아직 들어온 값 없음."
 
 
 # --- 6. 실험·예측·한국 코드는 그대로 ---------------------------------------------------------

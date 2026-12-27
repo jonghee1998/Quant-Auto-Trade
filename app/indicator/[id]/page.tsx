@@ -66,14 +66,14 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
   const [whyFirst, ...whyRest] = why ? sentences(why.text) : [];
   const qd: unknown = d.ai.quoteDates;
   const written = qd && typeof qd === 'object' && !Array.isArray(qd) ? (qd as Record<string, unknown>)[id] : undefined;
-  const title = q ? quoteWords(state, { date: q.date, asOf: d.asOf, hasWhy: !!why, written, nowMs }) : null;
+  const title = q ? quoteWords({ date: q.date, asOf: d.asOf, hasWhy: !!why, written, nowMs }) : null;
   const chartDates = det ? sparkPoints(det.chart).map((p) => p[0]) : [];
   const ev = det?.group && det.events?.some((e) => e.show) && chartDates.length ? await getEvents(det.group, chartDates[0]) : { rows: [], older: [] };
   const marks = det ? buildMarks(chartDates, det.events, ev.rows) : [];
   return (
     <main className="page">
       <Back href="/" label="시장" />
-      {d.sample || !q ? <Connecting reason={d.sample ? d.sampleReason : '아직 없는 지표예요'} /> : <div style={{ padding: '0 16px' }}>
+      {d.sample || !q ? <Connecting reason={d.sample ? d.sampleReason : '아직 없는 지표'} /> : <div style={{ padding: '0 16px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h1 style={{ margin: 0, fontSize: 22 }}>{q.name}</h1>
           <Star id={`Q:${q.id}`} />
@@ -124,7 +124,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
             <div><div className="sub">최저</div><div className="b">{num(lv.min10, dg)}</div></div>
           </div>
         </EventFlow>
-      ) : <Connecting reason="1년 흐름·통계는 다음 수집 뒤 채워져요" />)}
+      ) : <Connecting reason="1년 흐름·통계는 다음 수집 뒤 표시" />)}
       {det && ((det.specific?.length ?? 0) > 0 || (det.related?.length ?? 0) > 0) && (
         <section className="card">
           <h2>함께 보는 지표</h2>

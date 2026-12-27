@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readdirSync } from 'node:fs';
-import { STALE_WEEKDAYS, briefState, briefWords, changeNote, dayText, dayWord, dotColor, quoteDay, quoteWords, staleNote, withDay } from '../lib/briefAge.ts';
+import { STALE_WEEKDAYS, briefState, briefWords, changeNote, gapNotes, dayText, dayWord, dotColor, quoteDay, quoteWords, staleNote, withDay } from '../lib/briefAge.ts';
 
 const at = (iso) => Date.parse(iso);
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
@@ -60,10 +60,9 @@ test('briefState: 같은 입력은 되풀이해도 같다', () => {
 test('staleNote·dotColor·briefWords', () => {
   assert.equal(staleNote('ok', '2030-01-11'), null);
   const s = staleNote('stale', '2030-01-11');
-  assert.ok(s.includes('2030-01-11') && s.includes('미국 시세'));
-  assert.ok(!s.includes('새 데이터가 들어오지 않') && !s.includes('그날 기준'));
+  assert.equal(s, '미국 시세 1월 11일 이후 멈춤. 아래 값과 글은 최신 아닐 수 있음');
   const u = staleNote('unknown', '—');
-  assert.ok(u.includes('확인하지 못했어요') && !u.includes('—'));
+  assert.equal(u, '데이터 기준일 모름. 아래 값은 최신 아닐 수 있음');
 
   for (const st of ['ok', 'stale', 'unknown']) assert.equal(dotColor(true, st), 'var(--edge)');
   assert.equal(dotColor(false, 'ok'), 'var(--ok)');
@@ -77,22 +76,17 @@ const KST_0000 = at('2030-01-11T00:00:00+09:00');
 const D = '2030-01-10';
 
 test('briefWords: 한국 자정 경계', () => {
-  assert.deepEqual(briefWords('ok', D, KST_2359), { brief: '오늘의 브리핑', change: '값 아래는 오늘 변화.', news: '최근 뉴스', up: '오늘 왜 올랐나', down: '오늘 왜 내렸나', flat: '오늘 왜 움직였나' });
-  assert.deepEqual(briefWords('ok', D, KST_0000), { brief: '1월 10일 브리핑', change: '값 아래는 1월 10일 변화.', news: '최근 뉴스', up: '1월 10일 왜 올랐나', down: '1월 10일 왜 내렸나', flat: '1월 10일 왜 움직였나' });
+  assert.deepEqual(briefWords(D, KST_2359), { brief: '오늘의 브리핑', change: '값 아래는 오늘 변화.', news: '최근 뉴스', up: '오늘 왜 올랐나', down: '오늘 왜 내렸나', flat: '오늘 왜 움직였나' });
+  assert.deepEqual(briefWords(D, KST_0000), { brief: '1월 10일 브리핑', change: '값 아래는 1월 10일 변화.', news: '최근 뉴스', up: '1월 10일 왜 올랐나', down: '1월 10일 왜 내렸나', flat: '1월 10일 왜 움직였나' });
   // UTC로는 둘 다 같은 날(1월 10일 14:59 / 15:00)
   assert.equal(new Date(KST_2359).toISOString().slice(0, 10), new Date(KST_0000).toISOString().slice(0, 10));
 });
 
-test('briefWords: stale·unknown은 지금 글이고 오늘이 없다', () => {
-  const old = { brief: '마지막 브리핑', change: '값 아래는 마지막 날 변화.', news: '마지막 뉴스', up: '마지막 날 왜 올랐나', down: '마지막 날 왜 내렸나', flat: '마지막 날 왜 움직였나' };
-  for (const st of ['stale', 'unknown']) for (const now of [KST_2359, KST_0000]) {
-    const w = briefWords(st, D, now);
-    assert.equal(Object.keys(w).length, 6);
-    assert.deepEqual(w, old);
-    for (const v of Object.values(w)) assert.ok(!v.includes('오늘'), v);
-  }
-  assert.deepEqual(briefWords('ok', '—', KST_2359), old); // 기준일을 모르면 지금 글
-  assert.deepEqual(briefWords('ok', null, KST_2359), old);
+test('briefWords: 날짜를 알면 멈춤과 상관없이 날짜, 모를 때만 날짜 모름', () => {
+  assert.deepEqual(briefWords('2030-01-04', KST_2359), { brief: '1월 4일 브리핑', change: '값 아래는 1월 4일 변화.', news: '최근 뉴스', up: '1월 4일 왜 올랐나', down: '1월 4일 왜 내렸나', flat: '1월 4일 왜 움직였나' });
+  const unknown = { brief: '브리핑 (날짜 모름)', change: '값 아래 변화의 날짜 모름.', news: '최근 뉴스', up: '왜 올랐나 (날짜 모름)', down: '왜 내렸나 (날짜 모름)', flat: '왜 움직였나 (날짜 모름)' };
+  for (const bad of ['—', null, undefined, '2030-02-30']) assert.deepEqual(briefWords(bad, KST_2359), unknown, String(bad));
+  for (const w of [...Object.values(briefWords('2030-01-04', KST_2359)), ...Object.values(unknown)]) assert.ok(!w.includes('마지막'), w);
 });
 
 test('dayWord: 날짜가 아니면 null', () => {
@@ -103,7 +97,7 @@ test('dayWord: 이상한 nowMs는 오늘이 아니다', () => {
   for (const n of [NaN, Infinity, -Infinity, 1e300, -1e300, undefined, null, '2030-01-10', '글자', {}]) {
     assert.equal(dayWord(D, n), '1월 10일', String(n));
     assert.ok(!briefWords('ok', D, n).brief.includes('오늘'), String(n));
-    assert.ok(!quoteWords('ok', { date: D, asOf: D, hasWhy: false, written: undefined, nowMs: n }).up.includes('오늘'), String(n));
+    assert.ok(!quoteWords({ date: D, asOf: D, hasWhy: false, written: undefined, nowMs: n }).up.includes('오늘'), String(n));
   }
 });
 
@@ -144,7 +138,7 @@ test('화면 원문: 네 화면이 멈춤 안내를 쓴다', () => {
   const stock = read('app/stock/[code]/page.tsx');
   assert.ok(!stock.includes('오늘은 AI 해석이 없어요'));
   assert.equal(stock.split('\n').filter((l) => l.includes('AI 해석이 없어요. 트렌드 TOP 15')).length, 1);
-  assert.ok(home.includes('briefWords(state, d.asOf, nowMs)'));
+  assert.ok(home.includes('briefWords(d.asOf, nowMs)'));
   assert.ok(ind.includes('written, nowMs'));
   assert.ok(ind.includes('sourceLine(id, q?.source)'));
 });
@@ -181,22 +175,23 @@ test('withDay: 날짜 붙이기', () => {
 test('changeNote: unknown·other 섞임', () => {
   const N = KST_2359;
   const same = '값 아래는 오늘 변화.';
-  assert.equal(changeNote('ok', ['same', 'same'], D, N), same);
-  assert.equal(changeNote('ok', ['same', 'other'], D, N), `${same} 날짜가 적힌 지표는 그날 변화예요.`);
-  assert.equal(changeNote('ok', ['same', 'unknown'], D, N), '값 아래는 마지막 날 변화.');
-  assert.ok(!changeNote('ok', ['same', 'unknown', 'other'], D, N).includes('오늘'));
-  assert.equal(changeNote('ok', ['unknown', 'other'], D, N), '값 아래는 마지막 날 변화. 날짜가 적힌 지표는 그날 변화예요.');
-  assert.equal(changeNote('stale', ['same', 'other'], D, N), '값 아래는 마지막 날 변화. 날짜가 적힌 지표는 그날 변화예요.');
-  assert.equal(changeNote('ok', [], D, N), same);
-  assert.equal(changeNote('stale', [], D, N), '값 아래는 마지막 날 변화.');
+  const other = ' 날짜가 적힌 지표는 그날 변화.';
+  assert.equal(changeNote(['same', 'same'], D, N), same);
+  assert.equal(changeNote(['same', 'other'], D, N), same + other);
+  assert.equal(changeNote(['same', 'unknown'], D, N), '값 아래 변화의 날짜 모름.');
+  assert.equal(changeNote(['unknown', 'other'], D, N), '값 아래 변화의 날짜 모름.' + other);
+  assert.equal(changeNote([], D, N), same);
+  assert.equal(changeNote([], '—', N), '값 아래 변화의 날짜 모름.');
+  // 멈춘 때도 날짜를 알면 그 날짜(멈춤은 staleNote가 말한다)
+  assert.equal(changeNote(['same'], '2030-01-04', N), '값 아래는 1월 4일 변화.');
   // 한국 날짜가 넘어가면 앞 글이 날짜로
-  assert.equal(changeNote('ok', ['same', 'other'], D, KST_0000), '값 아래는 1월 10일 변화. 날짜가 적힌 지표는 그날 변화예요.');
-  assert.equal(changeNote('ok', [], D, KST_0000), '값 아래는 1월 10일 변화.');
+  assert.equal(changeNote(['same', 'other'], D, KST_0000), '값 아래는 1월 10일 변화.' + other);
+  assert.equal(changeNote([], D, KST_0000), '값 아래는 1월 10일 변화.');
 });
 
 const T = (x) => ({ up: `${x} 왜 올랐나`, down: `${x} 왜 내렸나`, flat: `${x} 왜 움직였나` });
-const U = T('마지막 날');
-const qa = (o) => quoteWords('ok', { date: D, asOf: D, hasWhy: false, written: undefined, nowMs: KST_2359, ...o });
+const U = { up: '왜 올랐나 (날짜 모름)', down: '왜 내렸나 (날짜 모름)', flat: '왜 움직였나 (날짜 모름)' };
+const qa = (o) => quoteWords({ date: D, asOf: D, hasWhy: false, written: undefined, nowMs: KST_2359, ...o });
 
 test('quoteWords: 네 갈래', () => {
   // ① 글 날짜와 값 날짜가 다름(기준일과 값 날짜가 같아도) → 글 날짜
@@ -211,10 +206,9 @@ test('quoteWords: 네 갈래', () => {
   assert.deepEqual(qa({ hasWhy: true, written: undefined }), U);
   assert.deepEqual(qa({ hasWhy: true, written: { a: 1 } }), U);
   for (const w of [a, U]) for (const v of Object.values(w)) assert.ok(!v.includes('오늘'), v);
-  // ④ 같은 날: state와 상관없이 값 날짜로 정한다
+  // ④ 같은 날: 값 날짜로 정한다
   assert.deepEqual(qa({ hasWhy: true, written: D }), T('오늘'));
-  assert.deepEqual(quoteWords('stale', { date: D, asOf: D, hasWhy: true, written: D, nowMs: KST_2359 }), T('오늘'));
-  assert.deepEqual(quoteWords('stale', { date: D, asOf: D, hasWhy: true, written: D, nowMs: KST_0000 }), T('1월 10일'));
+  assert.deepEqual(quoteWords({ date: D, asOf: D, hasWhy: true, written: D, nowMs: KST_0000 }), T('1월 10일'));
 });
 
 test('quoteWords: 값 날짜가 기준일과 다르면 앞뒤 모두 값 날짜', () => {
@@ -224,11 +218,13 @@ test('quoteWords: 값 날짜가 기준일과 다르면 앞뒤 모두 값 날짜'
   assert.deepEqual(qa({ date: D, nowMs: KST_0000 }), T('1월 10일'));
 });
 
-test('quoteWords: 날짜를 모르면 마지막 날', () => {
+test('quoteWords: 값 날짜를 모르면 날짜 모름, 기준일을 몰라도 값 날짜를 알면 그 날짜', () => {
   for (const bad of ['—', null, undefined, '', '   ', '2030-02-30']) {
     assert.deepEqual(qa({ date: bad }), U, String(bad));
     assert.deepEqual(qa({ date: bad, hasWhy: true, written: D }), U, String(bad));
   }
+  assert.deepEqual(qa({ asOf: '—' }), T('오늘'));
+  assert.deepEqual(qa({ asOf: '—', date: '2030-01-04' }), T('1월 4일'));
 });
 
 test('화면 원문: 새 함수 사용', () => {
@@ -245,6 +241,55 @@ test('changeText를 쓰는 화면은 모두 quoteDay·withDay를 쓴다', () => 
   const hits = [...walk('app'), ...walk('components')].filter((f) => read(f).includes('changeText'));
   assert.ok(hits.length >= 1);
   for (const f of hits) assert.ok(/quoteDay\(|withDay\(/.test(read(f)), f);
+});
+
+// ── gapNotes: 값이 없는 날의 까닭. 달력 쪽(quant/snapshot.py gap_day)이 만드는 gap 칸을 가짜 달력으로 흉내 낸다.
+const CLOSED = { US: { '2026-12-25': '성탄절', '2027-01-01': '신정', '2027-01-18': '마틴 루서 킹의 날' }, KR: { '2026-12-25': '성탄절', '2026-12-31': '연말', '2027-01-01': '신정', '2027-12-31': '연말' } };
+const weekend = (d) => [0, 6].includes(new Date(`${d}T00:00:00Z`).getUTCDay());
+const nextKr = (d) => { let x = d; while (weekend(x) || CLOSED.KR[x]) x = addDays(x, 1); return x; };
+function fakeGap(market, last, n = 14) {
+  return Array.from({ length: n }, (_, i) => {
+    const date = addDays(last, i + 1);
+    if (weekend(date)) return { date, closed: '주말' };
+    if (CLOSED[market][date]) return { date, closed: CLOSED[market][date] };
+    const due = market === 'US' ? addDays(date, 1) : nextKr(addDays(date, 1));
+    return date >= '2028' || due >= '2028' ? { date } : { date, due }; // 달력에 없는 해는 모름
+  });
+}
+const gapOf = (us, kr) => ({ US: us && fakeGap('US', us), KR: kr && fakeGap('KR', kr) });
+const kst = (iso) => Date.parse(`${iso}:00+09:00`); // 한국 시각 'YYYY-MM-DDTHH:MM'
+import { addDays } from '../lib/streak.ts';
+
+test('gapNotes 성탄절: 미국 12-24, 한국 12-23', () => {
+  const g = gapOf('2026-12-24', '2026-12-23');
+  assert.deepEqual(gapNotes(g, kst('2026-12-27T13:00')), ['미국 25일 성탄절, 26~27일 주말 휴장', '한국 24일 값 28일 예정, 25일 성탄절, 26~27일 주말 휴장']);
+  assert.equal(gapNotes(g, kst('2026-12-28T10:00'))[1], '한국 24일 값 오늘 예정, 25일 성탄절, 26~27일 주말 휴장');
+  // 28일 밤 한국 12-24가 오면 두 나라가 같은 글 한 줄
+  assert.deepEqual(gapNotes(gapOf('2026-12-24', '2026-12-24'), kst('2026-12-28T23:00')), ['미국·한국 25일 성탄절, 26~27일 주말 휴장']);
+  // 29일 밤 두 나라 12-28이 오면 줄이 없다
+  assert.deepEqual(gapNotes(gapOf('2026-12-28', '2026-12-28'), kst('2026-12-29T23:00')), []);
+});
+
+test('gapNotes 늦음: 미국 12-24, 한국 12-28에서 미국 12-28 값이 안 옴 · 하루는 오전 6시에 바뀐다', () => {
+  const g = gapOf('2026-12-24', '2026-12-28');
+  assert.deepEqual(gapNotes(g, kst('2026-12-30T02:00')), ['미국 25일 성탄절, 26~27일 주말 휴장, 28일 값 오늘 예정']);
+  assert.deepEqual(gapNotes(g, kst('2026-12-30T10:00')), ['미국 25일 성탄절, 26~27일 주말 휴장, 28일 값 늦음, 29일 값 오늘 예정', '한국 29일 값 오늘 예정']);
+});
+
+test('gapNotes 달이 바뀌거나 한 나라만 쉼', () => {
+  assert.deepEqual(gapNotes(gapOf('2026-12-31', '2026-12-30'), kst('2027-01-02T10:00')), ['미국 1월 1일 신정, 2일 주말 휴장', '한국 31일 연말, 1월 1일 신정, 2일 주말 휴장']);
+  assert.deepEqual(gapNotes(gapOf('2027-01-15', '2027-01-15'), kst('2027-01-19T10:00')), ['미국 16~17일 주말, 18일 마틴 루서 킹의 날 휴장', '한국 16~17일 주말 휴장, 18일 값 오늘 예정']);
+  assert.deepEqual(gapNotes(gapOf('2027-01-14', '2027-01-14'), kst('2027-01-16T10:00')), ['미국 15일 값 오늘 예정, 16일 주말 휴장', '한국 15일 값 18일 예정, 16일 주말 휴장']);
+});
+
+test('gapNotes 없을 때: 이상한 값은 그 나라 줄만 빠지고 멈추지 않는다 · 달력 밖은 모름', () => {
+  const now = kst('2026-12-27T13:00');
+  for (const bad of [undefined, null, [], 'x', 5, {}, { US: null, KR: null }, { US: 'x', KR: {} }]) assert.deepEqual(gapNotes(bad, now), [], String(bad));
+  const g = gapOf('2026-12-24', '2026-12-23');
+  assert.deepEqual(gapNotes({ US: [{ date: '2026-12-30x' }], KR: g.KR }, now), ['한국 24일 값 28일 예정, 25일 성탄절, 26~27일 주말 휴장']); // 날짜가 이상한 칸 → 미국만 빠짐
+  assert.deepEqual(gapNotes({ US: [null, 3], KR: g.KR }, now).length, 1);
+  for (const badNow of [NaN, Infinity, 'x', null, undefined, 9e15]) assert.deepEqual(gapNotes(g, badNow), [], String(badNow));
+  assert.deepEqual(gapNotes(gapOf(null, '2027-12-29'), kst('2028-01-04T10:00')), ['한국 30일 까닭 모름, 31일 연말, 1월 1~2일 주말 휴장, 3일 까닭 모름']);
 });
 
 /** 글자 안(' " `)의 //·/*는 주석으로 보지 않고, 주석(// 와 /* *​/)만 뺀다. */

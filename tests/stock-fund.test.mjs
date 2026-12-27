@@ -34,7 +34,7 @@ test('noRevenue: 빈 목록·숫자 하나라도 있으면 false, 전부 null이
 test('page.tsx: 재무 카드 분기 순서와 매출 없음 문구 (완료 3)', () => {
   const a = page.indexOf('f && f.quarters.length ?');
   const b = page.indexOf('noFundText(', a);
-  const c = page.indexOf('재무는 다음 수집 뒤 채워져요', b);
+  const c = page.indexOf('재무는 다음 수집 뒤 표시', b);
   assert.ok(a > 0 && b > a && c > b, '순서');
   const msg = '이 회사는 모은 공시 자료에 매출 항목이 없어 —로 보여요.';
   assert.equal(page.split(msg).length - 1, 1);

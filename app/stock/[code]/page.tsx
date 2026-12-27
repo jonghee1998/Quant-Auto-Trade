@@ -48,7 +48,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
         {item && <WatchHint id={`${item.market}:${item.code}`} />}
       </div>
       {!d.sample && item && <StaleNote text={staleNote(state, d.asOf)} />}
-      {d.sample || !item ? <Connecting reason={d.sample ? d.sampleReason : '이 종목은 아직 수집 대상이 아니에요'} /> : <section className="card">
+      {d.sample || !item ? <Connecting reason={d.sample ? d.sampleReason : '아직 수집 대상 아닌 종목'} /> : <section className="card">
         <h2>기간 수익률</h2>
         <div style={{ display: 'grid', gridTemplateColumns: '72px repeat(3,minmax(0,1fr))', rowGap: 8, fontSize: 13, textAlign: 'right', marginTop: 8 }}>
           <span /><span className="sub">1개월</span><span className="sub">3개월</span><span className="sub">6개월</span>
@@ -93,7 +93,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
             <Stat label="데이터" value={`${st.days}거래일`} hint={`${asOfText(det?.asOf, det?.date)} 기준`} />
           </div>
         </EventFlow>
-      ) : <Connecting reason="1년 흐름·위험은 다음 수집 뒤 채워져요" />)}
+      ) : <Connecting reason="1년 흐름·위험은 다음 수집 뒤 표시" />)}
       {item && item.kind === '주식' && item.market !== 'W' ? (<>{f && f.quarters.length ? (
         <section className="card">
           <h2>재무 <span className="sub" style={{ fontWeight: 400 }}>{item.market === 'KR' ? '전자공시(OpenDART)' : '미국 SEC 공시'}, {f.filed} 접수분까지</span></h2>
@@ -113,8 +113,8 @@ export default async function Stock({ params, searchParams }: { params: Promise<
         </section>
       ) : noFundText(item.market, item.code) ? (
         <section className="card"><div className="sub">{noFundText(item.market, item.code)}</div></section>
-      ) : <Connecting reason="재무는 다음 수집 뒤 채워져요" />}
-        {filings == null ? <Connecting reason="공시는 수집이 연결되면 채워져요" /> : filings.length === 0 ? (
+      ) : <Connecting reason="재무는 다음 수집 뒤 표시" />}
+        {filings == null ? <Connecting reason="공시는 수집이 연결되면 표시" /> : filings.length === 0 ? (
           <section className="card"><div className="sub">최근 90일 공시가 없어요</div></section>
         ) : (
           <section className="card">

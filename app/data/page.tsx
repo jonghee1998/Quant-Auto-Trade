@@ -15,7 +15,7 @@ export default async function DataPage() {
     <main className="page">
       <Back href="/" label="시장" />
       <div className="head" style={{ paddingTop: 0 }}><h1>데이터 상태</h1></div>
-      {!s ? <Connecting reason="수집 기록을 못 읽었어요" /> : <>
+      {!s ? <Connecting reason="수집 기록 읽지 못함" /> : <>
         <section className="card">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 8, fontSize: 13 }}>
             <div><div className="sub">화면 데이터</div><div className="b">{s.briefDate ?? '—'}</div>
