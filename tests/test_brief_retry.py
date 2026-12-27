@@ -766,8 +766,9 @@ def test_kr_quote_ids_agree_in_three_places():
 
 def test_brief_md_rules_version_and_kr_section():
     from pathlib import Path
-    text = (Path(__file__).resolve().parents[1] / "docs" / "BRIEF.md").read_text()
-    assert B.rules_version(text) == "e57d1c1570a4"                                                         # '뉴스 점수' 절 그대로
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    text = "\n".join(p.read_text() for p in [docs / "BRIEF.md", *sorted((docs / "brief").glob("*.md"))])
+    assert B.rules_version((docs / "BRIEF.md").read_text()) == "e57d1c1570a4"                                                         # '뉴스 점수' 절 그대로
     assert "- 입력의 날짜(`date`)보다 뒤의 일은 쓰지 않는다." in text and "only: kr" in text and "krDate" in text and "generatedAt" in text
     assert "한국 값 날짜가 글 날짜와 같으면" in text and "한국" in (R.__doc__ or "").splitlines()[2]
 
