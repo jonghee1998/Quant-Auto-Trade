@@ -22,7 +22,7 @@ def test_holidays_2024_exact():
         date(2024, 5, 27), date(2024, 6, 19), date(2024, 7, 4), date(2024, 9, 2),
         date(2024, 11, 28), date(2024, 12, 25),
     ]
-    assert us_holidays(2024)[date(2024, 3, 29)] == "Good Friday"
+    assert us_holidays(2024)[date(2024, 3, 29)] == "성금요일"
 
 
 def test_session_counts():

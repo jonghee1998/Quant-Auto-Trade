@@ -15,6 +15,8 @@ export type MarketData = {
   bench: Record<'US' | 'KR' | 'W', (number | null)[]>;
   signals: Signals | null;
   coverage: Coverage;
+  /** 마지막 시세 뒤로 값이 없는 날의 달력 사실(quant/snapshot.py gap_day). 글은 lib/briefAge.ts gapNotes가 만든다. 없으면 null */
+  gap: { US: unknown[] | null; KR: unknown[] | null } | null;
   ai: Ai;
 };
 
@@ -53,14 +55,15 @@ export function fromPayload(p: unknown): MarketData | null {
     trendLight: { state: tl.state === 'green' || tl.state === 'red' ? tl.state : null, gapPct: typeof tl.gapPct === 'number' ? tl.gapPct : null },
     breadth: { above: Number(br.above) || 0, total: Number(br.total) || 0 },
     news: !Array.isArray(o.news)
-      ? [{ title: '뉴스를 읽지 못했어요', where: '' }]
+      ? [{ title: '뉴스 읽지 못함', where: '' }]
       : o.news.length === 0
-        ? [{ title: '최근 3일 동안 들어온 뉴스가 없어요', where: '' }]
+        ? [{ title: '최근 3일 새 뉴스 없음', where: '' }]
         : (o.news as MarketData['news']),
     universe: Array.isArray(o.universe) ? (o.universe as Item[]).map((u) => ({ ...u, r: arr3(u.r) as Item['r'] })) : [],
     bench: { US: arr3(bench.US), KR: arr3(bench.KR), W: arr3(bench.W) },
     signals: o.signals && typeof o.signals === 'object' && Array.isArray((o.signals as Signals).items) ? (o.signals as Signals) : null,
     coverage: o.coverage && typeof o.coverage === 'object' ? (o.coverage as Coverage) : {},
+    gap: isObj(o.gap) ? { US: Array.isArray(o.gap.US) ? o.gap.US : null, KR: Array.isArray(o.gap.KR) ? o.gap.KR : null } : null,
     ai: readAi(o.ai, quotes),
   };
 }

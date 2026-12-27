@@ -28,7 +28,7 @@ def test_build_payload_shape_and_nulls():
     assert p["breadth"] == {"above": 1, "total": 2}
     kinds = {(u["market"], u["kind"]) for u in p["universe"]}
     assert ("US", "업종") in kinds and ("W", "나라") in kinds and ("US", "주식") in kinds
-    assert "미국은" in p["summary"] and "VIX" in p["summary"]
+    assert "미국 " in p["summary"] and "VIX" in p["summary"]
     assert [n["where"] for n in p["news"]] == ["미국", "한국"]
 
 
@@ -126,3 +126,28 @@ def test_quote_dates_differ_per_kr_index():
     kospi = pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-12-17", "2026-12-18"]))
     vkospi = pd.Series([1.0, 2.0], index=pd.to_datetime(["2026-12-16", "2026-12-17"]))
     assert SN.quote("korea", "가짜", kospi)["date"] == "2026-12-18" and SN.quote("vkospi", "가짜", vkospi)["date"] == "2026-12-17"
+
+
+def test_gap_day_달력으로_아는_것():
+    from datetime import date as D
+    # 성탄절 주: 미국 12-25 휴장·주말, 12-28 거래일(값은 다음 날 들어옴)
+    assert SN.gap_day(D(2026, 12, 25), "US") == {"date": "2026-12-25", "closed": "성탄절"}
+    assert SN.gap_day(D(2026, 12, 26), "US") == {"date": "2026-12-26", "closed": "주말"}
+    assert SN.gap_day(D(2026, 12, 28), "US") == {"date": "2026-12-28", "due": "2026-12-29"}
+    assert SN.gap_day(D(2027, 7, 5), "US")["closed"] == "독립기념일 대체휴일"
+    # 한국: 12-24 값은 다음 한국 거래일(12-28)에 들어오고, 12-31은 '연말'(휴장을 또 붙이지 않는다)
+    assert SN.gap_day(D(2026, 12, 24), "KR") == {"date": "2026-12-24", "due": "2026-12-28"}
+    assert SN.gap_day(D(2026, 12, 31), "KR") == {"date": "2026-12-31", "closed": "연말"}
+    # 달력 범위 밖(한국 2028년)은 지어내지 않고 모른다. 12-30은 거래일이지만 들어올 날이 2028년
+    assert SN.gap_day(D(2027, 12, 30), "KR") == {"date": "2027-12-30"}
+    assert SN.gap_day(D(2028, 1, 3), "KR") == {"date": "2028-01-03"}
+    assert SN.gap_day(D(2028, 1, 1), "KR") == {"date": "2028-01-01", "closed": "주말"}
+
+
+def test_build_payload_gap_칸():
+    p = SN.build_payload(_px(), {}, [], as_of="2024-02-23")  # 미국 마지막 시세 금요일 2024-02-23, 한국 시세 없음
+    json.dumps(p)
+    us = p["gap"]["US"]
+    assert len(us) == SN.GAP_DAYS and us[0] == {"date": "2024-02-24", "closed": "주말"}
+    assert us[2] == {"date": "2024-02-26", "due": "2024-02-27"}
+    assert p["gap"]["KR"] is None  # 마지막 시세 날이 없으면 null

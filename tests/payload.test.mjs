@@ -100,9 +100,9 @@ test('payload 날짜: quote에 date가 없는 옛 요약은 모든 지표에서 
 
 test('payload 뉴스: 빈 목록·모름·목록을 구분한다', () => {
   const base = { summary: '합성 요약', quotes: [] };
-  assert.deepEqual(fromPayload({ ...base, news: [] }).news, [{ title: '최근 3일 동안 들어온 뉴스가 없어요', where: '' }]);
+  assert.deepEqual(fromPayload({ ...base, news: [] }).news, [{ title: '최근 3일 새 뉴스 없음', where: '' }]);
   for (const bad of [undefined, null, 'x', { a: 1 }]) {
-    assert.deepEqual(fromPayload({ ...base, news: bad }).news, [{ title: '뉴스를 읽지 못했어요', where: '' }]);
+    assert.deepEqual(fromPayload({ ...base, news: bad }).news, [{ title: '뉴스 읽지 못함', where: '' }]);
   }
   const list = [{ title: '합성 기사', where: '합성 매체' }];
   assert.deepEqual(fromPayload({ ...base, news: list }).news, list);
@@ -119,4 +119,12 @@ test('AI·신호등·종목 수: 없거나 모양이 틀리면 빈 값', () => {
   assert.equal(e.signals.state, 'green');
   assert.equal(e.coverage['KR/주식'].total, 9);
   assert.equal(fromPayload({ ...base, signals: { state: 'green' } }).signals, null);
+});
+
+test('payload gap 칸: 배열인 나라만 받고, 없거나 이상하면 null (옛 줄도 읽힌다)', () => {
+  const base = { summary: '합성', quotes: [] };
+  const rows = [{ date: '2026-12-25', closed: '성탄절' }];
+  assert.deepEqual(fromPayload({ ...base, gap: { US: rows, KR: null } }).gap, { US: rows, KR: null });
+  assert.deepEqual(fromPayload({ ...base, gap: { US: 'x', KR: {} } }).gap, { US: null, KR: null });
+  for (const bad of [undefined, null, 'x', [], 3]) assert.equal(fromPayload({ ...base, gap: bad }).gap, null, String(bad));
 });

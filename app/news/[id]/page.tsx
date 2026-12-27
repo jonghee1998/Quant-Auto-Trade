@@ -10,7 +10,7 @@ export default async function NewsDetail({ params }: { params: Promise<{ id: str
   return (
     <main className="page">
       <Back href="/" label="시장" />
-      {!n ? <Connecting reason="이 뉴스는 더 이상 목록에 없어요" /> : <>
+      {!n ? <Connecting reason="목록에서 빠진 뉴스" /> : <>
         <div style={{ padding: '0 16px' }}>
           <span className="tag">{n.cat}</span>
           <h1 style={{ fontSize: 20, lineHeight: 1.45, margin: '10px 0 0' }}>{n.title}</h1>

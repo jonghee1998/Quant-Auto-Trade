@@ -80,21 +80,22 @@ def _holidays(year: int) -> tuple[tuple[date, str], ...]:
     out: dict[date, str] = {}
 
     def fixed(month: int, day: int, name: str) -> None:
-        obs = _observed(date(year, month, day))
+        d = date(year, month, day)
+        obs = _observed(d)
         if obs is not None:
-            out[obs] = name
+            out[obs] = name if obs == d else f"{name} 대체휴일"  # 날짜가 옮겨진 휴장
 
-    fixed(1, 1, "New Year's Day")
-    out[_nth_weekday(year, 1, 0, 3)] = "Martin Luther King Jr. Day"
-    out[_nth_weekday(year, 2, 0, 3)] = "Presidents Day"
-    out[_easter(year) - timedelta(days=2)] = "Good Friday"
-    out[_last_weekday(year, 5, 0)] = "Memorial Day"
+    fixed(1, 1, "신정")
+    out[_nth_weekday(year, 1, 0, 3)] = "마틴 루서 킹의 날"
+    out[_nth_weekday(year, 2, 0, 3)] = "대통령의 날"
+    out[_easter(year) - timedelta(days=2)] = "성금요일"
+    out[_last_weekday(year, 5, 0)] = "메모리얼 데이"
     if year >= 2022:
-        fixed(6, 19, "Juneteenth")
-    fixed(7, 4, "Independence Day")
-    out[_nth_weekday(year, 9, 0, 1)] = "Labor Day"
-    out[_nth_weekday(year, 11, 3, 4)] = "Thanksgiving Day"
-    fixed(12, 25, "Christmas Day")
+        fixed(6, 19, "노예해방 기념일")
+    fixed(7, 4, "독립기념일")
+    out[_nth_weekday(year, 9, 0, 1)] = "노동절"
+    out[_nth_weekday(year, 11, 3, 4)] = "추수감사절"
+    fixed(12, 25, "성탄절")
     for d, name in SPECIAL_CLOSURES.items():
         if d.year == year:
             out[d] = name

@@ -334,9 +334,9 @@ def test_us_market_stopped():
     r = {**rets(p, "US"), **rets(p, "W")}
     assert len(r) == 9 and all(v == NONE3 for v in r.values())
     assert p["bench"]["US"] == NONE3 and p["bench"]["W"] == NONE3
-    assert "미국은" not in p["summary"] and "한국은" in p["summary"]
+    assert "미국 " not in p["summary"] and "한국 " in p["summary"]
     ok = build(us_table(US_S[:-4]), risk_macro(), kr, now=RISK_NOW)      # 3일
-    assert quotes(ok)["spx"]["change"] is not None and "미국은" in ok["summary"]
+    assert quotes(ok)["spx"]["change"] is not None and "미국 " in ok["summary"]
     assert ok["trendLight"]["state"] == "green" and ok["breadth"]["total"] == 3
     assert ok["bench"]["US"] == hand(us_table(), "SPY", US_S[-5])
     # now가 없으면 나이를 보지 않는다
@@ -347,7 +347,7 @@ def test_us_market_stopped_ewy_substitute_waits():
     p = build(us_table(US_S[:-5]), now=RISK_NOW)                         # 한국 지수가 없어 EWY로 대신
     q = quotes(p)["korea"]
     assert "EWY" in q["name"] and q["value"] is not None and q["change"] is None
-    assert "한국은" not in p["summary"]
+    assert "한국 " not in p["summary"]
 
 
 @pytest.mark.parametrize("vix,good", [(15.0, True), (25.0, False)])
@@ -482,8 +482,8 @@ def test_risk_same_day_compare():
 def test_summary_words_and_stale_vix():
     def line(c, **kw):
         return SN.summary_line([{"id": "spx", "change": c, "dailyStd": 1.0}, {"id": "korea", "change": c, "dailyStd": 1.0}], **kw)
-    assert line(0.0) == line(-0.04) == "미국은 거의 그대로였고, 한국은 거의 그대로였어요."
-    assert line(0.3) == "미국은 조금 올랐고, 한국은 조금 올랐어요." and "조금 내렸" in line(-0.06) and "크게 내렸" in line(-2.0)
+    assert line(0.0) == line(-0.04) == "미국 거의 그대로, 한국 거의 그대로."
+    assert line(0.3) == "미국 조금 오름, 한국 조금 오름." and "조금 내림" in line(-0.06) and "크게 내림" in line(-2.0)
     old = spaced(TODAY - timedelta(days=30), 1, 100) * 0 + 35.0
     p = build(macro={"VIXCLS": old}, now=kr_now(TODAY))
     assert quotes(p)["vix"]["value"] == 35.0 and "공포" not in p["summary"] and "VIX" not in p["summary"]

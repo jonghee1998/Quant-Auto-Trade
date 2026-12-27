@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Connecting, TabBar, MarketSeg, Read, Signed, StaleNote } from '../components/ui';
-import { briefState, briefWords, changeNote, dayText, dotColor, quoteDay, staleNote, withDay } from '../lib/briefAge';
+import { briefState, briefWords, changeNote, dayText, dotColor, gapNotes, quoteDay, staleNote, withDay } from '../lib/briefAge';
 import AccountLink from '../components/AccountLink';
 import { getMarket } from '../lib/source';
 import { num, pct, isWarnLevel, moveLabel, quoteDigits, sentences, shortName, tone } from '../lib/format';
@@ -22,7 +22,8 @@ export default async function Today() {
   const TOP = QUOTES.filter((q) => q.change != null).slice(0, 3); // 브리핑 아래 한 줄: 맨 위 지표 3개의 오늘 변화
   const nowMs = Date.now();
   const state = briefState(d.asOf, nowMs);
-  const W = briefWords(state, d.asOf, nowMs);
+  const W = briefWords(d.asOf, nowMs);
+  const GAP = gapNotes(d.gap, nowMs); // 마지막 시세 뒤로 값이 없는 날의 까닭(나라마다 한 줄)
   return (
     <main className="page">
       <div className="head">
@@ -41,6 +42,7 @@ export default async function Today() {
         <div className="sub" style={{ display: 'flex', justifyContent: 'space-between' }}>
           <span>{W.brief}</span><span>{AI.today ? 'AI 작성' : ''}</span>
         </div>
+        {GAP.map((t) => <div key={t} className="sub" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t}</div>)}
         <p className="lead">{HEAD}</p>
         {!AI.today && REST.length > 0 && <p className="body">{REST.join(' ')}</p>}
         {TOP.length > 0 && (
@@ -71,7 +73,7 @@ export default async function Today() {
               </div>
             ))}
           </>
-        ) : <div className="sub" style={{ marginTop: 10 }}>AI 브리핑은 매일 수집 뒤 채워져요</div>}
+        ) : <div className="sub" style={{ marginTop: 10 }}>AI 브리핑은 매일 수집 뒤 작성</div>}
       </section>
       {SIG && SIG.items.length ? (
         <section className="card">
@@ -92,7 +94,7 @@ export default async function Today() {
               </div>
             ))}
           </div>
-          <div className="muted" style={{ paddingTop: 8, borderTop: '1px solid var(--line)' }}>좋음 3개면 초록, 2개 노랑, 1개 이하 빨강. 매매 신호는 아니에요.</div>
+          <div className="muted" style={{ paddingTop: 8, borderTop: '1px solid var(--line)' }}>좋음 3개면 초록, 2개 노랑, 1개 이하 빨강. 매매 신호 아님.</div>
         </section>
       ) : (
         <section className="card">
@@ -116,7 +118,7 @@ export default async function Today() {
             </Link>
           );
         })}
-        <div className="muted" style={{ padding: '8px 0 10px', borderTop: '1px solid var(--line)' }}>{changeNote(state, QUOTES.filter((q) => !q.searchOnly && q.change != null).map((q) => quoteDay(q.date, d.asOf)), d.asOf, nowMs)} 평소의 2배 넘게 움직이면 표시해요.</div>
+        <div className="muted" style={{ padding: '8px 0 10px', borderTop: '1px solid var(--line)' }}>{changeNote(QUOTES.filter((q) => !q.searchOnly && q.change != null).map((q) => quoteDay(q.date, d.asOf)), d.asOf, nowMs)} 평소의 2배 넘게 움직이면 표시.</div>
       </section>
       {AI.market && (
         <section className="card">

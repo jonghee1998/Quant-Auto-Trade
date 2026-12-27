@@ -14,7 +14,7 @@ def line(us_date, kr_date, us_change=0.5, kr_change=-3.0, **extra):
     return SN.summary_line([spx, kr], **extra)
 
 
-BASE = "미국은 조금 올랐고, 한국은 크게 내렸어요."
+BASE = "미국 조금 오름, 한국 크게 내림."
 
 
 def test_summary_line_same_day_unchanged():
@@ -23,13 +23,13 @@ def test_summary_line_same_day_unchanged():
 
 
 @pytest.mark.parametrize("us,kr,text", [
-    ("2030-12-31", "2030-12-30", "한국은 12월 30일에"),   # 한국이 하루 앞
-    ("2030-12-30", "2030-12-31", "한국은 12월 31일에"),   # 한국이 하루 뒤
-    ("2031-01-02", "2030-12-30", "한국은 12월 30일에"),   # 연말을 넘김
-    ("2030-12-30", "2030-12-05", "한국은 12월 5일에"),    # 앞 0 없음
+    ("2030-12-31", "2030-12-30", "한국 12월 30일에"),   # 한국이 하루 앞
+    ("2030-12-30", "2030-12-31", "한국 12월 31일에"),   # 한국이 하루 뒤
+    ("2031-01-02", "2030-12-30", "한국 12월 30일에"),   # 연말을 넘김
+    ("2030-12-30", "2030-12-05", "한국 12월 5일에"),    # 앞 0 없음
 ])
 def test_summary_line_korea_date_differs(us, kr, text):
-    assert line(us, kr) == f"미국은 조금 올랐고, {text} 크게 내렸어요."
+    assert line(us, kr) == f"미국 조금 오름, {text} 크게 내림."
 
 
 @pytest.mark.parametrize("bad", ["missing", None, "2030-02-30", 20301230, "", "2030-1-5", "2030-12-30T01:00"])
@@ -41,7 +41,7 @@ def test_summary_line_date_unreadable_keeps_text(bad):
 def test_summary_line_without_us_part_keeps_text():
     only_kr = SN.summary_line([{"id": "korea", "change": -3.0, "dailyStd": 1.0, "date": "2030-12-29"},
                                {"id": "spx", "change": None, "date": "2030-12-30"}])
-    assert only_kr == "한국은 크게 내렸어요."
+    assert only_kr == "한국 크게 내림."
 
 
 class Cur:
