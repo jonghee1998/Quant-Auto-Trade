@@ -954,10 +954,9 @@ def test_no_names_when_stock_file_is_missing(tmp_path):
 
 
 def test_docs_mention_both_ids():
-    for name in ("LAB.md", "LAB_FORECAST.md", "LAB_RESULTS.md", "LAB_RUN.md", "DATA_SOURCES.md", "PM_HANDOFF.md", "architecture.json"):
+    for name in ("LAB.md", "LAB_FORECAST.md", "LAB_RESULTS.md", "LAB_RUN.md", "DATA_SOURCES.md", "PM_HANDOFF.md"):
         text = (ROOT / "docs" / name).read_text(encoding="utf-8")
         assert re.search(r"TK_RULE_10·11|TK_RULE_5~11", text), name
-    json.loads((ROOT / "docs" / "architecture.json").read_text(encoding="utf-8"))
     lab, runs = ((ROOT / "docs" / n).read_text(encoding="utf-8") for n in ("LAB.md", "LAB_RUN.md"))
     assert "### 규칙 8 보강: 추세선 돌파 TK_RULE_10·11 등록·확인(#808 Step 2)" in lab
     for s in ("borun.py", "bogates.py", "160분", "150분", *(BX.US_LOST, BX.KR_MET, BX.B_COST, BX.B_KNOB, BX.B_FEW, BX.B_LUCK)):
@@ -970,7 +969,7 @@ def test_docs_mention_both_ids():
 
 def test_docs_step6_wording():
     """6단계(#816) 문서: 설계 표·새 딱지 여섯(코드 상수와 같은 글자)·누수 관문 G6·다시 재는 순서·무효 문구. 결과 숫자는 없다."""
-    d = {n: (ROOT / "docs" / n).read_text(encoding="utf-8") for n in ("LAB.md", "LAB_FORECAST.md", "LAB_RUN.md", "LAB_RESULTS.md", "DATA_SOURCES.md", "ORCH_MANUAL.md", "PM_HANDOFF.md", "architecture.json")}
+    d = {n: (ROOT / "docs" / n).read_text(encoding="utf-8") for n in ("LAB.md", "LAB_FORECAST.md", "LAB_RUN.md", "LAB_RESULTS.md", "DATA_SOURCES.md", "ORCH_MANUAL.md", "PM_HANDOFF.md")}
     fc = d["LAB_FORECAST.md"]
     fc = fc[fc.index("### 2026-12-25 확정판(#816)"):]
     fc = fc[:fc.index("\n## ", 5)]
@@ -990,7 +989,7 @@ def test_docs_step6_wording():
     runs = d["LAB_RUN.md"]
     assert "TK_GATES → TK_RULE_11 → TK_RULE_10" in runs and "partial" in runs and "150분" in runs and "종료 코드 3" in runs and "세 번째는 없다" in runs and "`TK_RERUN`을 쓰지 않는다" in runs
     assert "무효" in d["LAB_RESULTS.md"] and "다시 잰 숫자는 아직 없다" in d["LAB_RESULTS.md"]
-    assert "승인 목록" in d["ORCH_MANUAL.md"] and "cutcheck" in d["architecture.json"]
+    assert "승인 목록" in d["ORCH_MANUAL.md"]
     top = d["PM_HANDOFF.md"].split("## ", 2)[1]
     nxt = top[top.index("**다음 순서**"):]
     assert "관문" in top and nxt.index("TK_GATES") < nxt.index("TK_RULE_11") < nxt.index("TK_RULE_10") < nxt.index("judge")

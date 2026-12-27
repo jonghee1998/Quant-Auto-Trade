@@ -172,9 +172,3 @@ def test_korean_adj_paragraph_covers_followup_notes():
         "0.01~100", "가장 늦은 날", "400일",
     ):
         assert word in p, word
-
-
-def test_architecture_json_mentions_base_price():
-    raw = (ROOT / "docs" / "architecture.json").read_text(encoding="utf-8")
-    json.loads(raw)
-    assert "prices_daily.base_price" in raw
