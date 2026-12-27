@@ -18,7 +18,7 @@ from . import dart, sec, sources as S, store, universe as U
 from .http import Fetch, HttpError, redact, requests_fetch
 from quant.kr_calendar import is_kr_session, is_kr_weekend, kr_sessions
 
-from .quality import check_prices
+from .quality import check_prices, split_us_holiday_rows
 
 ENV = {"tiingo": ["TIINGO_TOKEN"], "fred": ["FRED_API_KEY"], "kr": ["DATA_GO_KR_KEY"],
        "naver": ["NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"], "finnhub": ["FINNHUB_TOKEN"], "sec": ["SEC_USER_AGENT"], "opendart": ["OPENDART_KEY"]}
@@ -219,6 +219,7 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
         out(f"키 없음 → 건너뜀: {', '.join(missing)}")
     summary = {"ok": 0, "failed": 0, "rows": 0, "issues": 0, "skipped": 0}
     state = {"conn": conn, "reconnects": 0}
+    dropped_by_day: dict[str, int] = {}  # 버린 미국 휴장일 줄 수(날짜별)
 
     def relink():
         """끊긴 연결을 버리고 새 연결로 바꾼다. 그 뒤의 DB 작업은 모두 새 연결을 쓴다."""
@@ -312,6 +313,7 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
             results = list(pool.map(lambda j: timed(j[2]), batch)) if len(batch) > 1 else [timed(batch[0][2])]
             for (source, dataset, _, kind), (rows, err, secs) in zip(batch, results):
                 issues: list[str] = []
+                keep, dropped = rows, []
                 n = fixed = 0
                 if err is None:
                     try:
@@ -338,11 +340,12 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                                 issues = [*issues, why]
                         if is_kr_daily(source, dataset) and (why := kr_base_issue(rows)):
                             issues.insert(0, why)  # 저장은 앞 20개·500자까지라 맨 앞이어야 다른 점검에 밀려 사라지지 않는다
+                        keep, dropped = split_us_holiday_rows(rows) if kind == "prices" else (rows, [])
                         if conn:
-                            def save(c, source=source, dataset=dataset, kind=kind, rows=rows, issues=issues):
+                            def save(c, source=source, dataset=dataset, kind=kind, rows=keep, issues=issues):
                                 run_id = store.start_run(c, source, dataset)
                                 # 새 줄을 저장하기 전에(겹치는 날의 옛 계수가 남아 있을 때) 옛 줄의 수정계수를 이어 고친다
-                                fx = store.rescale_us_adj(c, rows) if source == "tiingo" else 0
+                                fx = store.rescale_us_adj(c, rows) if source == "tiingo" and rows else 0
                                 k = SAVE[kind](c, rows) if rows else 0
                                 store.finish_run(c, run_id, "partial" if issues else "success", k, "; ".join(issues[:20]) or None)
                                 c.commit()
@@ -350,14 +353,17 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
                             n, fixed = db(save)
                             kr_saved = kr_saved or (n > 0 and is_kr_daily(source, dataset))
                         else:
-                            n = len(rows)
+                            n = len(keep)
                     except Exception as e:  # 한 소스 실패가 나머지를 막지 않는다
                         err = e
                 if err is None:
                     summary["ok"] += 1
                     summary["rows"] += n
                     summary["issues"] += len(issues)
-                    out(f"{source} {dataset}: {n}건" + (f", 점검 {len(issues)}" if issues else "") + f" ({secs:.0f}초)"
+                    for r in dropped:
+                        dropped_by_day[str(r["date"])] = dropped_by_day.get(str(r["date"]), 0) + 1
+                    out(f"{source} {dataset}: {n}건" + (f", 점검 {len(issues)}" if issues else "")
+                        + (f", 휴장일 버림 {len(dropped)}줄" if dropped else "") + f" ({secs:.0f}초)"
                         + (f", 수정계수 이어 고침 {fixed}줄" if fixed else ""))
                     continue
                 if conn:
@@ -412,7 +418,13 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
     short = [f"{source} {left}개" for source, left in notes.items() if left]
     if short:  # Actions 화면에 경고로 뜨는 줄 — 소스 이름과 개수만
         out(f"::warning title=수집 시간 부족::{', '.join(short)}")
-    out(f"합계: 성공 {summary['ok']}, 실패 {summary['failed']}, {summary['rows']}건, 점검 {summary['issues']}, 건너뜀 {summary['skipped']}")
+    drop_note = ""
+    if dropped_by_day:
+        total = sum(dropped_by_day.values())
+        days_txt = (next(iter(dropped_by_day)) if len(dropped_by_day) == 1
+                    else ", ".join(f"{d} {c}줄" for d, c in sorted(dropped_by_day.items())))
+        drop_note = f", 휴장일 버림 {total}줄({days_txt})"
+    out(f"합계: 성공 {summary['ok']}, 실패 {summary['failed']}, {summary['rows']}건, 점검 {summary['issues']}, 건너뜀 {summary['skipped']}{drop_note}")
     return summary
 
 
