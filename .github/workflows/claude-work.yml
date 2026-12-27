@@ -1,0 +1,37 @@
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-claude-work.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
+name: claude-work
+run-name: "claude-work #${{ inputs.issue }} ${{ inputs.mode }} step ${{ inputs.step }}${{ inputs.impl == 'codex' && ' (codex)' || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue: { required: true, type: string }
+      mode: { required: true, type: choice, options: [implement, fix] }
+      step: { required: true, type: string }
+      impl: { required: false, type: string, default: claude }   # codex: Codex develops while Claude is usage-limited
+      diag: { required: false, type: string, default: 'false' }  # 'true': fix with Codex root-cause diagnosis (Codex steps take the codex-lock.mjs lock)
+      engine: { required: false, type: string, default: '' }   # run에 고정된 엔진 SHA (엔진이 넘김)
+
+permissions: {}
+
+jobs:
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-claude-work.yml@engine-stable
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    secrets:
+      BOT_PAT: ${{ secrets.BOT_PAT }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+    with:
+      engine_ref: engine-stable
+      issue: ${{ inputs.issue }}
+      mode: ${{ inputs.mode }}
+      step: ${{ inputs.step }}
+      impl: ${{ inputs.impl }}
+      diag: ${{ inputs.diag }}
+      engine: ${{ inputs.engine }}

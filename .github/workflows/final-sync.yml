@@ -1,0 +1,32 @@
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-final-sync.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
+name: final-sync
+run-name: "final-sync #${{ inputs.issue }} pr ${{ inputs.pr }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue: { required: true, type: string }
+      pr: { required: true, type: string }
+      engine: { required: false, type: string, default: '' }   # run에 고정된 엔진 SHA (엔진이 넘김)
+
+permissions: {}
+
+concurrency:
+  group: final-sync-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-final-sync.yml@engine-stable
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: write
+    secrets:
+      BOT_PAT: ${{ secrets.BOT_PAT }}
+    with:
+      engine_ref: engine-stable
+      issue: ${{ inputs.issue }}
+      pr: ${{ inputs.pr }}
+      engine: ${{ inputs.engine }}

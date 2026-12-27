@@ -1,0 +1,20 @@
+# 엔진 호출 파일(2.16.0) — 본문은 허브 .github/workflows/engine-codex-keepalive.yml. 직접 고치지 말고 허브에서 고친 뒤 sync-engine으로 씁니다.
+name: codex-keepalive
+
+on:
+  schedule:
+    - cron: "17 3 * * 1,4"          # 월·목 12:17 KST — 캐시는 7일 동안 안 쓰면 지워짐
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  engine:
+    uses: jonghee1998/ai-orchestrator/.github/workflows/engine-codex-keepalive.yml@engine-stable
+    permissions:
+      actions: read
+      issues: write
+    secrets:
+      CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
+    with:
+      engine_ref: engine-stable
