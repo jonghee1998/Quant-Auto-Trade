@@ -445,6 +445,9 @@ def build_payload(us_px: pd.DataFrame, macro: dict[str, pd.Series], news: list[d
         "signals": signals(us_now, {sid: s.iloc[:0] if stale else s for sid, (s, stale) in j.risk.items()}),
         "coverage": coverage(universe, kr_totals or {}),
         "universe": universe, "bench": {"US": bench_us, "W": bench_us, "KR": bench_kr},
+        # 수익률을 잰 시세 날짜(멈춘 시장은 None). 종목 설명을 다시 쓸지 정하는 데 쓴다(나라 ETF는 미국 시세라 US)
+        "priceDays": {"US": None if j.us_ref is None else pd.Timestamp(j.us_ref).date().isoformat(),
+                      "KR": None if j.kr_ref is None else pd.Timestamp(j.kr_ref).date().isoformat()},
         "news": pick_news(news),
     }
 

@@ -18,11 +18,12 @@ from quant import dbconn
 
 from . import when as W
 from .core import (KR_QUOTES, REWRITES, SCORE_COLS, BriefError, check_kr, check_main, check_quotes, check_why, cluster_news, match_news, merge, moved,
-                   quote_dates, rules_version, score_counts, score_rows, split_parts, trend_targets)
+                   part_country, quote_dates, rules_version, score_counts, score_rows, split_parts, trend_targets, unchanged_why)
 from .when import KR_NEWS_MAX_HOURS, KR_NEWS_MIN_HOURS, KST, _day, _utc, kr_news_hours  # noqa: F401 — 테스트·다른 모듈이 R.<이름>으로 부른다
 
 
-EVENTS_FAILED = "prepare-events-failed.txt"     # prepare가 주요 사건 입력을 못 만들었다는 표시(예외 종류만). save가 보고 1로 끝낸다
+KEEP_WHY = "keep-why.json"      # 지난 줄에서 그대로 옮길 종목 설명(이름이 in-으로 시작하지 않아 AI 부분이 아니다)
+EVENTS_FAILED = "prepare-events-failed.txt"    # prepare가 주요 사건 입력을 못 만들었다는 표시(예외 종류만). save가 보고 1로 끝낸다
 
 
 def _ai(payload: dict) -> dict:
@@ -43,6 +44,15 @@ def _latest(conn) -> tuple:
     with conn.cursor() as cur:
         cur.execute("select date, payload from daily_brief order by date desc limit 1")
         return cur.fetchone() or (None, None)
+
+
+def _previous(conn, day) -> dict | None:
+    """그 날짜보다 앞의 가장 늦은 daily_brief 줄의 payload."""
+    with conn.cursor() as cur:
+        cur.execute("select date, payload from daily_brief where date < %s order by date desc limit 1", (day,))
+        row = cur.fetchone()
+    p = row[1] if row else None
+    return p if isinstance(p, dict) else None
 
 
 def _news(conn, hours: int) -> list[dict]:
@@ -206,6 +216,7 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
     if not payload:
         raise SystemExit("daily_brief 없음")
     d.mkdir(parents=True, exist_ok=True)
+    (d / KEEP_WHY).unlink(missing_ok=True)      # 지난 실행이 남긴 '그대로 둘 글'은 이번 실행에 쓰지 않는다
     now = now or datetime.now(timezone.utc)
     if not force and main_done(payload, day):
         changed = moved(payload)
@@ -229,8 +240,19 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
     (d / "in-main.json").write_text(json.dumps(main, ensure_ascii=False, default=str))
     for old in d.glob("in-why-*.json"):
         old.unlink()
+    price_days = payload.get("priceDays") if isinstance(payload.get("priceDays"), dict) else {}
+    kept = {}
+    if not force and not written:       # 손으로 돌린 실행과 이 날짜에 이미 쓴 글이 있는 같은 날 다시 쓰기는 지난 글로 바꾸지 않고 기존대로 쓴다
+        prev = _previous(conn, day)
+        if prev:
+            kept = unchanged_why(_ai(prev), price_days)
     whole = {name: items for name, items in trend_targets(payload.get("universe", []), payload.get("bench", {})).items()
-             if items and not any(e["key"] in written for e in items)}
+             if items and not any(e["key"] in written for e in items) and part_country(name) not in kept}
+    if kept:
+        (d / KEEP_WHY).write_text(json.dumps({"date": str(day), "why": {k: v for c in kept for k, v in kept[c].items()},
+                                              "whyDates": {c: price_days[c] for c in kept}}, ensure_ascii=False))
+        for c, texts in kept.items():
+            print(f"{c} 종목 설명 {len(texts)}개는 지난 글 그대로(시세 {price_days[c][5:]})")
     for items in whole.values():
         news = _item_news(conn, items)
         fund = _fundamentals(conn, [e["code"] for e in items if e["market"] == "US" and e["kind"] == "주식"])
@@ -244,7 +266,8 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
                 have = {n["title"] for n in e["news"]}
                 e["news"] = (e["news"] + [n for n in extra[e["key"]] if n["title"] not in have])[:8]
     for part, items in split_parts(whole).items():
-        (d / f"in-{part}.json").write_text(json.dumps({"date": str(day), "items": items}, ensure_ascii=False, default=str))
+        (d / f"in-{part}.json").write_text(json.dumps({"date": str(day), "priceDay": price_days.get(part_country(part)), "items": items},
+                                                      ensure_ascii=False, default=str))
         sizes[part] = len(items)
         sizes[part + " 뉴스 있는 종목"] = sum(1 for e in items if e["news"])
     try:
@@ -543,6 +566,41 @@ def score_eval(conn, *, today=None, load_days=None, load_prices=None, reason=Non
     return 0
 
 
+def _kept(d: Path, day) -> dict | None:
+    """prepare가 남긴 '그대로 옮길 종목 설명'. 이 날짜 것이 아니거나 읽을 수 없으면 없는 것으로 본다."""
+    try:
+        k = json.loads((d / KEEP_WHY).read_text())
+        return k if k.get("date") == str(day) and isinstance(k.get("why"), dict) and isinstance(k.get("whyDates"), dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _why_dates(d: Path, status: dict, payload: dict) -> dict[str, str | None]:
+    """종목 설명을 이번에 쓴 나라마다 시세 날짜: 그 나라의 모든 조각이 ok이고, 이번 입력이 그 나라 종목 전체를 덮고, 입력의 시세 날짜가 같을 때만
+    그 날짜. 아니면 None(적지 않음) — 이미 저장돼 건너뛴 묶음이 있으면 그 글의 시세 날짜를 모르므로 다음 날 전부 새로 쓴다."""
+    want: dict[str, set] = {}
+    for items in trend_targets(payload.get("universe", []), payload.get("bench", {})).values():
+        for e in items:
+            c = {"KR": "KR", "US": "US", "W": "US"}.get(e["market"])
+            if c:
+                want.setdefault(c, set()).add(e["key"])
+    seen: dict[str, list] = {}
+    keys: dict[str, set] = {}
+    for part, st in status.items():
+        c = part_country(part)
+        if c is None:
+            continue
+        try:
+            inp = json.loads((d / f"in-{part}.json").read_text())
+            day, ks = inp.get("priceDay"), {e["key"] for e in inp.get("items", [])}
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            day, ks = None, set()
+        seen.setdefault(c, []).append((st.startswith("ok"), day))
+        keys.setdefault(c, set()).update(ks)
+    return {c: (v[0][1] if all(ok for ok, _ in v) and len({x for _, x in v}) == 1 and isinstance(v[0][1], str) and want.get(c, set()) <= keys[c] else None)
+            for c, v in seen.items()}
+
+
 def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None) -> dict[str, str]:
     """부분별 출력을 검사해 저장한다. problems를 주면 저장하는 동안에만 알 수 있는 문제를 넣는다: 점수 장부 읽기·추가 실패 'ledger'
     (걸러서 0줄인 정상과 구별), 물어본 사건이 있는데 저장할 줄이 0개, 사건 저장 실패, 저장이 끝났는데 그 날짜에 main이 없음."""
@@ -585,12 +643,13 @@ def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None)
             problems.append("events 저장 실패")
         out(f"주요 사건: {saved}건 저장")
     new = payload
-    if parts:   # events만 있을 때는 ai(날짜 표시 포함)를 건드리지 않는다 — 아침 브리프가 '이미 씀'으로 막히지 않게
-        new = merge({**payload, "ai": _ai(payload)}, parts, data_date=str(day))
+    kept = _kept(d, day)
+    if parts or kept:   # events만 있을 때는 ai(날짜 표시 포함)를 건드리지 않는다 — 아침 브리프가 '이미 씀'으로 막히지 않게. 지난 글 그대로 옮길 것이 있으면 새 글이 없어도 저장한다
+        new = merge({**payload, "ai": _ai(payload)}, parts, data_date=str(day), kept=kept, why_dates=_why_dates(d, status, payload))
         with conn.cursor() as cur:
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
         conn.commit()
-        if set(parts) - REWRITES:       # 다시 쓰기만 했으면 장부를 건드리지 않는다: 뉴스 점수를 새로 쓰지 않았는데 줄을 더하면 사전 등록한 평가가 흐려진다
+        if set(parts) - REWRITES or kept:       # 다시 쓰기만 했으면 장부를 건드리지 않는다: 뉴스 점수를 새로 쓰지 않았는데 줄을 더하면 사전 등록한 평가가 흐려진다
             rows = score_rows(new["ai"], str(day), parts=parts, inputs=inputs, run_id=env.get("GITHUB_RUN_ID"), rules=_rules(),
                               model=env.get("BRIEF_MODEL"))
             n = _add_scores(conn, rows, day, out)

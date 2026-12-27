@@ -410,8 +410,37 @@ def _merge_kr(ai: dict, kr: dict) -> None:
 REWRITES = {"kr", "quotes"}     # 다시 쓰기 부분: today·market·지표 이유만 바꾸고 종목 이유·작성 시각은 건드리지 않는다
 
 
-def merge(payload: dict, parts: dict[str, dict], generated_at: str | None = None, data_date: str | None = None) -> dict:
-    """검사한 부분들을 payload["ai"]에 넣는다. 이번에 없는 부분은 이전 값을 그대로 둔다(일부 실패해도 나머지는 살림)."""
+def why_country(key: str) -> str | None:
+    """종목 설명 키의 나라: KR: → KR, US:·W:(나라 ETF, 미국 시세) → US."""
+    return "KR" if key.startswith("KR:") else "US" if key.startswith(("US:", "W:")) else None
+
+
+def part_country(part: str) -> str | None:
+    """종목 설명 부분(why-kr-stock-1 …)의 나라."""
+    return "KR" if part.startswith("why-kr") else "US" if part.startswith("why-us") else None
+
+
+def _dates(v: Any) -> dict[str, str]:
+    return {k: x for k, x in v.items() if k in ("KR", "US") and isinstance(x, str) and x} if isinstance(v, dict) else {}
+
+
+def unchanged_why(prev_ai: dict, price_days: Any) -> dict[str, dict]:
+    """지난 줄의 글을 그대로 둘 나라 → 그 나라의 지난 글. 지난 글을 쓸 때의 시세 날짜(prev_ai.whyDates)와 지금 시세 날짜(priceDays)가
+    같고 지난 줄에 그 나라 글이 있을 때만. 모르면(날짜 없음·null·글 0개) 넣지 않는다 = 새로 쓴다."""
+    old, now = _dates(prev_ai.get("whyDates")), _dates(price_days)
+    why = prev_ai.get("why") if isinstance(prev_ai.get("why"), dict) else {}
+    out = {}
+    for c in ("KR", "US"):
+        texts = {k: v for k, v in why.items() if why_country(k) == c}
+        if texts and old.get(c) and old.get(c) == now.get(c):
+            out[c] = texts
+    return out
+
+
+def merge(payload: dict, parts: dict[str, dict], generated_at: str | None = None, data_date: str | None = None,
+          kept: dict | None = None, why_dates: dict | None = None) -> dict:
+    """검사한 부분들을 payload["ai"]에 넣는다. 이번에 없는 부분은 이전 값을 그대로 둔다(일부 실패해도 나머지는 살림).
+    kept: {"why": 지난 글, "whyDates": {나라: 날짜}} — 새로 쓰지 않고 옮길 종목 설명. why_dates: 이번에 쓴 나라별 시세 날짜(None이면 지움)."""
     ai = dict(payload.get("ai") or {})
     if "main" in parts:
         ai.update({k: v for k, v in parts["main"].items() if k != "quoteSkipped"})
@@ -419,8 +448,18 @@ def merge(payload: dict, parts: dict[str, dict], generated_at: str | None = None
         _merge_kr(ai, parts["kr"])
     if "quotes" in parts:
         _merge_quotes(ai, parts["quotes"])
-    if set(parts) - REWRITES:     # 다시 쓰기만 한 실행은 종목 이유·작성 시각(뉴스 점수 평가가 글 쓴 시각으로 씀)을 건드리지 않는다
+    if set(parts) - REWRITES or kept:     # 다시 쓰기만 한 실행은 종목 이유·작성 시각(뉴스 점수 평가가 글 쓴 시각으로 씀)을 건드리지 않는다
         why = dict(ai.get("why") or {})
+        if kept:
+            why.update(kept.get("why") or {})
+            ai["whyDates"] = {**_dates(ai.get("whyDates")), **_dates(kept.get("whyDates"))}
+        for c, v in (why_dates or {}).items():
+            wd = _dates(ai.get("whyDates"))
+            if v:
+                wd[c] = v
+            else:
+                wd.pop(c, None)
+            ai["whyDates"] = wd
         for name, part in parts.items():
             if name.startswith("why"):
                 for k in part.get("dropped", []):

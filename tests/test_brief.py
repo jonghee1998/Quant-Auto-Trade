@@ -438,7 +438,7 @@ def _save(conn, d, at, problems=None, **outs):
             (d / f"out-{part}.json").write_text(json.dumps(o))
     lines = []
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(R, "merge", lambda payload, parts, data_date=None: B.merge(payload, parts, generated_at=at, data_date=data_date))
+        mp.setattr(R, "merge", lambda payload, parts, data_date=None, **kw: B.merge(payload, parts, generated_at=at, data_date=data_date, **kw))
         st = R.save(conn, d, out=lines.append, env={}, **({} if problems is None else {"problems": problems}))
     return st, "\n".join(lines)
 
@@ -542,3 +542,15 @@ def test_ledger_insert_failure_reports_problem(tmp_path, capsys):
     _save(conn, tmp_path / "a", T1, problems, main=LEDGER_MAIN)
     assert problems == ["ledger"] and "rollback" in conn.log and conn.ledger == [] and len(conn.payload["ai"]["news"]) == 3
     assert "비밀" not in capsys.readouterr().out
+
+
+def test_payload_price_days_follow_the_return_reference_days():
+    import numpy as np
+    import pandas as pd
+
+    from quant import snapshot as SN
+    idx = pd.bdate_range("2023-01-02", periods=300)
+    us = pd.DataFrame({c: 100 * 1.0004 ** np.arange(300) for c in ("SPY", "QQQ", "XLK", "AAPL")}, index=idx)
+    p = SN.build_payload(us, {}, [], as_of="2024-02-23")
+    assert p["priceDays"] == {"US": str(idx[-1].date()), "KR": None}              # 한국 시세가 없으면 null
+    assert SN.build_payload(pd.DataFrame(), {}, [], as_of=None)["priceDays"] == {"US": None, "KR": None}
