@@ -437,3 +437,65 @@ def test_docs_describe_rescale():
     lab = (docs / "LAB.md").read_text(encoding="utf-8")
     section = lab.split("### 주문 없는 실시간 장부", 1)[1].split("\n### ", 1)[0]
     assert any("수정 종가" in line and "VERSION" in line for line in section.split("\n"))
+
+
+# ---------------------------------------------------------------- 미국 휴장일 줄은 저장하지 않는다
+def _body(*days, factor=1.0):
+    return _resp([{"date": f"{d}T00:00:00.000Z", "close": 100, "adjClose": 100 * factor} for d in days])
+
+
+def test_run_drops_us_holiday_row_and_logs_it(wired):
+    log, _ = wired
+    s, out = _run(lambda *a, **k: _body("2026-12-23", "2026-12-24", "2026-12-25"), RunConn(log))
+    [a, _b] = [o for o in out if o.startswith("tiingo TEST0")]
+    assert a.startswith("tiingo TEST01: 2건, 점검 1, 휴장일 버림 1줄 (")
+    assert s["rows"] == 4 and s["issues"] == 2
+    assert out[-1].endswith(", 휴장일 버림 2줄(2026-12-25)")
+    assert ("finish", "partial", 2, "휴장일 행 TEST01 2026-12-25") in log
+
+
+def test_run_without_holiday_rows_adds_no_text(wired):
+    log, _ = wired
+    s, out = _run(lambda *a, **k: _body("2026-12-22", "2026-12-23", "2026-12-24"), RunConn(log))
+    assert s["rows"] == 6 and not any("휴장일" in o for o in out)
+
+
+def test_run_keeps_dates_calendar_does_not_know(wired):
+    log, _ = wired
+    s, out = _run(lambda *a, **k: _body("1999-12-31"), RunConn(log))
+    assert s["rows"] == 2 and not any("휴장일 버림" in o for o in out)
+
+
+def test_run_only_holiday_row_ends_with_zero_rows_partial_not_failed(wired):
+    log, _ = wired
+    s, out = _run(lambda *a, **k: _body("2026-12-25"), RunConn(log))
+    assert s["failed"] == 0 and s["rows"] == 0 and s["ok"] == 2
+    assert ("upsert", "c1") not in log and ("rescale", "c1") not in log
+    assert [x[1:3] for x in log if x[0] == "finish"] == [("partial", 0)] * 2
+    assert out[-1].endswith(", 휴장일 버림 2줄(2026-12-25)")
+
+
+def test_run_duplicate_holiday_rows_count_both(wired):
+    log, _ = wired
+    s, out = _run(lambda *a, **k: _body("2026-12-24", "2026-12-25", "2026-12-25"), RunConn(log))
+    [a] = [o for o in out if o.startswith("tiingo TEST01")]
+    assert a.startswith("tiingo TEST01: 1건, 점검 2, 휴장일 버림 2줄 (")
+    assert any(x[:3] == ("finish", "partial", 1) and "중복" in x[3] and "휴장일 행" in x[3] for x in log if x[0] == "finish")
+
+
+def test_run_reconnect_retry_counts_dropped_rows_once(wired, monkeypatch):
+    log, _ = wired
+    from quant import dbconn
+    monkeypatch.setattr(dbconn, "is_lost", lambda c: True)
+    calls = {"n": 0}
+
+    def upsert(c, rows):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("가짜 연결 끊김")
+        return len(rows)
+    monkeypatch.setitem(R.SAVE, "prices", upsert)
+    s, out = _run(lambda *a, **k: _body("2026-12-23", "2026-12-24", "2026-12-25"), RunConn(log),
+                  reconnect=lambda: RunConn(log, "c2"))
+    assert s["failed"] == 0 and out[-1].endswith(", 휴장일 버림 2줄(2026-12-25)")  # 두 종목 × 1줄, 재시도로 늘지 않음
+    assert [x[1:3] for x in log if x[0] == "finish"] == [("partial", 2)] * 2

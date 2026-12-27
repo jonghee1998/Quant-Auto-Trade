@@ -47,6 +47,25 @@ def _calendar_date(raw, min_year: int = MIN_YEAR, max_year: int = MAX_YEAR) -> d
     return d
 
 
+def is_us_holiday_date(raw) -> bool:
+    """미국 시장이 쉰 날인가. 점검 문구·버리기·수정계수 이어 고치기가 모두 이 판단을 쓴다.
+    표준 날짜가 아니거나 달력 밖 연도면 모르는 것이므로 False(버리지 않는다)."""
+    d = _calendar_date(raw)
+    try:
+        return d is not None and not is_us_session(d)
+    except ValueError:
+        return False
+
+
+def split_us_holiday_rows(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(남길 줄, 버릴 줄). 미국 시세 가운데 휴장일 줄만 버린다. 다른 시장·모르는 날짜는 남긴다."""
+    kept: list[dict] = []
+    dropped: list[dict] = []
+    for r in rows:
+        (dropped if r.get("market") == "US" and is_us_holiday_date(r.get("date")) else kept).append(r)
+    return kept, dropped
+
+
 def _us_calendar_issues(code: str, rows: list[dict]) -> list[str]:
     """미국 시세: NYSE 휴장일 행과 관측 구간 안의 빠진 거래일. 예외를 밖으로 내지 않는다."""
     issues: list[str] = []
@@ -54,7 +73,7 @@ def _us_calendar_issues(code: str, rows: list[dict]) -> list[str]:
         raws = sorted({r["date"] for r in rows if isinstance(r["date"], str)})
         parsed = [(raw, _calendar_date(raw)) for raw in raws]
         for raw, d in parsed:
-            if d is not None and not is_us_session(d):
+            if is_us_holiday_date(raw):
                 issues.append(f"휴장일 행 {code} {raw}")
         missing: list[date] = []
         for (_, a), (_, b) in zip(parsed, parsed[1:]):
