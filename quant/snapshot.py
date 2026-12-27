@@ -445,6 +445,8 @@ def build_payload(us_px: pd.DataFrame, macro: dict[str, pd.Series], news: list[d
         "signals": signals(us_now, {sid: s.iloc[:0] if stale else s for sid, (s, stale) in j.risk.items()}),
         "coverage": coverage(universe, kr_totals or {}),
         "universe": universe, "bench": {"US": bench_us, "W": bench_us, "KR": bench_kr},
+        "priceDays": {"US": None if j.us_ref is None else j.us_ref.date().isoformat(),     # 수익률을 잰 날(멈춘 시장은 null). 종목 글이 어느 시세로 쓰였나 가리는 기준
+                      "KR": None if j.kr_ref is None else j.kr_ref.date().isoformat()},
         "news": pick_news(news),
     }
 

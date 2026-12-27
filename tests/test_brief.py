@@ -260,6 +260,9 @@ def test_score_ledger_backfill_is_append_only_and_failure_is_harmless():
     d1, d2 = dt.date(2026, 11, 29), dt.date(2026, 11, 30)
     conn = _ScoreConn([(d1, ai), (d2, ai)], have=[d1])
     assert backfill_scores(conn, out=lambda s: None) == 2 and len(conn.rows) == 2          # 이미 옮긴 날은 건너뛴다
+    carried = {"why": {"KR:TEST01": {"score": 1, "priceDay": "2026-12-09"}}}               # 옮긴 글뿐(generatedAt 없음)
+    conn2 = _ScoreConn([(dt.date(2026, 12, 10), carried)])
+    assert backfill_scores(conn2, out=lambda s: None) == 0 and conn2.rows == []          # 새로 쓴 것이 없는 날은 장부에 넣지 않는다
     bad = _ScoreConn([], fail=True)
     assert _insert_scores(bad, [{"kind": "뉴스", "key": "n", "brief_date": "2026-12-01"}]) == 0 and bad.rolled   # 장부 저장이 실패해도 예외를 내지 않는다
 
