@@ -1685,6 +1685,7 @@
    "주요 사건"
   ],
   "표 schema_flags": "DB 구조를 바꿀 때 쓰는 내부 표시",
+  "표 removed_rows": "지운 줄을 되살릴 수 있게 남기는 내부 보관. 화면과 계산에 쓰지 않음",
   "표 lab_preds": "옛 실험의 예측 저장용",
   "표 brief_scores": [
    "brief",
