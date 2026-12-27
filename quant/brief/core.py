@@ -96,7 +96,32 @@ def trend_targets(universe: list[dict], bench: dict, n: int = TOP_N) -> dict[str
     return parts
 
 
-CHUNK = 22   # 한 번에 맡기는 종목 수. 2026-11-27: 한국 주식 66개를 한 번에 맡기자 AI가 조사 없이 전부 "이유를 못 찾았어요"로 채웠다
+def price_day_of(market: str, price_days: Any) -> str | None:
+    """종목 하나의 시세 날짜. 한국은 KR, 나머지(미국·나라 ETF W)는 US. 모르면(칸 없음·null·글자 아님) None."""
+    v = price_days.get("KR" if market == "KR" else "US") if isinstance(price_days, dict) else None
+    return v if isinstance(v, str) and v else None
+
+
+def reusable_why(parts: dict[str, list[dict]], price_days: Any, today_why: Any, prev_why: Any) -> dict[str, dict]:
+    """종목 글을 다시 맡길지 정하는 단 한 곳. 지금 시세 날짜와 같은 priceDay를 가진 글이 이 날짜 줄(today_why)이나 지난 줄(prev_why)에 있으면
+    그 글을 {키: 글}로 돌려주고(그 종목은 AI에게 맡기지 않는다), 없거나 날짜를 모르면 돌려주지 않는다(맡긴다). 이 날짜 줄의 글이 먼저다."""
+    today_why = today_why if isinstance(today_why, dict) else {}
+    prev_why = prev_why if isinstance(prev_why, dict) else {}
+    keep: dict[str, dict] = {}
+    for items in parts.values():
+        for e in items:
+            day = price_day_of(e["market"], price_days)
+            if day is None:
+                continue
+            for src in (today_why, prev_why):
+                x = src.get(e["key"])
+                if isinstance(x, dict) and x.get("priceDay") == day:
+                    keep[e["key"]] = x
+                    break
+    return keep
+
+
+CHUNK = 22  # 한 번에 맡기는 종목 수. 2026-11-27: 한국 주식 66개를 한 번에 맡기자 AI가 조사 없이 전부 "이유를 못 찾았어요"로 채웠다
 
 
 def best_rank(e: dict) -> int:
@@ -355,6 +380,7 @@ def _quote_why(quotes: Any, inp: dict, skipped: list | None = None) -> dict:
 
 def check_why(out: dict, inp: dict) -> dict:
     keys = {e["key"] for e in inp.get("items", [])}
+    days = {e["key"]: e["priceDay"] for e in inp.get("items", []) if isinstance(e.get("priceDay"), str) and e["priceDay"]}
     items = {}
     for key, x in _obj(_obj(out, "출력").get("items"), "items").items():   # items가 없으면 실패, 빈 객체면 0개로 정상
         if key not in keys or not isinstance(x, dict):
@@ -368,7 +394,7 @@ def check_why(out: dict, inp: dict) -> dict:
             items[key] = {"line": _s(x.get("line"), f"{key}.line", 60), "text": _s(x.get("text"), f"{key}.text", 500),
                           "tags": [str(t)[:12] for t in tags[:4]],
                           "confidence": x.get("confidence") if x.get("confidence") in ("높음", "보통", "낮음") else "낮음",
-                          "evidence": ev, **_score(x)}
+                          "evidence": ev, **_score(x), **({"priceDay": days[key]} if key in days else {})}   # 날짜는 AI가 아니라 입력의 것
         except BriefError:
             continue  # 한 종목이 잘못돼도 나머지는 살린다
     # 조사 없이 같은 문장을 여러 종목에 복사한 것은 버린다(화면에는 아무 말도 안 뜨는 편이 낫다). 이전 날 값도 지우게 키를 남긴다.

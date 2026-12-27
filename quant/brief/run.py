@@ -18,7 +18,7 @@ from quant import dbconn
 
 from . import when as W
 from .core import (KR_QUOTES, REWRITES, SCORE_COLS, BriefError, check_kr, check_main, check_quotes, check_why, cluster_news, match_news, merge, moved,
-                   quote_dates, rules_version, score_counts, score_rows, split_parts, trend_targets)
+                   price_day_of, quote_dates, reusable_why, rules_version, score_counts, score_rows, split_parts, trend_targets)
 from .when import KR_NEWS_MAX_HOURS, KR_NEWS_MIN_HOURS, KST, _day, _utc, kr_news_hours  # noqa: F401 — 테스트·다른 모듈이 R.<이름>으로 부른다
 
 
@@ -43,6 +43,26 @@ def _latest(conn) -> tuple:
     with conn.cursor() as cur:
         cur.execute("select date, payload from daily_brief order by date desc limit 1")
         return cur.fetchone() or (None, None)
+
+
+def _previous_why(conn, day) -> dict:
+    """그 날짜보다 앞의 가장 늦은 daily_brief 줄의 종목 글(없으면 빈 객체)."""
+    with conn.cursor() as cur:
+        cur.execute("select payload from daily_brief where date < %s order by date desc limit 1", (day,))
+        row = cur.fetchone()
+    return _ai(row[0]).get("why", {}) if row and isinstance(row[0], dict) else {}
+
+
+def _carry(conn, day, payload: dict, ai: dict, keep: dict) -> None:
+    """둘 글을 새 줄의 ai.why에 바로 저장한다(ai의 다른 칸은 그대로, date·generatedAt은 만들지 않는다). 이미 같은 글이 있으면 쓰지 않는다."""
+    why = ai.get("why", {})
+    add = {k: v for k, v in keep.items() if why.get(k) != v}
+    if not add:
+        return
+    new = {**payload, "ai": {**ai, "why": {**why, **add}}}
+    with conn.cursor() as cur:
+        cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
+    conn.commit()
 
 
 def _news(conn, hours: int) -> list[dict]:
@@ -201,7 +221,8 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
     """force=False(예약 실행): 이 날짜의 main을 이미 썼으면 — 모든 지표의 값 날짜가 글 날짜와 같으면 아무것도 안 만든다(빈 dict), 다르면 그 지표의 이유만
     다시 쓰는 입력(in-main.json) 하나만 만든다: 한국 지표가 들어 있으면 only: kr(today·market.kr도 새로), 아니면 only: quotes(지표 이유만).
     이 날짜에 쓴 것이 있는데 main이 없으면 다시 쓰기 —
-    main은 만들고, 종목 하나라도 이미 저장된 묶음은 통째로 건너뛴다(같은 조사를 되풀이하지 않게). 종목이 0개인 부분은 파일을 만들지 않는다."""
+    main은 만들고, 종목 글은 종목마다 reusable_why가 정한다: 지금 시세 날짜(payload.priceDays)와 같은 priceDay의 글이 이 줄이나 지난 줄에 있으면
+    새 줄 ai.why에 두고(바로 저장) 맡기지 않는다. 종목이 0개인 부분은 파일을 만들지 않는다."""
     day, payload = _latest(conn)
     if not payload:
         raise SystemExit("daily_brief 없음")
@@ -213,7 +234,6 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
             return {}
         return (_prepare_kr if any(k in KR_QUOTES for k in changed) else _prepare_quotes)(conn, d, day, payload, changed, now)
     ai = _ai(payload)
-    written = ai.get("why", {}) if not force and ai.get("date") == str(day) else {}
     hours, cut = W.main_span(str(day), quote_dates(payload.get("quotes"), KR_QUOTES).values(), now)
     rows = _news(conn, hours)
     if cut:         # 한국 값 날짜가 늦은 날의 다음 날 23:59(한국 시각) 뒤 기사는 묶기 전에 뺀다(시각을 못 읽으면 남긴다)
@@ -229,8 +249,18 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
     (d / "in-main.json").write_text(json.dumps(main, ensure_ascii=False, default=str))
     for old in d.glob("in-why-*.json"):
         old.unlink()
-    whole = {name: items for name, items in trend_targets(payload.get("universe", []), payload.get("bench", {})).items()
-             if items and not any(e["key"] in written for e in items)}
+    targets = trend_targets(payload.get("universe", []), payload.get("bench", {}))
+    for items in targets.values():
+        for e in items:
+            if (pd := price_day_of(e["market"], payload.get("priceDays"))):
+                e["priceDay"] = pd       # check_why가 글에 옮겨 적는다
+    keep = {} if force else reusable_why(targets, payload.get("priceDays"), ai.get("why"), _previous_why(conn, day))
+    if not force:
+        fresh_n = sum(1 for items in targets.values() for e in items if e["key"] not in keep)
+        _carry(conn, day, payload, ai, keep)
+        print(f"종목 설명: 지난 글 그대로 {len(keep)}개, 새로 맡김 {fresh_n}개")
+    whole = {name: [e for e in items if e["key"] not in keep] for name, items in targets.items()}
+    whole = {name: items for name, items in whole.items() if items}
     for items in whole.values():
         news = _item_news(conn, items)
         fund = _fundamentals(conn, [e["code"] for e in items if e["market"] == "US" and e["kind"] == "주식"])
@@ -400,11 +430,16 @@ def backfill_scores(conn, out=print) -> int:
         cur.execute("select distinct brief_date from brief_scores")
         have = {r[0] for r in cur.fetchall()}
         cur.execute("select date, payload -> 'ai' from daily_brief where date >= %s and payload ? 'ai' order by date", (SCORES_FROM,))
-        days = [(d, ai) for d, ai in cur.fetchall() if d not in have and ai]
+        days = []
+        for d, ai in cur.fetchall():
+            if d in have or not ai:
+                continue
+            ai = ai if isinstance(ai, dict) else json.loads(ai)
+            if ai.get("generatedAt"):    # 글 쓴 시각이 없는 날(옮긴 글뿐)은 새로 쓴 것이 없어 장부에 옮기지 않는다
+                days.append((d, ai))
     n = 0
     for d, ai in days:
-        ai = ai if isinstance(ai, dict) else json.loads(ai)
-        n += _insert_scores(conn, score_rows(ai, str(d)))
+        n +=_insert_scores(conn, score_rows(ai, str(d)))
     out(f"뉴스 점수 장부: {len(days)}일 · {n}줄 옮김(이미 있던 날 {len(have)}일은 건너뜀)")
     return n
 
