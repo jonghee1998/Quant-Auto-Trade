@@ -17,11 +17,11 @@ function walk(dir, out = []) {
   return out;
 }
 
-test('app·components·architecture.json에 옛 목표 문구가 없다', () => {
+test('app·components·figure.json에 옛 목표 문구가 없다', () => {
   const files = [
     ...walk(path.join(ROOT, 'app')),
     ...walk(path.join(ROOT, 'components')),
-    path.join(ROOT, 'docs/architecture.json'),
+    path.join(ROOT, 'docs/figure.json'),
   ];
   assert.ok(files.length > 0, '읽은 파일이 0개');
   for (const f of files) {
