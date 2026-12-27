@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { Connecting, TabBar, MarketSeg, Read, Signed } from '../components/ui';
+import { Connecting, TabBar, MarketSeg, Read, Signed, StaleNote } from '../components/ui';
+import { briefState, briefWords, changeNote, dayText, dotColor, quoteDay, staleNote, withDay } from '../lib/briefAge';
 import AccountLink from '../components/AccountLink';
 import { getMarket } from '../lib/source';
 import { num, pct, isWarnLevel, moveLabel, quoteDigits, sentences, shortName, tone } from '../lib/format';
@@ -19,22 +20,26 @@ export default async function Today() {
   const SIG = d.signals;
   const [HEAD, ...REST] = sentences(AI.today ? AI.today.what : SUMMARY); // 첫 문장만 크게, 나머지는 본문으로
   const TOP = QUOTES.filter((q) => q.change != null).slice(0, 3); // 브리핑 아래 한 줄: 맨 위 지표 3개의 오늘 변화
+  const nowMs = Date.now();
+  const state = briefState(d.asOf, nowMs);
+  const W = briefWords(state, d.asOf, nowMs);
   return (
     <main className="page">
       <div className="head">
         <h1>시장</h1>
         <div className="headr">
           <Link href="/data" className="sub" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 44 }}>
-            <span className="dot" style={{ background: 'var(--ok)', borderRadius: 5 }} />{AS_OF} 기준
+            <span className="dot" style={{ background: dotColor(d.sample, state), borderRadius: 5 }} />{AS_OF} 기준
           </Link>
           <AccountLink />
         </div>
       </div>
       <MarketSeg on="today" />
       {d.sample ? <Connecting reason={d.sampleReason} /> : <>
+      <StaleNote text={staleNote(state, d.asOf)} />
       <section className="card dark brief">
         <div className="sub" style={{ display: 'flex', justifyContent: 'space-between' }}>
-          <span>오늘의 브리핑</span><span>{AI.today ? 'AI 작성' : ''}</span>
+          <span>{W.brief}</span><span>{AI.today ? 'AI 작성' : ''}</span>
         </div>
         <p className="lead">{HEAD}</p>
         {!AI.today && REST.length > 0 && <p className="body">{REST.join(' ')}</p>}
@@ -44,6 +49,7 @@ export default async function Today() {
               <div key={q.id}>
                 <div className="sub">{shortName(q.name)}</div>
                 <div className={`chg ${tone(q.change)}`}>{q.changeText ?? pct(q.change)}</div>
+                {quoteDay(q.date, d.asOf) === 'other' && <div className="sub">{dayText(q.date)}</div>}
               </div>
             ))}
           </div>
@@ -105,12 +111,12 @@ export default async function Today() {
                 {warn ? <span className="tag warn">조금 불안</span> : big && <span className="tag">큰 움직임</span>}
               </span>
               <span className="v">{num(q.value, quoteDigits(q.id, q.unit))}{q.unit ?? ''}</span>
-              <span className="sub">{q.note ?? `한 달 ${pct(q.m1)}, 1년 ${pct(q.y1, 0)}`}</span>
+              <span className="sub">{withDay(q.note ?? `한 달 ${pct(q.m1)}, 1년 ${pct(q.y1, 0)}`, q.date, d.asOf, q.change)}</span>
               <Signed v={q.change} text={q.changeText ?? pct(q.change)} className="c" />
             </Link>
           );
         })}
-        <div className="muted" style={{ padding: '8px 0 10px', borderTop: '1px solid var(--line)' }}>값 아래는 오늘 변화. 평소의 2배 넘게 움직이면 표시해요.</div>
+        <div className="muted" style={{ padding: '8px 0 10px', borderTop: '1px solid var(--line)' }}>{changeNote(state, QUOTES.filter((q) => !q.searchOnly && q.change != null).map((q) => quoteDay(q.date, d.asOf)), d.asOf, nowMs)} 평소의 2배 넘게 움직이면 표시해요.</div>
       </section>
       {AI.market && (
         <section className="card">
@@ -124,7 +130,7 @@ export default async function Today() {
       )}
       {AI.news && AI.news.length ? <HotNews news={AI.news} /> : (
         <section className="card">
-          <h2>오늘 뉴스</h2>
+          <h2>{W.news}</h2>
           {NEWS.map((n) => (
             <div key={n.title} className="row" style={{ fontSize: 14 }}>{n.title} <span className="sub">{n.where}</span></div>
           ))}

@@ -100,6 +100,19 @@ def _track_cost_checks_off(request, monkeypatch):
         monkeypatch.setenv("LAB_COST_CHECKS", "0")
 
 
+REAL_CUT_GATE = ("test_track_bo", "test_track_bo_gates", "test_track_cutcheck", "test_track_gate6", "test_track_mix", "test_track_mix_gates")
+
+
+@pytest.fixture(autouse=True)
+def _track_cut_gate_open(request, monkeypatch):
+    """새 기준 트랙의 옛 시험은 누수 관문(run._cut_ok)이 생기기 전의 확인 동작을 시험하므로 그 관문만 통과로 둔다. 관문 자체는 REAL_CUT_GATE의 파일들이 진짜로 시험한다.
+    run 모듈은 여기서만 불러온다 — CI의 가벼운 검사는 pytest만 설치하고 이 파일을 읽는다."""
+    name = request.module.__name__.rsplit(".", 1)[-1]
+    if name.startswith("test_track_") and name not in REAL_CUT_GATE:
+        from quant.lab.track import run
+        monkeypatch.setattr(run, "_cut_ok", lambda store, spec, log, code: True)
+
+
 def pytest_make_parametrize_id(config, val, argname):
     """바이트 값은 테스트 이름에 넣지 않고 인자 이름을 쓴다(겹치면 pytest가 번호를 붙임).
 

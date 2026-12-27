@@ -258,9 +258,24 @@ def kr_service_key(key: str) -> str:
     return unquote(key) if "%" in key else key
 
 
+KR_BASE_TOL = 0.00015  # 등락률(fltRt)은 소수 둘째 자리까지라 반올림 오차만 허용한다
+
+
+def kr_base_price(close: float | None, vs: float | None, flt: float | None) -> float | None:
+    """기준가(그날 등락을 재는 바탕 가격) = 종가 − 전일 대비. 모르거나 등락률(%)과 맞지 않으면 None.
+    등락률 대조는 부호가 빠지거나 칸 뜻이 바뀐 응답을 거른다."""
+    if any(v is None or not math.isfinite(v) for v in (close, vs, flt)) or close <= 0:
+        return None
+    base = close - vs
+    if not math.isfinite(base) or base <= 0 or abs(close / base - 1 - flt / 100) > KR_BASE_TOL:
+        return None
+    return base
+
+
 def kr_daily(fetch: Fetch, kind: str, bas_dt: date, service_key: str, page_size: int = 1000,
              with_shares: bool = False) -> list[dict]:
-    """하루치 전 종목(페이지 반복). T+1 13시 이후 반영. with_shares: 상장주식수(lstgStCnt)도 담는다(PER·PBR용)."""
+    """하루치 전 종목(페이지 반복). T+1 13시 이후 반영. with_shares: 상장주식수(lstgStCnt)도 담는다(PER·PBR용).
+    base_price: 기준가(모르면 None). 수정계수는 저장한 뒤 store.refresh_kr_adj가 이 값으로 다시 계산한다."""
     service_key = kr_service_key(service_key)
     rows, page, total = [], 1, None
     while True:
@@ -277,7 +292,8 @@ def kr_daily(fetch: Fetch, kind: str, bas_dt: date, service_key: str, page_size:
             rows.append({"market": "KR", "code": it["srtnCd"], "name": it.get("itmsNm"), "kind": kind,
                          "date": f"{d[:4]}-{d[4:6]}-{d[6:]}", "open": _num(it.get("mkp")),
                          "high": _num(it.get("hipr")), "low": _num(it.get("lopr")), "close": close,
-                         "adj_factor": 1.0, "volume": _num(it.get("trqu")), "source": "data.go.kr",
+                         "adj_factor": 1.0, "base_price": kr_base_price(close, _num(it.get("vs")), _num(it.get("fltRt"))),
+                         "volume": _num(it.get("trqu")), "source": "data.go.kr",
                          **({"shares": _num(it.get("lstgStCnt"))} if with_shares and kind == "stock" else {})})
         if page * page_size >= total:
             return rows
@@ -421,6 +437,61 @@ def google_news(fetch: Fetch, query: str, lang: str = "ko", when: str = "1d") ->
                      "published_at": pub, "tickers": [],
                      "source": "google_news" if lang == "ko" else "google_news_en"})
     _check_dropped("google_news", len(rows), dropped)
+    return rows
+
+
+ECB_90D_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
+ECB_ALL_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml"
+ECB_90D_SPAN_DAYS = 80  # start가 today−80일 이후면 최근 90일 파일로 충분하다(휴일·지연 여유)
+
+
+def _local(tag: Any) -> str:
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _positive(v: Any) -> float | None:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) and x > 0 else None
+
+
+def ecb_usdkrw(fetch: Fetch, start: date, today: date) -> list[dict]:
+    """유럽중앙은행(ECB) 기준환율로 계산한 원/달러(키 없음, 평일 하루 한 번). 1유로당 값이라 KRW÷USD.
+    유럽 낮 14시쯤 시세가 한국 시각 자정 무렵 발표된다 → 다음 날(release_date)에 알게 된 값으로 적는다. 화면 전용(백테스트 금지)."""
+    import xml.etree.ElementTree as ET
+    url = ECB_90D_URL if start >= today - timedelta(days=ECB_90D_SPAN_DAYS) else ECB_ALL_URL
+    text = get_text(fetch, url, None, {"User-Agent": "Mozilla/5.0 (quant-auto-trade)"}, source="ecb")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        raise HttpError("ecb: 응답 모양 이상") from None  # 본문은 넣지 않는다
+    days = [e for e in root.iter() if _local(e.tag) == "Cube" and "time" in e.attrib]
+    if not days:
+        raise HttpError("ecb: 응답 모양 이상")
+    by_day: dict[date, float] = {}
+    dropped = 0
+    for d in days:
+        try:
+            ref = date.fromisoformat(str(d.attrib["time"]).strip())
+        except ValueError:
+            dropped += 1  # 날짜를 못 읽는 묶음은 창과 상관없이 센다
+            continue
+        if ref < start or ref > today:
+            continue
+        rates = {c.attrib.get("currency"): c.attrib.get("rate") for c in d if _local(c.tag) == "Cube"}
+        usd, krw = _positive(rates.get("USD")), _positive(rates.get("KRW"))
+        value = round(krw / usd, 2) if usd and krw else None
+        if value is None or not math.isfinite(value) or value <= 0:
+            dropped += 1
+            continue
+        by_day[ref] = value  # 같은 날짜는 뒤에 나온 것
+    rows = [{"series": "ECB_USDKRW", "ref_date": ref.isoformat(), "release_date": (ref + timedelta(days=1)).isoformat(),
+             "value": v, "source": "ecb"}
+            for ref, v in sorted(by_day.items())]
+    if dropped > len(rows):
+        raise HttpError("ecb: 읽지 못한 날짜가 더 많음")
     return rows
 
 

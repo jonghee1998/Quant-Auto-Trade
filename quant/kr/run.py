@@ -108,8 +108,8 @@ def macro_frames(conn, dates: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.DataFr
     return pd.DataFrame(chg, index=dates), pd.DataFrame(lev, index=dates)
 
 
-def fresh_conn(old=None):
-    """오래 걸린 계산 뒤 기록용 새 DB 연결(예전 연결은 닫는다). 테스트에서 넘긴 가짜 연결은 그대로 쓴다."""
+def fresh_conn(old=None, connector=None):
+    """오래 걸린 계산 뒤 기록용 새 DB 연결(예전 연결은 닫는다). 테스트에서 넘긴 가짜 연결은 그대로 쓴다. connector = 접속 함수(없으면 dbconn.connect의 기본)."""
     if not os.environ.get("DATABASE_URL") or (old is not None and not hasattr(old, "pgconn")):
         return old
     try:
@@ -117,7 +117,7 @@ def fresh_conn(old=None):
             old.close()
     except Exception:  # noqa: BLE001
         pass
-    return dbconn.connect(os.environ["DATABASE_URL"])
+    return dbconn.connect(os.environ["DATABASE_URL"], connector)
 
 
 def main() -> int:

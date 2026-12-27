@@ -1,0 +1,25 @@
+{
+  "about": "유망 규칙의 공용 입력 표(가짜 값). tests/labrecord.test.mjs는 lib/labRecordView.ts isPromising으로, tests/test_track_screen_parity.py는 quant.lab.track.verdict.is_promising으로 돌린다.",
+  "cases": [
+    { "name": "모두 0보다 큼(짝수 개)", "mean": 0.5, "neighbors": [0.5, 0.25, 0.125, 0.75], "expect": true },
+    { "name": "이웃 2/3 딱 맞음(6개 중 4개)", "mean": 0.5, "neighbors": [0.5, 0.25, 0.125, 0.75, -0.5, -0.25], "expect": true },
+    { "name": "이웃 2/3 딱 맞음(홀수 3개 중 2개)", "mean": 0.5, "neighbors": [-0.5, 0.25, 0.125], "expect": true },
+    { "name": "이웃 2/3 모자람(6개 중 3개, 중앙값은 0보다 큼)", "mean": 0.5, "neighbors": [0.5, 0.25, 0.75, -0.125, -0.5, -0.25], "expect": false },
+    { "name": "이웃 2/3 모자람(5개 중 3개, 중앙값은 0보다 큼)", "mean": 0.5, "neighbors": [0.5, 0.25, 0.125, -0.5, -0.25], "expect": false },
+    { "name": "이웃 2개 중 1개만 큼", "mean": 0.5, "neighbors": [0.75, -0.125], "expect": false },
+    { "name": "이웃이 모두 0(중앙값 0)", "mean": 0.5, "neighbors": [0, 0, 0, 0], "expect": false },
+    { "name": "가장 작은 양수 이웃(3개 중 2개, 나머지 0)", "mean": 0.5, "neighbors": [0, 5e-324, 5e-324], "expect": true },
+    { "name": "정확히 0인 이웃은 큰 것이 아님(4개 중 2개)", "mean": 0.5, "neighbors": [0.5, 0.25, 0, 0], "expect": false },
+    { "name": "빈 이웃", "mean": 0.5, "neighbors": [], "expect": false },
+    { "name": "이웃 목록이 null", "mean": 0.5, "neighbors": null, "expect": false },
+    { "name": "null 이웃은 가장 나쁜 값(6개 중 null 2개)", "mean": 0.5, "neighbors": [null, 0.25, 0.125, null, 0.5, 0.75], "expect": true },
+    { "name": "null 이웃이 많으면 아님(4개 중 null 2개)", "mean": 0.5, "neighbors": [null, null, 0.5, 0.25], "expect": false },
+    { "name": "이웃이 모두 null", "mean": 0.5, "neighbors": [null, null], "expect": false },
+    { "name": "평균 0", "mean": 0, "neighbors": [0.5, 0.25], "expect": false },
+    { "name": "평균 음수", "mean": -0.125, "neighbors": [0.5, 0.25], "expect": false },
+    { "name": "평균 null", "mean": null, "neighbors": [0.5, 0.25], "expect": false },
+    { "name": "순서가 섞인 이웃", "mean": 0.5, "neighbors": [10, 9, -1, 2, 1, -2], "expect": true },
+    { "name": "아주 작은 평균과 이웃", "mean": 5e-324, "neighbors": [5e-324, 5e-324], "expect": true },
+    { "name": "아주 큰 이웃(더하면 넘침)", "mean": 1e308, "neighbors": [1.5e308, 1.5e308], "expect": true }
+  ]
+}

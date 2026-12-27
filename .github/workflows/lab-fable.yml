@@ -2,7 +2,7 @@ name: lab-fable
 # 실험실의 처음과 끝은 Fable이 한다(사용자 결정).
 # - judge : lab-forecast가 끝날 때마다 자동으로 결과·코드를 읽고 판정 → Issue(lab:judgment). 수동으로 지난 실행도 판정 가능.
 # - design: 다음 라운드 실험 계획 → Issue(lab:fable-plan). lab-forecast는 이 라벨이 붙은 계획 Issue가 없으면 돌지 않는다.
-# 모델·실행 여부: 상황판 스위치(허브 엔진 gate.mjs — 일시정지·시간대·Fable/Opus OFF 대체). 코드는 바꾸지 않고 글만 쓴다(Read·Write만, 웹 없음).
+# 모델·실행 여부: 상황판 스위치와 주간 잠금(새 엔진 `run: allow` — 전체 멈춤, 꺼 둔 모델은 다음 모델로). 코드는 바꾸지 않고 글만 쓴다(Read·Write만, 웹 없음).
 run-name: "lab-fable ${{ github.event_name == 'workflow_run' && 'judge' || inputs.task }}"
 on:
   workflow_run:
@@ -32,17 +32,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
-      - name: 상황판 스위치 확인 (허브 엔진 gate.mjs)
+      - name: AI를 불러도 되는지, 어느 모델로 할지 (상황판 스위치와 주간 잠금)
         id: gate
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: fable }
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          READ_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: node "$RUNNER_TEMP/orch/gate.mjs" fable
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
       - name: Results
         if: steps.gate.outputs.run == 'true'
         id: ctx
@@ -80,25 +79,23 @@ jobs:
             - docs/LAB_RESULTS.md 판단에 동의/반대
             ## 다음 라운드
             - 가설 3~10개(우선순위, 왜), 검증 구간에 올릴 것, 홀드아웃은 아직인지
+            ## 테스트별 최종 판정
+            | 테스트 | 판정 | 이유 |
+            |---|---|---|
+            (이 표는 코드가 읽어 DB와 실험실 화면에 넣는다. 제목·머리줄·구분줄은 위 글자 그대로 쓰고, 그 아래에 lab-results/ 파일 이름에 있는 TK_ 테스트마다 정확히 한 줄: `| TK_ML_1 | 탈락 | 짧은 이유 |`.
+            테스트 칸은 백틱·굵게 없이 id만. 판정 칸은 후보·보류·탈락·판정 불가 중 하나만, 다른 글자·굵게 없이. 이유 칸은 비우지 않고, 막대 글자(|)는 쓰지 않는다.
+            위 '실험별 판정'과 같은 뜻이어야 한다. 한 테스트 안에서 판마다 갈리면 후보인 판이 있으면 후보, 없고 보류인 판이 있으면 보류, 모든 판이 탈락일 때만 탈락. 결과가 없거나 못 쟀으면 판정 불가.
+            표 뒤에는 아무것도 쓰지 않는다. lab-results/에 TK_ 결과가 하나도 없으면 이 제목과 표를 아예 쓰지 않는다)
           claude_args: >-
             --max-turns 80
             ${{ steps.gate.outputs.args }}
             --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
       - name: AI 사용량 기록 (lab-judge)
-        id: tokens
         if: always() && steps.gate.outputs.run == 'true'
         continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-judge "$RUNNER_TEMP/claude-execution-output.json"
-      - name: AI 사용량 올리기
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: lab-judge }
       - name: Post
         if: steps.gate.outputs.run == 'true'
         env:
@@ -107,8 +104,12 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/labels" -f name=lab:judgment -f color=5319e7 -f description='Fable 실험 판정' >/dev/null 2>&1 || true
           if [ ! -s .orch/LAB_JUDGE.md ]; then echo "판정을 쓰지 못함(한도·오류)"; exit 1; fi
+          # 새 기준 트랙 결과가 없는 실행의 글에는 표가 없다. TK_ 글자가 남으면 저장(ingest의 save)이 '표 빠짐'으로 보므로 여기서 뺀다(TK_ML_1 → ML_1)
+          if [ -n "$(find lab-results -type f)" ] && [ -z "$(find lab-results -name 'track-TK_*-disc.json' -o -name 'track-TK_*-oos.json')" ]; then sed -i 's/TK_//g' .orch/LAB_JUDGE.md; fi
+          bad=0; python3 scripts/lab_verdicts.py check .orch/LAB_JUDGE.md lab-results || bad=1   # 확인에 걸려도 판정 글은 올리고, 끝에서 실패로 알린다
           { echo "### Fable 판정 · lab-forecast 실행 $RUNS"; echo; cat .orch/LAB_JUDGE.md; } > .orch/issue.md
           gh issue create --repo "$GITHUB_REPOSITORY" --title "실험실 판정 $(date -u +%F) · 실행 $RUNS" --label lab:judgment --body-file .orch/issue.md
+          if [ "$bad" != 0 ]; then echo "::error::판정 표 확인 실패 — 이유는 이 단계 로그의 앞쪽에 있다. 빠진 테스트는 위 Issue의 표에 줄을 더하고, 틀린 줄은 바로잡는다. 맞게 적힌 줄은 DB에 들어갈 수 있으니 바꾸지 않는다"; exit 1; fi
 
   design:
     if: github.event_name == 'workflow_dispatch' && inputs.task == 'design'
@@ -122,17 +123,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable
-      - name: 상황판 스위치 확인 (허브 엔진 gate.mjs)
+      - name: AI를 불러도 되는지, 어느 모델로 할지 (상황판 스위치와 주간 잠금)
         id: gate
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: fable }
         env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
-          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          READ_TOKEN: ${{ github.token }}
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
-          ORCH_WINDOW: ${{ vars.ORCH_WINDOW }}
-        run: node "$RUNNER_TEMP/orch/gate.mjs" fable
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
       - name: Context
         if: steps.gate.outputs.run == 'true'
         id: ctx
@@ -176,19 +176,10 @@ jobs:
             --tools "Read,Glob,Grep,Write,Agent"
             --allowedTools "Read,Glob,Grep,Write"
       - name: AI 사용량 기록 (lab-design)
-        id: tokens
         if: always() && steps.gate.outputs.run == 'true'
         continue-on-error: true
-        run: node "$RUNNER_TEMP/orch/tokens.mjs" lab-design "$RUNNER_TEMP/claude-execution-output.json"
-      - name: AI 사용량 올리기
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: lab-design }
       - name: Post
         if: steps.gate.outputs.run == 'true'
         env:

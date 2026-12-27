@@ -842,3 +842,13 @@ def test_run_counts_result_code_22_as_failed():
     s = run({"DATA_GO_KR_KEY": "FAKEKEY1"}, fetch, None, today=date(2024, 1, 5), days=2, out=out.append,
             sources={"data.go.kr"})
     assert s["failed"] >= 1 and s["ok"] == 0
+
+
+def test_split_us_holiday_rows_uses_calendar_only():
+    from quant.ingest.quality import split_us_holiday_rows
+    rows = _us("2026-12-24", "2026-12-25", "2026-11-27", "2027-01-01", "2025-01-09", "2026-12-28", "1999-12-31", "아님")
+    kept, dropped = split_us_holiday_rows(rows)
+    assert [r["date"] for r in dropped] == ["2026-12-25", "2027-01-01", "2025-01-09"]
+    assert [r["date"] for r in kept] == ["2026-12-24", "2026-11-27", "2026-12-28", "1999-12-31", "아님"]
+    kept, dropped = split_us_holiday_rows(_us("2026-12-25", market="KR"))
+    assert dropped == [] and len(kept) == 1

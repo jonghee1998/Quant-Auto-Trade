@@ -7,7 +7,10 @@ import { readFileSync } from 'node:fs';
 
 const weeks = ['2026-01-02', '2026-01-09', '2026-01-16', '2026-01-23', '2026-01-30', '2026-02-04'];
 const cand = (date, o = {}) => ({ date, kind: 'day', change: -4.1, ratio: 2.8, value: 100, extreme: [], after1w: 1.2, after4w: -3.4, show: true, ...o });
-const row = (date, status = 'found', o = {}) => ({ date, status, title: status === 'found' ? '가짜 사건' : null, what: null, why: null, sources: [], winFrom: null, winTo: null, tries: 1, ...o });
+// 찾은 줄의 근거 기사는 기본으로 줄 날짜의 기사 하나(사건 날 기사가 있어야 그 사건의 설명으로 붙는다)
+const row = (date, status = 'found', o = {}) => ({ date, status, title: status === 'found' ? '가짜 사건' : null, what: null, why: null,
+  sources: status === 'found' ? [{ outlet: '가짜통신', date, title: '가짜 기사', url: 'https://example.com/a' }] : [], winFrom: null, winTo: null, tries: 1, ...o });
+const at = (date, o = {}) => ({ date, ...o });
 
 test('사건 날짜는 그 날짜 이후 첫 주간 점에, 차트보다 한참 이르면 빠진다', () => {
   assert.equal(pointIndex(weeks, '2026-01-14'), 2);
@@ -19,11 +22,22 @@ test('사건 날짜는 그 날짜 이후 첫 주간 점에, 차트보다 한참 
   assert.equal(pointIndex([], '2026-01-14'), -1);
 });
 
-test('설명은 같은 묶음 7일 안의 가장 가까운 줄과 잇는다', () => {
-  const rows = [row('2026-01-10'), row('2026-01-20', 'none')];
-  assert.equal(matchRow('2026-01-12', rows).date, '2026-01-10');
-  assert.equal(matchRow('2026-01-17', rows).date, '2026-01-20');
-  assert.equal(matchRow('2026-01-30', rows), null);
+test('설명은 후보에 맞는 7일 안의 가장 가까운 줄과 잇는다', () => {
+  const rows = [row('2026-01-10', 'found', { sources: [{ date: '2026-01-13' }] }), row('2026-01-20', 'none')];
+  assert.equal(matchRow(at('2026-01-12'), rows).date, '2026-01-10');
+  assert.equal(matchRow(at('2026-01-17'), rows).date, '2026-01-20');
+  assert.equal(matchRow(at('2026-01-30'), rows), null);
+  assert.equal(matchRow(at('2026-01-12'), [row('2026-01-10')]), null);   // 사건 날 기사가 없는 설명은 붙지 않는다
+  assert.equal(matchRow(at('bad'), rows), null);
+});
+
+test('공용 예시: 파이썬과 같은 결과', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('./fixtures/event_fit_cases.json', import.meta.url), 'utf8'));
+  assert.ok(cases.length >= 10);
+  for (const c of cases) {
+    const rows = c.rows.map(({ win_from, win_to, ...r }) => ({ title: null, what: null, why: null, tries: 1, ...r, winFrom: win_from ?? null, winTo: win_to ?? null }));
+    assert.equal(matchRow(c.cand, rows)?.date ?? null, c.expect, c.name);
+  }
 });
 
 test('점은 표시 대상만, 날짜 내림차순, 상태는 찾음·못 찾음·대기', () => {
@@ -31,6 +45,14 @@ test('점은 표시 대상만, 날짜 내림차순, 상태는 찾음·못 찾음
     [row('2026-01-07'), row('2026-01-21', 'none')]);
   assert.deepEqual(m.map((x) => [x.date, x.idx, x.state]), [['2026-02-03', 5, 'pending'], ['2026-01-21', 3, 'none'], ['2026-01-07', 1, 'found']]);
   assert.deepEqual(buildMarks(weeks, undefined, []), []);   // 사건이 없는 지표는 점 없음(예전 화면 그대로)
+});
+
+test('12월 3일 기사로 쓴 설명은 12월 7일 사건에 붙지 않고 준비 중으로 보인다', () => {
+  const wk = ['2026-11-27', '2026-12-04', '2026-12-11'];
+  const stale = row('2026-12-03');
+  assert.equal(buildMarks(wk, [cand('2026-12-07')], [stale])[0].state, 'pending');
+  assert.equal(buildMarks(wk, [cand('2026-12-03')], [stale])[0].state, 'found');
+  assert.equal(buildMarks(wk, [cand('2026-12-07')], [row('2026-12-05', 'found', { sources: [{ date: '2026-12-07' }] })])[0].state, 'found');
 });
 
 test('차트를 누른 자리 앞뒤 한 주 안의 사건에 붙는다', () => {

@@ -16,6 +16,19 @@ test('투자 탭 소스는 trackTally로 계산하고 새 문구만 쓴다', () 
   }
 });
 
+test('투자 화면: DB 기록을 읽고, 못 읽으면 숫자를 꾸미지 않는다', () => {
+  assert.match(src, /export const dynamic = 'force-dynamic'/);
+  assert.match(src, /export default async function/);
+  assert.equal(src.split('mergeExps(await getTrackRecord())').length - 1, 1, '한 번만 읽는다');
+  assert.doesNotMatch(src, /trackTally\(\s*\)/);
+  assert.match(src, /trackTally\(exps \?\? TRACK_EXPS\)/);
+  assert.match(src, /exps \? v : '–'/);
+  assert.match(src, /\{!exps && <div className="sub"[^>]*>실험 기록을 확인하지 못했어요\.<\/div>\}/);
+  // '통과한 전략' 문장은 손으로 적은 통과 수로만 정한다(DB 상태와 상관없음)
+  assert.match(src, /const passed = trackTally\(TRACK_EXPS\)\.total\.passed;/);
+  assert.match(src, /\{passed > 0/);
+});
+
 test('시안 /invest/preview는 지워졌다', () => {
   assert.ok(!existsSync('app/invest/preview/page.tsx'));
   assert.ok(!readFileSync('scripts/screens/routes.mjs', 'utf8').includes('/invest/preview'));

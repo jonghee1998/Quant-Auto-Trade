@@ -82,6 +82,7 @@ class Panel:
     shares: pd.DataFrame = None    # 상장주식수(없으면 None)
     volume: pd.DataFrame = None    # 거래량(없으면 None)
     listed: pd.DataFrame = None    # 그날 종가 줄이 있었나(거래정지여도 True). 사라짐·죽음 판단은 이것으로 한다
+    open: pd.DataFrame = None      # 시가(원래 값, 없으면 None)
 
     @classmethod
     def build(cls, px: pd.DataFrame, traded_by: str = "rows") -> "Panel":
@@ -99,7 +100,8 @@ class Panel:
         last = px.sort_values("date").groupby("code").last()
         has_hl = "high" in px.columns and "low" in px.columns
         return cls(ret.index, ret.columns, ret, adj, close, value, mcap.ffill(), traded, last["market"], is_common(last.index.to_series(), last["name"]),
-                   piv("high") if has_hl else None, piv("low") if has_hl else None, piv("shares") if "shares" in px.columns else None, volume, listed)
+                   piv("high") if has_hl else None, piv("low") if has_hl else None, piv("shares") if "shares" in px.columns else None, volume, listed,
+                   piv("open") if "open" in px.columns else None)
 
     def limit_flags(self, i: int, lim: float | None = None) -> tuple[pd.Series, pd.Series]:
         """i번째 날: (살 수 있나, 팔 수 있나). 상한가로 끝났으면 못 사고, 하한가로 끝났거나 거래가 없으면 못 판다.

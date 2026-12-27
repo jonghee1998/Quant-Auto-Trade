@@ -1,15 +1,15 @@
 // 화면 테스트. 빌드된 앱(next build 이후)을 DB 없이 띄우고 모든 화면(routes.mjs)을 연다.
 // 검사: ① 응답 200, 서버 오류 화면 아님, 화면 글자가 있음  ② 서버 로그에 처리 안 된 오류 없음
 //       ③ (Playwright 브라우저가 있으면, CI에서는 필수) 390폭에서 페이지 오류·가로 넘침 없음, 스크린샷 <SCREENS_DIR>/<이름>-390.png + 사파리 <이름>-webkit-390·360.png
-// DB 연결 정보(DATABASE_URL)는 지우고 띄운다. 운영 DB에 닿지 않고, 비밀값이 필요 없다. 하나라도 실패하면 exit 1.
+// DB 연결 정보(DATABASE_URL)는 지우고 띄운다. data 줄은 가짜 자료를 주는 두 번째 서버로 연다. 운영 DB에 닿지 않고, 비밀값이 필요 없다. 하나라도 실패하면 exit 1.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { ROUTES, serverErrorIn, overflowed } from './routes.mjs';
 
-const PORT = process.env.PORT || '3100';
+const PORT = Number(process.env.PORT || 3100);
 const SCREENS_DIR = process.env.SCREENS_DIR || '.screens';
-const BASE = `http://127.0.0.1:${PORT}`;
+const urlOf = (r) => `http://127.0.0.1:${PORT + (r.data ? 1 : 0)}${r.path}`;
 const problems = [];
 
 if (!existsSync('.next')) { console.error('빌드 결과(.next)가 없습니다. npm run build 를 먼저 실행하세요'); process.exit(1); }
@@ -17,28 +17,30 @@ mkdirSync(SCREENS_DIR, { recursive: true });
 
 const env = { ...process.env };
 delete env.DATABASE_URL;
-const server = spawn('npx', ['next', 'start', '-p', PORT], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env });
+const fake = { ...env, DATABASE_URL: 'postgresql://screens:screens@db.screens.invalid/screens', NODE_OPTIONS: `--import=${new URL('./fake-db.mjs', import.meta.url)}` };
+const servers = [env, fake].map((e, i) => spawn('npx', ['next', 'start', '-p', String(PORT + i)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: e }));
 const logs = [];
-for (const s of [server.stdout, server.stderr]) createInterface({ input: s, crlfDelay: Infinity }).on('line', (l) => logs.push(l));
-const stop = () => { try { process.kill(-server.pid, 'SIGKILL'); } catch {} };
+for (const s of servers.flatMap((x) => [x.stdout, x.stderr])) createInterface({ input: s, crlfDelay: Infinity }).on('line', (l) => logs.push(l));
+const stop = () => { for (const s of servers) try { process.kill(-s.pid, 'SIGKILL'); } catch {} };
 process.on('exit', stop);
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { stop(); process.exit(1); });
 
-async function waitReady() {
+async function waitReady(data) {
   const end = Date.now() + 60_000;
   while (Date.now() < end) {
-    try { if ((await fetch(`${BASE}/terms`)).status === 200) return; } catch {}
+    try { if ((await fetch(urlOf({ path: '/terms', data }))).status === 200) return; } catch {}
     await new Promise((r) => setTimeout(r, 1000));
   }
   throw new Error('/terms 가 60초 안에 200 을 주지 않았습니다');
 }
 
-await waitReady();
+await waitReady(false);
+await waitReady(true);
 
 // ① 응답·글자
 for (const r of ROUTES) {
   let res, html = '';
-  try { res = await fetch(`${BASE}${r.path}`); html = await res.text(); } catch (e) { problems.push(`${r.path}: 열리지 않음 (${e.name})`); continue; }
+  try { res = await fetch(urlOf(r)); html = await res.text(); } catch (e) { problems.push(`${r.path}: 열리지 않음 (${e.name})`); continue; }
   if (res.status !== 200) problems.push(`${r.path}: 응답 ${res.status}`);
   else if (serverErrorIn(html)) problems.push(`${r.path}: 서버 오류 화면`);
   else if (!html.includes(r.text)) problems.push(`${r.path}: '${r.text}' 글자가 없음`);
@@ -70,7 +72,7 @@ if (!haveBrowser) {
     page.on('pageerror', (e) => errs.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
     try {
-      await page.goto(`${BASE}${r.path}`, { waitUntil: 'networkidle', timeout: 30_000 });
+      await page.goto(urlOf(r), { waitUntil: 'networkidle', timeout: 30_000 });
       await page.getByText(r.text, { exact: false }).first().waitFor({ state: 'visible', timeout: 15_000 });
       const size = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
       if (overflowed(size)) problems.push(`${r.path}${tag}: ${w}폭에서 가로 넘침 (${size.scrollWidth}>${size.clientWidth})`);

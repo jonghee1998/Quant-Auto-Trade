@@ -9,7 +9,7 @@ test('화면 검사는 크롬 390과 사파리(WebKit) 390·360을 찍고, CI는
   assert.match(run, /tag: '-webkit', widths: \[390, 360\]/);
   assert.match(run, /\$\{name\}\$\{tag\}-\$\{w\}\.png/);
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
-  assert.match(ci, /playwright install --with-deps chromium webkit/);
-  assert.match(ci, /screens-proof\.mjs/);
+  assert.match(ci, /browser\.sh" chromium webkit/);
+  assert.match(ci, /shots\.mjs/);
   assert.match(ci, /node scripts\/screens\/log-dump\.mjs out \.screens/);
 });

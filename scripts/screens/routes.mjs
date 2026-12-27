@@ -1,6 +1,7 @@
 // 화면 테스트가 여는 화면 목록. app/ 아래 page 파일마다 한 줄(동적 칸은 아무 값으로 연다).
 // 새 화면을 만들면 여기에 한 줄 더한다. tests/screens-routes.test.mjs와 허브 점검(U3·doc-sync)이 빠진 화면을 잡는다.
 // 화면 테스트는 DB 없이 돈다: 모든 화면이 '데이터 연결 중'(가짜 값 없음) 상태로 떠야 한다.
+// data: true 줄만 가짜 자료(fake-db.mjs)를 넣은 서버로 연다. 자료가 있어야 보이는 곳이 사진에 나오게.
 export const ROUTES = [
   { path: '/', page: 'app/page.tsx', text: '시장' },
   { path: '/trend', page: 'app/trend/page.tsx', text: '시장' },
@@ -11,6 +12,7 @@ export const ROUTES = [
   { path: '/terms', page: 'app/terms/page.tsx', text: '용어 풀이' },
   { path: '/news/screens-sample', page: 'app/news/[id]/page.tsx', text: '데이터 연결 중' },
   { path: '/indicator/screens-sample', page: 'app/indicator/[id]/page.tsx', text: '데이터 연결 중' },
+  { path: '/indicator/copper', page: 'app/indicator/[id]/page.tsx', text: '함께 보는 지표', data: true },
   { path: '/stock/005930', page: 'app/stock/[code]/page.tsx', text: '005930' },
   { path: '/me', page: 'app/me/page.tsx', text: '내 정보' },
   { path: '/login', page: 'app/login/page.tsx', text: '로그인' },

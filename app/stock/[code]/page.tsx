@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { Back, Connecting, Planned, TermsLink } from '../../../components/ui';
+import { Back, Connecting, Planned, StaleNote, TermsLink } from '../../../components/ui';
+import { briefState, staleNote } from '../../../lib/briefAge';
 import { getMarket } from '../../../lib/source';
 import { getDetail } from '../../../lib/detail';
 import { getFilings } from '../../../lib/filings';
@@ -9,7 +10,7 @@ import WatchHint from '../../../components/WatchHint';
 import { getEvents } from '../../../lib/events';
 import { buildMarks } from '../../../lib/eventMarks';
 import { sparkPoints } from '../../../lib/spark';
-import { asOfText, num, pct, pp, sentences, tone, whyTitle } from '../../../lib/format';
+import { asOfText, noFundText, noRevenue, num, pct, pp, sentences, tone, whyTitle } from '../../../lib/format';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +20,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
   const early = m ? getDetail(`${m}:${code}`) : null; // 시장을 알면 요약과 동시에 읽는다
   const d = await getMarket();
   const item = d.universe.find((i) => i.code === code && (!m || i.market === m)) ?? d.universe.find((i) => i.code === code);
+  const state = briefState(d.asOf, Date.now());
   const why = item ? d.ai.why?.[`${item.market}:${item.code}`] : undefined;
   const [whyFirst, ...whyRest] = sentences(why?.text);
   // 공시는 재무 카드와 같은 조건(주식·KR/US)에서만, 상세 읽기와 동시에 시작한다
@@ -45,6 +47,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
         </div>
         {item && <WatchHint id={`${item.market}:${item.code}`} />}
       </div>
+      {!d.sample && item && <StaleNote text={staleNote(state, d.asOf)} />}
       {d.sample || !item ? <Connecting reason={d.sample ? d.sampleReason : '이 종목은 아직 수집 대상이 아니에요'} /> : <section className="card">
         <h2>기간 수익률</h2>
         <div style={{ display: 'grid', gridTemplateColumns: '72px repeat(3,minmax(0,1fr))', rowGap: 8, fontSize: 13, textAlign: 'right', marginTop: 8 }}>
@@ -78,7 +81,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
             <div className="sub" style={{ marginTop: 6 }}>AI 해석은 틀릴 수 있어요.</div>
           </section>
         </>
-      ) : item && <div className="sub" style={{ margin: '12px 16px 0' }}>오늘은 AI 해석이 없어요. 트렌드 TOP 15 중 이유를 찾은 종목만 써요.</div>}
+      ) : item && <div className="sub" style={{ margin: '12px 16px 0' }}>AI 해석이 없어요. 트렌드 TOP 15 중 이유를 찾은 종목만 써요.</div>}
       {item && (st && st.days >= 20 ? (
         <EventFlow points={det?.chart ?? []} digits={KR ? 0 : 2} unit="" marks={marks} whyLabel="왜 주가가 움직였나" hidden={ev.older.length} title="1년 흐름과 위험">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: '10px 12px', marginTop: 12, fontSize: 13 }}>
@@ -106,8 +109,10 @@ export default async function Stock({ params, searchParams }: { params: Promise<
               <Quarter key={q.end} q={q} op={KR} />
             ))}
           </div>
-          <div className="sub" style={{ marginTop: 8, lineHeight: 1.5 }}>{KR ? '단위 억 원, 연결 기준(없으면 개별). 4분기는 연간에서 3분기 누적을 뺀 값.' : '단위 억 달러.'} PER은 시가총액 ÷ 1년 이익, PBR은 시가총액 ÷ 순자산. 낮을수록 싸요.</div>
+          <div className="sub" style={{ marginTop: 8, lineHeight: 1.5 }}>{KR ? '단위 억 원, 연결 기준(없으면 개별). 4분기는 연간에서 3분기 누적을 뺀 값.' : '단위 억 달러.'} PER은 시가총액 ÷ 1년 이익, PBR은 시가총액 ÷ 순자산. 낮을수록 싸요.{noRevenue(f.quarters) ? ' 이 회사는 모은 공시 자료에 매출 항목이 없어 —로 보여요.' : ''}</div>
         </section>
+      ) : noFundText(item.market, item.code) ? (
+        <section className="card"><div className="sub">{noFundText(item.market, item.code)}</div></section>
       ) : <Connecting reason="재무는 다음 수집 뒤 채워져요" />}
         {filings == null ? <Connecting reason="공시는 수집이 연결되면 채워져요" /> : filings.length === 0 ? (
           <section className="card"><div className="sub">최근 90일 공시가 없어요</div></section>

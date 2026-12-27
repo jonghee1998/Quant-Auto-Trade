@@ -116,3 +116,10 @@ export function judgePhase1(required: string[], streakDays: Map<string, Day[]>, 
   const behind = names.filter((s) => collectStreak(streakDays.get(s) ?? [], today, since).n < STREAK_GOAL);
   return { done: names.length > 0 && behind.length === 0, required: names.length, behind };
 }
+
+/** 완료 기록이 있는데 최근 7일 목록에 없는 소스(이름 오름차순·중복 없음). required가 null(조회 실패)이면 null */
+export function stoppedSources(required: string[] | null, seen: string[]): string[] | null {
+  if (required === null) return null;
+  const have = new Set(seen);
+  return [...new Set(required)].filter((s) => !have.has(s)).sort();
+}

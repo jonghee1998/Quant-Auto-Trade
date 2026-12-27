@@ -65,6 +65,74 @@ def test_empty_url_is_value_error(url):
         dbconn.connect(url, connector=failing)
 
 
+# ---------------------------------------------------------------- 시간 제한이 있는 연결(추세선 돌파 확인만 씀)
+
+class LimitConn:
+    """보낸 문장과 닫힘을 적는 가짜 연결. fail = 문장이 실패."""
+
+    def __init__(self, fail=False, close_fails=False):
+        self.sent, self.closed, self.fail, self.close_fails = [], False, fail, close_fails
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        if self.fail:
+            failing(FAKE_URL)
+        self.sent.append(sql)
+
+    def close(self):
+        self.closed = True
+        if self.close_fails:
+            raise ValueError("닫기 실패(가짜)")
+
+
+def test_limited_sets_time_limits(monkeypatch):
+    conn, calls = LimitConn(), []
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: calls.append((a, k)) or conn)
+    assert dbconn.connect(FAKE_URL, connector=dbconn.limited) is conn
+    assert calls == [((FAKE_URL,), dict(connect_timeout=20, keepalives=1, keepalives_idle=20, keepalives_interval=10, keepalives_count=3, tcp_user_timeout=60000))]
+    assert conn.sent == ["set local statement_timeout = '60s'"] and not conn.closed and (dbconn.CONNECT_SEC, dbconn.STATEMENT_SEC) == (20, 60)
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_limited_closes_when_the_limit_fails(monkeypatch, close_fails):
+    conn = LimitConn(fail=True, close_fails=close_fails)
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: conn)
+    with pytest.raises(DbConnectError) as ei:
+        dbconn.connect(FAKE_URL, connector=dbconn.limited)
+    text = "".join(traceback.format_exception(ei.value))
+    assert conn.closed and str(ei.value) == "DB 연결 실패(FakeOperationalError)" and not [x for x in ("FAKE-HOST", "FAKEUSER") if x in text]
+
+
+def test_default_connection_is_unchanged(monkeypatch):
+    """connector를 주지 않으면 psycopg.connect(url)만 부른다: 다른 인자도 추가 문장도 없음. fresh_conn은 받은 connector를 그대로 넘긴다."""
+    conn, calls = LimitConn(), []
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: calls.append((a, k)) or conn)
+    monkeypatch.setenv("DATABASE_URL", FAKE_URL)
+    assert dbconn.connect(FAKE_URL) is conn and KR.fresh_conn(None) is conn and KR.fresh_conn(RealLikeConn()) is conn
+    assert calls == [((FAKE_URL,), {})] * 3 and conn.sent == []
+    assert KR.fresh_conn(None, connector=lambda url: ("다른 접속", url)) == ("다른 접속", FAKE_URL) and len(calls) == 3
+
+
+def test_only_breakout_confirm_limits_the_connection():
+    """다시 열기를 부르는 곳: borun은 도우미 하나로 모두 dbconn.limited, 다른 실행기(run·mixrun·gates)는 접속 함수를 주지 않는다."""
+    seen = {}
+    for name in ("borun", "mixrun", "run", "gates", "bogates"):
+        for n in ast.walk(ast.parse((ROOT / f"quant/lab/track/{name}.py").read_text(encoding="utf-8"))):
+            if isinstance(n, ast.Call) and (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")) in ("_reopen", "fresh_conn"):
+                seen.setdefault(name, []).append(ast.unparse(n))
+    assert seen["borun"] == ["TR._reopen(conn, log, connector=dbconn.limited)"]
+    assert set(seen["mixrun"]) == set(seen["gates"]) == {"TR._reopen(conn, log)"} and len(seen["mixrun"]) == 3 and "bogates" not in seen
+    assert sorted(set(seen["run"])) == ["KR.fresh_conn(conn)", "KR.fresh_conn(conn, connector=connector)", "_reopen(conn, log)"]
+
+
 @pytest.mark.parametrize("rel", ["quant/ingest/run.py", "quant/snapshot.py"])
 def test_daily_commands_use_dbconn(rel):
     src = (ROOT / rel).read_text(encoding="utf-8")

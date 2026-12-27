@@ -14,7 +14,7 @@ export type EventRow = {
 };
 export type EventMark = EventCandidate & { idx: number; state: 'found' | 'none' | 'pending'; row: EventRow | null };
 
-export const NEAR_DAYS = 7;   // 같은 묶음에서 이 일수 안의 설명은 같은 사건(quant/brief/events.py NEAR와 같음)
+export const NEAR_DAYS = 7;   // 줄 날짜와 후보 날짜가 이 일수 안이어야 설명을 붙인다(quant/brief/events.py NEAR와 같음)
 export const SHOW_DAYS = 365; // 1년이 지난 사건은 화면에서만 숨긴다
 
 /** market_events.grp로 읽을 수 있는 묶음 키: 지표 묶음(us·usrate…) 또는 즐겨찾기 종목('US:AAPL' 꼴, quant/events.STOCK_GROUP과 같음). */
@@ -24,12 +24,59 @@ export function isEventGroup(grp: string): boolean {
 
 const day = (s: string) => Date.parse(`${s.slice(0, 10)}T00:00:00Z`) / 86_400_000;
 
-/** 후보 날짜에 가장 가까운(7일 안) 설명 줄. */
-export function matchRow(date: string, rows: EventRow[]): EventRow | null {
-  let best: EventRow | null = null, gap = NEAR_DAYS + 1;
+export const SOURCE_AFTER_DAYS = 2;   // 찾은 설명은 사건 구간 끝 이 일수 뒤까지의 기사가 하나는 있어야 한다(events.py SOURCE_AFTER와 같음)
+
+/** 앞 10글자 'YYYY-MM-DD'만 읽는다(없는 날짜·다른 모양은 null). 날짜를 일 수로 돌려준다. */
+function ymd10(v: unknown): number | null {
+  if (typeof v !== 'string') return null;
+  const s = v.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== s ? null : t / 86_400_000;
+}
+
+/** 근거 목록: 목록이면 그대로, 글자면 JSON으로 읽어 목록일 때만(깨졌거나 목록이 아니면 null). */
+function looseList(v: unknown): unknown[] | null {
+  let x = v;
+  if (typeof x === 'string') {
+    try { x = JSON.parse(x); } catch { return null; }
+  }
+  return Array.isArray(x) ? x : null;
+}
+
+/**
+ * 설명 줄이 그 후보의 설명인가 — quant/brief/events.py row_fits와 같은 규칙(공용 예시 tests/fixtures/event_fit_cases.json).
+ * 후보 구간 = [start 또는 date ~ end 또는 date]. 줄 날짜는 후보 date와 7일 이내여야 한다.
+ * 찾음: 기사 날짜가 [구간 시작, 구간 끝 + 2일] 안인 것이 하나는 있어야 한다(목록이 아니거나 날짜를 못 읽으면 맞지 않음).
+ * 못 찾음: 찾아본 기간이 구간 전체를 덮어야 한다(기간이 없는 옛 줄은 7일 안이면 맞음).
+ */
+export function rowFits(row: EventRow, cand: Pick<EventCandidate, 'date' | 'start' | 'end'>): boolean {
+  const d = ymd10(cand?.date), rd = ymd10(row?.date);
+  if (d === null || rd === null || Math.abs(rd - d) > NEAR_DAYS) return false;
+  const lo = ymd10(cand.start) ?? d, hi = ymd10(cand.end) ?? d;
+  if (row.status === 'found') {
+    const list = looseList(row.sources);
+    if (!list) return false;
+    return list.some((s) => {
+      const t = s && typeof s === 'object' ? ymd10((s as { date?: unknown }).date) : null;
+      return t !== null && t >= lo && t <= hi + SOURCE_AFTER_DAYS;
+    });
+  }
+  if (row.status === 'none') {
+    const wf = ymd10(row.winFrom), wt = ymd10(row.winTo);
+    return wf === null || wt === null ? true : wf <= lo && hi <= wt;
+  }
+  return false;
+}
+
+/** 후보에 맞는 설명 줄(rowFits) 가운데 날짜가 가장 가까운 것, 같으면 목록에서 앞의 것. 없으면 null. */
+export function matchRow(cand: Pick<EventCandidate, 'date' | 'start' | 'end'>, rows: EventRow[]): EventRow | null {
+  let best: EventRow | null = null, gap = Infinity;
+  const d = ymd10(cand?.date);
   for (const r of rows) {
-    const g = Math.abs(day(r.date) - day(date));
-    if (g <= NEAR_DAYS && g < gap) { best = r; gap = g; }
+    if (d === null || !rowFits(r, cand)) continue;
+    const g = Math.abs((ymd10(r.date) as number) - d);
+    if (g < gap) { best = r; gap = g; }
   }
   return best;
 }
@@ -48,7 +95,7 @@ export function buildMarks(chartDates: string[], cands: EventCandidate[] | undef
     if (!c || !c.show || typeof c.date !== 'string') continue;
     const idx = pointIndex(chartDates, c.date);
     if (idx < 0) continue;
-    let row = matchRow(c.date, rows);
+    let row = matchRow(c, rows);
     // 몇 주 급변에는 끝난 날까지 기사를 찾아본 설명만 붙인다(시작 무렵에 쓴 하루짜리 설명은 원인이 아닐 수 있음 —
     // 아침 브리프가 끝까지 다시 찾아 같은 줄을 고쳐 쓸 때까지 '준비 중'으로 보인다).
     if (row && c.kind === 'slide' && c.end && (!row.winTo || row.winTo.slice(0, 10) < c.end.slice(0, 10))) row = null;

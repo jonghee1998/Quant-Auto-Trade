@@ -53,6 +53,8 @@ class Cur:
         self.out = []
         if "from favorites" in sql:
             self.out = [(x,) for x in c.favorites]
+        elif "lag(p.adj_factor)" in sql:
+            self.out = []  # 분할 읽기: 분할 없음
         elif "from prices_daily" in sql:
             self.out = PRICES
         elif "insert into daily_brief" in sql:
