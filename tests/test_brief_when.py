@@ -411,9 +411,14 @@ def test_moved_with_all_quotes_and_waiting_values():
 
 
 # ---------------------------------------------------------------- docs/BRIEF.md
+def _all_brief_text():
+    """BRIEF.md와 docs/brief/의 나눈 문서를 이어 붙인 글(규칙 문장 찾기용)."""
+    return "\n".join(p.read_text() for p in [ROOT / "docs" / "BRIEF.md", *sorted((ROOT / "docs" / "brief").glob("*.md"))])
+
+
 def test_brief_md_says_events_and_today_rules():
-    text = (ROOT / "docs" / "BRIEF.md").read_text()
-    assert B.rules_version(text) == "e57d1c1570a4"                                          # '뉴스 점수' 절은 그대로
+    text = _all_brief_text()
+    assert B.rules_version((ROOT / "docs" / "BRIEF.md").read_text()) == "e57d1c1570a4"                                          # '뉴스 점수' 절은 그대로
     for phrase in ("다음 날 아침에 읽힌다", "이틀 뒤까지", "'오늘'·'어제'·'간밤'", "입력 `date`에 시장을 움직인", "사건 날 기사를 먼저", "원/달러는 보통 하루 안쪽"):
         assert phrase in text, phrase
     assert "오늘 시장을 움직인" not in text and "원/달러·달러 지수는 한 주 치가 한꺼번에" not in text
@@ -421,8 +426,8 @@ def test_brief_md_says_events_and_today_rules():
 
 
 def test_brief_md_documents_the_checks():
-    text = (ROOT / "docs" / "BRIEF.md").read_text()
-    assert B.rules_version(text) == "e57d1c1570a4"
+    text = _all_brief_text()
+    assert B.rules_version((ROOT / "docs" / "BRIEF.md").read_text()) == "e57d1c1570a4"
     for phrase in ("only: quotes", "quoteNews", "basis", "writtenOn", "값 날짜 하루의 움직임", "`date`에는 입력의 값 날짜", "`move`에는", "값 날짜와 그다음 날에 나온 것만",
                    "값 날짜 뒤에 일어난 일", "'화면의 값은", "그날 왜", "'오늘'을 쓰지 않고", "M월 D일", "저장할 때 버려진다"):
         assert phrase in text, phrase
@@ -439,3 +444,11 @@ def test_brief_md_documents_the_checks():
     src = (ROOT / "quant" / "brief" / "when.py").read_text()
     for field in ("date", "move", "line", "text", "evidence", "label", "url"):
         assert f'.get("{field}")' in src, field
+
+
+def test_brief_md_is_short_and_table_files_exist():
+    raw = (ROOT / "docs" / "BRIEF.md").read_bytes()
+    assert len(raw) <= 4000                                                                # 다시 길어지지 않게
+    files = re.findall(r"`(docs/brief/[a-z]+\.md)`", raw.decode().split("## 부분별 문서")[1].split("표에 없는")[0])
+    assert {"docs/brief/main.md", "docs/brief/why.md", "docs/brief/events.md"} <= set(files)
+    assert all((ROOT / f).is_file() for f in files)
