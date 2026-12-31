@@ -42,24 +42,28 @@ def _latest(conn) -> tuple:
         return cur.fetchone() or (None, None)
 
 
-def _previous_why(conn, day) -> dict:
-    """그 날짜보다 앞의 가장 늦은 daily_brief 줄의 종목 글(없으면 빈 객체)."""
-    with conn.cursor() as cur:
-        cur.execute("select payload from daily_brief where date < %s order by date desc limit 1", (day,))
-        row = cur.fetchone()
-    return _ai(row[0]).get("why", {}) if row and isinstance(row[0], dict) else {}
+def _notes(conn) -> dict[str, dict]:
+    """종목 설명 표(stock_notes) 전체 {키: 글}. 표가 없거나 못 읽으면 빈 객체(→ 전부 새로 맡긴다)."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("select key, note from stock_notes")
+            return {k: n for k, n in cur.fetchall() if isinstance(n, dict)}
+    except Exception as e:  # noqa: BLE001 — 읽지 못해도 글쓰기는 계속(맡기는 쪽이 안전)
+        conn.rollback()
+        print(f"종목 설명 읽기: 실패({type(e).__name__}) — 전부 새로 맡김")
+        return {}
 
 
-def _carry(conn, day, payload: dict, ai: dict, keep: dict) -> None:
-    """둘 글을 새 줄의 ai.why에 바로 저장한다(ai의 다른 칸은 그대로, date·generatedAt은 만들지 않는다). 이미 같은 글이 있으면 쓰지 않는다."""
-    why = ai.get("why", {})
-    add = {k: v for k, v in keep.items() if why.get(k) != v}
-    if not add:
-        return
-    new = {**payload, "ai": {**ai, "why": {**why, **add}}}
+def _save_notes(conn, notes: dict[str, dict]) -> int:
+    """검사를 통과한 종목 글만 종목마다 한 줄로 저장한다(있으면 그 줄을 바꾸고 asked_at은 저장한 때). 저장한 수를 돌려준다."""
+    if not notes:
+        return 0
     with conn.cursor() as cur:
-        cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
+        cur.executemany("""insert into stock_notes (key, asked_at, note) values (%s, now(), %s::jsonb)
+                           on conflict (key) do update set asked_at = excluded.asked_at, note = excluded.note""",
+                        [(k, json.dumps(v, ensure_ascii=False)) for k, v in notes.items()])
     conn.commit()
+    return len(notes)
 
 
 def _news(conn, hours: int) -> list[dict]:
@@ -218,8 +222,8 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
     """force=False(예약 실행): 이 날짜의 main을 이미 썼으면 — 모든 지표의 값 날짜가 글 날짜와 같으면 아무것도 안 만든다(빈 dict), 다르면 그 지표의 이유만
     다시 쓰는 입력(in-main.json) 하나만 만든다: 한국 지표가 들어 있으면 only: kr(today·market.kr도 새로), 아니면 only: quotes(지표 이유만).
     이 날짜에 쓴 것이 있는데 main이 없으면 다시 쓰기 —
-    main은 만들고, 종목 글은 종목마다 reusable_why가 정한다: 지금 시세 날짜(payload.priceDays)와 같은 priceDay의 글이 이 줄이나 지난 줄에 있으면
-    새 줄 ai.why에 두고(바로 저장) 맡기지 않는다. 종목이 0개인 부분은 파일을 만들지 않는다."""
+    main은 만들고, 종목 글은 종목마다 reusable_why가 정한다: 지금 시세 날짜(payload.priceDays)와 같은 priceDay의 글이 종목 설명 표(stock_notes)에 있으면
+    맡기지 않는다(그 글은 표에 그대로 있다). 종목이 0개인 부분은 파일을 만들지 않는다."""
     day, payload = _latest(conn)
     if not payload:
         raise SystemExit("daily_brief 없음")
@@ -251,10 +255,9 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
         for e in items:
             if (pd := price_day_of(e["market"], payload.get("priceDays"))):
                 e["priceDay"] = pd       # check_why가 글에 옮겨 적는다
-    keep = {} if force else reusable_why(targets, payload.get("priceDays"), ai.get("why"), _previous_why(conn, day))
+    keep = {} if force else reusable_why(targets, payload.get("priceDays"), _notes(conn))
     if not force:
         fresh_n = sum(1 for items in targets.values() for e in items if e["key"] not in keep)
-        _carry(conn, day, payload, ai, keep)
         print(f"종목 설명: 지난 글 그대로 {len(keep)}개, 새로 맡김 {fresh_n}개")
     whole = {name: [e for e in items if e["key"] not in keep] for name, items in targets.items()}
     whole = {name: items for name, items in whole.items() if items}
@@ -421,6 +424,14 @@ def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None)
         with conn.cursor() as cur:
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
         conn.commit()
+        saved_why = {k: x for name, part in parts.items() if name.startswith("why") for k, x in part["items"].items()}
+        if saved_why:       # 통과한 종목 글만 종목 설명 표에 넣는다(버린 글·출력에 없는 종목의 줄은 건드리지 않는다)
+            try:
+                out(f"종목 설명: {_save_notes(conn, saved_why)}개 저장")
+            except Exception as e:  # noqa: BLE001 — 저장하지 못해도 나머지 저장은 계속, 종류만 적는다
+                conn.rollback()
+                problems.append("notes 저장 실패")
+                out(f"종목 설명: 저장 실패({type(e).__name__})")
     if not main_done(new or {}, day):
         problems.append("main 없음")
     return status

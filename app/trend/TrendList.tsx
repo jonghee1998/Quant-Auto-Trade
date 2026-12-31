@@ -1,14 +1,14 @@
 'use client';
 import { useState } from 'react';
 import Link from 'next/link';
-import type { Item, Bench, Coverage, AiWhy } from '../../lib/types';
+import type { Item, Bench, Coverage } from '../../lib/types';
 import { rankItems, barSpan, type Market, type Kind } from '../../lib/trend';
 import { pct, tone } from '../../lib/format';
 
 const PERIODS = ['1개월', '3개월', '6개월'] as const;
 const MARKETS: [Market, string][] = [['US', '미국'], ['KR', '한국'], ['W', '나라별']];
 
-export default function TrendList({ universe: UNIVERSE, bench: BENCH, coverage = {}, why = {} }: { universe: Item[]; bench: Bench; coverage?: Coverage; why?: Record<string, AiWhy> }) {
+export default function TrendList({ universe: UNIVERSE, bench: BENCH, coverage = {}, lines = {} }: { universe: Item[]; bench: Bench; coverage?: Coverage; lines?: Record<string, string> }) {
   const [strong, setStrong] = useState(true);
   const [market, setMarket] = useState<Market>('US');
   const [kind, setKind] = useState<Kind>('업종');
@@ -64,7 +64,7 @@ export default function TrendList({ universe: UNIVERSE, bench: BENCH, coverage =
                 <div style={{ position: 'absolute', top: -4, left: `${benchLeft}%`, width: 2, height: 16, background: 'var(--ink)' }} />
               </div>
               <span className={`${t} b`} style={{ width: 58, textAlign: 'right', fontSize: 14 }}>{pct(r.ret)}</span>
-              {why[`${r.market}:${r.code}`] && <div className="sub" style={{ width: '100%', paddingLeft: 26, lineHeight: 1.45 }}>{why[`${r.market}:${r.code}`].line}</div>}
+              {lines[`${r.market}:${r.code}`] && <div className="sub" style={{ width: '100%', paddingLeft: 26, lineHeight: 1.45 }}>{lines[`${r.market}:${r.code}`]}</div>}
             </Link>
           );
         })}

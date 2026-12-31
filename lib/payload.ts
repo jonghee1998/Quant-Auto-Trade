@@ -28,7 +28,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 /** 값 날짜(quotes[].date)가 이유를 쓴 때의 날짜(ai.quoteDates)와 다른 지표는 종류와 상관없이 이유를 뺀다(숫자와 글이 다른 날 이야기가 되지 않게 — 지표 이름 목록을 쓰지 않아 새 지표도 걸린다). date가 없는 옛 요약은 그대로 둔다. 입력은 고치지 않는다. */
 function readAi(v: unknown, quotes: Quote[]): Ai {
   if (!isObj(v)) return {};
-  const ai = v as Ai;
+  const { why: _oldWhy, ...rest } = v;      // 종목 설명은 이제 stock_notes(lib/notes.ts)에서 읽는다. 옛 줄에 남은 ai.why는 쓰지 않는다
+  const ai = rest as Ai;
   if (!isObj(ai.quoteWhy)) return ai;
   const written = isObj(ai.quoteDates) ? ai.quoteDates : {};
   const stale = quotes

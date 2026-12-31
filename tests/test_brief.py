@@ -64,7 +64,7 @@ def test_check_why_keeps_good_items_only_and_merge():
     w = B.check_why(out, inp)
     assert list(w["items"]) == ["KR:TEST01"]
     p = B.merge({"quotes": [], "ai": {"why": {"KR:OLD": {}}}}, {"why-kr-stock": w}, generated_at="t")
-    assert set(p["ai"]["why"]) == {"KR:OLD", "KR:TEST01"} and p["ai"]["generatedAt"] == "t" and p["quotes"] == []
+    assert p["ai"]["why"] == {"KR:OLD": {}} and p["ai"]["generatedAt"] == "t" and p["quotes"] == []     # 종목 글은 ai.why에 더하지 않는다(stock_notes로)
 
 
 def test_cluster_korean_titles_despite_particles():
@@ -104,7 +104,7 @@ def test_check_why_drops_copied_sentences_and_unsupported_low_confidence():
     three = B.check_why({"items": {f"KR:TEST{i:02d}": dict(copy) for i in range(3)}}, inp)      # 근거가 있어도 같은 문장 3개면 복사로 본다
     assert three["items"] == {} and len(three["dropped"]) == 3
     p = B.merge({"ai": {"why": {"KR:TEST00": {"line": "어제 값"}, "KR:OLD": {}}}}, {"why-kr-stock-1": w}, generated_at="t")
-    assert set(p["ai"]["why"]) == {"KR:OLD", "KR:TEST03"}                                       # 버린 종목은 이전 값도 지운다
+    assert p["ai"]["why"] == {"KR:TEST00": {"line": "어제 값"}, "KR:OLD": {}}                      # ai.why는 건드리지 않는다(버린 종목의 표 줄도 건드리지 않는다)
 
 
 def test_match_news_needs_name_in_title_and_recent_date():
@@ -292,6 +292,7 @@ class _LedgerConn:
     def __init__(self, payload=None):
         self.payload = payload or {}
         self.log, self.queries, self._last = [], [], []
+        self.notes = {}
 
     def cursor(self):
         return self
@@ -314,6 +315,10 @@ class _LedgerConn:
             self._last = [(BRIEF_DAY, self.payload)]
 
     def executemany(self, q, rows):
+        if q.lstrip().startswith("insert into stock_notes"):          # 종목 설명 표: 종목마다 한 줄
+            self.log.append("notes")
+            self.notes.update({k: json.loads(x) for k, x in rows})
+            return
         raise AssertionError("점수 줄을 더하면 안 된다")
 
     def fetchone(self):
@@ -361,14 +366,14 @@ def test_save_keeps_good_part_when_another_part_is_malformed(tmp_path):
         conn = _LedgerConn()
         st, _ = _save(conn, tmp_path / str(i), T1, main=LEDGER_MAIN, why_us=bad)
         assert st["main"].startswith("ok") and st["why-us"].startswith("실패") and st["why-kr-stock"] == "출력 없음"
-        assert [n["id"] for n in conn.payload["ai"]["news"]] == ["n1", "n2", "n3"] and conn.payload["ai"]["why"] == {}
+        assert [n["id"] for n in conn.payload["ai"]["news"]] == ["n1", "n2", "n3"] and "why" not in conn.payload["ai"] and conn.notes == {}
 
 
 def test_save_unexpected_error_hides_message_and_keeps_other_parts(tmp_path, monkeypatch):
     conn = _LedgerConn()
     bad_number = _main(news=[{**_NEWS1, "outlets": "비밀 글자"}] * 3)      # int()의 ValueError 본문에는 AI가 쓴 글이 들어간다
     st, text = _save(conn, tmp_path / "a", T1, main=bad_number, why_kr_stock=_why_out(1))
-    assert st["main"] == "실패: 형식 오류(ValueError)" and "비밀" not in text and list(conn.payload["ai"]["why"]) == ["KR:TEST01"]
+    assert st["main"] == "실패: 형식 오류(ValueError)" and "비밀" not in text and list(conn.notes) == ["KR:TEST01"] and "why" not in conn.payload["ai"]
 
     def boom(res, inp):
         raise RuntimeError("비밀 오류 원문")
@@ -384,5 +389,5 @@ def test_save_adds_no_score_rows_and_strips_score_from_saved_text(tmp_path):
     st, text = _save(conn, tmp_path / "a", T1, problems, main=LEDGER_MAIN, why_kr_stock=_why_out(1))
     ai = conn.payload["ai"]
     assert st["main"].startswith("ok") and st["why-kr-stock"].startswith("ok") and problems == []
-    assert [n["id"] for n in ai["news"]] == ["n1", "n2", "n3"] and "score" not in json.dumps(ai) and ai["why"]["KR:TEST01"]["text"] == "합성 설명"
+    assert [n["id"] for n in ai["news"]] == ["n1", "n2", "n3"] and "score" not in json.dumps(ai) and "why" not in ai and conn.notes["KR:TEST01"]["text"] == "합성 설명" and "score" not in json.dumps(conn.notes)
     assert "brief_scores" not in " ".join(conn.queries) and "점수" not in text and "ledger" not in text

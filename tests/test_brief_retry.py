@@ -35,10 +35,11 @@ US, ETF, STOCK = _u("FAKEA"), _u("TEST02", "KR", "업종", "가짜ETF"), _u("TES
 class Conn:
     """가짜 DB: daily_brief 한 줄, market_events 추가, prepare가 읽는 표. fail에 든 이름의 쿼리는 예외를 낸다."""
 
-    def __init__(self, ai="없음", universe=(US, ETF), fail=(), pending=False, quotes=(), news=(), day=DAY, prev=None, price_days="없음"):
+    def __init__(self, ai="없음", universe=(US, ETF), fail=(), pending=False, quotes=(), news=(), day=DAY, notes=None, price_days="없음"):
         self.payload = {"quotes": list(quotes), "bench": {}, "universe": list(universe), **({} if ai == "없음" else {"ai": ai}),
                         **({} if price_days == "없음" else {"priceDays": price_days})}
-        self.prev = prev        # 지난 daily_brief 줄의 payload(없으면 지난 줄 없음)
+        self.notes = dict(notes or {})      # 종목 설명 표(stock_notes) {키: 글}
+        self.saved_notes: list[str] = []     # 이번에 저장한 종목 키
         self.fail, self.events, self.queries, self._rows, self.pending = set(fail), [], [], [], pending
         self.day, self.news = day, list(news)
 
@@ -63,8 +64,9 @@ class Conn:
             self.payload = json.loads(args[0])
         elif q == "select date, payload from daily_brief order by date desc limit 1":
             self._rows = [(self.day, self.payload)]
-        elif q == "select payload from daily_brief where date < %s order by date desc limit 1":
-            self._rows = [(self.prev,)] if self.prev is not None else []
+        elif q == "select key, note from stock_notes":
+            self._boom("notes-read")
+            self._rows = list(self.notes.items())
         elif "make_interval" in q:
             self._rows = list(self.news)
         elif "from news where published_at >= %s and published_at < %s" in q:       # 지표 기간 뉴스: 받은 경계 안의 기사만 돌려준다
@@ -79,7 +81,12 @@ class Conn:
             self._rows = [("Q:spx", [ev], "us")] if self.pending else []
 
     def executemany(self, q, rows):
-        if "market_events" in q:
+        if "stock_notes" in q:
+            self._boom("notes-save")
+            for k, n in rows:
+                self.notes[k] = json.loads(n)
+                self.saved_notes.append(k)
+        elif "market_events" in q:
             self._boom("market_events")
             self.events += rows
         else:
@@ -144,58 +151,72 @@ PD = {"US": "2026-12-24", "KR": "2026-12-23"}          # 한국만 시세가 그
 KR_ITEMS = [US, _u("EWJ", "W", "나라"), ETF, STOCK]
 
 
-def _old(day, **keys):
-    """priceDay를 가진 지난 글. keys = {글 키: priceDay}."""
-    return {"ai": {"date": "2026-12-09", "today": TODAY, "why": {k: {**_why(k)["items"][k], "priceDay": d} for k, d in keys.items()}}}
+def _old(**keys):
+    """priceDay를 가진 지난 종목 글(종목 설명 표의 줄). keys = {글 키: priceDay}."""
+    return {k: {**_why(k)["items"][k], "priceDay": d} for k, d in keys.items()}
 
 
 def test_prepare_korea_unchanged_keeps_korean_texts_and_asks_only_us(tmp_path, fetched, capsys):
-    prev = _old(None, **{"KR:TEST01": "2026-12-23", "KR:TEST02": "2026-12-23", "US:FAKEA": "2026-12-23", "W:EWJ": "2026-12-23"})
-    conn = Conn(None, KR_ITEMS, prev=prev, price_days=PD)
+    notes = _old(**{"KR:TEST01": "2026-12-23", "KR:TEST02": "2026-12-23", "US:FAKEA": "2026-12-23", "W:EWJ": "2026-12-23"})
+    conn = Conn(None, KR_ITEMS, notes=notes, price_days=PD)
     sizes = R.prepare(conn, tmp_path, force=False, env={}, fetch=fetched)
     assert _inputs(tmp_path) == ["main", "why-us"] and sizes["why-us"] == 2 and fetched.calls == [] and "FAKEA" in conn.item_news() and "%가짜ETF%" not in conn.item_news()
-    assert {k: conn.payload["ai"]["why"][k] for k in ("KR:TEST01", "KR:TEST02")} == {k: prev["ai"]["why"][k] for k in ("KR:TEST01", "KR:TEST02")}
-    assert set(conn.payload["ai"]["why"]) == {"KR:TEST01", "KR:TEST02"} and not {"date", "generatedAt"} & set(conn.payload["ai"])
+    assert conn.notes == notes and conn.saved_notes == [] and not [q for q, _ in conn.queries if q.startswith("update daily_brief")]     # 지난 글은 표에 그대로, 날짜 줄은 쓰지 않음
     assert "종목 설명: 지난 글 그대로 2개, 새로 맡김 2개" in capsys.readouterr().out
     assert {i["key"]: i["priceDay"] for i in json.loads((tmp_path / "in-why-us.json").read_text())["items"]} == {"US:FAKEA": "2026-12-24", "W:EWJ": "2026-12-24"}
 
 
 def test_prepare_partial_failure_then_rerun_asks_only_the_missing_one(tmp_path, fetched):
     two = [_u("TEST01", "KR", "주식"), _u("TEST03", "KR", "주식", "가짜종목B")]
-    saved = {"KR:TEST01": {**_why("KR:TEST01")["items"]["KR:TEST01"], "priceDay": "2026-12-23"}}
-    same_day = Conn({"date": str(DAY), "why": saved}, two, price_days=PD)       # main이 없고 A는 저장, B는 조각 실패
-    R.prepare(same_day, tmp_path / "a", force=False, env={}, fetch=fetched)
-    items = json.loads((tmp_path / "a" / "in-why-kr-stock.json").read_text())["items"]
-    assert [i["key"] for i in items] == ["KR:TEST03"] and "main" in _inputs(tmp_path / "a")
-    next_day = Conn(None, two, day=DAY + dt.timedelta(days=1), prev={"ai": {"why": saved}}, price_days=PD)    # 다음 날 새 줄, 한국 시세 그대로
-    R.prepare(next_day, tmp_path / "b", force=False, env={}, fetch=fetched)
-    assert [i["key"] for i in json.loads((tmp_path / "b" / "in-why-kr-stock.json").read_text())["items"]] == ["KR:TEST03"]
-    assert next_day.payload["ai"]["why"] == saved
+    saved = _old(**{"KR:TEST01": "2026-12-23"})
+    for name, kw in (("a", {"ai": {"date": str(DAY)}}), ("b", {"ai": None, "day": DAY + dt.timedelta(days=1)})):    # 같은 날 다시, 다음 날 새 줄(한국 시세 그대로)
+        conn = Conn(notes=saved, universe=two, price_days=PD, **kw)
+        R.prepare(conn, tmp_path / name, force=False, env={}, fetch=fetched)
+        assert [i["key"] for i in json.loads((tmp_path / name / "in-why-kr-stock.json").read_text())["items"]] == ["KR:TEST03"] and "main" in _inputs(tmp_path / name)
+        assert conn.notes == saved
 
 
-def test_prepare_all_failed_keeps_carried_texts_and_exit_is_1(tmp_path, cli, capsys):
-    prev = _old(None, **{"KR:TEST02": "2026-12-23", "US:FAKEA": "2026-12-23"})
-    conn = Conn(None, [US, ETF], prev=prev, price_days=PD)
+def test_prepare_all_failed_keeps_saved_texts_and_exit_is_1(tmp_path, cli, capsys):
+    conn = Conn(None, [US, ETF], notes=_old(**{"KR:TEST02": "2026-12-23", "US:FAKEA": "2026-12-23"}), price_days=PD)
     assert cli(conn, tmp_path / "a", "prepare", "--skip-if-done") == 0
     assert cli(conn, tmp_path / "a") == 1 and "main 없음" in capsys.readouterr().out         # 출력이 하나도 없음
-    assert set(conn.payload["ai"]["why"]) == {"KR:TEST02"} and "today" not in conn.payload["ai"]       # 옮긴 글은 저장돼 있다
+    assert set(conn.notes) == {"KR:TEST02", "US:FAKEA"} and "today" not in (conn.payload.get("ai") or {})       # 지난 글은 표에 그대로 있다
     R.prepare(conn, tmp_path / "b", force=False, env={})
     assert _inputs(tmp_path / "b") == ["main", "why-us"]                                                  # 같은 날 다시: main과 미국만
 
 
-@pytest.mark.parametrize("prev, price_days", [(None, PD), ({"ai": {"why": {"KR:TEST02": {"line": "옛 글"}}}}, PD),
-                                              (_old(None, **{"KR:TEST02": "2026-12-23"}), "없음"), (_old(None, **{"KR:TEST02": "2026-12-23"}), {"US": None, "KR": None}),
-                                              (_old(None, **{"KR:TEST02": "2026-12-20"}), PD)])
-def test_prepare_unknown_dates_ask_everything(tmp_path, prev, price_days):
-    conn = Conn(None, [US, ETF], prev=prev, price_days=price_days)
+@pytest.mark.parametrize("notes, price_days", [(None, PD), ({"KR:TEST02": {"line": "옛 글"}}, PD),
+                                               (_old(**{"KR:TEST02": "2026-12-23"}), "없음"), (_old(**{"KR:TEST02": "2026-12-23"}), {"US": None, "KR": None}),
+                                               (_old(**{"KR:TEST02": "2026-12-20"}), PD)])
+def test_prepare_unknown_dates_ask_everything(tmp_path, notes, price_days):
+    conn = Conn(None, [US, ETF], notes=notes, price_days=price_days)
     R.prepare(conn, tmp_path, force=False, env={})
-    assert _inputs(tmp_path) == ["main", "why-kr-etf", "why-us"] and not (conn.payload.get("ai") or {}).get("why")
+    assert _inputs(tmp_path) == ["main", "why-kr-etf", "why-us"]
 
 
 def test_prepare_manual_run_asks_everything_and_carries_nothing(tmp_path):
-    conn = Conn(None, [US, ETF], prev=_old(None, **{"KR:TEST02": "2026-12-23"}), price_days=PD)
+    conn = Conn(None, [US, ETF], notes=_old(**{"KR:TEST02": "2026-12-23"}), price_days=PD)
     R.prepare(conn, tmp_path, force=True, env={})
     assert _inputs(tmp_path) == ["main", "why-kr-etf", "why-us"] and not [q for q, _ in conn.queries if q.startswith("update daily_brief")]
+
+
+def test_prepare_notes_unreadable_asks_everything(tmp_path):
+    conn = Conn(None, [US, ETF], fail=("notes-read",), price_days=PD)       # 표를 못 읽음 → 모두 새로 맡김
+    R.prepare(conn, tmp_path, force=False, env={})
+    assert _inputs(tmp_path) == ["main", "why-kr-etf", "why-us"]
+
+
+def test_save_writes_notes_one_row_per_item_and_leaves_ai_why(tmp_path, cli):
+    old = {"line": "옛 글", "priceDay": "2026-12-20"}
+    ins = {"main": {"news": [], "quotes": []}, "why-us": {"items": [{"key": "US:FAKEA", "kind": "업종", "news": []}]}}
+    conn = Conn(notes={"KR:TEST02": old, "KR:KEEP": {"line": "건드리지 않음"}})
+    assert cli(conn, _put(tmp_path / "a", {"main": MAIN_OUT, "why-us": _why("US:FAKEA")}, inputs=ins)) == 0
+    assert conn.saved_notes == ["US:FAKEA"] and set(conn.notes) == {"US:FAKEA", "KR:TEST02", "KR:KEEP"} and conn.notes["KR:TEST02"] == old     # 출력에 없는 종목 줄은 그대로
+    assert "why" not in conn.payload["ai"]
+    again = Conn(notes=conn.notes)
+    out = {"items": {"US:FAKEA": {**_why("US:FAKEA")["items"]["US:FAKEA"], "text": "바뀐 글"}}}
+    assert cli(again, _put(tmp_path / "b", {"main": MAIN_OUT, "why-us": out}, inputs=ins)) == 0
+    assert again.notes["US:FAKEA"]["text"] == "바뀐 글" and len(again.notes) == 3 and again.saved_notes == ["US:FAKEA"]          # 새로 쓰면 그 줄을 바꿈
 
 
 def test_check_why_copies_price_day_from_input_not_from_ai():
@@ -294,7 +315,7 @@ def test_order_items_first_then_main_is_rewritten_once(tmp_path, cli):
     assert cli(conn, tmp_path / "a") == 1 and "today" not in conn.payload["ai"]
     assert cli(conn, tmp_path / "b", "prepare", "--skip-if-done") == 0 and _inputs(tmp_path / "b") == ["main"]
     _put(tmp_path / "b", {"main": MAIN_OUT}, inputs={})
-    assert cli(conn, tmp_path / "b") == 0 and set(conn.payload["ai"]["why"]) == {"US:FAKEA", "KR:TEST02"}
+    assert cli(conn, tmp_path / "b") == 0 and set(conn.notes) == {"US:FAKEA", "KR:TEST02"}
     assert R.prepare(conn, tmp_path / "c", force=False, env={}) == {} and _inputs(tmp_path / "c") == []
 
 
@@ -312,7 +333,7 @@ def test_save_main_over_unusable_ai(tmp_path, cli):
 
 def test_exit_0_when_everything_is_fine(tmp_path, cli, capsys):
     conn = Conn()
-    assert cli(conn, _put(tmp_path / "a", ALL)) == 0 and len(conn.events) == 1 and list(conn.payload["ai"]["why"]) == ["US:FAKEA"]
+    assert cli(conn, _put(tmp_path / "a", ALL)) == 0 and len(conn.events) == 1 and list(conn.notes) == ["US:FAKEA"]
     assert "브리프 일부 실패" not in capsys.readouterr().out
 
 
@@ -320,7 +341,7 @@ def test_exit_1_when_main_is_malformed_but_items_are_saved(tmp_path, cli, capsys
     for i, ai in enumerate(("없음", _done())):                        # 그날 main이 이미 있어도 이번 실패는 빨간색
         conn = Conn(ai)
         assert cli(conn, _put(tmp_path / str(i), {**ALL, "main": ["글자"]})) == 1
-        assert list(conn.payload["ai"]["why"]) == ["US:FAKEA"] and len(conn.events) == 1
+        assert list(conn.notes) == ["US:FAKEA"] and len(conn.events) == 1
         assert ("main 실패" in (text := capsys.readouterr().out)) and ("main 없음" in text) == (i == 0)
 
 
