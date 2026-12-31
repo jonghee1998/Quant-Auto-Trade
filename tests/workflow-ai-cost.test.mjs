@@ -19,6 +19,9 @@ const ENV = `        env:
 const CALLS = /claude-code-(?:base-)?action|@anthropic-ai\/claude-code|\bclaude\s+(?:-p|--print)\b/gi;
 const USE = 'uses: jonghee1998/ai-orchestrator/engine@engine-live';
 const gate = /^        id: gate\n        uses: jonghee1998\/ai-orchestrator\/engine@engine-live\n        with: \{ run: allow, model: (?:fable|opus) \}\n        env:\n          READ_TOKEN: \$\{\{ github\.token \}\}\n(?:          (ORCH_(?:PAUSED|FABLE|OPUS|SONNET)): \$\{\{ vars\.\1 \}\}\n){4}/m;
+// 브리핑처럼 종목 설명(why-)만 싼 모델로 따로 부르는 셋째 모양: 같은 앞 작업에 gate와 why 단계, args와 args_why 줄이 모두 있어야 한다.
+const why = /^        id: why\n        uses: jonghee1998\/ai-orchestrator\/engine@engine-live\n        with: \{ run: allow, model: sonnet \}\n        env:\n          READ_TOKEN: \$\{\{ github\.token \}\}\n          ORCH_PAUSED: \$\{\{ vars\.ORCH_PAUSED \}\}\n          ORCH_FABLE: \$\{\{ vars\.ORCH_FABLE \}\}\n          ORCH_OPUS: 'off'\n          ORCH_SONNET: \$\{\{ vars\.ORCH_SONNET \}\}\n/m;
+const SPLIT = "${{ startsWith(matrix.part, 'why-') && needs.prepare.outputs.args_why || needs.prepare.outputs.args }}";
 const record = (role, cond) => `      - name: AI 사용량 기록 (${role})
         if: always()${cond ? ` && ${cond}` : ''}
         continue-on-error: true
@@ -31,7 +34,8 @@ export function costProblems(yml) {
   const text = plain(yml), out = [];
   const mentions = text.match(CALLS)?.length ?? 0;
   let seen = 0;
-  const jobs = text.split(/^(?=  \S.*:\s*$)/m), first = jobs.some((j) => gate.test(j) && /^      args: \$\{\{ steps\.gate\.outputs\.args \}\}$/m.test(j));   // 앞 작업이 묻고 답을 넘겨도 된다
+  const jobs = text.split(/^(?=  \S.*:\s*$)/m), ARGS = /^      args: \$\{\{ steps\.gate\.outputs\.args \}\}$/m, first = jobs.some((j) => gate.test(j) && ARGS.test(j)),
+    third = jobs.some((j) => gate.test(j) && ARGS.test(j) && why.test(j) && /^      args_why: \$\{\{ steps\.why\.outputs\.args \}\}$/m.test(j));   // 앞 작업이 묻고 답을 넘겨도 된다
   for (const job of jobs) {
     const parts = job.split(/^(?=      - )/m);
     parts.forEach((step, i) => {
@@ -45,7 +49,7 @@ export function costProblems(yml) {
       const cond = /^        if: (.*)$/m.exec(step)?.[1] ?? '';
       if (!role || !next.startsWith(record(role, cond))) out.push('바로 다음의 사용량 기록 단계가 정해진 모양이 아님');
       const here = parts.slice(0, i).some((x) => gate.test(x)) && step.includes('${{ steps.gate.outputs.args }}') && cond.includes("steps.gate.outputs.run == 'true'");
-      if (!here && !(first && step.includes('${{ needs.prepare.outputs.args }}'))) out.push('상황판 스위치를 먼저 묻지 않음');
+      if (!here && !(first && step.includes('${{ needs.prepare.outputs.args }}')) && !(third && step.includes(SPLIT))) out.push('상황판 스위치를 먼저 묻지 않음');
     });
   }
   if (seen !== mentions) out.push(`정해진 모양이 아닌 Claude 단계 ${mentions - seen}개`);
@@ -81,4 +85,53 @@ test('빠뜨린 모양을 실제로 잡는다', () => {
     assert.deepEqual(costProblems(`${ok}\n  more:\n    steps:\n      ${call}\n`), ['정해진 모양이 아닌 Claude 단계 1개'], call);
   }
   assert.deepEqual(costProblems('jobs:\n  a:\n    steps:\n      # - uses: anthropics/claude-code-action@v1\n      - run: echo\n'), []);
+});
+
+// 셋째 모양(종목 설명만 싼 모델로 나눠 부름)을 테스트 안의 짧은 가짜 글로 적는다. 브리핑 파일은 읽지 않는다.
+const gateStep = (id, model, opus) => `      - name: 가짜 스위치 ${id}
+        id: ${id}
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: ${model} }
+        env:
+          READ_TOKEN: \${{ github.token }}
+          ORCH_PAUSED: \${{ vars.ORCH_PAUSED }}
+          ORCH_FABLE: \${{ vars.ORCH_FABLE }}
+          ORCH_OPUS: ${opus}
+          ORCH_SONNET: \${{ vars.ORCH_SONNET }}
+`;
+const OPUS_VAR = '${{ vars.ORCH_OPUS }}', ARGS_WHY = '      args_why: ${{ steps.why.outputs.args }}\n';
+const gateText = gateStep('gate', 'opus', OPUS_VAR), whyText = gateStep('why', 'sonnet', "'off'");
+const fake = `jobs:
+  prepare:
+    outputs:
+      args: \${{ steps.gate.outputs.args }}
+${ARGS_WHY}    steps:
+${gateText}${whyText}  write:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        env:
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
+        with:
+          claude_args: >-
+            --max-turns 5
+            ${SPLIT}
+            --tools "Read,Agent"
+            --allowedTools "Read"
+${record('fake-write', '')}`;
+
+test('셋째 모양: 종목 설명만 싼 모델로 나눠 부르는 글은 통과한다', () => {
+  assert.deepEqual(costProblems(fake), []);
+});
+
+test('셋째 모양에서 하나라도 어긋나거나 why가 다른 작업에 있으면 스위치를 먼저 묻지 않은 것이다', () => {
+  const NO = ['상황판 스위치를 먼저 묻지 않음'];
+  const bad = (from, to) => { const y = fake.replace(from, to); assert.notEqual(y, fake, String(from)); assert.deepEqual(costProblems(y), NO, String(from)); };
+  bad(whyText, whyText.replace(/          ORCH_PAUSED.*\n/, ''));
+  bad("ORCH_OPUS: 'off'", `ORCH_OPUS: ${OPUS_VAR}`);
+  bad(ARGS_WHY, '');
+  bad(ARGS_WHY, '      args_why: ${{ steps.other.outputs.args }}\n');
+  bad(gateText, '');
+  const apart = fake.replace(whyText, '').replace('  write:', `  other:\n    outputs:\n${ARGS_WHY}    steps:\n${whyText}  write:`).replace(ARGS_WHY + '    steps:\n' + gateText, '    steps:\n' + gateText);
+  assert.deepEqual(costProblems(apart), NO);
 });
