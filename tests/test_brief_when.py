@@ -452,3 +452,28 @@ def test_brief_md_is_short_and_table_files_exist():
     files = re.findall(r"`(docs/brief/[a-z]+\.md)`", raw.decode().split("## 부분별 문서")[1].split("표에 없는")[0])
     assert {"docs/brief/main.md", "docs/brief/why.md", "docs/brief/events.md"} <= set(files)
     assert all((ROOT / f).is_file() for f in files)
+
+
+KR3 = ("korea", "kosdaq", "vkospi")
+
+
+def _q(i, d):
+    return {"id": i, "date": d, "change": 1.0}
+
+
+def test_input_days_us_and_kr_differ():
+    quotes = [_q("spx", "2026-12-24"), _q("korea", "2026-12-23"), _q("kosdaq", "2026-12-23"), _q("usdkrw", "2026-12-26")]
+    assert W.input_days(quotes, KR3) == {"us": "2026-12-24", "kr": "2026-12-23"}
+    assert W.input_days([_q("spx", "2026-12-29"), _q("korea", "2026-12-29")], KR3) == {"us": "2026-12-29", "kr": "2026-12-29"}      # 같은 날
+
+
+def test_input_days_kr_only_rewrite_takes_latest_kr():
+    quotes = [_q("spx", "2026-12-24"), _q("korea", "2026-12-28"), _q("vkospi", "2026-12-24")]
+    assert W.input_days(quotes, KR3) == {"us": "2026-12-24", "kr": "2026-12-28"}
+
+
+def test_input_days_missing_is_null_per_country():
+    no_kr = [_q("spx", "2026-12-24"), {"id": "korea", "change": 1.0}, {"id": "kosdaq", "date": None}, {"id": "vkospi", "date": ""}]
+    assert W.input_days(no_kr, KR3) == {"us": "2026-12-24", "kr": None}
+    assert W.input_days([_q("korea", "2026-12-23")], KR3) == {"us": None, "kr": "2026-12-23"}
+    assert W.input_days(None, KR3) == {"us": None, "kr": None}

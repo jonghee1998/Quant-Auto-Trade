@@ -188,7 +188,7 @@ def _written_on(now: datetime) -> str:
 
 def _prepare_kr(conn, d: Path, day, payload: dict, moved: dict, now: datetime | None) -> dict[str, int]:
     """한국 값이 바뀐 날: in-main.json(only: kr) 하나만 만든다. 부분 이름을 main으로 두는 이유는 brief 워크플로가 in-main.json이 있을 때만 AI를 부르기 때문.
-    moved는 값 날짜가 바뀐 모든 지표(한국 밖 포함). 뉴스 기간·krDate는 그 가운데 한국 지표만으로 계산한다."""
+    moved는 값 날짜가 바뀐 모든 지표(한국 밖 포함). 뉴스 기간은 그 가운데 한국 지표만으로 계산한다."""
     now = now or datetime.now(timezone.utc)
     _clear_other_inputs(d)
     ai = _ai(payload)
@@ -199,7 +199,7 @@ def _prepare_kr(conn, d: Path, day, payload: dict, moved: dict, now: datetime | 
         cut = datetime.combine(last + timedelta(days=1), time(23, 59), tzinfo=KST)
         rows = [r for r in rows if (t := _utc(r.get("published_at"))) is None or t <= cut]
     kr = [c for c in cluster_news(rows) if c["where"] == "한국"][:40]
-    inp = {"only": "kr", "date": str(day), "writtenOn": _written_on(now), "krDate": last.isoformat() if last else max(values.values()), "changed": moved,
+    inp = {"only": "kr", "date": str(day), "writtenOn": _written_on(now), "days": W.input_days(payload.get("quotes"), KR_QUOTES), "changed": moved,
            "quotes": _with_basis(payload.get("quotes")), "quoteNews": _quote_news(conn, payload.get("quotes"), str(day), moved),
            "bench": payload.get("bench"), "news": kr, "savedNews": _saved_news(ai),
            "savedToday": ai.get("today"), "savedMarket": ai.get("market")}
@@ -241,7 +241,7 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
     clusters = cluster_news(rows)
     us = [c for c in clusters if c["where"] == "미국"][:40]
     kr = [c for c in clusters if c["where"] == "한국"][:40]
-    main = {"date": str(day), "writtenOn": _written_on(now), "quotes": _with_basis(payload.get("quotes")),
+    main = {"date": str(day), "writtenOn": _written_on(now), "days": W.input_days(payload.get("quotes"), KR_QUOTES), "quotes": _with_basis(payload.get("quotes")),
             "quoteNews": _quote_news(conn, payload.get("quotes"), str(day), {}), "signals": payload.get("signals"),
             "bench": payload.get("bench"), "news": us + kr,
             "movers": {k: v[:5] for k, v in trend_targets(payload.get("universe", []), payload.get("bench", {}), 5).items()}}
