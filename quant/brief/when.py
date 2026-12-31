@@ -195,6 +195,15 @@ def kr_news_hours(moved: dict, now: datetime) -> int:
     return max(KR_NEWS_MIN_HOURS, min(KR_NEWS_MAX_HOURS, math.ceil((now - start).total_seconds() / 3600)))
 
 
+def input_days(quotes: Any, kr_ids: Any) -> dict[str, str | None]:
+    """main 입력의 `days`: us = S&P 500(spx) 값 날짜, kr = kr_ids 지표 값 날짜 중 가장 늦은 날. 값 날짜가 없거나 읽지 못하면 그 칸은 None.
+    전체 쓰기와 한국만 다시 쓰기(only: kr)가 같이 쓴다."""
+    rows = [q for q in quotes if isinstance(q, dict)] if isinstance(quotes, list) else []
+    us = next((ymd(q.get("date")) for q in rows if q.get("id") == "spx"), None)
+    kr = max((d for q in rows if q.get("id") in kr_ids and (d := ymd(q.get("date")))), default=None)
+    return {"us": us.isoformat() if us else None, "kr": kr.isoformat() if kr else None}
+
+
 def main_span(base: Any, kr_days: Any, now: Any) -> tuple[int, datetime | None]:
     """main 전체를 쓸 때의 뉴스 기간 (시간, cut). 실행 날(한국)이 기준일+1일 이하면 36시간, 더 늦으면 기준일 0시(한국)부터 now까지를
     올림해 36~168로 자른다. cut = base와 kr_days 중 가장 늦은 날의 다음 날 23:59(한국 시각). base를 못 읽으면 (36, None)."""

@@ -497,7 +497,7 @@ def test_kr_rewrite_full_chain_saturday_then_date_moves(tmp_path, cli):
     b = tmp_path / "b"
     assert R.prepare(conn, b, force=False, env={}) == {"main": 0} and _inputs(b) == ["main"]       # why-*·events 입력 없음
     inp = _kr_input(b)
-    assert inp["only"] == "kr" and inp["changed"] == {"korea": "2026-12-18", "vkospi": "2026-12-18"} and inp["krDate"] == "2026-12-18"
+    assert inp["only"] == "kr" and inp["changed"] == {"korea": "2026-12-18", "vkospi": "2026-12-18"} and inp["days"]["kr"] == "2026-12-18" and "krDate" not in inp
     _write_out(b, _kr_out("korea", date="2026-12-18"))
     assert cli(conn, b) == 0
     ai = conn.payload["ai"]
@@ -597,7 +597,7 @@ def test_prepare_kr_news_window_and_cutoff(tmp_path):
     (hours,) = conn.news_hours()
     assert 36 < hours <= 168 and now - dt.timedelta(hours=hours) <= dt.datetime(2026, 12, 17, 15, 0, tzinfo=utc)     # 금요일 0시(KST)를 덮는다
     inp = _kr_input(tmp_path)
-    assert inp["krDate"] == "2026-12-18" and [t for c in inp["news"] for t in c["titles"]] == ["토요일 밤 설명 가짜기사", "금요일 마감 가짜소식"]
+    assert inp["days"]["kr"] == "2026-12-18" and [t for c in inp["news"] for t in c["titles"]] == ["토요일 밤 설명 가짜기사", "금요일 마감 가짜소식"]
     assert {"savedNews", "savedToday", "savedMarket"} <= set(inp) and inp["savedToday"] == TODAY and inp["savedMarket"]["kr"] == "옛 한국 글"
     assert inp["bench"] == {} and [{k: v for k, v in q.items() if k != "basis"} for q in inp["quotes"]] == conn.payload["quotes"]
     assert all("basis" in q for q in inp["quotes"]) and not any("basis" in q for q in conn.payload["quotes"])       # basis는 입력에만 더한다
@@ -639,7 +639,7 @@ def test_prepare_kr_krdate_is_latest_of_all_kr_quotes_and_hours_round_up(tmp_pat
     conn = Conn(ai, quotes=_quotes(spx=str(day), korea="2026-12-18", kosdaq="2026-12-18", vkospi="2026-12-17"), day=day)
     R.prepare(conn, tmp_path, force=False, env={}, now=dt.datetime(2026, 12, 21, 10, 1, tzinfo=utc))
     inp = _kr_input(tmp_path)
-    assert inp["changed"] == {"vkospi": "2026-12-17"} and inp["krDate"] == "2026-12-18"       # 바뀐 지표만이 아니라 한국 지표 전체 중 가장 늦은 날
+    assert inp["changed"] == {"vkospi": "2026-12-17"} and inp["days"]["kr"] == "2026-12-18"       # 바뀐 지표만이 아니라 한국 지표 전체 중 가장 늦은 날
     assert conn.news_hours() == [R.kr_news_hours({"vkospi": "2026-12-17"}, dt.datetime(2026, 12, 21, 10, 0, tzinfo=utc)) + 1]
     mon = dt.datetime(2026, 12, 21, 10, 1, tzinfo=utc)
     h = R.kr_news_hours({"korea": "2026-12-18"}, mon)
@@ -769,7 +769,7 @@ def test_brief_md_rules_version_and_kr_section():
     docs = Path(__file__).resolve().parents[1] / "docs"
     text = "\n".join(p.read_text() for p in [docs / "BRIEF.md", *sorted((docs / "brief").glob("*.md"))])
     assert B.rules_version((docs / "BRIEF.md").read_text()) == "e57d1c1570a4"                                                         # '뉴스 점수' 절 그대로
-    assert "- 입력의 날짜(`date`)보다 뒤의 일은 쓰지 않는다." in text and "only: kr" in text and "krDate" in text and "generatedAt" in text
+    assert "- 입력의 날짜(`date`)보다 뒤의 일은 쓰지 않는다." in text and "only: kr" in text and "`days`" in text and "krDate" not in text and "generatedAt" in text
     assert "한국 값 날짜가 글 날짜와 같으면" in text and "한국" in (R.__doc__ or "").splitlines()[2]
 
 
@@ -977,3 +977,30 @@ def test_kr_rewrite_news_hours_use_korean_indicators_only(tmp_path):
     R.prepare(conn, tmp_path, force=False, env={}, now=NOW)
     inp = _kr_input(tmp_path)
     assert inp["only"] == "kr" and set(inp["changed"]) == {"korea", "vix"} and conn.news_hours() == [49]      # 한국 값 날짜(12-10)부터, vix(12-06)는 세지 않는다
+
+
+def _full_days(tmp_path, name, day, **q):
+    R.prepare(Conn(None, quotes=_quotes(**q), day=day), tmp_path / name, force=True, env={})
+    return _kr_input(tmp_path / name)
+
+
+def test_days_full_write_us_and_kr_differ(tmp_path):
+    a = _full_days(tmp_path, "a", dt.date(2026, 12, 24), spx="2026-12-24", korea="2026-12-23", kosdaq="2026-12-23", vkospi="2026-12-23")
+    assert a["days"] == {"us": "2026-12-24", "kr": "2026-12-23"} and "krDate" not in a
+
+
+def test_days_kr_only_monday(tmp_path):
+    qd = {"spx": "2026-12-24", "korea": "2026-12-23", "kosdaq": "2026-12-23", "vkospi": "2026-12-23"}
+    conn = Conn(_full_ai(quoteDates=qd, date="2026-12-24"), quotes=_quotes(spx="2026-12-24", korea="2026-12-28", kosdaq="2026-12-28", vkospi="2026-12-28"), day=dt.date(2026, 12, 24))
+    R.prepare(conn, tmp_path, force=False, env={})
+    b = _kr_input(tmp_path)
+    assert b["only"] == "kr" and b["days"] == {"us": "2026-12-24", "kr": "2026-12-28"} and "krDate" not in b
+
+
+def test_days_same_day_and_missing(tmp_path):
+    c = _full_days(tmp_path, "c", dt.date(2026, 12, 29), spx="2026-12-29", korea="2026-12-29")
+    assert c["days"] == {"us": "2026-12-29", "kr": "2026-12-29"}
+    e = _full_days(tmp_path, "e", dt.date(2026, 12, 24), korea="2026-12-23")                      # S&P 500 없음
+    assert e["days"] == {"us": None, "kr": "2026-12-23"}
+    f = _full_days(tmp_path, "f", dt.date(2026, 12, 24), spx="2026-12-24", korea=None, kosdaq=None, vkospi=None)       # 한국 날짜 모두 없음
+    assert f["days"] == {"us": "2026-12-24", "kr": None}
