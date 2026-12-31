@@ -43,7 +43,6 @@
  "tests/test_round7.py::test_batch_runs_all_experiments_on_synthetic_prices_and_makes_a_table": 9.5,
  "tests/test_round9.py::test_structure_gate_rejects_fixed_sixty_percent_and_aggregate_runs": 30.7,
  "tests/test_rules.py::test_run_batch_four_conditions_and_shared_trial_count": 7.8,
- "tests/test_score_eval.py::test_score_eval_existing_lock_stops_without_reason": 5.1,
  "tests/test_text_panel.py::test_point_in_time_every_session_with_gaps[KR-tz1-000001-000002]": 5.5,
  "tests/test_text_panel.py::test_point_in_time_every_session_with_gaps[US-tz0-TEST01-TEST02]": 5.3,
  "tests/test_track_cost_checks.py::test_cost_checks_off_leaves_default_run_unchanged": 5.2,
