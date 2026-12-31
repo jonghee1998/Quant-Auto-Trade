@@ -25,11 +25,11 @@ export function linkProblems(fable, ingest) {
   if (jobHead(ingest, 'ingest').includes('continue-on-error')) out.push('수집 작업의 실패를 숨김');
   const steps = ingest.split(/^(?=      - )/m);
   const find = (s) => steps.findIndex((x) => x.includes(s));
-  const [migrate, collect, snap, save] = ['db/migrations/*.sql', 'python -m quant.ingest.run', 'python -m quant.snapshot', 'python scripts/lab_verdicts.py save'].map(find);
+  const [collect, snap, save] = ['python -m quant.ingest.run', 'python -m quant.snapshot', 'python scripts/lab_verdicts.py save'].map(find);
   if (save < 0) out.push('수집에 판정 저장 단계가 없음');
   else {
     // 판정 글 하나가 틀려도 수집·요약은 이미 끝나 있어야 하고, 앞이 실패해도 판정은 저장한다
-    if (!(migrate >= 0 && migrate < collect && collect < snap && snap < save)) out.push('판정 저장이 표 만들기·수집·요약 뒤가 아님');
+    if (!(collect >= 0 && collect < snap && snap < save)) out.push('판정 저장이 수집·요약 뒤가 아님');
     if (!/^        if: \$\{\{ !cancelled\(\) \}\}$/m.test(steps[save])) out.push('앞 단계가 실패하면 판정 저장이 건너뜀');
     if (!steps[save].includes('DATABASE_URL: ${{ secrets.DATABASE_URL }}') || !steps[save].includes('GH_TOKEN: ${{ github.token }}')) out.push('판정 저장에 필요한 값이 없음');
     if (/continue-on-error/.test(steps[save]) || !SAVE_RUN.test(steps[save])) out.push('판정 저장 실패를 숨김');

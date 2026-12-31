@@ -363,8 +363,8 @@ export function publicLogProblems(workflows) {
 // deploy-cf.yml을 고치는 PM PR이 이 목록을 함께 비운다.
 // 보호 경로(.github/)라 이 계획에서는 못 고친다. 새 위반은 여기에 넣지 않고 워크플로를 고친다.
 const PENDING_PM_PR = [
-  'deploy-cf.yml:48 옛 빈 데이터 문구',
-  'deploy-cf.yml:58 응답 본문 출력 (body.html)',
+  'deploy-cf.yml:56 옛 빈 데이터 문구',
+  'deploy-cf.yml:66 응답 본문 출력 (body.html)',
 ];
 
 // 공개 로그 예외가 남았는데 로드맵 0.18이 끝난 것으로 적히면 문제로 돌려준다.

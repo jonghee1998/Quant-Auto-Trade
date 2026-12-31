@@ -87,7 +87,7 @@ def test_0013_check_list_keeps_old_values_and_adds_track_periods():
 
 
 def test_period_migrations_are_guarded_for_daily_replay():
-    """수집(ingest)은 매번 모든 마이그레이션을 처음부터 다시 적용한다. 옛 좁은 목록을 그대로 다시 걸면 새 값 줄 때문에 실패해 수집이 멈춘다.
+    """배포(deploy-cf)는 화면을 올리기 전에 매번 모든 마이그레이션을 처음부터 다시 적용한다. 옛 좁은 목록을 그대로 다시 걸면 새 값 줄 때문에 실패해 배포가 멈춘다.
     그래서 제약을 바꾸는 파일은 자기 값이 이미 허용돼 있으면 건너뛰어야 한다(실제 재적용은 tests/db/50_experiments_track_periods가 확인)."""
     seen = {"dev", "valid", "holdout"}
     for name, allowed in period_migrations().items():
