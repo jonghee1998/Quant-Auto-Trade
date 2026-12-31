@@ -5,6 +5,7 @@ import { getMarket } from '../../../lib/source';
 import { getDetail } from '../../../lib/detail';
 import { getFilings } from '../../../lib/filings';
 import { getNote, writtenLabel } from '../../../lib/notes';
+import { gapCard, noteGap } from '../../../lib/noteGap';
 import EventFlow from '../../../components/EventFlow';
 import Star from '../../../components/Star';
 import WatchHint from '../../../components/WatchHint';
@@ -84,7 +85,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
             <div className="sub" style={{ marginTop: 6 }}>AI 해석은 틀릴 수 있어요.</div>
           </section>
         </>
-      ) : item && <div className="sub" style={{ margin: '12px 16px 0' }}>AI 해석이 없어요. 트렌드 TOP 15 중 이유를 찾은 종목만 써요.</div>}
+      ) : item && <GapCard card={noteRead === null ? { tag: '', line: 'AI 해석을 불러오지 못함' } : gapCard(noteGap(noteRead.row || noteRead.askedAt || noteRead.since ? { askedAt: noteRead.askedAt, since: noteRead.since } : null, d.notes, Date.now()))} />}
       {item && (st && st.days >= 20 ? (
         <EventFlow points={det?.chart ?? []} digits={KR ? 0 : 2} unit="" marks={marks} whyLabel="왜 주가가 움직였나" hidden={ev.older.length} title="1년 흐름과 위험">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: '10px 12px', marginTop: 12, fontSize: 13 }}>
@@ -139,6 +140,19 @@ export default async function Stock({ params, searchParams }: { params: Promise<
       )}
       <TermsLink />
     </main>
+  );
+}
+
+/** 글이 없을 때의 카드: 제목 'AI 해석', 오른쪽 작은 표시(tag가 비면 없음)와 아래 한 줄 */
+function GapCard({ card }: { card: { tag: string; line: string } }) {
+  return (
+    <section className="card">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <h2>AI 해석</h2>
+        {card.tag && <span className="tag">{card.tag}</span>}
+      </div>
+      <div className="sub" style={{ marginTop: 6, lineHeight: 1.5 }}>{card.line}</div>
+    </section>
   );
 }
 

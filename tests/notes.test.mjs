@@ -11,7 +11,7 @@ register('data:text/javascript,' + encodeURIComponent(`export async function res
 }`));
 
 const { memoClear } = await import('../lib/memo.ts');
-const { getNote, getNoteLines, writtenLabel, NOTE_LINES_SQL, NOTE_ONE_SQL } = await import('../lib/notes.ts');
+const { getNote, getNoteLines, getNoteRows, writtenLabel, NOTE_LINES_SQL, NOTE_ONE_SQL } = await import('../lib/notes.ts');
 const { fromPayload } = await import('../lib/payload.ts');
 
 const NOTE = {
@@ -28,8 +28,8 @@ beforeEach(() => {
     query: async (text, params) => {
       db.calls.push({ text, params });
       if (db.fail) throw new Error('가짜 DB 실패(표 없음)');
-      if (text === NOTE_LINES_SQL) return [{ key: 'KR:TEST01', line: NOTE.line }, { key: 'US:FAKEA', line: '가짜 둘째 글' }];
-      if (text === NOTE_ONE_SQL) return params[0] === 'KR:TEST01' ? [{ askedAt: '2026-12-27T03:00:00Z', note: NOTE }] : [];
+      if (text === NOTE_LINES_SQL) return [{ key: 'KR:TEST01', line: NOTE.line, askedAt: '2026-12-27T03:00:00Z', since: null }, { key: 'US:FAKEA', line: '가짜 둘째 글', askedAt: '2026-12-27T03:00:00Z', since: null }, { key: 'KR:TEST04', line: null, askedAt: null, since: '2026-12-27T01:00:00Z' }];
+      if (text === NOTE_ONE_SQL) return params[0] === 'KR:TEST01' ? [{ askedAt: '2026-12-27T03:00:00Z', since: null, note: NOTE }] : params[0] === 'KR:TEST05' ? [{ askedAt: null, since: '2026-12-20T03:00:00Z', note: null }] : [];
       throw new Error('모르는 문장');
     },
   };
@@ -43,8 +43,12 @@ test('12-27에 쓴 글이 12-31에도 "12월 27일 작성"과 함께 읽히고, 
   assert.equal(writtenLabel(one.note.askedAt), '12월 27일 작성');
   assert.equal(writtenLabel('2026-12-27T15:30:00Z'), '12월 28일 작성');      // 한국 날짜: UTC 15:00부터 다음 날
   assert.equal(writtenLabel(''), '');                                         // 날짜를 모르면 제목에 아무것도 붙이지 않는다
-  assert.deepEqual(await getNote('KR:TEST02'), { note: null });              // 글 없는 종목은 '읽었는데 없음'
-  assert.deepEqual(await getNoteLines(), { 'KR:TEST01': NOTE.line, 'US:FAKEA': '가짜 둘째 글' });
+  assert.deepEqual(await getNote('KR:TEST02'), { note: null, askedAt: null, since: null, row: false });   // 줄이 없는 종목은 '읽었는데 없음'
+  assert.deepEqual(await getNote('KR:TEST05'), { note: null, askedAt: null, since: '2026-12-20T03:00:00Z', row: true });   // 글 없는 줄은 목록에 든 때를 돌려준다
+  assert.deepEqual(await getNoteLines(), { 'KR:TEST01': NOTE.line, 'US:FAKEA': '가짜 둘째 글' });   // 글 없는 줄은 한 줄 글 목록에 안 든다
+  assert.deepEqual((await getNoteRows())['KR:TEST04'], { line: null, askedAt: null, since: '2026-12-27T01:00:00Z' });
+  assert.equal((await getNoteRows())['KR:TEST01'].since, null);              // 글 있는 줄은 since를 싣지 않는다
+  assert.match(NOTE_LINES_SQL, /case when coalesce\(note ->> 'line', ''\) = '' then to_char\(since/);
   assert.ok(!/text|evidence/.test(NOTE_LINES_SQL) && /where key = \$1/.test(NOTE_ONE_SQL));
   const d = fromPayload({ summary: '합성 요약', quotes: [], ai: { today: { what: '합성' }, why: { 'KR:TEST01': { line: '옛 자리 글' } } } });
   assert.equal(d.ai.why, undefined);

@@ -27,6 +27,7 @@ const q = (id, name, value, change, date, more) => ({ id, name, value, change, m
 const stock = (code, name, kind, market, r) => ({ code, name, kind, market, r });
 const UNIVERSE = [
   stock('TEST01', '가짜종목A', '주식', 'KR', [4.2, 9.1, 12.5]), stock('TEST02', '가짜종목B', '주식', 'KR', [-1.5, 2.2, 3.1]),
+  stock('TEST04', '가짜종목D', '주식', 'KR', [3.0, 5.5, 8.0]), stock('TEST05', '가짜종목E', '주식', 'KR', [2.0, 4.5, 6.0]),
   stock('TEST03', '가짜업종ETF', '업종', 'KR', [2.4, 3.3, 5.0]), stock('FAKEA', '가짜미국주식', '주식', 'US', [1.8, 4.0, 7.2]),
   stock('FAKEB', '가짜미국업종', '업종', 'US', [0.9, 2.1, 3.8]), stock('FAKEC', '가짜나라', '나라', 'W', [-0.7, 1.4, 2.6]),
 ];
@@ -38,6 +39,7 @@ const COVERAGE = {
 };
 const market = {
   asOf: LAST.asOf, gap, summary: '가짜 자료입니다.', news: [], universe: UNIVERSE, coverage: COVERAGE,
+  notes: { round: '2026-12-26T12:00+09:00', next: '2027-01-02T12:00+09:00' }, // 종목 설명 회차(quant/snapshot.py note_round)
   ai: { quoteDates: { spx: '2026-12-23' } }, // 미국 S&P 500은 12-24 값인데 AI가 묻은 값 날짜는 12-23 → 지표 화면 빈 글 '작성 전'
   quotes: [
     q('copper', '구리', 11040, 0.4, LAST.asOf, { m1: 2.1, y1: 22, unit: '달러/톤' }),
@@ -55,8 +57,15 @@ const detail = {
 // 종목 설명 표: 12-27(한국 날짜)에 쓴 글. asked_at은 UTC 12-27 03:00 = 한국 12-27 12시
 const NOTE = { line: '가짜 수주 소식이 알려졌어요', text: '가짜 수주 소식이 알려져 올랐어요. 합성 설명 둘째 문장이에요.', tags: ['수주'], confidence: '보통',
   evidence: [{ type: '뉴스', label: '합성 기사 제목', url: null }], priceDay: '2026-12-23' };
-const answer = (q, params) => /from stock_notes where key/.test(q) ? (params?.[0] === 'KR:TEST01' ? { askedAt: '2026-12-27T03:00:00Z', note: NOTE } : [])
-  : /from stock_notes/.test(q) ? [{ key: 'KR:TEST01', line: NOTE.line }]
+// 종목 설명 줄(시계 12-27 13시 기준): TEST01 글 있음 · TEST02 12-26 22시 40분(한국)에 조사하고 글 없음(이유 없음) · TEST04 12-27에 목록에 듦(작성 전) · TEST05 12-20에 목록에 듦(밀림). 가짜미국업종(FAKEB)은 줄 없음
+const NOTE_ROWS = {
+  'KR:TEST01': { askedAt: '2026-12-27T03:00:00Z', since: '2026-12-20T03:00:00Z', note: NOTE },
+  'KR:TEST02': { askedAt: '2026-12-26T13:40:00Z', since: '2026-12-20T03:00:00Z', note: null },
+  'KR:TEST04': { askedAt: null, since: '2026-12-27T01:00:00Z', note: null },
+  'KR:TEST05': { askedAt: null, since: '2026-12-20T03:00:00Z', note: null },
+};
+const answer = (q, params) => /from stock_notes where key/.test(q) ? (NOTE_ROWS[params?.[0]] ?? [])
+  : /from stock_notes/.test(q) ? Object.entries(NOTE_ROWS).map(([key, r]) => ({ key, line: r.note?.line ?? null, askedAt: r.askedAt, since: r.note ? null : r.since })) // 글 있는 줄은 since를 싣지 않는다(실제 SQL과 같다)
   : /from daily_brief/.test(q) ? { payload: market }
   : /from item_detail/.test(q) && params?.[0] === 'Q:copper' ? { date: LAST.asOf, data: detail } : null;
 
@@ -66,6 +75,7 @@ globalThis.fetch = async (url, init) => {
   const { query, params } = JSON.parse(init.body), r = answer(query, params);
   const list = Array.isArray(r) ? r : r ? [r] : [];       // 한 줄이면 객체, 여러 줄이면 배열
   const keys = Object.keys(list[0] ?? {});
-  return Response.json({ command: 'SELECT', rowCount: list.length, fields: keys.map((name) => ({ name, dataTypeID: typeof list[0][name] === 'string' ? 25 : 3802 })),
-    rows: list.map((row) => keys.map((k) => (typeof row[k] === 'string' ? row[k] : JSON.stringify(row[k])))) });
+  const kindOf = (k) => typeof list.find((row) => row[k] != null)?.[k];     // 칸 형식은 값이 있는 첫 줄로 정한다(첫 줄이 null이어도 맞게)
+  return Response.json({ command: 'SELECT', rowCount: list.length, fields: keys.map((name) => ({ name, dataTypeID: kindOf(name) === 'string' ? 25 : 3802 })),
+    rows: list.map((row) => keys.map((k) => (row[k] == null ? null : typeof row[k] === 'string' && kindOf(k) === 'string' ? row[k] : JSON.stringify(row[k])))) });
 };

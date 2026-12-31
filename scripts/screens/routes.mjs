@@ -18,7 +18,9 @@ export const ROUTES = [
   { path: '/indicator/screens-sample', page: 'app/indicator/[id]/page.tsx', text: '데이터 연결 중' },
   { path: '/indicator/copper', page: 'app/indicator/[id]/page.tsx', text: '함께 보는 지표', data: true },
   { path: '/stock/TEST01?data', page: 'app/stock/[code]/page.tsx', text: '왜 움직였나', data: true }, // 글 있음(12-27 작성)
-  { path: '/stock/TEST02?data', page: 'app/stock/[code]/page.tsx', text: 'AI 해석이 없어요', data: true }, // 글 없음
+  { path: '/stock/TEST02?data', page: 'app/stock/[code]/page.tsx', text: '12월 26일 조사. 뚜렷한 이유 없음. 다음 작성 1월 2일', data: true }, // 글 없음: 조사했지만 이유 없음
+  { path: '/stock/TEST04?data', page: 'app/stock/[code]/page.tsx', text: '1월 2일 작성 예정', data: true }, // 글 없음: 작성 전
+  { path: '/stock/TEST05?data', page: 'app/stock/[code]/page.tsx', text: '12월 26일에 못 씀. 다음 수집 뒤 다시 작성', data: true }, // 글 없음: 밀림
   { path: '/indicator/spx?data', page: 'app/indicator/[id]/page.tsx', text: '작성 전', data: true }, // 값 날짜 12-24, AI가 묻은 날 12-23
   { path: '/stock/005930', page: 'app/stock/[code]/page.tsx', text: '005930' },
   { path: '/me', page: 'app/me/page.tsx', text: '내 정보' },

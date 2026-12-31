@@ -18,6 +18,8 @@ export type MarketData = {
   /** 마지막 시세 뒤로 값이 없는 날의 달력 사실(quant/snapshot.py gap_day). 글은 lib/briefAge.ts gapNotes가 만든다. 없으면 null */
   gap: { US: unknown[] | null; KR: unknown[] | null } | null;
   ai: Ai;
+  /** 종목 설명 회차: 이번·다음 회차 시작(quant/snapshot.py note_round). 없거나 읽을 수 없으면 null */
+  notes: { round: string; next: string } | null;
 };
 
 /** 한국 지표(quant/snapshot.py QUOTE_DEFS의 kr 종류 · quant/brief/core.py KR_QUOTES와 같아야 한다 — 테스트가 비교) */
@@ -66,6 +68,7 @@ export function fromPayload(p: unknown): MarketData | null {
     coverage: o.coverage && typeof o.coverage === 'object' ? (o.coverage as Coverage) : {},
     gap: isObj(o.gap) ? { US: Array.isArray(o.gap.US) ? o.gap.US : null, KR: Array.isArray(o.gap.KR) ? o.gap.KR : null } : null,
     ai: readAi(o.ai, quotes),
+    notes: isObj(o.notes) && typeof o.notes.round === 'string' && typeof o.notes.next === 'string' ? { round: o.notes.round, next: o.notes.next } : null,
   };
 }
 

@@ -8,7 +8,7 @@ export type { MarketData };
 
 const SAMPLE: MarketData = {
   sample: true, asOf: '—', summary: '', quotes: [], trendLight: { state: null, gapPct: null },
-  breadth: { above: 0, total: 0 }, news: [], universe: [], signals: null, coverage: {}, gap: null, ai: {}, bench: { US: [null, null, null], KR: [null, null, null], W: [null, null, null] },
+  breadth: { above: 0, total: 0 }, news: [], universe: [], signals: null, coverage: {}, gap: null, ai: {}, notes: null, bench: { US: [null, null, null], KR: [null, null, null], W: [null, null, null] },
 };
 
 /** 최신 요약. 하루 몇 번만 바뀌므로 작업자 메모리에 1분, 공유 캐시에 10분 둔다(실패·빈 값은 두지 않는다). */
