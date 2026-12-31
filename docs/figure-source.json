@@ -417,8 +417,7 @@
         "name": "하는 일",
         "list": [
          "오늘 시장, 지표와 종목이 움직인 이유, 주요 뉴스 작성",
-         "저장된 자료와 직접 확인한 웹 페이지만 근거로 사용",
-         "뉴스 점수를 함께 기록\n화면에는 표시하지 않음"
+         "저장된 자료와 직접 확인한 웹 페이지만 근거로 사용"
         ]
        },
        {
@@ -438,14 +437,6 @@
          "값 날짜 뒤에 일어난 일은 쓰지 않음",
          "이유를 못 찾은 종목은 아예 표시하지 않음",
          "같은 글을 여러 종목에 복사하면 저장하지 않음"
-        ]
-       },
-       {
-        "name": "뉴스 점수",
-        "list": [
-         "뉴스만 보고 1주일 뒤를 좋음, 나쁨, 모름으로 기록",
-         "2027-05-31까지 규칙을 바꾸지 않고 모은 뒤 6월에 {HORIZON}거래일 뒤 주가와 비교\n점수가 있는 날이 {GATE_DAYS}일 이상이어야 평가",
-         "한국 시세 연결이 아직 없어 평가는 지금 실행할 수 없음"
         ]
        },
        {
@@ -1596,17 +1587,6 @@
   "quant/brief/events.py:NEWS_PER": "AI에게 주는 기사 수",
   "quant/brief/events.py:HINT_AFTER": "AI에게 주는 기사 수",
   "quant/brief/run.py:QUOTE_NEWS_MAX": "AI에게 주는 기사 수",
-  "quant/brief/score_eval.py:P_MAX": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:HIT_MIN": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:NS6_T_MIN": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:GONE_WAIT": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:GONE_RETURN": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:SIDE_LOOKBACK": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:KOSPI_GAP_MAX": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:NW_LAGS": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:SHIFT_EXCLUDE": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:MDE_MULT": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
-  "quant/brief/score_eval.py:NS2_MDE_UNDECIDABLE": "2027년 6월 뉴스 점수 평가의 통계 세부. 저장소 문서에 따로 고정돼 있음",
   "quant/kr/ledger.py:WINDOW_MONTHS": "계산에 읽는 시세 길이",
   "quant/kr/ledger.py:FUND_GRACE_DAYS": "분기 실적을 기다리는 여유",
   "quant/kr/fund_backfill.py:FIRST_YEAR": "재무 수집의 내부 기준",
@@ -1699,10 +1679,7 @@
   "표 schema_flags": "DB 구조를 바꿀 때 쓰는 내부 표시",
   "표 removed_rows": "지운 줄을 되살릴 수 있게 남기는 내부 보관. 화면과 계산에 쓰지 않음",
   "표 lab_preds": "옛 실험의 예측 저장용",
-  "표 brief_scores": [
-   "brief",
-   "기록"
-  ],
+  "표 brief_scores": "중단한 뉴스 점수 시험의 지난 기록. 새 줄을 더하지 않고 읽는 코드도 없음",
   "표 market_events": [
    "brief",
    "주요 사건 설명"
