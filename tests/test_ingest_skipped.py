@@ -90,8 +90,12 @@ def go(h, env, sources=None, budget=None, conn="h", **kw):
     return summary, out
 
 
-def keys(env, sources, days=5):
-    return [j[:2] for j in REAL_PLAN(env, TODAY, days) if j[0] in sources]
+def keys(env, sources, days=5, kr_top=None):
+    return [j[:2] for j in REAL_PLAN(env, TODAY, days, None, kr_top) if j[0] in sources]
+
+
+OD = {"OPENDART_KEY": "FAKE"}  # 재무(opendart): 오늘 받았으면 뒤로 미루는 소스
+OD_TOP = [f"TEST{i:03d}" for i in range(250)]  # 100곳 묶음 3개 → opendart 작업이 여러 개
 
 
 # ---------------------------------------------------------------- 기록
@@ -123,10 +127,12 @@ def test_no_note_when_everything_started(h):
 
 @pytest.mark.parametrize("status", ["success", "partial", "failed"])
 def test_cut_jobs_already_recorded_today_are_not_noted(h, status):
-    ks = keys(FRED, {"fred"})
+    h.kr_top = OD_TOP
+    ks = keys(OD, {"opendart"}, kr_top=OD_TOP)
+    assert len(ks) > 7
     # failed는 앞으로 오므로 plan 앞쪽(먼저 도는 자리)을 기록 없는 작업으로 두고 뒤쪽을 기록 있는 작업으로 둔다
     h.done = {k: status for k in ks[3:]}
-    summary, out = go(h, FRED, {"fred"}, budget=2.5)
+    summary, out = go(h, OD, {"opendart"}, budget=2.5)
     assert h.started == ks[:3] and summary["skipped"] == len(ks) - 3
     assert h.notes == [] and not any("::warning" in o for o in out)
 
@@ -142,17 +148,19 @@ def test_previous_marker_cleared_only_when_daily_share_is_complete(h):
 
 
 def test_previous_marker_cleared_when_rest_was_done_earlier_today(h):
-    ks = keys(FRED, {"fred"})
-    h.done = {**{k: "success" for k in ks[:5]}, ("fred", MARK): "failed"}
-    go(h, FRED, {"fred"}, budget=len(ks) - 5 - 0.5)  # 못 받은 것만 시작하고, 이미 받은 5개는 잘림
-    assert h.started == ks[5:] and h.notes == [("fred", 0)]
+    h.kr_top = OD_TOP
+    ks = keys(OD, {"opendart"}, kr_top=OD_TOP)
+    h.done = {**{k: "success" for k in ks[:5]}, ("opendart", MARK): "failed"}
+    go(h, OD, {"opendart"}, budget=len(ks) - 5 - 0.5)  # 못 받은 것만 시작하고, 이미 받은 5개는 잘림
+    assert h.started == ks[5:] and h.notes == [("opendart", 0)]
 
 
 def test_cut_again_writes_new_left(h):
-    ks = keys(FRED, {"fred"})
-    h.done = {**{k: "success" for k in ks[:5]}, ("fred", MARK): "failed"}
-    go(h, FRED, {"fred"}, budget=1.5)
-    assert h.started == ks[5:7] and h.notes == [("fred", len(ks) - 7)]
+    h.kr_top = OD_TOP
+    ks = keys(OD, {"opendart"}, kr_top=OD_TOP)
+    h.done = {**{k: "success" for k in ks[:5]}, ("opendart", MARK): "failed"}
+    go(h, OD, {"opendart"}, budget=1.5)
+    assert h.started == ks[5:7] and h.notes == [("opendart", len(ks) - 7)]
 
 
 def test_long_backfill_cut_in_old_days_is_not_noted(h):
@@ -207,14 +215,39 @@ def test_skip_notes_rules(daily, tried, skipped, done, want):
 
 
 # ---------------------------------------------------------------- 순서
-def test_jobs_not_done_today_run_first_in_plan_order(h):
-    env, src = {**FRED, **FINN}, {"fred", "finnhub"}
-    ks = keys(env, src)
-    h.done = {ks[0]: "success", ks[1]: "partial", ks[2]: "failed", ks[4]: "success", ks[-1]: "partial"}
-    back = [ks[0], ks[1], ks[4], ks[-1]]
+def test_finance_done_today_runs_last_in_plan_order(h):
+    h.kr_top = OD_TOP
+    env, src = {**FRED, **FINN, **OD}, {"fred", "finnhub", "opendart"}
+    ks = keys(env, src, kr_top=OD_TOP)
+    od = [k for k in ks if k[0] == "opendart"]
+    h.done = {od[0]: "success", od[1]: "partial", od[2]: "failed", od[4]: "success", od[-1]: "partial",
+              ks[0]: "success", ks[1]: "partial"}  # 오늘 받은 지표는 순서에 영향이 없다
+    back = [od[0], od[1], od[4], od[-1]]
     go(h, env, src, budget=10_000)
     assert h.started == [k for k in ks if k not in back] + back
-    assert h.started[0] == ks[2]  # failed는 기록 없는 작업과 같은 앞 묶음
+    assert h.started[:2] == ks[:2]  # 오늘 받은 지표도 plan 맨 앞 그대로
+    assert od[2] in h.started[:-len(back)]  # failed는 앞 묶음
+
+
+def test_evening_run_after_early_morning_run_gets_us_prices_first(h):
+    """12월 31일 저녁: 새벽 기록이 오늘 success(시세·지표·opendart 앞 13개), opendart는 작업마다 85초(첫 작업 300초), 예산 1200초."""
+    h.kr_top = OD_TOP
+    env = {**FRED, **OD, "TIINGO_TOKEN": "FAKE"}
+    ks = keys(env, {"tiingo", "fred", "ecb", "westmetall", "google_news", "opendart"}, kr_top=OD_TOP)
+    od = [k for k in ks if k[0] == "opendart"]
+    us = [k for k in ks if k[0] == "tiingo"]
+    assert len(us) == len(U.US_ETFS) + len(U.US_STOCKS) and len(od) > 14
+    h.done = {k: "success" for k in ks if k[0] != "opendart"} | {k: "success" for k in od[:13]}
+
+    def cost(k):
+        return 300 if k == od[0] else 85 if k[0] == "opendart" else 1
+    out = []
+    R.run(env, None, h.conn, today=TODAY, out=out.append, now=NOW, budget_s=1200,
+          clock=lambda: sum(cost(k) for k in h.started))
+    assert h.started[0] == us[0] and set(us) <= set(h.started)
+    assert [k for k in h.started if k[0] != "opendart"] == [k for k in ks if k[0] != "opendart"]
+    got_od = [k for k in h.started if k[0] == "opendart"]
+    assert got_od and got_od == od[13:13 + len(got_od)]  # 남은 시간에 14번째부터 이어 받음
 
 
 def test_order_same_as_plan_when_no_record_today(h):
@@ -245,7 +278,8 @@ def test_runs_today_reconnects_and_reads_after_other_queries(h, monkeypatch):
     monkeypatch.setattr(store, "runs_today", drops_once)
     env = {**FRED, "TIINGO_TOKEN": "FAKE", "DATA_GO_KR_KEY": "FAKE", "OPENDART_KEY": "FAKE"}
     src = {"fred", "tiingo", "data.go.kr", "opendart"}
-    ks = keys(env, {"fred"})
+    h.kr_top = OD_TOP
+    ks = keys(env, {"opendart"}, kr_top=OD_TOP)
     h.done = {ks[0]: "success"}
     summary, _ = go(h, env, src, budget=10_000, reconnect=lambda: Conn(h.log, "c2"))
     assert h.log[:5] == [("kr_done", "c1"), ("kr_top", "c1"), ("us_last", "c1"), ("runs_today", "c1"), ("runs_today", "c2")]

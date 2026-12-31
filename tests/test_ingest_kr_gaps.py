@@ -238,8 +238,8 @@ def test_order_three_groups(h, monkeypatch):
     monkeypatch.setattr(R.S, "kr_daily", lambda f, kind, d, key, **k: got.append(("data.go.kr", f"{kind}:{d}")) or [])
     monkeypatch.setattr(R.S, "kr_index", lambda f, code, s, e, key: got.append(("data.go.kr", f"index:{code}")) or [])
     go(h, budget=10_000)
-    # ① 못 받은 매일 몫(+ 오늘 받았어도 stock·etf) → ② 빈 날 → ③ 오늘 받은 지수
-    assert got == [k for k in daily if k != idx[0]] + gap_keys + [idx[0]]
+    # ① 매일 몫(오늘 받은 지수·시세도 plan 순서 그대로) → ② 빈 날(재무가 아니므로 오늘 받은 것도 앞)
+    assert got == daily + gap_keys
 
 
 def test_order_same_as_plan_without_gaps_or_records(h, monkeypatch):
@@ -254,12 +254,16 @@ def test_order_same_as_plan_without_gaps_or_records(h, monkeypatch):
 
 
 def test_order_jobs_unit():
-    jobs = [("a", "1", None, "x"), ("a", "2", None, "x"), ("data.go.kr", "stock:2026-06-16", None, "x"),
-            ("data.go.kr", "stock:2026-06-01", None, "x"), ("b", "1", None, "x")]
-    done = {("a", "1"): "success", ("data.go.kr", "stock:2026-06-16"): "success", ("b", "1"): "partial"}
-    got = R.order_jobs(jobs, done, {("data.go.kr", "stock:2026-06-01")})
-    assert [j[:2] for j in got] == [("a", "2"), ("data.go.kr", "stock:2026-06-16"), ("data.go.kr", "stock:2026-06-01"),
-                                    ("a", "1"), ("b", "1")]
+    jobs = [("data.go.kr", "index:X", None, "x"), ("opendart", "1", None, "x"), ("opendart", "2", None, "x"),
+            ("data.go.kr", "stock:2026-06-01", None, "x"), ("data.go.kr", "stock:2026-06-02", None, "x"),
+            ("sec", "TEST01", None, "x"), ("opendart", "3", None, "x"), ("fred", "F", None, "x")]
+    done = {("data.go.kr", "index:X"): "success", ("opendart", "1"): "success", ("opendart", "3"): "partial",
+            ("sec", "TEST01"): "failed", ("fred", "F"): "success"}
+    got = R.order_jobs(jobs, done, {("data.go.kr", "stock:2026-06-01"), ("data.go.kr", "stock:2026-06-02")})
+    # 오늘 받은 지수·지표도 앞 묶음, 못 받은 재무(failed 포함) 앞 묶음, 빈 날 2개, 오늘 받은 opendart
+    assert [j[:2] for j in got] == [("data.go.kr", "index:X"), ("opendart", "2"), ("sec", "TEST01"), ("fred", "F"),
+                                    ("data.go.kr", "stock:2026-06-01"), ("data.go.kr", "stock:2026-06-02"),
+                                    ("opendart", "1"), ("opendart", "3")]
 
 
 # ---------------------------------------------------------------- 잘림·실패
