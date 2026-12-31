@@ -106,6 +106,11 @@ export function quoteWords(a: { date: unknown; asOf: unknown; hasWhy: boolean; w
   return { up: `${w} 왜 올랐나`, down: `${w} 왜 내렸나`, flat: `${w} 왜 움직였나` };
 }
 
+/** 지표에 AI 글이 없을 때의 빈 글. 그 지표를 물은 값 날짜(written)가 지금 값 날짜(date)와 같으면 물어봤는데 이유가 없는 것, 다르거나 모르면 아직 안 쓴 것. */
+export function noWhyText(date: unknown, written: unknown): string {
+  return typeof date === 'string' && date !== '' && written === date ? '뚜렷한 이유 없음' : '작성 전. 다음 브리핑 때 작성';
+}
+
 const UNKNOWN_WORDS = { brief: '브리핑 (날짜 모름)', change: '값 아래 변화의 날짜 모름.', news: '최근 뉴스', up: '왜 올랐나 (날짜 모름)', down: '왜 내렸나 (날짜 모름)', flat: '왜 움직였나 (날짜 모름)' };
 
 /** 날짜를 알면 그 날짜(한국 시각 오늘이면 '오늘'), 모를 때만 '날짜 모름'. 늦음 여부는 staleNote가 말한다. */

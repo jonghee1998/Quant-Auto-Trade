@@ -36,6 +36,15 @@ test('하루 늦은 장면(/?late)이 늦음 안내 글자를 찾는다', () => 
   assert.ok(!ROUTES.some((x) => x.path === '/?stopped'));
 });
 
+test('종목 고른 기준·종목 글·지표 빈 글 장면이 목록에 있다', () => {
+  const by = (p) => ROUTES.find((x) => x.path === p);
+  assert.equal(by('/trend?data')?.data, true);
+  assert.deepEqual(by('/trend?data&kr')?.click, ['한국', '주식']);
+  assert.ok(by('/trend?data&kr').text.includes('전체 2,884개 중 거래대금(최근 20거래일 평균) 상위 300개'));
+  for (const p of ['/stock/TEST01?data', '/stock/TEST02?data', '/indicator/spx?data']) assert.equal(by(p)?.data, true, p);
+  assert.ok(by('/stock/TEST01?data').text !== by('/stock/TEST02?data').text);
+});
+
 test("CI가 부르는 npm run screens가 화면 테스트를 실행한다", () => {
   // 재발 방지: CI(ci.yml screens 잡)는 `npm run screens`를 부른다. 스크립트가 빠지면 잡이 "Missing script"로 실패했다(#468 첫 CI).
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));

@@ -288,16 +288,17 @@ def _until(px: pd.DataFrame, code: str, ref: pd.Timestamp | None) -> pd.Series:
 
 
 KR_BENCH = "069500"  # KODEX 200 — 코스피200을 따르는 ETF(지수 API 전까지 한국 기준선)
+KR_VALUE_DAYS = 20  # 한국 목록을 거래대금으로 줄 세울 때 평균 내는 최근 거래일 수(화면 글도 이 값을 읽는다)
 KR_EXCLUDE = ("레버리지", "인버스", "2X", "선물")  # 강한/약한 곳 목록을 배수·역방향 상품이 차지하지 않게
 
 
 def pick_kr(rows: pd.DataFrame, n_stock: int = 300, n_etf: int = 100) -> tuple[pd.DataFrame, dict, dict]:
-    """한국 전 종목(약 4천)에서 화면에 올릴 것만: 최근 20거래일 거래대금 상위 주식·ETF.
+    """한국 전 종목(약 4천)에서 화면에 올릴 것만: 최근 KR_VALUE_DAYS거래일 거래대금 상위 주식·ETF.
     rows: code, name, kind(stock/etf), date, close, volume. 반환: (종가 표, 주식 이름, ETF 이름)."""
     if rows.empty:
         return pd.DataFrame(), {}, {}
     rows = rows.assign(date=pd.to_datetime(rows["date"]))
-    recent = rows[rows["date"] >= rows["date"].drop_duplicates().nlargest(20).min()]
+    recent = rows[rows["date"] >= rows["date"].drop_duplicates().nlargest(KR_VALUE_DAYS).min()]
     # 거래량은 분할로 고치지 않으므로 거래대금은 수정 전 종가(raw_close)로 잰다(없으면 close)
     price = recent["raw_close"] if "raw_close" in recent.columns else recent["close"]
     value = (price * recent["volume"].fillna(0)).groupby(recent["code"]).mean()
@@ -362,17 +363,22 @@ def pick_news(news: list[dict], n_us: int = 3, n_kr: int = 2) -> list[dict]:
 
 
 def coverage(universe: list[dict], kr_totals: dict) -> dict:
-    """화면 목록이 전체 중 몇 개인지. 한국은 전 종목 중 거래대금 상위만, 미국·나라는 직접 고른 목록."""
+    """화면 목록이 어떤 기준으로 뽑은 몇 개인지. 한국은 전 종목 중 거래대금 상위(전체 수를 읽었을 때만 total), 미국·나라는 정해 둔 목록."""
     out: dict[str, dict] = {}
     for u in universe:
         k = f"{u['market']}/{u['kind']}"
         out.setdefault(k, {"shown": 0})["shown"] += 1
-    notes = {"KR/주식": ("stock", "거래대금 상위"), "KR/업종": ("etf", "거래대금 상위(레버리지·인버스 제외)")}
+    vol = f"거래대금(최근 {KR_VALUE_DAYS}거래일 평균)"
+    notes = {"KR/주식": f"{vol} 상위", "KR/업종": f"거래대금(최근 {KR_VALUE_DAYS}거래일 평균, 레버리지·인버스 제외) 상위", "US/주식": "미국 대형주",
+             "US/업종": "업종 대표·반도체·금·장기 국채 ETF", "W/나라": "나라·지역 대표 ETF"}
+    totals = {"KR/주식": "stock", "KR/업종": "etf"}
     for k, v in out.items():
-        if k in notes and kr_totals.get(notes[k][0]):
-            v["total"], v["note"] = int(kr_totals[notes[k][0]]), notes[k][1]  # numpy 정수 → JSON용 int
+        if k in notes:
+            v["note"] = notes[k]
         else:
-            v["note"] = "직접 고른 대표 목록"
+            v["note"] = "정해 둔 목록"
+        if k in totals and kr_totals.get(totals[k]):
+            v["total"] = int(kr_totals[totals[k]])  # numpy 정수 → JSON용 int
     return out
 
 

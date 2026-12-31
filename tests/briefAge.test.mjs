@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readdirSync } from 'node:fs';
-import { briefState, briefWords, changeNote, gapNotes, dayText, dayWord, dotColor, quoteDay, quoteWords, staleNote, withDay } from '../lib/briefAge.ts';
+import { briefState, briefWords, changeNote, gapNotes, dayText, dayWord, dotColor, quoteDay, noWhyText, quoteWords, staleNote, withDay } from '../lib/briefAge.ts';
 
 const at = (iso) => Date.parse(iso);
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
@@ -173,6 +173,19 @@ test('quoteWords: 값 날짜를 모르면 날짜 모름, 기준일을 몰라도 
   }
   assert.deepEqual(qa({ asOf: '—' }), T('오늘'));
   assert.deepEqual(qa({ asOf: '—', date: '2030-01-04' }), T('1월 4일'));
+});
+
+test('noWhyText: 물은 날짜가 값 날짜와 같으면 이유 없음, 아니면 작성 전', () => {
+  assert.equal(noWhyText('2030-01-09', '2030-01-09'), '뚜렷한 이유 없음');
+  assert.equal(noWhyText('2030-01-09', '2030-01-08'), '작성 전. 다음 브리핑 때 작성');
+  for (const w of [undefined, null, '', { a: 1 }]) assert.equal(noWhyText('2030-01-09', w), '작성 전. 다음 브리핑 때 작성');
+  for (const d of [undefined, null, '']) assert.equal(noWhyText(d, d), '작성 전. 다음 브리핑 때 작성'); // 값 날짜를 모르면 작성 전
+  assert.ok(!read('app/indicator/[id]/page.tsx').includes('근거를 찾지 못했습니다'));
+});
+
+test('종목 화면 글 제목은 하나(왜 움직였나)', () => {
+  const stock = read('app/stock/[code]/page.tsx');
+  assert.ok(stock.includes("['왜 움직였나', writtenLabel(why.askedAt)]") && !stock.includes('왜 올랐나') && !stock.includes('왜 내렸나'));
 });
 
 test('화면 원문: 새 함수 사용', () => {

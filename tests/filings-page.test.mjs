@@ -128,7 +128,7 @@ test('카드는 재무 카드 조건 안, 재무 카드 바로 아래에만 있�
 });
 
 test('기존 섹션 순서는 그대로다', () => {
-  const order = ['기간 수익률', '왜 올랐나', '<h2>근거</h2>', '1년 흐름과 위험', '<h2>재무', '<h2>최근 공시', '<TermsLink />'];
+  const order = ['기간 수익률', '왜 움직였나', '<h2>근거</h2>', '1년 흐름과 위험', '<h2>재무', '<h2>최근 공시', '<TermsLink />'];
   const idx = order.map((s) => page.indexOf(s));
   idx.forEach((v, i) => assert.ok(v >= 0, order[i]));
   for (let i = 1; i < idx.length; i++) assert.ok(idx[i] > idx[i - 1], `${order[i - 1]} → ${order[i]}`);

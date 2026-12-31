@@ -95,11 +95,29 @@ def test_signals_three_lights():
     assert SN.signals(px, {})["state"] is None  # 위험 데이터 없으면 판단 안 함
 
 
+def _uni():
+    return ([{"market": "KR", "kind": "주식"}] * 3 + [{"market": "KR", "kind": "업종"}] * 2 + [{"market": "US", "kind": "주식"}]
+            + [{"market": "US", "kind": "업종"}] * 2 + [{"market": "W", "kind": "나라"}])
+
+
 def test_coverage_counts():
-    uni = [{"market": "KR", "kind": "주식"}] * 3 + [{"market": "US", "kind": "업종"}] * 2
-    c = SN.coverage(uni, {"stock": 2879})
-    assert c["KR/주식"] == {"shown": 3, "total": 2879, "note": "거래대금 상위"}
-    assert c["US/업종"]["note"] == "직접 고른 대표 목록" and "total" not in c["US/업종"]
+    c = SN.coverage(_uni(), {"stock": 2879, "etf": 1206})
+    days = SN.KR_VALUE_DAYS
+    assert c["KR/주식"] == {"shown": 3, "total": 2879, "note": f"거래대금(최근 {days}거래일 평균) 상위"}
+    assert c["KR/업종"] == {"shown": 2, "total": 1206, "note": f"거래대금(최근 {days}거래일 평균, 레버리지·인버스 제외) 상위"}
+    assert c["US/주식"] == {"shown": 1, "note": "미국 대형주"}
+    assert c["US/업종"] == {"shown": 2, "note": "업종 대표·반도체·금·장기 국채 ETF"}
+    assert c["W/나라"] == {"shown": 1, "note": "나라·지역 대표 ETF"}
+
+
+def test_coverage_kr_without_totals_keeps_same_note():
+    c = SN.coverage(_uni(), {})
+    assert "total" not in c["KR/주식"] and c["KR/주식"]["note"] == f"거래대금(최근 {SN.KR_VALUE_DAYS}거래일 평균) 상위"
+    assert not any("직접 고른" in v["note"] for v in c.values())
+
+
+def test_pick_kr_window_uses_same_constant():
+    assert SN.KR_VALUE_DAYS == 20
 
 
 def test_copper_quote_has_unit_and_note():

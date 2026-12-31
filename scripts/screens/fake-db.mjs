@@ -23,11 +23,22 @@ const gapDay = (d, m) => {
 };
 const gap = Object.fromEntries(['US', 'KR'].map((m) => [m, Array.from({ length: 14 }, (_, i) => gapDay(plus(LAST[m], i + 1), m))]));
 const q = (id, name, value, change, date, more) => ({ id, name, value, change, m1: 1.2, y1: 9, date, ...more });
-// FAKE_SCENE=notes: 종목 설명(stock_notes) 사진용. 글이 있는 가짜종목A(12-27에 쓴 글)와 글이 없는 가짜종목B.
-const notes = process.env.FAKE_SCENE === 'notes';
-const stock = (code, name, r) => ({ code, name, kind: '주식', market: 'KR', r });
+// 종목 가짜 자료: 한국 주식(가짜종목A는 글 있음, 가짜종목B는 글 없음)·한국 업종·미국 주식·미국 업종·나라별 하나 이상
+const stock = (code, name, kind, market, r) => ({ code, name, kind, market, r });
+const UNIVERSE = [
+  stock('TEST01', '가짜종목A', '주식', 'KR', [4.2, 9.1, 12.5]), stock('TEST02', '가짜종목B', '주식', 'KR', [-1.5, 2.2, 3.1]),
+  stock('TEST03', '가짜업종ETF', '업종', 'KR', [2.4, 3.3, 5.0]), stock('FAKEA', '가짜미국주식', '주식', 'US', [1.8, 4.0, 7.2]),
+  stock('FAKEB', '가짜미국업종', '업종', 'US', [0.9, 2.1, 3.8]), stock('FAKEC', '가짜나라', '나라', 'W', [-0.7, 1.4, 2.6]),
+];
+// 목록 이름마다 한 줄: 전체 수와 몇 개 뽑았는지(합성 숫자). quant/snapshot.py coverage()와 같은 글.
+const COVERAGE = {
+  'KR/주식': { shown: 300, total: 2884, note: '거래대금(최근 20거래일 평균) 상위' },
+  'KR/업종': { shown: 100, total: 1206, note: '거래대금(최근 20거래일 평균, 레버리지·인버스 제외) 상위' },
+  'US/주식': { shown: 10, note: '미국 대형주' }, 'US/업종': { shown: 14, note: '업종 대표·반도체·금·장기 국채 ETF' }, 'W/나라': { shown: 8, note: '나라·지역 대표 ETF' },
+};
 const market = {
-  asOf: LAST.asOf, gap, summary: '가짜 자료입니다.', news: [], universe: notes ? [stock('TEST01', '가짜종목A', [4.2, 9.1, 12.5]), stock('TEST02', '가짜종목B', [-1.5, 2.2, 3.1])] : [],
+  asOf: LAST.asOf, gap, summary: '가짜 자료입니다.', news: [], universe: UNIVERSE, coverage: COVERAGE,
+  ai: { quoteDates: { spx: '2026-12-23' } }, // 미국 S&P 500은 12-24 값인데 AI가 묻은 값 날짜는 12-23 → 지표 화면 빈 글 '작성 전'
   quotes: [
     q('copper', '구리', 11040, 0.4, LAST.asOf, { m1: 2.1, y1: 22, unit: '달러/톤' }),
     q('spx', '미국 S&P 500 (SPY)', 600.5, 0.3, LAST.US), q('ndx', '미국 나스닥 100 (QQQ)', 520.1, 0.5, LAST.US), q('korea', '한국 코스피', 2500.2, -0.2, LAST.KR),
