@@ -23,8 +23,11 @@ const gapDay = (d, m) => {
 };
 const gap = Object.fromEntries(['US', 'KR'].map((m) => [m, Array.from({ length: 14 }, (_, i) => gapDay(plus(LAST[m], i + 1), m))]));
 const q = (id, name, value, change, date, more) => ({ id, name, value, change, m1: 1.2, y1: 9, date, ...more });
+// FAKE_SCENE=notes: 종목 설명(stock_notes) 사진용. 글이 있는 가짜종목A(12-27에 쓴 글)와 글이 없는 가짜종목B.
+const notes = process.env.FAKE_SCENE === 'notes';
+const stock = (code, name, r) => ({ code, name, kind: '주식', market: 'KR', r });
 const market = {
-  asOf: LAST.asOf, gap, summary: '가짜 자료입니다.', news: [], universe: [],
+  asOf: LAST.asOf, gap, summary: '가짜 자료입니다.', news: [], universe: notes ? [stock('TEST01', '가짜종목A', [4.2, 9.1, 12.5]), stock('TEST02', '가짜종목B', [-1.5, 2.2, 3.1])] : [],
   quotes: [
     q('copper', '구리', 11040, 0.4, LAST.asOf, { m1: 2.1, y1: 22, unit: '달러/톤' }),
     ...(stopped ? [] : [q('spx', '미국 S&P 500 (SPY)', 600.5, 0.3, LAST.US), q('ndx', '미국 나스닥 100 (QQQ)', 520.1, 0.5, LAST.US), q('korea', '한국 코스피', 2500.2, -0.2, LAST.KR)]),
@@ -38,14 +41,20 @@ const detail = {
   ],
   related: [row('BAMLH0A0HYM2', '회사채 가산금리', { value: 2.9, state: '안정', tags: undefined, corr: undefined })],
 };
-const answer = (q, params) => /from daily_brief/.test(q) ? { payload: market }
+// 종목 설명 표: 12-27(한국 날짜)에 쓴 글. asked_at은 UTC 12-27 03:00 = 한국 12-27 12시
+const NOTE = { line: '가짜 수주 소식이 알려졌어요', text: '가짜 수주 소식이 알려져 올랐어요. 합성 설명 둘째 문장이에요.', tags: ['수주'], confidence: '보통',
+  evidence: [{ type: '뉴스', label: '합성 기사 제목', url: null }], priceDay: '2026-12-23' };
+const answer = (q, params) => /from stock_notes where key/.test(q) ? (params?.[0] === 'KR:TEST01' ? { askedAt: '2026-12-27T03:00:00Z', note: NOTE } : [])
+  : /from stock_notes/.test(q) ? [{ key: 'KR:TEST01', line: NOTE.line }]
+  : /from daily_brief/.test(q) ? { payload: market }
   : /from item_detail/.test(q) && params?.[0] === 'Q:copper' ? { date: LAST.asOf, data: detail } : null;
 
 const real = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   if (new URL(typeof url === 'string' ? url : url.url ?? url).hostname !== 'api.screens.invalid') return real(url, init);
   const { query, params } = JSON.parse(init.body), r = answer(query, params);
-  const keys = Object.keys(r ?? {});
-  return Response.json({ command: 'SELECT', rowCount: r ? 1 : 0, fields: keys.map((name) => ({ name, dataTypeID: typeof r[name] === 'string' ? 25 : 3802 })),
-    rows: r ? [keys.map((k) => (typeof r[k] === 'string' ? r[k] : JSON.stringify(r[k])))] : [] });
+  const list = Array.isArray(r) ? r : r ? [r] : [];       // 한 줄이면 객체, 여러 줄이면 배열
+  const keys = Object.keys(list[0] ?? {});
+  return Response.json({ command: 'SELECT', rowCount: list.length, fields: keys.map((name) => ({ name, dataTypeID: typeof list[0][name] === 'string' ? 25 : 3802 })),
+    rows: list.map((row) => keys.map((k) => (typeof row[k] === 'string' ? row[k] : JSON.stringify(row[k])))) });
 };

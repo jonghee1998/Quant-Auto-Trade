@@ -4,6 +4,7 @@ import { briefState, staleNote } from '../../../lib/briefAge';
 import { getMarket } from '../../../lib/source';
 import { getDetail } from '../../../lib/detail';
 import { getFilings } from '../../../lib/filings';
+import { getNote, writtenLabel } from '../../../lib/notes';
 import EventFlow from '../../../components/EventFlow';
 import Star from '../../../components/Star';
 import WatchHint from '../../../components/WatchHint';
@@ -18,10 +19,12 @@ export default async function Stock({ params, searchParams }: { params: Promise<
   const { code } = await params;
   const { m } = await searchParams;
   const early = m ? getDetail(`${m}:${code}`) : null; // 시장을 알면 요약과 동시에 읽는다
+  const earlyNote = m ? getNote(`${m}:${code}`) : null; // 글도 시장을 알면 요약과 동시에 읽는다
   const d = await getMarket();
   const item = d.universe.find((i) => i.code === code && (!m || i.market === m)) ?? d.universe.find((i) => i.code === code);
   const state = briefState(d.asOf, Date.now());
-  const why = item ? d.ai.why?.[`${item.market}:${item.code}`] : undefined;
+  const noteRead = !item ? null : earlyNote && item.market === m ? await earlyNote : await getNote(`${item.market}:${item.code}`);
+  const why = noteRead?.note ?? undefined;     // 종목 설명 표의 글(없거나 못 읽으면 '글 없음')
   const [whyFirst, ...whyRest] = sentences(why?.text);
   // 공시는 재무 카드와 같은 조건(주식·KR/US)에서만, 상세 읽기와 동시에 시작한다
   const filingsP = item && item.kind === '주식' && item.market !== 'W' ? getFilings(item.market, item.code) : null;
@@ -61,7 +64,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
         <>
           <section className="card dark brief">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="sub">{whyTitle(item?.r[0], '왜 올랐나', '왜 내렸나', '왜 움직였나')}</span>
+              <span className="sub">{[whyTitle(item?.r[0], '왜 올랐나', '왜 내렸나', '왜 움직였나'), writtenLabel(why.askedAt)].filter(Boolean).join(' · ')}</span>
               <span className={`tag ${why.confidence === '높음' ? 'ok' : why.confidence === '낮음' ? 'warn' : ''}`}>AI 해석, 확신 {why.confidence}</span>
             </div>
             <p className="lead" style={{ marginTop: 8, fontSize: 18, fontWeight: 600, lineHeight: 1.45, letterSpacing: '-0.01em' }}>{whyFirst}</p>

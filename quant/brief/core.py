@@ -102,22 +102,19 @@ def price_day_of(market: str, price_days: Any) -> str | None:
     return v if isinstance(v, str) and v else None
 
 
-def reusable_why(parts: dict[str, list[dict]], price_days: Any, today_why: Any, prev_why: Any) -> dict[str, dict]:
-    """종목 글을 다시 맡길지 정하는 단 한 곳. 지금 시세 날짜와 같은 priceDay를 가진 글이 이 날짜 줄(today_why)이나 지난 줄(prev_why)에 있으면
-    그 글을 {키: 글}로 돌려주고(그 종목은 AI에게 맡기지 않는다), 없거나 날짜를 모르면 돌려주지 않는다(맡긴다). 이 날짜 줄의 글이 먼저다."""
-    today_why = today_why if isinstance(today_why, dict) else {}
-    prev_why = prev_why if isinstance(prev_why, dict) else {}
+def reusable_why(parts: dict[str, list[dict]], price_days: Any, notes: Any) -> dict[str, dict]:
+    """종목 글을 다시 맡길지 정하는 단 한 곳. 지금 시세 날짜와 같은 priceDay를 가진 글이 종목 설명 표(notes: {키: 글})에 있으면
+    그 글을 {키: 글}로 돌려주고(그 종목은 AI에게 맡기지 않는다), 없거나 날짜를 모르면 돌려주지 않는다(맡긴다)."""
+    notes = notes if isinstance(notes, dict) else {}
     keep: dict[str, dict] = {}
     for items in parts.values():
         for e in items:
             day = price_day_of(e["market"], price_days)
             if day is None:
                 continue
-            for src in (today_why, prev_why):
-                x = src.get(e["key"])
-                if isinstance(x, dict) and x.get("priceDay") == day:
-                    keep[e["key"]] = x
-                    break
+            x = notes.get(e["key"])
+            if isinstance(x, dict) and x.get("priceDay") == day:
+                keep[e["key"]] = x
     return keep
 
 
@@ -439,14 +436,7 @@ def merge(payload: dict, parts: dict[str, dict], generated_at: str | None = None
         _merge_kr(ai, parts["kr"])
     if "quotes" in parts:
         _merge_quotes(ai, parts["quotes"])
-    if set(parts) - REWRITES:     # 다시 쓰기만 한 실행은 종목 이유·작성 시각을 건드리지 않는다
-        why = dict(ai.get("why") or {})
-        for name, part in parts.items():
-            if name.startswith("why"):
-                for k in part.get("dropped", []):
-                    why.pop(k, None)
-                why.update(part["items"])
-        ai["why"] = why
+    if set(parts) - REWRITES:     # 다시 쓰기만 한 실행은 작성 시각을 건드리지 않는다. 종목 글은 ai.why가 아니라 stock_notes에 저장한다
         ai["generatedAt"] = generated_at or datetime.now(W.KST).isoformat(timespec="minutes")
     if data_date:
         ai["date"] = data_date  # 어느 날 데이터로 썼나(같은 데이터면 예약 실행이 다시 쓰지 않게)

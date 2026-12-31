@@ -8,6 +8,8 @@ export type Coverage = Record<string, { shown: number; total?: number; note?: st
 export type NewsLink = { name: string; url: string };
 export type AiNews = { id: string; cat: string; title: string; summary: string[]; meaning: string; where: string; outlets: number; links: NewsLink[] };
 export type AiWhy = { line: string; text: string; tags: string[]; confidence: '높음' | '보통' | '낮음'; evidence: { type: string; label: string; url: string | null }[] };
+/** 종목 설명 표(stock_notes)의 글 하나: 글 + 쓴 때(UTC 글자, 모르면 빈 글) + 그 글을 쓴 시세 날짜 */
+export type StockNote = AiWhy & { askedAt: string; priceDay?: string };
 /** 지켜볼 일. 예전 글에는 what·why만 있다. */
 export type AiNext = { what: string; why?: string; when?: string; expect?: string; good?: string; bad?: string };
 export type AiQuoteWhy = { line: string; text: string; evidence: (AiWhy['evidence'][number] & { /** 근거 기사 날짜 */ date?: string })[] };
@@ -16,7 +18,6 @@ export type Ai = {
   today?: { what: string; why: string; why_news: string[]; next: AiNext[] };
   market?: { us: string; kr: string };
   news?: AiNews[];
-  why?: Record<string, AiWhy>;
   /** 지표별 '오늘 왜 움직였나' (키 = 지표 id) */
   quoteWhy?: Record<string, AiQuoteWhy>;
   /** 지표별 글을 쓴 때의 값 날짜(키 = 지표 id) */
