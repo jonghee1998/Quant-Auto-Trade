@@ -169,3 +169,42 @@ def test_build_payload_gap_칸():
     assert len(us) == SN.GAP_DAYS and us[0] == {"date": "2024-02-24", "closed": "주말"}
     assert us[2] == {"date": "2024-02-26", "due": "2024-02-27"}
     assert p["gap"]["KR"] is None  # 마지막 시세 날이 없으면 null
+
+
+def test_sync_since_fills_missing_clears_dropped_and_payload_has_note_round():
+    import datetime as dt
+
+    class Conn:
+        def __init__(self):
+            self.ran = []
+
+        def cursor(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def executemany(self, q, rows):
+            self.ran.append((" ".join(q.split()), rows))
+
+        def execute(self, q, args=None):
+            self.ran.append((" ".join(q.split()), args))
+
+        def commit(self):
+            pass
+    uni = [{"market": "KR", "code": "TEST01"}, {"market": "W", "code": "EWJ"}, {"market": "KR", "code": "TEST01"}]
+    c = Conn()
+    SN.sync_since(c, {"universe": uni})
+    (ins, rows), (clr, args) = c.ran
+    assert rows == [("KR:TEST01",), ("W:EWJ",)] and "coalesce(stock_notes.since, now())" in ins          # 없거나 비면 지금, 이미 있으면 그대로
+    assert clr.startswith("update stock_notes set since = null") and args == (["KR:TEST01", "W:EWJ"],)    # 목록에서 빠진 종목은 비움
+    c = Conn()
+    SN.sync_since(c, {"universe": []})
+    assert c.ran == []                                                                                   # 목록을 모르면 건드리지 않음
+    now = dt.datetime(2027, 1, 2, 22, tzinfo=SN.KST9)
+    assert SN.note_round(now) == (dt.datetime(2027, 1, 2, 12, tzinfo=SN.KST9), dt.datetime(2027, 1, 9, 12, tzinfo=SN.KST9))
+    notes = SN.build_payload(_px(), {}, [], as_of="2024-02-23", now=now)["notes"]
+    assert notes == {"round": "2027-01-02T12:00+09:00", "next": "2027-01-09T12:00+09:00"}

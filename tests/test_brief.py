@@ -63,8 +63,11 @@ def test_check_why_keeps_good_items_only_and_merge():
                      "KR:TEST02": {"line": "", "text": "x"}, "KR:NOPE": {"line": "x", "text": "y"}}}
     w = B.check_why(out, inp)
     assert list(w["items"]) == ["KR:TEST01"]
-    p = B.merge({"quotes": [], "ai": {"why": {"KR:OLD": {}}}}, {"why-kr-stock": w}, generated_at="t")
-    assert p["ai"]["why"] == {"KR:OLD": {}} and p["ai"]["generatedAt"] == "t" and p["quotes"] == []     # 종목 글은 ai.why에 더하지 않는다(stock_notes로)
+    p = B.merge({"quotes": [], "ai": {"why": {"KR:OLD": {}}, "generatedAt": "old"}}, {"why-kr-stock": w}, generated_at="t")
+    assert p["ai"]["why"] == {"KR:OLD": {}} and p["quotes"] == []     # 종목 글은 ai.why에 더하지 않는다(stock_notes로)
+    assert p["ai"]["generatedAt"] == "old"                              # 종목 글만 저장하면 홈 작성 시각은 그대로
+    p2 = B.merge({"ai": {"generatedAt": "old"}}, {"main": {"today": {}}, "why-kr-stock": w}, generated_at="t")
+    assert p2["ai"]["generatedAt"] == "t"                               # main을 새로 저장할 때만 바뀜
 
 
 def test_cluster_korean_titles_despite_particles():
@@ -265,7 +268,7 @@ def test_check_why_rejects_wrong_top_level_shape(out):
 
 
 def test_check_why_empty_items_is_ok():
-    assert B.check_why({"items": {}}, WHY_IN) == {"items": {}, "dropped": []}
+    assert B.check_why({"items": {}}, WHY_IN) == {"items": {}, "dropped": [], "none": []}
 
 
 def test_check_why_missing_evidence_and_wrong_tags_are_empty_lists():
@@ -391,3 +394,70 @@ def test_save_adds_no_score_rows_and_strips_score_from_saved_text(tmp_path):
     assert st["main"].startswith("ok") and st["why-kr-stock"].startswith("ok") and problems == []
     assert [n["id"] for n in ai["news"]] == ["n1", "n2", "n3"] and "score" not in json.dumps(ai) and "why" not in ai and conn.notes["KR:TEST01"]["text"] == "합성 설명" and "score" not in json.dumps(conn.notes)
     assert "brief_scores" not in " ".join(conn.queries) and "점수" not in text and "ledger" not in text
+
+
+# ------------------------------------------------------------------ 종목 설명: 토요일마다 전 종목에 한 번(due_notes)
+def _why_item(text):
+    return {"line": "합성", "text": text, "tags": [], "confidence": "보통", "evidence": [{"type": "뉴스", "label": "합성 기사", "url": "https://e.example/w"}]}
+
+
+def _listed(n_kr=300, n_etf=100, n_us=24, n_w=8):
+    """가짜 화면 목록 432개: 한국 주식 300 + 한국 ETF 100 + 미국 24 + 나라 8."""
+    mk = lambda m, k, i: {"market": m, "kind": k, "code": f"TEST{k[0]}{i:03d}", "name": f"가짜종목{i}", "r": [i, i, i]}
+    return ([mk("KR", "주식", i) for i in range(n_kr)] + [mk("KR", "업종", i) for i in range(n_etf)]
+            + [mk("US", "업종", i) for i in range(n_us)] + [mk("W", "나라", i) for i in range(n_w)])
+
+
+def _kst(*a):
+    from quant.snapshot import KST9
+    return dt.datetime(*a, tzinfo=KST9)
+
+
+def _rows(uni, since, asked=None):
+    return {f"{u['market']}:{u['code']}": (since, asked) for u in uni}
+
+
+def _count(p):
+    return sum(len(v) for v in p.values())
+
+
+def test_due_notes_first_saturday_asks_every_listed_stock_then_only_the_missing():
+    uni, since = _listed(), _kst(2026, 12, 31, 22)               # 하루 전 수집에서 since가 채워짐
+    p = B.due_notes(uni, {}, _rows(uni, since), _kst(2027, 1, 2, 22))
+    assert _count(p) == 432 and len({e["key"] for v in p.values() for e in v}) == 432 and len(B.split_parts(p)) == 21 and all(len(v) <= 22 for v in B.split_parts(p).values())
+    done = {f"{u['market']}:{u['code']}" for u in uni[66:]}      # 3조각(66개)만 못 씀 → 나머지는 이번 회차에 이미 씀
+    rows = {k: (since, _kst(2027, 1, 2, 23) if k in done else None) for k in _rows(uni, since)}
+    again = B.due_notes(uni, {}, rows, _kst(2027, 1, 3, 2))
+    assert _count(again) == 66 and {e["key"] for v in again.values() for e in v} == {f"{u['market']}:{u['code']}" for u in uni[:66]}
+
+
+def test_due_notes_other_days_and_unknown_ask_nothing():
+    uni, since = _listed(3, 1, 1, 1), _kst(2026, 12, 31, 22)
+    done = {k: (since, _kst(2027, 1, 2, 23)) for k in _rows(uni, since)}
+    assert _count(B.due_notes(uni, {}, done, _kst(2027, 1, 3, 2))) == 0                 # 일요일 02시: 모두 이번 회차에 씀
+    assert _count(B.due_notes(uni, {}, _rows(uni, since), _kst(2027, 1, 1, 22))) == 0   # 금요일: 회차 시작 12월 26일보다 since가 뒤
+    new = done | {"KR:NEWONE": (_kst(2027, 1, 6, 9), None)}                              # 수요일에 새로 들어온 종목
+    added = uni + [{"market": "KR", "kind": "주식", "code": "NEWONE", "name": "가짜신규", "r": [1, 1, 1]}]
+    assert _count(B.due_notes(added, {}, new, _kst(2027, 1, 6, 22))) == 0 and any(e["key"] == "KR:NEWONE" for e in B.due_notes(added, {}, new, _kst(2027, 1, 9, 22))["why-kr-stock"])     # 그날이 아니라 다음 토요일 회차
+    assert _count(B.due_notes(uni, {}, None, _kst(2027, 1, 2, 22))) == 0                 # 표를 못 읽음
+    assert _count(B.due_notes(uni, {}, _rows(uni, None), _kst(2027, 1, 2, 22))) == 0     # since를 아직 못 채움
+    assert B.note_round(_kst(2027, 1, 2, 11))[0] == _kst(2026, 12, 26, 12) and B.note_round(_kst(2027, 1, 2, 22))[1] == _kst(2027, 1, 9, 12)
+
+
+def test_check_why_none_is_recorded_only_for_investigated_stocks():
+    inp = {"items": [{"key": k} for k in ("KR:A", "KR:B", "KR:C", "KR:D")]}
+    good = _why_item("합성 글 A")
+    low = {**_why_item("합성 글 D"), "confidence": "낮음", "evidence": []}               # 근거 없는 '낮음'은 버려짐
+    got = B.check_why({"items": {"KR:A": good, "KR:D": low}, "none": ["KR:B", "KR:A", "KR:X"]}, inp)
+    assert list(got["items"]) == ["KR:A"] and got["none"] == ["KR:B"] and got["dropped"] == ["KR:D"]     # C는 어디에도 없음
+    many = {"items": [{"key": f"KR:{i}"} for i in range(22)]}
+    with pytest.raises(B.BriefError):
+        B.check_why({"items": {}, "none": [f"KR:{i}" for i in range(22)]}, many)
+
+
+def test_merge_rewrite_with_why_keeps_generated_at():
+    base = {"ai": {"generatedAt": "2026-12-09T09:00+09:00", "quoteWhy": {}}}
+    w = {"items": {}, "none": [], "dropped": []}
+    q = {"quoteWhy": {}, "quoteDates": {}, "quoteSkipped": []}
+    p = B.merge(base, {"quotes": q, "why-kr-stock-1": w}, generated_at="새 시각")
+    assert p["ai"]["generatedAt"] == "2026-12-09T09:00+09:00"

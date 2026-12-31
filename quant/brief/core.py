@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..snapshot import _home_ok
+from ..snapshot import _home_ok, note_round
 from . import when as W
 
 PARTS = ("main", "why-kr-stock", "why-kr-etf", "why-us")
@@ -102,20 +102,35 @@ def price_day_of(market: str, price_days: Any) -> str | None:
     return v if isinstance(v, str) and v else None
 
 
-def reusable_why(parts: dict[str, list[dict]], price_days: Any, notes: Any) -> dict[str, dict]:
-    """종목 글을 다시 맡길지 정하는 단 한 곳. 지금 시세 날짜와 같은 priceDay를 가진 글이 종목 설명 표(notes: {키: 글})에 있으면
-    그 글을 {키: 글}로 돌려주고(그 종목은 AI에게 맡기지 않는다), 없거나 날짜를 모르면 돌려주지 않는다(맡긴다)."""
-    notes = notes if isinstance(notes, dict) else {}
-    keep: dict[str, dict] = {}
-    for items in parts.values():
-        for e in items:
-            day = price_day_of(e["market"], price_days)
-            if day is None:
-                continue
-            x = notes.get(e["key"])
-            if isinstance(x, dict) and x.get("priceDay") == day:
-                keep[e["key"]] = x
-    return keep
+def _aware(t: Any) -> datetime | None:
+    """시간대 있는 시각으로. 시각이 아니면 None, 시간대가 없으면 UTC로 본다."""
+    if not isinstance(t, datetime):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def due_notes(universe: list[dict], bench: dict, rows: Any, now: datetime) -> dict[str, list[dict]]:
+    """이번에 AI에게 맡길 종목, 부분(PARTS)별. 단 한 곳. rows = {키: (since, asked_at)}(종목 설명 표).
+    쓸 종목 = since가 있고 회차 시작보다 앞이며, asked_at이 없거나 회차 시작보다 앞인 종목(다른 조건 없음).
+    회차 시작 = 지금보다 앞선 가장 늦은 토요일 낮 12시(한국). 표를 못 읽었으면(rows가 dict가 아님) 0개."""
+    parts: dict[str, list[dict]] = {"why-kr-stock": [], "why-kr-etf": [], "why-us": []}
+    if not isinstance(rows, dict):
+        return parts
+    start = note_round(now)[0]
+    top = {e["key"]: e for items in trend_targets(universe, bench).values() for e in items}       # 목록 순위가 있는 종목(조사 순서에만 쓴다)
+    for u in universe:
+        key = f"{u['market']}:{u['code']}"
+        since, asked = (rows.get(key) or (None, None))
+        since, asked = _aware(since), _aware(asked)
+        if since is None or since >= start or (asked is not None and asked >= start):
+            continue
+        e = top.get(key) or {"key": key, "code": u["code"], "name": u["name"], "market": u["market"], "kind": u["kind"],
+                             "returns": dict(zip(("1개월", "3개월", "6개월"), u["r"])),
+                             "benchmark": dict(zip(("1개월", "3개월", "6개월"), bench.get(u["market"], [None] * 3))), "lists": []}
+        part = "why-kr-stock" if (e["market"], e["kind"]) == ("KR", "주식") else "why-kr-etf" if e["market"] == "KR" else "why-us"
+        if e not in parts[part]:
+            parts[part].append(e)
+    return parts
 
 
 CHUNK = 22  # 한 번에 맡기는 종목 수. 2026-11-27: 한국 주식 66개를 한 번에 맡기자 AI가 조사 없이 전부 "이유를 못 찾았어요"로 채웠다
@@ -395,7 +410,12 @@ def check_why(out: dict, inp: dict) -> dict:
     dropped = [k for k, x in items.items() if seen[_norm(x["text"])] >= 3 or (not x["evidence"] and x["confidence"] == "낮음")]
     for k in dropped:
         del items[k]
-    return {"items": items, "dropped": dropped}
+    asked = [e["key"] for e in inp.get("items", [])]
+    none = [k for k in dict.fromkeys(k for k in (out.get("none") if isinstance(out.get("none"), list) else []) if isinstance(k, str))
+            if k in keys and k not in items and k not in dropped]       # 조사했지만 뚜렷한 이유가 없는 종목(글이 있거나 버려진 종목은 제외)
+    if len(asked) >= CHUNK and not items and len(none) == len(asked):
+        raise BriefError("한 조각이 모두 none: 조사 없이 채운 것으로 봄")     # 2026-11-27: 66개를 조사 없이 모두 '못 찾음'으로 채웠다
+    return {"items": items, "dropped": dropped, "none": none}
 
 
 def _norm(text: str) -> str:
@@ -436,7 +456,7 @@ def merge(payload: dict, parts: dict[str, dict], generated_at: str | None = None
         _merge_kr(ai, parts["kr"])
     if "quotes" in parts:
         _merge_quotes(ai, parts["quotes"])
-    if set(parts) - REWRITES:     # 다시 쓰기만 한 실행은 작성 시각을 건드리지 않는다. 종목 글은 ai.why가 아니라 stock_notes에 저장한다
+    if "main" in parts:     # 홈 작성 시각은 main을 새로 저장할 때만 바꾼다. 종목 글(stock_notes)·지표 다시 쓰기만이면 그대로
         ai["generatedAt"] = generated_at or datetime.now(W.KST).isoformat(timespec="minutes")
     if data_date:
         ai["date"] = data_date  # 어느 날 데이터로 썼나(같은 데이터면 예약 실행이 다시 쓰지 않게)

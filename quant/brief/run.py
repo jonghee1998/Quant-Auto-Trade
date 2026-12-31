@@ -12,10 +12,11 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 from quant import dbconn
+from quant.snapshot import note_round
 
 from . import when as W
 from .core import (KR_QUOTES, REWRITES, BriefError, check_kr, check_main, check_quotes, check_why, cluster_news, match_news, merge, moved,
-                   price_day_of, quote_dates, reusable_why, split_parts, trend_targets)
+                   due_notes, price_day_of, quote_dates, split_parts, trend_targets)
 from .when import KR_NEWS_MAX_HOURS, KR_NEWS_MIN_HOURS, KST, _day, _utc, kr_news_hours  # noqa: F401 — 테스트·다른 모듈이 R.<이름>으로 부른다
 
 
@@ -42,28 +43,33 @@ def _latest(conn) -> tuple:
         return cur.fetchone() or (None, None)
 
 
-def _notes(conn) -> dict[str, dict]:
-    """종목 설명 표(stock_notes) 전체 {키: 글}. 표가 없거나 못 읽으면 빈 객체(→ 전부 새로 맡긴다)."""
+def _note_rows(conn) -> dict[str, tuple] | None:
+    """종목 설명 표(stock_notes)의 {키: (since, asked_at)}. 표나 칸을 못 읽으면 None(→ 아무것도 맡기지 않고 다음 수집 뒤 다시)."""
     try:
         with conn.cursor() as cur:
-            cur.execute("select key, note from stock_notes")
-            return {k: n for k, n in cur.fetchall() if isinstance(n, dict)}
-    except Exception as e:  # noqa: BLE001 — 읽지 못해도 글쓰기는 계속(맡기는 쪽이 안전)
+            cur.execute("select key, since, asked_at from stock_notes")
+            return {k: (since, asked) for k, since, asked in cur.fetchall()}
+    except Exception as e:  # noqa: BLE001 — 읽지 못하면 맡기지 않는 쪽(회차 안에 한 번만 쓰려면 모를 때 쓰지 않는다)
         conn.rollback()
-        print(f"종목 설명 읽기: 실패({type(e).__name__}) — 전부 새로 맡김")
-        return {}
+        print(f"종목 설명 읽기: 실패({type(e).__name__}) — 이번엔 맡기지 않음")
+        return None
 
 
-def _save_notes(conn, notes: dict[str, dict]) -> int:
-    """검사를 통과한 종목 글만 종목마다 한 줄로 저장한다(있으면 그 줄을 바꾸고 asked_at은 저장한 때). 저장한 수를 돌려준다."""
-    if not notes:
+def _save_notes(conn, notes: dict[str, dict], none: list[str] = ()) -> int:
+    """검사를 통과한 종목 글(asked_at은 저장한 때)과 '조사했지만 이유 없음'(note null, asked_at은 조사한 때)을 종목마다 한 줄로 저장한다.
+    since는 건드리지 않는다. 같은 종목이 겹쳐 오면 나중 것 하나. 저장한 수를 돌려준다."""
+    if not notes and not none:
         return 0
     with conn.cursor() as cur:
-        cur.executemany("""insert into stock_notes (key, asked_at, note) values (%s, now(), %s::jsonb)
-                           on conflict (key) do update set asked_at = excluded.asked_at, note = excluded.note""",
-                        [(k, json.dumps(v, ensure_ascii=False)) for k, v in notes.items()])
+        if notes:
+            cur.executemany("""insert into stock_notes (key, asked_at, note) values (%s, now(), %s::jsonb)
+                               on conflict (key) do update set asked_at = excluded.asked_at, note = excluded.note""",
+                            [(k, json.dumps(v, ensure_ascii=False)) for k, v in notes.items()])
+        if none:
+            cur.executemany("""insert into stock_notes (key, asked_at, note) values (%s, now(), null)
+                               on conflict (key) do update set asked_at = excluded.asked_at, note = null""", [(k,) for k in none])
     conn.commit()
-    return len(notes)
+    return len(notes) + len(none)
 
 
 def _news(conn, hours: int) -> list[dict]:
@@ -102,6 +108,27 @@ def _fundamentals(conn, codes: list[str]) -> dict[str, list[dict]]:
                            order by filed_date desc, period_end desc limit 12""", (c,))
             out[f"US:{c}"] = [{"concept": k, "period_end": str(p), "value": v, "filed": str(f), "form": fm}
                               for k, p, v, f, fm in cur.fetchall()]
+    return out
+
+
+def _kr_fundamentals(conn, codes: list[str]) -> dict[str, list[dict]]:
+    """한국 주식: 상세(item_detail) data.fund.quarters 최근 5개(분기 끝, 매출, 영업이익, 순이익). 없는 종목은 넣지 않고, 못 읽어도 글쓰기는 계속."""
+    out: dict[str, list[dict]] = {}
+    with conn.cursor() as cur:
+        for c in codes:
+            try:
+                cur.execute("select data -> 'fund' -> 'quarters' from item_detail where key = %s", (f"KR:{c}",))
+            except Exception as e:  # noqa: BLE001 — 재무 보강은 실패해도 글쓰기는 계속
+                conn.rollback()
+                print(f"한국 재무 읽기: 실패({type(e).__name__}) — 건너뜀")
+                return out
+            row = cur.fetchone()
+            q = row[0] if row else None
+            q = json.loads(q) if isinstance(q, str) else q
+            got = [{"end": x.get("end"), "revenue": x.get("revenue"), "opIncome": x.get("opIncome"), "netIncome": x.get("netIncome")}
+                   for x in (q if isinstance(q, list) else [])[-5:] if isinstance(x, dict)]
+            if got:
+                out[f"KR:{c}"] = got
     return out
 
 
@@ -222,8 +249,7 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
     """force=False(예약 실행): 이 날짜의 main을 이미 썼으면 — 모든 지표의 값 날짜가 글 날짜와 같으면 아무것도 안 만든다(빈 dict), 다르면 그 지표의 이유만
     다시 쓰는 입력(in-main.json) 하나만 만든다: 한국 지표가 들어 있으면 only: kr(today·market.kr도 새로), 아니면 only: quotes(지표 이유만).
     이 날짜에 쓴 것이 있는데 main이 없으면 다시 쓰기 —
-    main은 만들고, 종목 글은 종목마다 reusable_why가 정한다: 지금 시세 날짜(payload.priceDays)와 같은 priceDay의 글이 종목 설명 표(stock_notes)에 있으면
-    맡기지 않는다(그 글은 표에 그대로 있다). 종목이 0개인 부분은 파일을 만들지 않는다."""
+    main은 만들고, 종목 글은 어느 경우에나 due_notes가 정한다(_prepare_notes)."""
     day, payload = _latest(conn)
     if not payload:
         raise SystemExit("daily_brief 없음")
@@ -231,10 +257,8 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
     now = now or datetime.now(timezone.utc)
     if not force and main_done(payload, day):
         changed = moved(payload)
-        if not changed:
-            return {}
-        return (_prepare_kr if any(k in KR_QUOTES for k in changed) else _prepare_quotes)(conn, d, day, payload, changed, now)
-    ai = _ai(payload)
+        sizes = (_prepare_kr if any(k in KR_QUOTES for k in changed) else _prepare_quotes)(conn, d, day, payload, changed, now) if changed else {}
+        return {**sizes, **_prepare_notes(conn, d, day, payload, env, fetch, now)}     # 종목 설명은 main을 이미 썼는지와 상관없이
     hours, cut = W.main_span(str(day), quote_dates(payload.get("quotes"), KR_QUOTES).values(), now)
     rows = _news(conn, hours)
     if cut:         # 한국 값 날짜가 늦은 날의 다음 날 23:59(한국 시각) 뒤 기사는 묶기 전에 뺀다(시각을 못 읽으면 남긴다)
@@ -248,22 +272,33 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
             "movers": {k: v[:5] for k, v in trend_targets(payload.get("universe", []), payload.get("bench", {}), 5).items()}}
     sizes = {"main": len(main["news"])}
     (d / "in-main.json").write_text(json.dumps(main, ensure_ascii=False, default=str))
+    sizes.update(_prepare_notes(conn, d, day, payload, env, fetch, now))
+    try:
+        sizes["events"] = prepare_events(conn, d, day)
+        (d / EVENTS_FAILED).unlink(missing_ok=True)
+    except Exception as e:  # noqa: BLE001 — 주요 사건 찾기가 실패해도 아침 브리프는 그대로 쓴다
+        conn.rollback()
+        (d / "in-events.json").unlink(missing_ok=True)
+        (d / EVENTS_FAILED).write_text(type(e).__name__)
+        print(f"주요 사건 입력: 실패({type(e).__name__}) — 건너뜀")
+    return sizes
+
+
+def _prepare_notes(conn, d: Path, day, payload: dict, env, fetch, now: datetime) -> dict[str, int]:
+    """종목 설명 입력(in-why-*.json). 맡길 종목은 due_notes가 정한다(예약 실행과 수동 실행 같음): 회차 시작(지금보다 앞선 가장 늦은 토요일 12시, 한국)
+    전부터 화면 목록에 있었고 이번 회차에 아직 안 쓴 종목. 표를 못 읽거나 since가 아직 없으면 0개. 종목이 0개인 부분은 파일을 만들지 않는다."""
     for old in d.glob("in-why-*.json"):
         old.unlink()
-    targets = trend_targets(payload.get("universe", []), payload.get("bench", {}))
-    for items in targets.values():
+    targets = due_notes(payload.get("universe", []), payload.get("bench", {}), _note_rows(conn), now)
+    whole = {name: items for name, items in targets.items() if items}
+    print(f"종목 설명: 이번 회차 {note_round(now)[0].date()}부터, 맡김 {sum(len(v) for v in whole.values())}개")
+    for items in whole.values():
         for e in items:
             if (pd := price_day_of(e["market"], payload.get("priceDays"))):
                 e["priceDay"] = pd       # check_why가 글에 옮겨 적는다
-    keep = {} if force else reusable_why(targets, payload.get("priceDays"), _notes(conn))
-    if not force:
-        fresh_n = sum(1 for items in targets.values() for e in items if e["key"] not in keep)
-        print(f"종목 설명: 지난 글 그대로 {len(keep)}개, 새로 맡김 {fresh_n}개")
-    whole = {name: [e for e in items if e["key"] not in keep] for name, items in targets.items()}
-    whole = {name: items for name, items in whole.items() if items}
-    for items in whole.values():
         news = _item_news(conn, items)
         fund = _fundamentals(conn, [e["code"] for e in items if e["market"] == "US" and e["kind"] == "주식"])
+        fund.update(_kr_fundamentals(conn, [e["code"] for e in items if e["market"] == "KR" and e["kind"] == "주식"]))
         for e in items:
             e["news"] = news.get(e["key"], [])
             if e["key"] in fund:
@@ -273,18 +308,11 @@ def prepare(conn, d: Path, force: bool = True, env=os.environ, fetch=None, now: 
             if e["key"] in extra:
                 have = {n["title"] for n in e["news"]}
                 e["news"] = (e["news"] + [n for n in extra[e["key"]] if n["title"] not in have])[:8]
+    sizes: dict[str, int] = {}
     for part, items in split_parts(whole).items():
         (d / f"in-{part}.json").write_text(json.dumps({"date": str(day), "items": items}, ensure_ascii=False, default=str))
         sizes[part] = len(items)
         sizes[part + " 뉴스 있는 종목"] = sum(1 for e in items if e["news"])
-    try:
-        sizes["events"] = prepare_events(conn, d, day)
-        (d / EVENTS_FAILED).unlink(missing_ok=True)
-    except Exception as e:  # noqa: BLE001 — 주요 사건 찾기가 실패해도 아침 브리프는 그대로 쓴다
-        conn.rollback()
-        (d / "in-events.json").unlink(missing_ok=True)
-        (d / EVENTS_FAILED).write_text(type(e).__name__)
-        print(f"주요 사건 입력: 실패({type(e).__name__}) — 건너뜀")
     return sizes
 
 
@@ -379,6 +407,7 @@ def save_events(conn, rows: list[dict], day, out=print) -> int:
         return 0
 
 
+
 def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None) -> dict[str, str]:
     """부분별 출력을 검사해 저장한다. problems를 주면 저장하는 동안에만 알 수 있는 문제를 넣는다: 물어본 사건이 있는데 저장할 줄이 0개, 사건 저장 실패, 저장이 끝났는데 그 날짜에 main이 없음."""
     problems = [] if problems is None else problems
@@ -406,7 +435,7 @@ def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None)
             key = only or part
             parts[key] = (check_kr if only == "kr" else check_quotes)(res, inp) if only else check_main(res, inp) if part == "main" else check_why(res, inp)
             status[part] = (f"ok (지표 이유 {len(parts[key]['quoteWhy'])}개" + (f", 버림: {'; '.join(parts[key]['quoteSkipped'])}" if parts[key]["quoteSkipped"] else "") + ")") if part == "main" else (
-                f"ok {len(parts[part]['items'])}/{len(inp['items'])}개" + (f" (같은 문장·근거 없음으로 버림 {len(parts[part]['dropped'])})" if parts[part]["dropped"] else ""))
+                f"ok {len(parts[part]['items'])}/{len(inp['items'])}개" + (f" (이유 없음 {len(parts[part]['none'])})" if parts[part]["none"] else "") + (f" (같은 문장·근거 없음으로 버림 {len(parts[part]['dropped'])})" if parts[part]["dropped"] else ""))
         except (BriefError, json.JSONDecodeError) as e:
             status[part] = f"실패: {e}"
         except Exception as e:  # noqa: BLE001 — 한 부분이 어떻게 틀려도 나머지는 저장한다. 본문에는 AI가 쓴 글이 섞일 수 있어 종류만 적는다
@@ -425,9 +454,10 @@ def save(conn, d: Path, out=print, env=os.environ, problems: list | None = None)
             cur.execute("update daily_brief set payload = %s where date = %s", (json.dumps(new, ensure_ascii=False), day))
         conn.commit()
         saved_why = {k: x for name, part in parts.items() if name.startswith("why") for k, x in part["items"].items()}
-        if saved_why:       # 통과한 종목 글만 종목 설명 표에 넣는다(버린 글·출력에 없는 종목의 줄은 건드리지 않는다)
+        saved_none = [k for name, part in parts.items() if name.startswith("why") for k in part["none"] if k not in saved_why]
+        if saved_why or saved_none:       # 통과한 글과 '이유 없음'만 종목 설명 표에 넣는다(버린 글·출력에 없는 종목의 줄은 건드리지 않는다)
             try:
-                out(f"종목 설명: {_save_notes(conn, saved_why)}개 저장")
+                out(f"종목 설명: {_save_notes(conn, saved_why, saved_none)}개 저장(이유 없음 {len(saved_none)})")
             except Exception as e:  # noqa: BLE001 — 저장하지 못해도 나머지 저장은 계속, 종류만 적는다
                 conn.rollback()
                 problems.append("notes 저장 실패")

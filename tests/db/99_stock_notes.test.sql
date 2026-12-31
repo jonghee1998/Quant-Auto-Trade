@@ -86,5 +86,19 @@ drop trigger t99_skip on stock_notes;
 select pg_temp.expect(count(*) = 151, '표가 비어 있으니 다음 실행에서 다시 옮겨야 한다') from stock_notes;
 rollback;
 
+\echo 'test("(다) 0019: since 칸이 생기고 asked_at·note가 비어도 되며, 옛 글은 그대로이고 두 번 돌아도 같다")'
+begin;
+select pg_temp.add_day('2026-12-27', 5, '2026-12-27T09:30+09:00');
+\i db/migrations/0018_stock_notes.sql
+select pg_temp.state() as old \gset
+\i db/migrations/0019_stock_notes_since.sql
+select pg_temp.expect(count(*) = 5 and count(since) = 0 and bool_and(note is not null), '옛 글이 바뀌었거나 since가 이미 차 있다') from stock_notes;
+insert into stock_notes (key, since) values ('KR:TEST900', '2026-12-31 22:00+09');          -- 글을 아직 안 쓴 줄: since만 있고 둘 다 null
+insert into stock_notes (key, since, asked_at, note) values ('KR:TEST901', '2026-12-31 22:00+09', '2027-01-02 22:30+09', null);   -- 조사했지만 이유 없음
+select pg_temp.expect(count(*) = 7 and count(*) filter (where asked_at is null and note is null) = 1, '빈 줄을 넣을 수 없다') from stock_notes;
+\i db/migrations/0019_stock_notes_since.sql
+select pg_temp.expect(count(*) = 7 and count(since) = 2, '두 번째 실행이 줄을 바꿨다') from stock_notes;
+rollback;
+
 \echo 'test("(끝) 시험이 남긴 줄이 없다")'
 select pg_temp.expect(pg_temp.rows_of('stock_notes') || pg_temp.rows_of('daily_brief') = '', '시험이 넣은 줄이 남았다');

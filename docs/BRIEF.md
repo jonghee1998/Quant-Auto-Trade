@@ -23,7 +23,7 @@
 | 부분 이름 | 더 읽을 문서 |
 | --- | --- |
 | `main` | `docs/brief/main.md` |
-| `why-*` (`why-kr-stock-1` 같은 것) | `docs/brief/why.md` |
+| `why-*` (`why-kr-stock-1` 같은 것) | `docs/brief/why.md` (토요일마다 화면의 전 종목에 한 번, 못 쓴 종목은 다음 수집 뒤 다시) |
 | `events` | `docs/brief/events.md` |
 
 표에 없는 부분 이름이면 `docs/brief/`의 문서를 모두 읽는다.

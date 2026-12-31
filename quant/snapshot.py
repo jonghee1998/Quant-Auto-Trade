@@ -43,6 +43,7 @@ QUOTE_DEFS = [  # (id, 이름, 종류, 원천)
     ("us10y", "미국 10년 국채 금리", "macro", "DGS10"),
     ("wti", "WTI 유가", "macro", "DCOILWTICO"),
 ]
+KST9 = timezone(timedelta(hours=9))  # 한국 시각(서머타임 없음)
 HOME_NEWS_HOURS = 72  # AI 글이 없을 때 홈이 보이는 뉴스의 나이 상한
 SEARCH_ONLY ={"copper", "dollar", "us10y", "wti"}  # 시장 화면 목록에는 안 넣고 트렌드 검색·상세로만 본다
 KR_INDEX_CODES = ("KOSPI", "KOSDAQ", "KOSPI200", "VKOSPI")
@@ -448,6 +449,15 @@ def gap_days(last: pd.Timestamp | None, market: str) -> list[dict] | None:
     return [gap_day(start + timedelta(days=i), market) for i in range(1, GAP_DAYS + 1)]
 
 
+def note_round(now: datetime) -> tuple[datetime, datetime]:
+    """종목 설명 회차: (이번 회차 시작, 다음 회차 시작). 시작 = 지금보다 앞선 가장 늦은 토요일 낮 12시(한국). 예약·수동 실행 같음."""
+    k = now.astimezone(KST9)
+    start = (k - timedelta(days=(k.weekday() - 5) % 7)).replace(hour=12, minute=0, second=0, microsecond=0)
+    if start >= k:
+        start -= timedelta(days=7)
+    return start, start + timedelta(days=7)
+
+
 def build_payload(us_px: pd.DataFrame, macro: dict[str, pd.Series], news: list[dict], kr_px: pd.DataFrame | None = None,
                   kr_names: dict | None = None, as_of: str | None = None, kr_etf_names: dict | None = None,
                   kr_totals: dict | None = None, now: datetime | None = None) -> dict:
@@ -483,6 +493,8 @@ def build_payload(us_px: pd.DataFrame, macro: dict[str, pd.Series], news: list[d
                       "KR": None if j.kr_ref is None else j.kr_ref.date().isoformat()},
         "gap": {"US": gap_days(j.us_day, "US"), "KR": gap_days(j.kr_day, "KR")},  # 마지막 시세 뒤로 값이 없는 날의 까닭(달력 사실만)
         "news": pick_news(news),
+        "notes": {"round": note_round(now or datetime.now(timezone.utc))[0].isoformat(timespec="minutes"),     # 종목 설명: 이번·다음 회차 시작(한국 시각)
+                  "next": note_round(now or datetime.now(timezone.utc))[1].isoformat(timespec="minutes")},
     }
 
 
@@ -570,6 +582,23 @@ def save(conn, payload: dict, day: date) -> None:
                                         else excluded.payload end""",
                     (day, payload["summary"], json.dumps(payload, ensure_ascii=False)))
     conn.commit()
+
+
+def sync_since(conn, payload: dict, out=print) -> None:
+    """종목 설명 표(stock_notes)의 since(지금 화면 목록에 계속 있기 시작한 때)를 맞춘다: 목록에 있는데 비어 있거나 줄이 없으면 지금,
+    목록에서 빠진 종목은 비움, 이미 있으면 그대로. 목록을 모르면(비어 있음) 건드리지 않는다. 실패해도 요약 저장은 그대로(종류만 적는다)."""
+    keys = sorted({f"{u['market']}:{u['code']}" for u in payload.get("universe") or []})
+    if not keys:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.executemany("""insert into stock_notes (key, since) values (%s, now())
+                               on conflict (key) do update set since = coalesce(stock_notes.since, now())""", [(k,) for k in keys])
+            cur.execute("update stock_notes set since = null where since is not null and not (key = any(%s))", (keys,))
+        conn.commit()
+    except Exception as e:  # noqa: BLE001
+        _rollback(conn)
+        out(f"::warning title=종목 설명 since 실패::{type(e).__name__}")
 
 
 def _rollback(conn) -> None:
@@ -670,6 +699,7 @@ def run(conn, now: datetime | None = None, out=print, reconnect=None) -> int:
     payload = build_payload(us, macro, news, kr_px, kr_stocks, as_of=str(day), kr_etf_names=kr_etfs, kr_totals=kr_totals, now=now)
     warn_if_older(conn, day, out)
     save(conn, payload, day)
+    sync_since(conn, payload, out)
     out(f"daily_brief {day}: {payload['summary']}")
     out(f"화면 기준일: 미국 {day}, 한국 {'없음' if j.kr_day is None else j.kr_day.date()}")
     waiting = waiting_names(j)
