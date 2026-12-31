@@ -6,9 +6,9 @@ const row = (id, name, more) => ({ id, name, value: 102.4, date: '2026-12-17', m
 const START = Date.UTC(2026, 11, 27, 4, 0, 0), BOOT = Date.now(), realNow = Date.now;
 Date.now = () => START + (realNow() - BOOT);
 
-// 장면: 기본 = 오늘 실제와 같은 때(기준일 12-24, 미국 12-24, 한국 12-23), FAKE_SCENE=stopped = 기준일과 두 나라 시세가 12-18에서 멈춘 때.
-const stopped = process.env.FAKE_SCENE === 'stopped';
-const LAST = stopped ? { asOf: '2026-12-18', US: '2026-12-18', KR: '2026-12-18' } : { asOf: '2026-12-24', US: '2026-12-24', KR: '2026-12-23' };
+// 장면: 기본 = 오늘 실제와 같은 때(기준일 12-24, 미국 12-24, 한국 12-23), FAKE_SCENE=late = 기준일과 두 나라 시세가 12-23인 때(24일 값이 25일에 들어올 날을 넘겨 하루 늦음).
+const late = process.env.FAKE_SCENE === 'late';
+const LAST = late ? { asOf: '2026-12-23', US: '2026-12-23', KR: '2026-12-23' } : { asOf: '2026-12-24', US: '2026-12-24', KR: '2026-12-23' };
 // 달력 사실(진짜 휴일 이름과 날짜): quant/snapshot.py gap_day와 같은 규칙. 미국은 다음 날, 한국은 다음 거래일에 값이 들어온다.
 const HOLI = { US: { '2026-12-25': '성탄절', '2027-01-01': '신정' }, KR: { '2026-12-25': '성탄절', '2026-12-31': '연말', '2027-01-01': '신정' } };
 const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -30,7 +30,7 @@ const market = {
   asOf: LAST.asOf, gap, summary: '가짜 자료입니다.', news: [], universe: notes ? [stock('TEST01', '가짜종목A', [4.2, 9.1, 12.5]), stock('TEST02', '가짜종목B', [-1.5, 2.2, 3.1])] : [],
   quotes: [
     q('copper', '구리', 11040, 0.4, LAST.asOf, { m1: 2.1, y1: 22, unit: '달러/톤' }),
-    ...(stopped ? [] : [q('spx', '미국 S&P 500 (SPY)', 600.5, 0.3, LAST.US), q('ndx', '미국 나스닥 100 (QQQ)', 520.1, 0.5, LAST.US), q('korea', '한국 코스피', 2500.2, -0.2, LAST.KR)]),
+    q('spx', '미국 S&P 500 (SPY)', 600.5, 0.3, LAST.US), q('ndx', '미국 나스닥 100 (QQQ)', 520.1, 0.5, LAST.US), q('korea', '한국 코스피', 2500.2, -0.2, LAST.KR),
   ],
 };
 const detail = {

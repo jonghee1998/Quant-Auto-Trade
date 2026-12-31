@@ -58,7 +58,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
   const [d, det0] = await Promise.all([getMarket(), getDetail(`Q:${id}`)]); // 둘을 동시에 읽는다
   const q = d.quotes.find((x) => x.id === id);
   const nowMs = Date.now();
-  const state = briefState(d.asOf, nowMs);
+  const state = briefState(d.asOf, d.gap, nowMs);
   const det =q ? det0 : null;
   const lv = det?.level;
   const dg = quoteDigits(id, q?.unit);

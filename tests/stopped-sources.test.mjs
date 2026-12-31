@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { stoppedSources, buildSources } from '../lib/streak.ts';
-import { STALE_WEEKDAYS, briefState } from '../lib/briefAge.ts';
+import { briefState } from '../lib/briefAge.ts';
 
 const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 
@@ -40,7 +40,7 @@ test('data 화면 원문: 멈춘 소스·화면 데이터 멈춤 표시', () => 
   assert.ok(st.includes('stoppedSources(required,'));
   assert.equal(st.split('sql.query(REQUIRED_SOURCES_SQL').length - 1, 1);
   const page = read('../app/data/page.tsx');
-  for (const t of ['s.stopped === null', '멈춘 소스 확인 못 함', '최근 7일 실행 없음', 'briefState(s.briefDate, Date.now())', '새 값 대기', '날짜 확인 못 함']) {
+  for (const t of ['s.stopped === null', '멈춘 소스 확인 못 함', '최근 7일 실행 없음', 'briefState(s.briefDate, s.briefGap, Date.now())', '새 값 대기', '날짜 확인 못 함']) {
     assert.ok(page.includes(t), t);
   }
   const at = page.indexOf('최근 7일 실행 없음');
@@ -48,17 +48,17 @@ test('data 화면 원문: 멈춘 소스·화면 데이터 멈춤 표시', () => 
   assert.ok(at < page.indexOf('<h2>지표 최신 날짜</h2>'));
 });
 
-test('data 화면 원문: briefDate null도 확인 못 함 태그', () => {
+test('data 화면 원문: briefDate null도 확인 못 함 태그, gap도 함께 읽는다', () => {
   const now = Date.UTC(2030, 0, 20, 12, 0, 0);
-  assert.equal(briefState(null, now), 'unknown');
-  assert.equal(briefState('', now), 'unknown');
-  assert.equal(briefState('2031-01-01', now), 'unknown');
-  assert.equal(briefState('2030-01-01', now), 'stale');
+  assert.equal(briefState(null, null, now), 'unknown');
+  assert.equal(briefState('', null, now), 'unknown');
+  assert.equal(briefState('2031-01-01', null, now), 'unknown');
   const page = read('../app/data/page.tsx');
   assert.ok(!page.includes('s.briefDate && briefState'));
+  assert.ok(read('../lib/status.ts').includes("payload->'gap' as gap"));
 });
 
-test('DATA_SOURCES 문서가 stoppedSources와 평일 수를 적는다', () => {
+test('DATA_SOURCES 문서가 새 규칙을 적는다', () => {
   const doc = read('../docs/DATA_SOURCES.md');
   assert.ok(doc.includes('캐시(메모리 1분·공유 캐시 10분)에 담지 않고 화면이 요청마다 계산한다'));
   const from = doc.indexOf('## 수집 연속 판정');
@@ -67,7 +67,5 @@ test('DATA_SOURCES 문서가 stoppedSources와 평일 수를 적는다', () => {
   const next = rest.indexOf('\n## ');
   const sec = next < 0 ? rest : rest.slice(0, next);
   assert.ok(sec.includes('stoppedSources'));
-  const m = sec.match(/평일이 (\d+)일\(STALE_WEEKDAYS/);
-  assert.ok(m, '평일이 N일(STALE_WEEKDAYS 모양');
-  assert.equal(Number(m[1]), STALE_WEEKDAYS);
+  assert.ok(!doc.includes('평일이 3일(STALE_WEEKDAYS'));
 });

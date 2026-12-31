@@ -1,32 +1,29 @@
 import { filedDay } from './filingsView.ts';
 import { addDays, kstToday } from './streak.ts';
 
-/** 미국 시세 기준일이 이만큼보다 많은 평일 동안 멈추면 화면이 멈춤으로 본다. quant/snapshot.py의 STOP_SESSIONS와 같은 값이다(휴장일 달력 없이 평일 수로 센다). */
-export const STALE_WEEKDAYS = 3;
-
 export type BriefState = 'ok' | 'stale' | 'unknown';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * 기준일(asOf, 미국 시세 마지막 날)과 지금(nowMs)으로 요약이 멈췄는지 본다.
- * 오늘은 미국 동부 날짜. 기준일 다음 날부터 오늘 전날까지(양끝 제외) 평일 수가 STALE_WEEKDAYS보다 많으면 'stale'.
- * 기준일을 모르거나 이상하면 'unknown'(정상으로 치지 않는다). 예외를 던지지 않는다.
+ * 미국 시세가 늦는지 한 곳에서 정한다. asOf는 미국 시세 마지막 날, gap은 payload.gap, nowMs는 지금.
+ * 미국 gap에서 gapNotes 줄이 '값 늦음'으로 적는 날이 하나라도 있으면 'stale', 없고 '까닭 모름'인 날이 있으면 'unknown', 나머지 'ok'.
+ * 기준일이 날짜가 아니거나 오늘(미국 동부)보다 뒤, 시각이 이상, 미국 gap이 없거나 모양이 틀려도 'unknown'. 한국 gap은 보지 않는다. 예외를 던지지 않는다.
  */
-export function briefState(asOf: unknown, nowMs: number): BriefState {
+export function briefState(asOf: unknown, gap: unknown, nowMs: number): BriefState {
   try {
     if (typeof asOf !== 'string' || !DAY.test(asOf)) return 'unknown';
     if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return 'unknown';
     if (Math.abs(nowMs) > 8.64e15) return 'unknown';
     if (addDays(asOf, 0) !== asOf) return 'unknown'; // 없는 날짜
-    const today =filedDay('US', new Date(nowMs).toISOString());
-    if (!today || asOf > today) return 'unknown';
-    let weekdays = 0;
-    for (let day = addDays(asOf, 1); day < today; day = addDays(day, 1)) {
-      const w = new Date(`${day}T00:00:00Z`).getUTCDay();
-      if (w !== 0 && w !== 6) weekdays += 1;
-      if (weekdays > STALE_WEEKDAYS) return 'stale';
-    }
+    const usToday = filedDay('US', new Date(nowMs).toISOString());
+    if (!usToday || asOf > usToday) return 'unknown';
+    const today = gapToday(nowMs);
+    if (!today || !isRec(gap)) return 'unknown';
+    const us = gapItems(gap.US, today);
+    if (!us) return 'unknown';
+    if (us.items.some((i) => i.kind === 'late')) return 'stale';
+    if (us.items.some((i) => i.kind === 'unknown')) return 'unknown';
     return 'ok';
   } catch {
     return 'unknown';
@@ -36,8 +33,8 @@ export function briefState(asOf: unknown, nowMs: number): BriefState {
 export function staleNote(state: BriefState, asOf: string): string | null {
   if (state === 'ok') return null;
   const day = dayText(asOf);
-  if (state === 'stale' && day) return `미국 시세 ${day} 이후 멈춤. 아래 값과 글은 최신 아닐 수 있음`;
-  return '데이터 기준일 모름. 아래 값은 최신 아닐 수 있음';
+  if (state === 'stale' && day) return `미국 시세 늦음. 아래 값과 글은 ${day} 기준`;
+  return '시세가 최신인지 모름. 아래 값은 최신 아닐 수 있음';
 }
 
 export function dotColor(sample: boolean, state: BriefState): string {
@@ -111,7 +108,7 @@ export function quoteWords(a: { date: unknown; asOf: unknown; hasWhy: boolean; w
 
 const UNKNOWN_WORDS = { brief: '브리핑 (날짜 모름)', change: '값 아래 변화의 날짜 모름.', news: '최근 뉴스', up: '왜 올랐나 (날짜 모름)', down: '왜 내렸나 (날짜 모름)', flat: '왜 움직였나 (날짜 모름)' };
 
-/** 날짜를 알면 그 날짜(한국 시각 오늘이면 '오늘'), 모를 때만 '날짜 모름'. 멈춤 여부는 staleNote가 말한다. */
+/** 날짜를 알면 그 날짜(한국 시각 오늘이면 '오늘'), 모를 때만 '날짜 모름'. 늦음 여부는 staleNote가 말한다. */
 export function briefWords(asOf: unknown, nowMs: unknown) {
   const w = dayWord(asOf, nowMs);
   if (!w) return UNKNOWN_WORDS;

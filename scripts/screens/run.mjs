@@ -9,7 +9,7 @@ import { ROUTES, serverErrorIn, overflowed } from './routes.mjs';
 
 const PORT = Number(process.env.PORT || 3100);
 const SCREENS_DIR = process.env.SCREENS_DIR || '.screens';
-const urlOf = (r) => `http://127.0.0.1:${PORT + (r.data === 'stopped' ? 2 : r.data ? 1 : 0)}${r.path}`;
+const urlOf = (r) => `http://127.0.0.1:${PORT + (r.data === 'late' ? 2 : r.data ? 1 : 0)}${r.path}`;
 const problems = [];
 
 if (!existsSync('.next')) { console.error('빌드 결과(.next)가 없습니다. npm run build 를 먼저 실행하세요'); process.exit(1); }
@@ -18,8 +18,8 @@ mkdirSync(SCREENS_DIR, { recursive: true });
 const env = { ...process.env };
 delete env.DATABASE_URL;
 const fake = { ...env, DATABASE_URL: 'postgresql://screens:screens@db.screens.invalid/screens', NODE_OPTIONS: `--import=${new URL('./fake-db.mjs', import.meta.url)}` };
-const stoppedFake = { ...fake, FAKE_SCENE: 'stopped' }; // 같은 가짜 자료에서 시세만 12-18에서 멈춘 서버
-const servers = [env, fake, stoppedFake].map((e, i) => spawn('npx', ['next', 'start', '-p', String(PORT + i)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: e }));
+const lateFake = { ...fake, FAKE_SCENE: 'late' }; // 같은 가짜 자료에서 기준일·시세가 12-23인(하루 늦은) 서버
+const servers = [env, fake, lateFake].map((e, i) => spawn('npx', ['next', 'start', '-p', String(PORT + i)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: e }));
 const logs = [];
 for (const s of servers.flatMap((x) => [x.stdout, x.stderr])) createInterface({ input: s, crlfDelay: Infinity }).on('line', (l) => logs.push(l));
 const stop = () => { for (const s of servers) try { process.kill(-s.pid, 'SIGKILL'); } catch {} };
@@ -37,7 +37,7 @@ async function waitReady(data) {
 
 await waitReady(false);
 await waitReady(true);
-await waitReady('stopped');
+await waitReady('late');
 
 // ① 응답·글자
 for (const r of ROUTES) {

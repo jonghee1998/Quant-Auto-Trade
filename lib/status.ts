@@ -9,7 +9,7 @@ import { TABLE_SIZES_SQL, buildTableSizes, type TableSizeRow, type TableSizes } 
 
 export type { SourceStatus } from './streak';
 export type DataStatus = {
-  sources: SourceStatus[]; dbBytes: number | null; briefDate: string | null; aiAt: string | null; phase1: Phase1 | null; macro: MacroFresh[] | null;
+  sources: SourceStatus[]; dbBytes: number | null; briefDate: string | null; briefGap: unknown; aiAt: string | null; phase1: Phase1 | null; macro: MacroFresh[] | null;
   tables: TableSizes | null; stopped: string[] | null;
 };
 
@@ -56,8 +56,8 @@ async function readStatus(today: string): Promise<DataStatus | null> {
     // pg_database_size는 Neon에서 느릴 수 있어 표 크기 합으로 대신(색인 포함)
     const dbBytes = await one(sql`select coalesce(sum(pg_total_relation_size(c.oid)), 0)::bigint as b from pg_class c
       join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r', 'm')`, (r) => Number(r.b));
-    const brief = await one(sql`select date::text as d, payload->'ai'->>'generatedAt' as ai from daily_brief order by date desc limit 1`,
-      (r) => ({ d: (r.d as string) ?? null, ai: (r.ai as string) ?? null }));
+    const brief = await one(sql`select date::text as d, payload->'gap' as gap, payload->'ai'->>'generatedAt' as ai from daily_brief order by date desc limit 1`,
+      (r) => ({ d: (r.d as string) ?? null, gap: r.gap ?? null, ai: (r.ai as string) ?? null }));
     // 연속 일수(30일 창)·1단계 판정: 문장은 lib/streak.ts 상수를 그대로 실행한다. 묶기는 DB에서(원본 행을 가져오지 않는다).
     const { since } = streakWindow(today);
     let streakDays: Map<string, Day[]> | null = null;
@@ -89,7 +89,7 @@ async function readStatus(today: string): Promise<DataStatus | null> {
     const sources = buildSources(runs, streakDays, today);
     const phase1 = streakDays && required ? judgePhase1(required, streakDays, today) : null;
     const stopped = stoppedSources(required, sources.map((x) => x.source));
-    return { sources, dbBytes, briefDate: brief?.d ?? null, aiAt: brief?.ai ?? null, phase1, macro, tables, stopped };
+    return { sources, dbBytes, briefDate: brief?.d ?? null, briefGap: brief?.gap ?? null, aiAt: brief?.ai ?? null, phase1, macro, tables, stopped };
   } catch (e) {
     console.error('getStatus: DB 읽기 실패', e instanceof Error ? e.name : 'unknown');
     return null;

@@ -2,67 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readdirSync } from 'node:fs';
-import { STALE_WEEKDAYS, briefState, briefWords, changeNote, gapNotes, dayText, dayWord, dotColor, quoteDay, quoteWords, staleNote, withDay } from '../lib/briefAge.ts';
+import { briefState, briefWords, changeNote, gapNotes, dayText, dayWord, dotColor, quoteDay, quoteWords, staleNote, withDay } from '../lib/briefAge.ts';
 
 const at = (iso) => Date.parse(iso);
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
-test('briefState: 금요일 기준일의 평일 세기', () => {
-  const f = '2030-01-11';
-  assert.equal(briefState(f, at('2030-01-11T17:00:00Z')), 'ok'); // 같은 날
-  assert.equal(briefState(f, at('2030-01-14T17:00:00Z')), 'ok'); // 주말만 지남
-  assert.equal(briefState(f, at('2030-01-17T17:00:00Z')), 'ok'); // 평일 3일
-  assert.equal(briefState(f, at('2030-01-18T17:00:00Z')), 'stale'); // 평일 4일
-  assert.equal(briefState(f, at('2030-01-20T17:00:00Z')), 'stale');
-});
-
-test('briefState: 미국 동부 날짜 경계(겨울·여름)', () => {
-  assert.equal(briefState('2030-01-11', at('2030-01-18T04:59:59Z')), 'ok');
-  assert.equal(briefState('2030-01-11', at('2030-01-18T05:00:00Z')), 'stale');
-  assert.equal(briefState('2030-07-12', at('2030-07-19T03:59:59Z')), 'ok');
-  assert.equal(briefState('2030-07-12', at('2030-07-19T04:00:00Z')), 'stale');
-});
-
-test('briefState: 모르는 기준일은 정상이 아니다', () => {
-  const now = at('2030-01-18T17:00:00Z');
-  for (const bad of ['—', '', '   ', null, undefined, 20300111, '2030-1-5', '2030-02-30', '2030-01-19', {}, []]) {
-    assert.equal(briefState(bad, now), 'unknown', String(bad));
-  }
-  for (const n of [NaN, Infinity, -Infinity, 1e300, -1e300, 8.64e15 + 2, -8.64e15 - 2, '2030', null, undefined]) {
-    assert.equal(briefState('2030-01-11', n), 'unknown', String(n));
-  }
-  assert.equal(briefState('2000-01-03', now), 'stale'); // 아주 옛 날짜
-  assert.equal(briefState('2030-01-18', now), 'ok'); // 오늘(미국 동부)과 같은 날
-});
-
-test('briefState: 지난 날짜 중 없는 날짜도 unknown', () => {
-  const now = at('2030-01-18T17:00:00Z');
-  for (const bad of ['2029-02-30', '2029-02-29', '2029-04-31', '2029-13-01', '2030-01-00']) {
-    assert.equal(briefState(bad, now), 'unknown', bad);
-  }
-  assert.equal(briefState('2030-02-30', at('2030-03-05T17:00:00Z')), 'unknown');
-});
-
-test('briefState: 아주 옛 날짜는 stale이고 세기를 일찍 멈춘다', () => {
-  const now = at('2030-01-18T17:00:00Z');
-  assert.equal(briefState('0100-01-01', now), 'stale');
-  const t0 = Date.now();
-  for (let i = 0; i < 20; i++) briefState('0100-01-01', now);
-  assert.ok(Date.now() - t0 < 1000, '3을 넘는 순간 세기를 멈춰야 한다');
-});
-
-test('briefState: 같은 입력은 되풀이해도 같다', () => {
-  const f = '2030-01-11';
-  const seq = [at('2030-01-17T17:00:00Z'), at('2030-01-18T17:00:00Z'), at('2030-01-17T17:00:00Z'), NaN, at('2030-01-17T17:00:00Z')];
-  assert.deepEqual(seq.map((t) => briefState(f, t)), ['ok', 'stale', 'ok', 'unknown', 'ok']);
-});
-
 test('staleNote·dotColor·briefWords', () => {
   assert.equal(staleNote('ok', '2030-01-11'), null);
-  const s = staleNote('stale', '2030-01-11');
-  assert.equal(s, '미국 시세 1월 11일 이후 멈춤. 아래 값과 글은 최신 아닐 수 있음');
+  const s = staleNote('stale', '2026-12-24');
+  assert.equal(s, '미국 시세 늦음. 아래 값과 글은 12월 24일 기준');
   const u = staleNote('unknown', '—');
-  assert.equal(u, '데이터 기준일 모름. 아래 값은 최신 아닐 수 있음');
+  assert.equal(u, '시세가 최신인지 모름. 아래 값은 최신 아닐 수 있음');
 
   for (const st of ['ok', 'stale', 'unknown']) assert.equal(dotColor(true, st), 'var(--edge)');
   assert.equal(dotColor(false, 'ok'), 'var(--ok)');
@@ -112,18 +62,16 @@ test('dayWord: 같은 입력 되풀이', () => {
   assert.deepEqual(seq, ['오늘', '1월 10일', '오늘', '1월 10일', '오늘']);
 });
 
-test('STALE_WEEKDAYS는 snapshot.py와 같고 Date.now를 읽지 않는다', () => {
-  const m = read('quant/snapshot.py').match(/STOP_SESSIONS = (\d+)/);
-  assert.ok(m);
-  assert.equal(Number(m[1]), STALE_WEEKDAYS);
+test('briefAge는 Date.now를 읽지 않는다', () => {
   assert.ok(!read('lib/briefAge.ts').includes('Date.now'));
+  assert.ok(!read('lib/briefAge.ts').includes('STALE_WEEKDAYS'));
 });
 
 test('화면 원문: 네 화면이 멈춤 안내를 쓴다', () => {
   const files = ['app/page.tsx', 'app/trend/page.tsx', 'app/indicator/[id]/page.tsx', 'app/stock/[code]/page.tsx'];
   for (const f of files) {
     const t = read(f);
-    assert.ok(/briefState\(d\.asOf, (Date\.now\(\)|nowMs)\)/.test(t), f);
+    assert.ok(/briefState\(d\.asOf, d\.gap, (Date\.now\(\)|nowMs)\)/.test(t), f);
     assert.ok(t.includes('<StaleNote text={staleNote(state, d.asOf)} />'), f);
   }
   const home = read('app/page.tsx');
@@ -343,4 +291,54 @@ test('재발 방지: app·components·lib 전체에서 화면 글의 오늘은 �
   assert.deepEqual(todayViolations(files), []);
   assert.equal(count(stripComments(files['components/ui.tsx'])), 1);
   assert.equal(count(stripComments(files['app/data/page.tsx'])), 1);
+});
+
+// ── briefState: 미국 시세 늦음을 gapNotes와 같은 판단 하나로 정한다.
+const usOnly = (last) => ({ US: fakeGap('US', last), KR: null });
+
+test('briefState 하루 늦음: 기준일 12-24, 12-28 값이 29일 밤에 안 옴 · 30일 오전 6시부터', () => {
+  const g = usOnly('2026-12-24');
+  assert.equal(briefState('2026-12-24', g, kst('2026-12-30T05:59')), 'ok');
+  assert.equal(briefState('2026-12-24', g, kst('2026-12-30T06:00')), 'stale');
+  assert.equal(briefState('2026-12-24', g, kst('2026-12-30T10:00')), 'stale');
+  assert.equal(briefState('2026-12-28', usOnly('2026-12-28'), kst('2026-12-30T10:00')), 'ok'); // 값이 오면 사라짐
+  assert.equal(staleNote('stale', '2026-12-24'), '미국 시세 늦음. 아래 값과 글은 12월 24일 기준');
+});
+
+test('briefState 휴장은 늦음이 아님: 2001-09 특별 휴장과 2026-12-25~29', () => {
+  const d = (date, more) => ({ date, ...more });
+  const sp = { closed: '특별 휴장' }, wk = { closed: '주말' };
+  const g911 = { US: [d('2001-09-11', sp), d('2001-09-12', sp), d('2001-09-13', sp), d('2001-09-14', sp), d('2001-09-15', wk), d('2001-09-16', wk), d('2001-09-17', { due: '2001-09-18' })] };
+  assert.equal(briefState('2001-09-10', g911, kst('2001-09-17T14:00')), 'ok');
+  assert.equal(briefState('2001-09-10', g911, kst('2001-09-18T10:00')), 'ok');
+  for (const t of ['2026-12-25T10:00', '2026-12-27T13:00', '2026-12-28T10:00', '2026-12-29T10:00']) assert.equal(briefState('2026-12-24', usOnly('2026-12-24'), kst(t)), 'ok', t);
+});
+
+test('briefState 없을 때: gap이 없거나 틀리면 모름, 옛 줄은 늦음, 달력 밖 해는 모름', () => {
+  const now = kst('2026-12-27T13:00');
+  for (const bad of [undefined, null, {}, [], 'x', { US: null }, { US: [] }, { US: 'x' }, { US: [{ date: 'x' }] }, { KR: fakeGap('KR', '2026-12-24') }]) assert.equal(briefState('2026-12-24', bad, now), 'unknown', JSON.stringify(bad));
+  assert.equal(briefState('2026-12-01', usOnly('2026-12-01'), now), 'stale'); // 14일치가 모두 지난 아주 옛 줄
+  const out = usOnly('2027-12-31'); // 2028년 칸은 들어올 날을 모름
+  assert.equal(briefState('2027-12-31', out, kst('2028-01-05T10:00')), 'unknown');
+  assert.ok(gapNotes(out, kst('2028-01-05T10:00'))[0].includes('까닭 모름'));
+  const mixed = { US: [{ date: '2026-12-28', due: '2026-12-29' }, { date: '2026-12-29' }] }; // 늦은 날과 모름이 같이 있으면 늦음이 먼저
+  assert.equal(briefState('2026-12-27', mixed, kst('2026-12-31T10:00')), 'stale');
+  assert.equal(staleNote('unknown', '2026-12-24'), '시세가 최신인지 모름. 아래 값은 최신 아닐 수 있음');
+});
+
+test('briefState 기준일·시각이 이상하면 모름', () => {
+  const g = usOnly('2026-12-24');
+  const now = kst('2026-12-30T10:00');
+  for (const bad of ['—', '', null, undefined, 20261224, '2026-02-30', '2027-01-01']) assert.equal(briefState(bad, g, now), 'unknown', String(bad));
+  for (const n of [NaN, Infinity, 1e300, '2026', null, undefined]) assert.equal(briefState('2026-12-24', g, n), 'unknown', String(n));
+});
+
+test('briefState 그대로: 한국 gap은 보지 않고, 줄의 값 늦음과 같은 때 stale', () => {
+  const lateKr = { US: fakeGap('US', '2026-12-28'), KR: fakeGap('KR', '2026-12-23') };
+  assert.equal(briefState('2026-12-28', lateKr, kst('2026-12-30T10:00')), 'ok');
+  assert.ok(gapNotes(lateKr, kst('2026-12-30T10:00')).some((t) => t.startsWith('한국') && t.includes('값 늦음')));
+  const g = usOnly('2026-12-24');
+  for (const t of ['2026-12-29T10:00', '2026-12-30T05:59', '2026-12-30T06:00', '2026-12-31T10:00']) {
+    assert.equal(briefState('2026-12-24', g, kst(t)) === 'stale', gapNotes(g, kst(t)).some((x) => x.includes('값 늦음')), t);
+  }
 });

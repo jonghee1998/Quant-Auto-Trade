@@ -21,7 +21,7 @@ export default async function Today() {
   const [HEAD, ...REST] = sentences(AI.today ? AI.today.what : SUMMARY); // 첫 문장만 크게, 나머지는 본문으로
   const TOP = QUOTES.filter((q) => q.change != null).slice(0, 3); // 브리핑 아래 한 줄: 맨 위 지표 3개의 오늘 변화
   const nowMs = Date.now();
-  const state = briefState(d.asOf, nowMs);
+  const state = briefState(d.asOf, d.gap, nowMs);
   const W = briefWords(d.asOf, nowMs);
   const GAP = gapNotes(d.gap, nowMs); // 마지막 시세 뒤로 값이 없는 날의 까닭(나라마다 한 줄)
   return (
