@@ -4,7 +4,7 @@ import { briefState, staleNote } from '../../lib/briefAge';
 import AccountLink from '../../components/AccountLink';
 import WatchList from './WatchList';
 import { getMarket } from '../../lib/source';
-import { getNoteLines } from '../../lib/notes';
+import { getNoteRows, linesOf } from '../../lib/notes';
 import TrendList from './TrendList';
 import { findQuotes } from '../../lib/trend';
 
@@ -12,7 +12,8 @@ export const dynamic = 'force-dynamic'; // 배포 때 만든 화면을 재사용
 
 export default async function Trend({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
   const { q = '' } = await searchParams;
-  const [d, lines] = await Promise.all([getMarket(), getNoteLines()]);     // lines: 종목 설명 한 줄 글(못 읽으면 null → 글 없이 그린다)
+  const [d, rows] = await Promise.all([getMarket(), getNoteRows()]);     // rows: 종목 설명 줄(못 읽으면 null → 글 없이 그린다)
+  const lines = linesOf(rows);
   const query = q.trim().toLowerCase().slice(0, 40);
   const found = query ? d.universe.filter((u) => u.name.toLowerCase().includes(query) || u.code.toLowerCase().includes(query)).slice(0, 20) : [];
   const foundQ = findQuotes(d.quotes, query); // 시장 지표도 찾는다
@@ -22,9 +23,9 @@ export default async function Trend({ searchParams }: { searchParams: Promise<{ 
       <div className="head"><h1>시장</h1><div className="headr"><Link href="/data" className="sub">{d.asOf} 기준</Link><AccountLink /></div></div>
       <MarketSeg on="trend" />
       {!d.sample && <StaleNote text={staleNote(state, d.asOf)} />}
-      {!d.sample && <WatchList universe={d.universe} lines={lines ?? {}} quotes={d.quotes} />}
+      {!d.sample && <WatchList universe={d.universe} lines={lines} quotes={d.quotes} />}
       <Planned title="이번 달 데이터가 고른 것" note="검증을 통과한 전략이 생기면 그 전략이 고른 종목과 이유가 떠요." />
-      {d.sample ? <Connecting reason={d.sampleReason} /> : <TrendList universe={d.universe} bench={d.bench} coverage={d.coverage} lines={lines ?? {}} />}
+      {d.sample ? <Connecting reason={d.sampleReason} /> : <TrendList universe={d.universe} bench={d.bench} coverage={d.coverage} rows={rows} notes={d.notes} nowMs={Date.now()} />}
       <form action="/trend" style={{ margin: '12px 16px 0' }}>
         <input type="search" name="q" defaultValue={q} placeholder="종목·지표 이름이나 코드로 찾기" aria-label="종목·지표 검색" />
       </form>

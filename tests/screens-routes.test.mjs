@@ -41,8 +41,8 @@ test('종목 고른 기준·종목 글·지표 빈 글 장면이 목록에 있�
   assert.equal(by('/trend?data')?.data, true);
   assert.deepEqual(by('/trend?data&kr')?.click, ['한국', '주식']);
   assert.ok(by('/trend?data&kr').text.includes('전체 2,884개 중 거래대금(최근 20거래일 평균) 상위 300개'));
-  for (const p of ['/stock/TEST01?data', '/stock/TEST02?data', '/indicator/spx?data']) assert.equal(by(p)?.data, true, p);
-  assert.ok(by('/stock/TEST01?data').text !== by('/stock/TEST02?data').text);
+  for (const p of ['/stock/TEST01?data', '/stock/TEST02?data', '/stock/TEST04?data', '/stock/TEST05?data', '/indicator/spx?data']) assert.equal(by(p)?.data, true, p);
+  assert.equal(new Set(['TEST01', 'TEST02', 'TEST04', 'TEST05'].map((c) => by(`/stock/${c}?data`).text)).size, 4);   // 글 있음·이유 없음·작성 전·밀림이 서로 다른 글자
 });
 
 test("CI가 부르는 npm run screens가 화면 테스트를 실행한다", () => {

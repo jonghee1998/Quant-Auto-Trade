@@ -85,7 +85,8 @@ test('화면 원문: 네 화면이 멈춤 안내를 쓴다', () => {
 
   const stock = read('app/stock/[code]/page.tsx');
   assert.ok(!stock.includes('오늘은 AI 해석이 없어요'));
-  assert.equal(stock.split('\n').filter((l) => l.includes('AI 해석이 없어요. 트렌드 TOP 15')).length, 1);
+  assert.ok(!stock.includes('트렌드 TOP 15 중 이유를 찾은 종목만')); // 옛 말(지금은 전 종목에 씀)
+  assert.ok(stock.includes('noteGap(') && stock.includes('Date.now()') && stock.includes('AI 해석을 불러오지 못함'));
   assert.ok(home.includes('briefWords(d.asOf, nowMs)'));
   assert.ok(ind.includes('written, nowMs'));
   assert.ok(ind.includes('sourceLine(id, q?.source)'));
