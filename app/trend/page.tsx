@@ -16,7 +16,7 @@ export default async function Trend({ searchParams }: { searchParams: Promise<{ 
   const query = q.trim().toLowerCase().slice(0, 40);
   const found = query ? d.universe.filter((u) => u.name.toLowerCase().includes(query) || u.code.toLowerCase().includes(query)).slice(0, 20) : [];
   const foundQ = findQuotes(d.quotes, query); // 시장 지표도 찾는다
-  const state = briefState(d.asOf, Date.now());
+  const state = briefState(d.asOf, d.gap, Date.now());
   return (
     <main className="page">
       <div className="head"><h1>시장</h1><div className="headr"><Link href="/data" className="sub">{d.asOf} 기준</Link><AccountLink /></div></div>

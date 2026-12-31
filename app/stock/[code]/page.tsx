@@ -22,7 +22,7 @@ export default async function Stock({ params, searchParams }: { params: Promise<
   const earlyNote = m ? getNote(`${m}:${code}`) : null; // 글도 시장을 알면 요약과 동시에 읽는다
   const d = await getMarket();
   const item = d.universe.find((i) => i.code === code && (!m || i.market === m)) ?? d.universe.find((i) => i.code === code);
-  const state = briefState(d.asOf, Date.now());
+  const state = briefState(d.asOf, d.gap, Date.now());
   const noteRead = !item ? null : earlyNote && item.market === m ? await earlyNote : await getNote(`${item.market}:${item.code}`);
   const why = noteRead?.note ?? undefined;     // 종목 설명 표의 글(없거나 못 읽으면 '글 없음')
   const [whyFirst, ...whyRest] = sentences(why?.text);

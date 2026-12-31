@@ -30,6 +30,12 @@ test('서버 오류 화면·가로 넘침 판정', () => {
   assert.equal(overflowed({ scrollWidth: 392, clientWidth: 390 }), true);
 });
 
+test('하루 늦은 장면(/?late)이 늦음 안내 글자를 찾는다', () => {
+  const r = ROUTES.find((x) => x.path === '/?late');
+  assert.ok(r && r.data === 'late' && r.text === '미국 시세 늦음');
+  assert.ok(!ROUTES.some((x) => x.path === '/?stopped'));
+});
+
 test("CI가 부르는 npm run screens가 화면 테스트를 실행한다", () => {
   // 재발 방지: CI(ci.yml screens 잡)는 `npm run screens`를 부른다. 스크립트가 빠지면 잡이 "Missing script"로 실패했다(#468 첫 CI).
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
