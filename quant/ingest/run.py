@@ -161,14 +161,18 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
     return jobs
 
 
+SLOW_SOURCES = ("opendart", "sec")  # 오늘 받았으면 뒤로 미루는 재무 소스
+
+
 def order_jobs(jobs: list, done: dict[Key, str], gap_keys: set[Key]) -> list:
-    """① 매일 몫 중 오늘 못 받은 것(data.go.kr stock:·etf:는 success여도) ② 빈 날 채우기 ③ 오늘 success·partial인 매일 몫.
+    """① 앞 묶음: 시세·지표·뉴스는 오늘 받았어도 매번(1~2분이라 아낄 시간이 없다), 재무는 오늘 못 받은 것
+    ② 한국 빈 날 채우기 ③ 오늘 success·partial인 재무(opendart·sec: 하루에 새 값이 거의 없고 오래 걸린다).
     묶음 안은 plan 순서(안정 정렬)."""
     def group(j) -> int:
         key = j[:2]
         if key in gap_keys:
             return 1
-        if done.get(key) in ("success", "partial") and not (j[0] == "data.go.kr" and j[1].startswith(("stock:", "etf:"))):
+        if j[0] in SLOW_SOURCES and done.get(key) in ("success", "partial"):
             return 2
         return 0
     return sorted(jobs, key=group)
@@ -202,7 +206,7 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
         reconnect: Callable[[], object] | None = None, now: datetime | None = None) -> dict:
     """budget_s: 이 시간을 넘기면 남은 작업은 시작하지 않고 '시간 부족'으로 남긴다.
     (Actions 제한 시간에 걸려 로그·요약 없이 통째로 취소되는 일을 막는다)
-    DB가 있으면 오늘 아직 못 받은 작업부터 돌고, 매일 몫을 시작하지 못한 소스를 ingest_runs에 실패로 적는다.
+    DB가 있으면 시세·지표·뉴스는 매번 먼저, 재무는 오늘 못 받은 것부터 돌고, 매일 몫을 시작하지 못한 소스를 ingest_runs에 실패로 적는다.
     reconnect: 새 DB 연결을 여는 함수. 오래 걸리는 수집 동안 DB(Neon)가 잠들어 연결이 끊기면
     다시 연결해 그 작업의 저장부터 이어 간다(전에는 실행 전체가 실패했다).
     now: 실행 시작 시각(시간대 필수, 기본은 지금). KST 자정을 넘겨 끝나도 시간 부족은 시작한 날에 적는다."""
@@ -283,7 +287,7 @@ def run(env: dict, fetch: Fetch, conn=None, today: date | None = None, days: int
     done: dict[Key, str] = {}
     if track:  # 위 조회들은 db()를 거치지 않고 conn을 그대로 쓰므로, 다시 연결할 수 있는 이 읽기는 반드시 그 뒤에 둔다
         done = db(lambda c: store.runs_today(c, at))
-        jobs = order_jobs(jobs, done, gap_keys)  # 안정 정렬: 오늘 못 받은 매일 몫 → 빈 날 채우기 → 오늘 받은 매일 몫
+        jobs = order_jobs(jobs, done, gap_keys)  # 안정 정렬: 앞 묶음(시세·지표·뉴스 + 못 받은 재무) → 빈 날 채우기 → 오늘 받은 재무
     tried: set[Key] = set()
     skipped: set[Key] = set()
     kr_saved = False  # 이번 실행에서 한국 전 종목 일별 시세가 1줄 이상 저장됐는지
