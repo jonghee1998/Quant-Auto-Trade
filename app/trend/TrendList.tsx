@@ -47,7 +47,7 @@ export default function TrendList({ universe: UNIVERSE, bench: BENCH, coverage =
       </div>
       {cov && (
         <div className="sub" style={{ margin: '4px 16px 0', lineHeight: 1.5 }}>
-          {cov.total ? `전체 ${cov.total.toLocaleString()}종목 중 ${cov.note ?? ''} ${cov.shown}종목을 비교` : `${cov.note ?? ''} ${cov.shown}개를 비교`}
+          {cov.total ? `전체 ${cov.total.toLocaleString()}개 중 ${cov.note ?? ''} ${cov.shown}개` : `${cov.note ?? ''} ${cov.shown}개`}
         </div>
       )}
       <section className="card" style={{ paddingTop: 0, paddingBottom: 0 }}>

@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Back, Connecting, StaleNote, TermsLink } from '../../../components/ui';
-import { briefState, quoteWords, staleNote, withDay } from '../../../lib/briefAge';
+import { briefState, noWhyText, quoteWords, staleNote, withDay } from '../../../lib/briefAge';
 import { sourceLine } from '../../../lib/sourceLine';
 import EventFlow from '../../../components/EventFlow';
 import Star from '../../../components/Star';
@@ -94,7 +94,7 @@ export default async function Indicator({ params }: { params: Promise<{ id: stri
                 <p className="lead" style={{ fontSize: 18 }}>{whyFirst}</p>
                 {whyRest.length > 0 && <div className="read" style={{ marginTop: 8 }}><ul>{whyRest.map((x) => <li key={x}>{x}</li>)}</ul></div>}
               </>
-            ) : <p className="lead" style={{ fontSize: 18 }}>근거를 찾지 못했습니다.</p>}
+            ) : <p className="lead" style={{ fontSize: 18 }}>{noWhyText(q.date, written)}</p>}
           </section>
           {why && (
             <section className="card">

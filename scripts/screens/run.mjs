@@ -45,7 +45,7 @@ for (const r of ROUTES) {
   try { res = await fetch(urlOf(r)); html = await res.text(); } catch (e) { problems.push(`${r.path}: 열리지 않음 (${e.name})`); continue; }
   if (res.status !== 200) problems.push(`${r.path}: 응답 ${res.status}`);
   else if (serverErrorIn(html)) problems.push(`${r.path}: 서버 오류 화면`);
-  else if (!html.includes(r.text)) problems.push(`${r.path}: '${r.text}' 글자가 없음`);
+  else if (!r.click && !html.includes(r.text)) problems.push(`${r.path}: '${r.text}' 글자가 없음`);
   else console.log(`✓ ${r.path} (${html.length}자)`);
 }
 
@@ -75,6 +75,7 @@ if (!haveBrowser) {
     page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
     try {
       await page.goto(urlOf(r), { waitUntil: 'networkidle', timeout: 30_000 });
+      for (const name of r.click ?? []) await page.getByRole('button', { name, exact: true }).click();
       await page.getByText(r.text, { exact: false }).first().waitFor({ state: 'visible', timeout: 15_000 });
       const size = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
       if (overflowed(size)) problems.push(`${r.path}${tag}: ${w}폭에서 가로 넘침 (${size.scrollWidth}>${size.clientWidth})`);

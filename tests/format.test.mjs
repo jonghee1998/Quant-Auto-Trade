@@ -85,7 +85,8 @@ test('화면 원문: 새 판단 함수를 쓰고 옛 식이 없다', async () =>
   const fs = await import('node:fs');
   const r = (p) => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
   const stock = r('app/stock/[code]/page.tsx'), ind = r('app/indicator/[id]/page.tsx'), home = r('app/page.tsx');
-  for (const s of [stock, ind]) { assert.ok(!s.includes('?? 0) >= 0 ?')); assert.ok(s.includes('whyTitle(')); }
+  for (const s of [stock, ind]) assert.ok(!s.includes('?? 0) >= 0 ?'));
+  assert.ok(ind.includes('whyTitle(') && !stock.includes('whyTitle(')); // 종목 글 제목은 오르내림으로 가르지 않는다
   assert.ok(stock.includes('asOfText(det?.asOf, det?.date)'));
   assert.ok(home.includes('isWarnLevel(') && !home.includes('(q.value ?? 0) >= 20'));
 });
