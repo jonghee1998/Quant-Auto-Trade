@@ -84,6 +84,7 @@ def only_testadj(monkeypatch):
     monkeypatch.setattr(U, "US_HISTORY", [])  # days >= 365이면 plan()이 넣는 실제 펀드 코드
     monkeypatch.setattr(U, "US_ETFS", [CODE])
     monkeypatch.setattr(U, "US_STOCKS", [])
+    monkeypatch.setattr(U, "LEDGER_ONLY", [])
 
 
 def _collect(conn, fetch, day, days=5):

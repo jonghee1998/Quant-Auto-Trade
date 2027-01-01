@@ -359,6 +359,7 @@ def test_suspect_query_losing_connection_reconnects_before_next_queries(h, monke
     monkeypatch.setattr(store, "kr_top_stocks", query("kr_top", []))
     monkeypatch.setattr(store, "us_last_dates", query("us_last", {}))
     monkeypatch.setattr(R.U, "US_ETFS", [])
+    monkeypatch.setattr(R.U, "LEDGER_ONLY", [])
     monkeypatch.setattr(R.U, "US_STOCKS", [])
     s, out = go(h, env={**ENV, "OPENDART_KEY": "FAKE", "TIINGO_TOKEN": "FAKE"}, sources={"data.go.kr", "opendart", "tiingo"},
                 reconnect=lambda: Conn(h.table, "c2"))
