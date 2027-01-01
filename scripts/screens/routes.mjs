@@ -8,7 +8,7 @@ export const ROUTES = [
   { path: '/?late', page: 'app/page.tsx', text: '미국 시세 늦음', data: 'late' }, // 기준일과 두 나라 시세가 12-23인 때: 24일 값이 25일에 들어올 날을 넘김
   { path: '/trend', page: 'app/trend/page.tsx', text: '시장' },
   { path: '/trend?data', page: 'app/trend/page.tsx', text: '업종 대표·반도체·금·장기 국채 ETF 14개', data: true }, // 미국 업종·ETF 목록의 기준 한 줄
-  { path: '/trend?data&kr', page: 'app/trend/page.tsx', text: '전체 2,884개 중 거래대금(최근 20거래일 평균) 상위 300개', data: true, click: ['한국', '주식'] }, // 한국 → 주식을 누른 뒤
+  { path: '/trend?data&kr', page: 'app/trend/page.tsx', text: '전체 2,884개 중 거래대금(최근 20거래일 평균) 상위 300개', data: true, click: ['한국', '주식'], watch: ['KR:TEST90', 'KR:TEST91', 'Q:copper'] }, // 한국 → 주식을 누른 뒤
   { path: '/lab', page: 'app/lab/page.tsx', text: '트랙별 현황' },
   { path: '/lab/archive', page: 'app/lab/archive/page.tsx', text: '지난 실험 보관함' },
   { path: '/invest', page: 'app/invest/page.tsx', text: '투자' },
@@ -35,6 +35,11 @@ export const ROUTES = [
 /** 서버가 오류 화면을 냈는지(본문 글자로). Next 404 틀은 RSC 데이터에 늘 들어 있어 보지 않는다. */
 export function serverErrorIn(html) {
   return /Application error: a (server|client)-side exception|Internal Server Error/.test(String(html ?? ''));
+}
+
+/** 수익률 칸(.ret) 하나가 깨졌나: 글이 두 줄 이상이거나 칸 밖으로 넘치면 문제. */
+export function retBroken({ lines, scrollWidth, clientWidth }) {
+  return lines > 1 || scrollWidth > clientWidth + 1;
 }
 
 /** 가로 넘침: 문서 폭이 화면 폭보다 1px 넘게 크면 문제. */

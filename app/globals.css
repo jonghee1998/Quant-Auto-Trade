@@ -38,6 +38,7 @@ p { margin:0; }
 .tag.up { background:#FDECEA; color:#8C2017; } .tag.down { background:#E8F0FB; color:#1B4C99; } .tag.warn { background:var(--warn-bg); color:var(--warn); } .tag.ok { background:#E3F3E9; color:#17633A; }
 .up { color:var(--up); } .down { color:var(--down); } .flat { color:var(--sub); }
 .b { font-weight:600; }
+.ret { flex:none; width:70px; text-align:right; white-space:nowrap; } /* 수익률 칸: 네 자리 '+1234.5%'까지 한 줄. 줄마다 너비가 같아야 막대·세로선이 맞는다 */
 .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 .cmp { display:grid; grid-template-columns:96px repeat(2,minmax(0,1fr)); gap:6px 8px; font-size:13px; }
 .bar { flex:1; height:8px; background:var(--line); border-radius:4px; position:relative; }

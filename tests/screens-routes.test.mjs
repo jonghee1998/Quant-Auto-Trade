@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROUTES, serverErrorIn, overflowed } from '../scripts/screens/routes.mjs';
+import { ROUTES, serverErrorIn, overflowed, retBroken } from '../scripts/screens/routes.mjs';
 
 function pages(dir) {
   const out = [];
@@ -49,4 +49,11 @@ test("CI가 부르는 npm run screens가 화면 테스트를 실행한다", () =
   // 재발 방지: CI(ci.yml screens 잡)는 `npm run screens`를 부른다. 스크립트가 빠지면 잡이 "Missing script"로 실패했다(#468 첫 CI).
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.match(pkg.scripts?.screens ?? "", /scripts\/screens\/run\.mjs/);
+});
+
+test('수익률 칸: 두 줄이거나 넘치면 문제, 한 줄이면 통과', () => {
+  assert.equal(retBroken({ lines: 2, scrollWidth: 58, clientWidth: 58 }), true); // '+408.7' / '%'
+  assert.equal(retBroken({ lines: 1, scrollWidth: 80, clientWidth: 70 }), true);
+  assert.equal(retBroken({ lines: 1, scrollWidth: 67, clientWidth: 70 }), false);
+  assert.ok(ROUTES.find((x) => x.path === '/trend?data&kr').watch.includes('Q:copper'));
 });
