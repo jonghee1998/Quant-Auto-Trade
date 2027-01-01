@@ -14,6 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from quant.ingest.universe import LEDGER_ONLY
 from quant.lab.track import rules as R
 
 _PX_SQL = """select i.code, p.date, p.close * p.adj_factor from prices_daily p join instruments i on i.id = p.instrument_id
@@ -179,11 +180,13 @@ def load(conn, store, ff_names, etf_tickers):
         s = None
         g = df[df["code"] == t]
         g = _cut(g.assign(date=pd.to_datetime(g["date"])))
-        if len(g):
+        if len(g) and t not in LEDGER_ONLY:                   # 장부 전용(SCHD)은 DB가 2024-07부터뿐이라 긴 R2 이력을 먼저 쓴다
             s = _align(_etf_returns(g))
         if s is None or not _usable(s):                       # DB에 없거나 쓸 수 있는 수익이 없으면 R2 가격 파일(같은 fail-closed)
             g2 = _r2_etf_group(store, t)
             s = _align(_etf_returns(_cut(g2))) if g2 is not None and len(_cut(g2)) else None
+        if (s is None or not _usable(s)) and len(g) and t in LEDGER_ONLY:  # 장부 전용인데 R2가 없으면 DB 값
+            s = _align(_etf_returns(g))
         if s is None or not _usable(s):
             missing.append(t)
         else:

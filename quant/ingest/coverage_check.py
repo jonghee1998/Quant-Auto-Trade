@@ -3,7 +3,7 @@
 매일 수집 대상 종목(미국 US_ETFS·US_STOCKS, 한국 KR_INDEXES)마다 prices_daily의 마지막 날짜를 건수·날짜로만
 읽어, 행이 없거나 같은 시장 대상 중 가장 최근 날짜보다 평일 STALE_WEEKDAYS(3)일 넘게 뒤처진 종목을 센다.
 
-(1) 대상: TARGETS(US는 US_ETFS + US_STOCKS 중복 제거·순서 유지, KR은 KR_INDEXES 키). US_HISTORY는 긴 백필
+(1) 대상: TARGETS(US는 US_ETFS + US_STOCKS + LEDGER_ONLY 중복 제거·순서 유지, KR은 KR_INDEXES 키). US_HISTORY는 긴 백필
     (days >= 365) 때만 받으므로(quant/ingest/run.py plan) 대상에서 뺀다.
 (2) 유효일: today(그 시장 현지 오늘) 이하·주말 아님·확인된 휴장일 아님. 날짜 개수 제한 없이 본다 — 확인된
     휴장일(confirmed_holidays)은 SQL 안에서 먼저 빼므로 휴장일 행이 몇 개 쌓여도 그 앞 유효일이 잘리지 않는다.
@@ -36,7 +36,7 @@ MAX_DAYS = 89
 LIST_LIMIT = 10
 
 TARGETS: dict[str, tuple[str, ...]] = {
-    "US": tuple(dict.fromkeys(U.US_ETFS + U.US_STOCKS)),
+    "US": tuple(dict.fromkeys(U.US_ETFS + U.US_STOCKS + U.LEDGER_ONLY)),
     "KR": tuple(S.KR_INDEXES),
 }
 

@@ -236,7 +236,7 @@ def test_evening_run_after_early_morning_run_gets_us_prices_first(h):
     ks = keys(env, {"tiingo", "fred", "ecb", "westmetall", "google_news", "opendart"}, kr_top=OD_TOP)
     od = [k for k in ks if k[0] == "opendart"]
     us = [k for k in ks if k[0] == "tiingo"]
-    assert len(us) == len(U.US_ETFS) + len(U.US_STOCKS) and len(od) > 14
+    assert len(us) == len(U.US_ETFS) + len(U.US_STOCKS) + len(U.LEDGER_ONLY) and len(od) > 14
     h.done = {k: "success" for k in ks if k[0] != "opendart"} | {k: "success" for k in od[:13]}
 
     def cost(k):

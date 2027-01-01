@@ -54,8 +54,8 @@ def session_after(d: date, market="US") -> date:
 # 대상·재사용
 
 def test_default_targets_match_constants():
-    assert cc.TARGETS["US"] == tuple(dict.fromkeys(U.US_ETFS + U.US_STOCKS))
-    assert set(cc.TARGETS["US"]) == set(U.US_ETFS + U.US_STOCKS)
+    assert cc.TARGETS["US"] == tuple(dict.fromkeys(U.US_ETFS + U.US_STOCKS + U.LEDGER_ONLY))
+    assert set(cc.TARGETS["US"]) == set(U.US_ETFS + U.US_STOCKS + U.LEDGER_ONLY)
     assert len(cc.TARGETS["US"]) == len(set(cc.TARGETS["US"]))
     assert not set(U.US_HISTORY) & set(cc.TARGETS["US"])
     assert cc.TARGETS["KR"] == tuple(S.KR_INDEXES)

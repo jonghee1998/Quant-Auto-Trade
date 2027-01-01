@@ -199,6 +199,7 @@ def test_us_last_dates_reads_us_max_date_in_one_query():
 @pytest.fixture
 def two_tickers(monkeypatch):
     monkeypatch.setattr(U, "US_HISTORY", [])
+    monkeypatch.setattr(U, "LEDGER_ONLY", [])
     monkeypatch.setattr(U, "US_ETFS", ["TEST01"])
     monkeypatch.setattr(U, "US_STOCKS", ["TEST02"])
 
@@ -230,11 +231,11 @@ def test_plan_start_after_long_gap_and_long_backfill(two_tickers):
 def test_plan_one_strict_request_per_ticker(monkeypatch):
     calls = []
     monkeypatch.setattr(S, "tiingo_daily", lambda f, t, *a, **k: calls.append((t, k)) or [])
-    last = {t: date(2030, 6, 19) for t in U.US_ETFS + U.US_STOCKS}
+    last = {t: date(2030, 6, 19) for t in U.US_ETFS + U.US_STOCKS + U.LEDGER_ONLY}
     jobs = [j for j in R.plan(ENV, TODAY, 5, us_last=last) if j[0] == "tiingo"]
     for j in jobs:
         j[2](None)
-    assert [t for t, _ in calls] == U.US_ETFS + U.US_STOCKS and len(calls) <= 50
+    assert [t for t, _ in calls] == U.US_ETFS + U.US_STOCKS + U.LEDGER_ONLY and len(calls) <= 50
     assert all(k == {"strict_adj": True} for _, k in calls)
 
 
@@ -499,3 +500,29 @@ def test_run_reconnect_retry_counts_dropped_rows_once(wired, monkeypatch):
                   reconnect=lambda: RunConn(log, "c2"))
     assert s["failed"] == 0 and out[-1].endswith(", 휴장일 버림 2줄(2026-12-25)")  # 두 종목 × 1줄, 재시도로 늘지 않음
     assert [x[1:3] for x in log if x[0] == "finish"] == [("partial", 2)] * 2
+
+
+# ---------------------------------------------------------------- 장부 전용(SCHD)
+def test_ledger_only_schd_not_in_screen_lists():
+    from quant import snapshot
+    assert U.LEDGER_ONLY == ["SCHD"]
+    for grp in snapshot.US_GROUPS:
+        assert "SCHD" not in grp
+    assert "SCHD" not in U.US_ETFS + U.US_STOCKS
+
+
+def test_ledger_only_schd_first_fetch_starts_at_ledger_read_from(monkeypatch):
+    from quant.forecast import ledger21
+    assert U.LEDGER_FROM == str(ledger21.READ_FROM.date())
+    monkeypatch.setattr(U, "US_HISTORY", [])
+    monkeypatch.setattr(U, "US_ETFS", ["TEST01"])
+    monkeypatch.setattr(U, "US_STOCKS", [])
+    assert _starts(None) == [("TEST01", "2030-06-15", "2030-06-20"), ("SCHD", "2024-07-01", "2030-06-20")]
+
+
+def test_ledger_only_schd_after_first_fetch_follows_same_path_as_others(monkeypatch):
+    monkeypatch.setattr(U, "US_HISTORY", [])
+    monkeypatch.setattr(U, "US_ETFS", ["TEST01"])
+    monkeypatch.setattr(U, "US_STOCKS", [])
+    got = _starts({"TEST01": date(2030, 6, 19), "SCHD": date(2030, 6, 19)})
+    assert got == [("TEST01", "2030-04-20", "2030-06-20"), ("SCHD", "2030-04-20", "2030-06-20")]

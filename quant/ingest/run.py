@@ -96,8 +96,10 @@ def plan(env: dict, today: date, days: int, kr_have: set[tuple[str, str]] | None
     if env.get("TIINGO_TOKEN"):
         # Tiingo 무료 한도는 시간당 50건인데 대상이 그보다 많다 → 긴 과거용 펀드(실험실 관문 전용)는 긴 백필(days ≥ 365) 때만, 맨 먼저 받는다
         hist = U.US_HISTORY if days >= 365 else []
-        for t in hist + U.US_ETFS + U.US_STOCKS:  # 주식도 시세가 있어야 트렌드의 '주식'이 채워진다
+        for t in hist + U.US_ETFS + U.US_STOCKS + U.LEDGER_ONLY:  # 주식도 시세가 있어야 트렌드의 '주식'이 채워진다
             begin = min(start, us_last[t] - timedelta(days=ADJ_OVERLAP_DAYS)) if t in us_last else start
+            if t in U.LEDGER_ONLY and t not in us_last:  # 장부 전용을 처음 받을 때는 장부 시작 날부터(그 뒤는 다른 종목과 같은 길)
+                begin = min(begin, date.fromisoformat(U.LEDGER_FROM))
             jobs.append(("tiingo", t, lambda f, t=t, begin=begin: S.tiingo_daily(
                 f, t, begin, today, env["TIINGO_TOKEN"], strict_adj=True), "prices"))
     if env.get("FRED_API_KEY"):
