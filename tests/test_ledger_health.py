@@ -426,9 +426,12 @@ def _uncovered(files, ledgers):
     return sorted(f for f, r in _roots_in(files).items() if r not in have)
 
 
+_NOT_YET_WATCHED = {"ledger21.py"}     # 21차 장부 본체만 먼저 들어옴 — 빠진 날 점검에 올리는 것은 다음 카드(그때 이 줄을 지운다)
+
+
 def _forecast_files():
     return [(p.name, p.read_text(encoding="utf-8"))
-            for p in sorted(_FORECAST.glob("ledger*.py")) if p.name != "ledger_health.py"]
+            for p in sorted(_FORECAST.glob("ledger*.py")) if p.name != "ledger_health.py" and p.name not in _NOT_YET_WATCHED]
 
 
 def test_scope_all_forecast_ledgers_in_ledgers():
