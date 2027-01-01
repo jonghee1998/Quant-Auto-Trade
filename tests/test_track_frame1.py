@@ -244,6 +244,15 @@ def test_etf_r2_read_failure_is_missing():
         assert "R2ETF" in meta["missing"] and "R2ETF" not in rets.columns
 
 
+def test_ledger_only_schd_r2_unreadable_is_missing_not_short_db():
+    px = TV.PX + [("SCHD", d.date(), 30.0 + i) for i, d in enumerate(TV.DAYS)]          # DB에는 짧은 SCHD 값이 있다
+    key = "us/etf_shares/px/SCHD.parquet"
+    rets, _, _, meta = TV.load(TV.FakeStore(TV.GOOD), TV.FakeDb(TV.FX, px), etf=["SCHD"])   # R2 파일 없음
+    assert "SCHD" in meta["missing"] and "SCHD" not in rets.columns
+    rets, _, _, meta = TV.load(TV.FakeStore({**TV.GOOD, key: R2_PX}), TV.FakeDb(TV.FX, px), etf=["SCHD"])
+    assert "SCHD" not in meta["missing"] and rets["SCHD"].iloc[1] == pytest.approx(21.0 / 20.0 - 1)   # R2 값 그대로
+
+
 def test_etf_r2_rows_after_last_are_cut():
     late = pd.DataFrame({"date": [D("2025-07-01"), D("2025-07-02")], "close": 1.0, "adj_close": [10.0, 11.0]})
     rets, _, _, meta = TV.load(TV.FakeStore({**TV.GOOD, R2_KEY: late}), TV.FakeDb(TV.FX, TV.PX), etf=["R2ETF"])
