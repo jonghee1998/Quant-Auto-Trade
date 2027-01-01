@@ -339,7 +339,7 @@ def test_main_cand_pending_decision_fails_until_decided(monkeypatch, capsys):
     assert code == 0 and last == "2027-01-08" and "결정 미룸" not in out
 
 
-LEDGER_STEPS = ["ledger10", "ledger_cand", "ledger16", "ledger18"]
+LEDGER_STEPS = ["ledger10", "ledger_cand", "ledger16", "ledger18", "ledger21"]
 
 
 def test_workflow_copy_runs_every_ledger():
