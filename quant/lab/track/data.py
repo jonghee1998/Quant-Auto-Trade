@@ -5,6 +5,7 @@
   줄 하나뿐, 날짜가 모두 달력 밖). 시장 파일은 달력에 SPX 모름이 하루라도 있으면 missing(장부가 거부하는 자료).
   NaN을 0 수익으로 채우거나 열을 조용히 지우지 않는다. 부르는 쪽은 meta['missing']이 비어 있지 않으면 '자료 대기'로 처리한다.
 - ETF 가격은 DB prices_daily를 먼저 읽고, 없거나 쓸 수 있는 수익이 없으면 R2 us/etf_shares/px/<티커>.parquet(adj_close)를 읽는다(같은 fail-closed).
+- 장부 전용 SCHD는 R2 긴 이력(2011-10~)을 먼저 읽고, 못 읽으면 DB의 짧은 값(2024-07~)으로 대신하지 않고 없는 자료(missing)로 둔다.
 - 2025-07-01 뒤 줄은 읽자마자 버린다(rules.LAST, round21.load_raw와 같은 방식).
 - 인터넷·DB 없는 테스트를 위해 store(get_frame·get_json)·conn(cursor)을 주입받는다.
 - 열 이름: 시장 파일(rules.MKT_FILE)은 'SPX'(= Mkt-RF + RF, 총수익), 그 밖의 켄 프렌치 파일은 '<파일>/<계열>', ETF는 티커.
@@ -185,8 +186,6 @@ def load(conn, store, ff_names, etf_tickers):
         if s is None or not _usable(s):                       # DB에 없거나 쓸 수 있는 수익이 없으면 R2 가격 파일(같은 fail-closed)
             g2 = _r2_etf_group(store, t)
             s = _align(_etf_returns(_cut(g2))) if g2 is not None and len(_cut(g2)) else None
-        if (s is None or not _usable(s)) and len(g) and t in LEDGER_ONLY:  # 장부 전용인데 R2가 없으면 DB 값
-            s = _align(_etf_returns(g))
         if s is None or not _usable(s):
             missing.append(t)
         else:
