@@ -1,13 +1,15 @@
 import pandas as pd
 import pytest
 
-from quant.forecast import ledger10, ledger16, ledger18, ledger_cand
+from quant.forecast import ledger10, ledger16, ledger18, ledger21, ledger_cand
 from quant.forecast import ledger_health as H
 
 HOL = {pd.Timestamp("2027-01-20"), pd.Timestamp("2027-02-10")}  # 가짜 휴장일
 CAL = pd.DatetimeIndex([d for d in pd.bdate_range("2027-01-04", "2027-02-26") if d not in HOL])
 START = pd.Timestamp("2027-01-04")
 TODAY = pd.Timestamp("2027-02-26")
+# 가짜 미국 달력: 한국 휴장 1-20·2-10은 미국 거래일, 미국 휴장 2-15는 한국 거래일
+US_CAL = pd.DatetimeIndex([d for d in pd.bdate_range("2027-01-04", "2027-02-26") if d != pd.Timestamp("2027-02-15")])
 
 
 def s(ds):
@@ -113,7 +115,7 @@ def test_summarize_limits_dates():
 
 
 def test_ledgers_match_modules():
-    mods = {"r10": ledger10, "cand": ledger_cand, "r16": ledger16, "r18": ledger18}
+    mods = {"r10": ledger10, "cand": ledger_cand, "r16": ledger16, "r18": ledger18, "r21": ledger21}
     for k, m in mods.items():
         assert H.LEDGERS[k][:3] == (m.ROOT, m.START, m.MAX_CATCHUP)
     assert set(H.LEDGERS) == set(mods) and all(H.LEDGERS[k][3] == "head" for k in mods)
@@ -137,7 +139,7 @@ class St:
 def full_store(drop_last=0, only=None):
     j = {}
     for name, (root, start, _c, _m) in H.LEDGERS.items():
-        days = s(CAL)
+        days = s(US_CAL if name in H.US_LEDGERS else CAL)
         if name == only and drop_last:
             days = days[:len(days) - drop_last]
         j[f"{root}/index.json"] = {"version": "v1", "start": "2027-01-04", "days": days}
@@ -146,9 +148,9 @@ def full_store(drop_last=0, only=None):
     return j
 
 
-def go(store, cal=CAL):
+def go(store, cal=CAL, us_cal=US_CAL):
     out = []
-    code = H.run(store, TODAY, cal=cal, log=out.append)
+    code = H.run(store, TODAY, cal=cal, log=out.append, us_cal=us_cal)
     return code, out
 
 
@@ -159,8 +161,8 @@ def patch_starts(monkeypatch):
 def test_run_all_ok(monkeypatch):
     patch_starts(monkeypatch)
     code, out = go(St(full_store()))
-    assert code == 0 and len(out) == 5
-    assert all(" ok " in ln for ln in out[:4]) and out[-1].startswith("kr not_started")
+    assert code == 0 and len(out) == 6
+    assert all(" ok " in ln for ln in out[:5]) and out[-1].startswith("kr not_started")
 
 
 def test_run_lost(monkeypatch):
@@ -236,7 +238,7 @@ def kr_store(start="2027-01", data=("2027-01", "2027-02", "2027-03", "2027-04"),
 def kr_go(j, monkeypatch):
     patch_starts(monkeypatch)
     code, out = go(St(j))
-    return code, out[4:], out
+    return code, out[5:], out
 
 
 def test_monthly_not_started_variants(monkeypatch):
@@ -381,7 +383,7 @@ def test_monthly_exception_hidden(monkeypatch):
     code, out = go(KBad(full_store()))
     text = "\n".join(out)
     assert code == 1 and "SECRET-TEXT" not in text and "kr 점검 실패 (RuntimeError)" in text
-    assert len(out) == 5 and all(" ok " in ln for ln in out[:4])
+    assert len(out) == 6 and all(" ok " in ln for ln in out[:5])
 
 
 def test_monthly_calendar_failure_still_prints_kr(monkeypatch):
@@ -426,12 +428,11 @@ def _uncovered(files, ledgers):
     return sorted(f for f, r in _roots_in(files).items() if r not in have)
 
 
-_NOT_YET_WATCHED = {"ledger21.py"}     # 21차 장부 본체만 먼저 들어옴 — 빠진 날 점검에 올리는 것은 다음 카드(그때 이 줄을 지운다)
 
 
 def _forecast_files():
     return [(p.name, p.read_text(encoding="utf-8"))
-            for p in sorted(_FORECAST.glob("ledger*.py")) if p.name != "ledger_health.py" and p.name not in _NOT_YET_WATCHED]
+            for p in sorted(_FORECAST.glob("ledger*.py")) if p.name != "ledger_health.py"]
 
 
 def test_scope_all_forecast_ledgers_in_ledgers():
@@ -454,3 +455,32 @@ def test_scope_kr_root_matches_prefix():
     src = (_FORECAST.parent / "kr" / "ledger.py").read_text(encoding="utf-8")
     assert re.search(r'^ROOT\s*=\s*f"kr/ledger/\{RULES_VERSION\}"', src, re.M)
     assert H.KR_ROOT == "kr/ledger/v1"
+
+
+# ---- r21: 미국 거래일 달력 ----
+def test_r21_missing_us_session_reported_and_fails(monkeypatch):
+    patch_starts(monkeypatch)
+    j = full_store()
+    root = H.LEDGERS["r21"][0]
+    j[f"{root}/index.json"]["days"].remove("2027-01-13")
+    code, out = go(St(j))
+    line = next(ln for ln in out if ln.startswith("r21"))
+    assert code == 1 and " lost " in line and "2027-01-13" in line
+
+
+def test_r21_korea_closed_us_open_counts_missing_but_us_closed_does_not(monkeypatch):
+    patch_starts(monkeypatch)
+    j = full_store()
+    root = H.LEDGERS["r21"][0]
+    assert "2027-01-20" in j[f"{root}/index.json"]["days"] and "2027-02-15" not in j[f"{root}/index.json"]["days"]
+    code, out = go(St(j))                                              # 미국 휴장·한국 거래일 2-15가 없어도 정상
+    assert code == 0 and any(ln.startswith("r21 ok ") for ln in out)
+    j[f"{root}/index.json"]["days"].remove("2027-01-20")               # 한국 휴장이지만 미국 거래일
+    code, out = go(St(j))
+    assert code == 1 and "2027-01-20" in next(ln for ln in out if ln.startswith("r21"))
+
+
+def test_us_calendar_default_ends_yesterday():
+    cal = H.us_calendar("2027-01-04", "2027-01-08")
+    assert [d.strftime("%Y-%m-%d") for d in cal] == ["2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07"]
+    assert len(H.us_calendar("2027-01-04", "2027-01-03")) == 0

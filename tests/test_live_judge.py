@@ -34,7 +34,7 @@ GOOD = line_from(IDX, BR, 0.0006)
 
 
 def test_constants():
-    assert len(J.LIVE_LINES) == 12 == J.N_TRIALS
+    assert len(J.LIVE_LINES) == 13 == J.N_TRIALS and 'V1_VMT' in J.LIVE_LINES
     assert 'B_SPX' not in J.LIVE_LINES
 
 
@@ -155,7 +155,7 @@ def test_sequence_gate_only_in_judge_stage():
     navs = {'P2_TRNDX': BENCH, 'P3_RIDGE': GOOD, 'P4_HGB': GOOD}
     benches = {k: BENCH for k in navs}
     r = J.judge_all(navs, benches, '2029-03-01')
-    assert r['N'] == 12
+    assert r['N'] == 13
     assert r['P2_TRNDX']['상태'] == '미달'
     for k in ('P3_RIDGE', 'P4_HGB'):
         assert r[k]['상태'] == '판정 안 함(앞 단계 미통과)'
@@ -163,7 +163,7 @@ def test_sequence_gate_only_in_judge_stage():
     rep = J.judge_all(navs, benches, '2028-03-01')
     for k in ('P3_RIDGE', 'P4_HGB'):
         assert rep[k]['상태'] == '보고만' and '이긴 비율' in rep[k]
-    assert rep['N'] == 12
+    assert rep['N'] == 13
 
 
 def test_sequence_passes_through_when_p2_passes():
@@ -172,9 +172,9 @@ def test_sequence_passes_through_when_p2_passes():
     assert [r[k]['상태'] for k in J.SEQ] == ['통과', '통과', '미달']
 
 
-def test_n_always_twelve_and_unknown_name_rejected():
-    assert J.judge_all({}, {}, '2027-01-01')['N'] == 12
-    assert J.judge_all({'B1_TILT': GOOD}, {'B1_TILT': BENCH}, '2029-03-01')['N'] == 12
+def test_n_always_thirteen_and_unknown_name_rejected():
+    assert J.judge_all({}, {}, '2027-01-01')['N'] == 13
+    assert J.judge_all({'B1_TILT': GOOD}, {'B1_TILT': BENCH}, '2029-03-01')['N'] == 13
     with pytest.raises(ValueError):
         J.judge_all({'B_SPX': GOOD}, {'B_SPX': BENCH}, '2029-03-01')
 
@@ -388,13 +388,13 @@ def fake_prices(idx=LDAYS):
     for s, ln in J.L16.SLEEVE_OF.items():
         etf[s] = etf[FAKE[ln]]
     r10 = pd.DataFrame({'U': _walk(31, n), 'K': _walk(32, n), 'C': np.cumprod(np.full(n, 1.0001))}, index=idx)
-    return {'r10': r10, 'etf': etf}
+    return {'r10': r10, 'etf': etf, 'spy': pd.Series(_walk(33, n), index=idx)}
 
 
 def fake_store(idx=LDAYS):
     st = MemStore()
     ds = [str(d.date()) for d in idx]
-    for root, extra in ((J.L10.ROOT, {}), (J.LC.ROOT, {'picks': FAKE}), (J.L16.ROOT, {}), (J.L18.ROOT, {})):
+    for root, extra in ((J.L10.ROOT, {}), (J.LC.ROOT, {'picks': FAKE}), (J.L16.ROOT, {}), (J.L18.ROOT, {}), (J.L21.ROOT, {})):
         st.j[f'{root}/index.json'] = {'days': ds, **extra}
     k1 = _walk(41, len(idx))
     for i, d in enumerate(idx):
@@ -411,6 +411,7 @@ def fake_store(idx=LDAYS):
         st.j[f'{J.L16.ROOT}/{day}.json'] = {'date': day, 'lines': {
             'P2_TRNDX': {'오늘': 'U', '내일': 'U'}, 'P3_RIDGE': {'오늘': 'NDX', '내일': 'NDX'}, 'P4_HGB': {'오늘': 'QUAL', '내일': 'QUAL'}}}
         st.j[f'{J.L18.ROOT}/{day}.json'] = {'date': day, 'nav': None if i < 3 else float(k1[i])}
+        st.j[f'{J.L21.ROOT}/{day}.json'] = {'date': day, '기록': {'V1_VMT': {'nav': float(k1[i]) / 100}, 'V0_MT': {'nav': 1.0}}}
     return st
 
 
@@ -429,12 +430,12 @@ def _no_secret_in_log(lines):
 def test_record_only_stage_no_prices_no_profit(monkeypatch):
     def boom(*a, **k):
         raise AssertionError('수익 계산 경로에 들어감')
-    for f in ('build_navs', 'judge_all', 'nav_single', 'nav_8020', 'nav_tilt', 'nav_recorded', 'nav_p1_mix'):
+    for f in ('build_navs', 'judge_all', 'nav_single', 'nav_8020', 'nav_tilt', 'nav_recorded', 'nav_v1', 'nav_p1_mix'):
         monkeypatch.setattr(J, f, boom)
     st = fake_store()
     lines, log = _log()
     r = J.run(st, None, '2027-06-01', log=log)
-    assert r['단계'] == '기록만' and r['N'] == 12
+    assert r['단계'] == '기록만' and r['N'] == 13
     for ln in J.LIVE_LINES:
         x = r['줄'][ln]
         assert not (set(x) & PROFIT_KEYS)
@@ -450,7 +451,7 @@ def test_judge_stage_saves_statuses():
     st = fake_store()
     lines, log = _log()
     r = J.run(st, fake_prices(), '2029-01-15', log=log)
-    assert r['단계'] == '판정 가능' and r['N'] == 12 and r['저장'] is True
+    assert r['단계'] == '판정 가능' and r['N'] == 13 and r['저장'] is True
     path = 'ledger/judge/v1/2029-01-15.json'
     assert r['경로'] == path and path in st.j
     ok = {'통과', '미달', '탈락(기록 멈춤)', '판정 안 함(앞 단계 미통과)', '보고만'}
@@ -487,7 +488,7 @@ def test_no_r10_prices_four_lines_no_data():
     del p['r10']
     lines, log = _log()
     r = J.run(fake_store(), p, '2029-01-15', log=log)
-    assert r['N'] == 12
+    assert r['N'] == 13
     for ln in FOUR:
         assert r['줄'][ln]['상태'] == '자료 없음'
         assert r['줄'][ln]['기록 날 수'] > 0
@@ -503,7 +504,7 @@ def test_report_stage_without_prices_all_no_data():
 
 def test_empty_store_no_data_not_stopped():
     r = J.run(MemStore(), fake_prices(), '2029-01-15', log=lambda *_: None)
-    assert r['N'] == 12 and all(r['줄'][ln]['상태'] == '자료 없음' for ln in J.LIVE_LINES)
+    assert r['N'] == 13 and all(r['줄'][ln]['상태'] == '자료 없음' for ln in J.LIVE_LINES)
 
 
 def test_etf_table_has_all_pick_codes_and_sleeves():
@@ -590,3 +591,46 @@ def test_dbconn_import_only_inside_main():
     tree = ast.parse(src)
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
     assert hits(main) and hits(main) == hits(tree)
+
+
+# ---------------------------------------------------------------- 21차 V1_VMT 줄
+def test_v1_record_only_never_touches_prices():
+    class Boom(dict):
+        def __getitem__(self, k):
+            raise AssertionError('가격을 읽음')
+        get = __getitem__
+    lines, log = _log()
+    r = J.run(fake_store(), Boom(), '2027-06-01', log=log)
+    x = r['줄']['V1_VMT']
+    assert x['상태'] == '기록만' and x['첫 날'] == '2026-12-07' and x['마지막 날'] == '2027-06-01'
+    assert x['기록 날 수'] == len(pd.bdate_range('2026-12-07', '2027-06-01')) and not (set(x) & PROFIT_KEYS)
+
+
+def test_v1_no_records_is_no_data_and_n_stays():
+    st = fake_store()
+    for k in [k for k in st.j if k.startswith(J.L21.ROOT)]:
+        del st.j[k]
+    r = J.run(st, fake_prices(), '2029-01-15', log=lambda *_: None)
+    assert r['줄']['V1_VMT']['상태'] == '자료 없음' and r['줄']['V1_VMT']['기록 날 수'] == 0 and r['N'] == 13
+    assert r['줄']['C1_JAN']['상태'] != '자료 없음'
+
+
+def test_v1_judged_against_spy_with_recorded_nav_and_start_cost():
+    assert J.BENCH_SOURCE['V1_VMT'] == 'spy' and J.START_COST_REC['V1_VMT'] == 0.0015
+    recs = [{'date': d, '기록': {'V1_VMT': {'nav': n}}} for d, n in (('2027-01-04', 2.0), ('2027-01-05', 3.0), ('2027-01-06', 1.0))]
+    nav, cnt = J.nav_v1(recs)
+    assert nav.tolist() == [1.0, 1.5, 0.5] and cnt['채운 날'] == 0
+    st = fake_store()
+    p = fake_prices()
+    navs, benches, sc, _ = J.build_navs({'r21': J.read_book(st, J.L21.ROOT, '2029-01-15')}, p, FAKE)
+    assert benches['V1_VMT'].equals(p['spy'].astype(float).sort_index().ffill())
+    assert (sc['V1_VMT'] == 0.0015).all() and len(sc['V1_VMT']) >= 13
+    r = J.run(st, p, '2029-01-15', log=lambda *_: None)
+    assert r['줄']['V1_VMT']['구간 수'] >= 13 and r['줄']['V1_VMT']['N'] == 13
+
+
+def test_v1_without_spy_is_no_data():
+    p = fake_prices()
+    del p['spy']
+    r = J.run(fake_store(), p, '2029-01-15', log=lambda *_: None)
+    assert r['줄']['V1_VMT']['상태'] == '자료 없음' and r['줄']['V1_VMT']['기록 날 수'] > 0
