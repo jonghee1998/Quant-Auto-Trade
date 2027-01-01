@@ -39,11 +39,11 @@ const testJob = () => stepsOf(jobOf('checks'));
 const shardJob = () => stepsOf(jobOf('pytest'));
 const cond = (s) => (s.match(/\bif:\s*(.+)/) || [])[1]?.trim();
 
-test('전체 파이썬 테스트는 pytest 작업 6개로 나눠 돌고, 모두 tests 전체를 대상으로 병렬(-n auto)', () => {
+test('전체 파이썬 테스트는 pytest 작업 12개로 나눠 돌고, 모두 tests 전체를 대상으로 병렬(-n auto)', () => {
   const job = jobOf('pytest');
   // 갈래 목록과 PYTEST_SHARD의 나누는 수가 어긋나면 일부 테스트를 아무도 안 돈다 — 1부터 n까지 빠짐없이, 같은 n.
   const shards = JSON.parse(/shard: (\[[\d, ]+\])/.exec(job)[1]);
-  assert.ok(shards.length >= 6, '3개로 되돌리면 가장 늦은 갈래가 중간 309초(2026-12-23)');
+  assert.ok(shards.length >= 12, '6개로 되돌리면 가장 늦은 갈래가 4분 20초~5분(2027-01-01)');
   assert.deepEqual(shards, Array.from({ length: shards.length }, (_, i) => i + 1));
   assert.match(job, /fail-fast: false/, '하나가 실패해도 나머지 결과를 본다');
   const step = shardJob().find((s) => /run: python3 -m pytest/.test(s));
