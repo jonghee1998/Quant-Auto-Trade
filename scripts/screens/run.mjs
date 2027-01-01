@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { ROUTES, serverErrorIn, overflowed } from './routes.mjs';
+import { ROUTES, serverErrorIn, overflowed, retBroken } from './routes.mjs';
 
 const PORT = Number(process.env.PORT || 3100);
 const SCREENS_DIR = process.env.SCREENS_DIR || '.screens';
@@ -69,6 +69,7 @@ if (!haveBrowser) {
   const browser = await type.launch();
   for (const w of widths) for (const r of ROUTES) {
     const ctx = await browser.newContext({ viewport: { width: w, height: 844 } });
+    if (r.watch) await ctx.addInitScript((ids) => localStorage.setItem('quant.watch.v1', JSON.stringify(ids)), r.watch); // 관심 종목: 이 기기 목록에 미리 넣는다
     const page = await ctx.newPage();
     const errs = [];
     page.on('pageerror', (e) => errs.push(e.message));
@@ -79,6 +80,12 @@ if (!haveBrowser) {
       await page.getByText(r.text, { exact: false }).first().waitFor({ state: 'visible', timeout: 15_000 });
       const size = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
       if (overflowed(size)) problems.push(`${r.path}${tag}: ${w}폭에서 가로 넘침 (${size.scrollWidth}>${size.clientWidth})`);
+      if (r.watch) await page.locator('.ret').first().waitFor({ state: 'visible', timeout: 15_000 });
+      const rets = await page.evaluate(() => [...document.querySelectorAll('.ret')].map((e) => {
+        const rg = document.createRange(); rg.selectNodeContents(e);
+        return { text: e.textContent, lines: new Set([...rg.getClientRects()].map((x) => Math.round(x.top))).size, scrollWidth: e.scrollWidth, clientWidth: e.clientWidth };
+      }));
+      for (const x of rets) if (retBroken(x)) problems.push(`${r.path}${tag}-${w}: 수익률 '${x.text}'이 한 줄이 아님 (${x.lines}줄, ${x.scrollWidth}>${x.clientWidth})`);
       const name = r.path === '/' ? 'home' : r.path.slice(1).replace(/[^\w-]+/g, '-');
       await page.screenshot({ path: `${SCREENS_DIR}/${name}${tag}-${w}.png`, fullPage: true });
     } catch (e) { problems.push(`${r.path}${tag}-${w}: 브라우저에서 확인 실패 (${String(e.message).split('\n')[0].slice(0, 160)})`); }

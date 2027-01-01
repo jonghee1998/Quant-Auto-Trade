@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankItems, barSpan, findQuotes } from '../lib/trend.ts';
+import { rankItems, barSpan, findQuotes, topTitle } from '../lib/trend.ts';
 
 // 고정 가짜 값 (테스트 전용)
 const it = (code, kind, market, r) => ({ code, name: code, kind, market, r });
@@ -31,4 +31,15 @@ test('검색에서 시장 지표도 찾음', () => {
   assert.deepEqual(findQuotes(Q, 'VIX').map((x) => x.id), ['vix']);
   assert.deepEqual(findQuotes(Q, ' 코스피 ').map((x) => x.id), ['korea']);
   assert.deepEqual(findQuotes(Q, ''), []);
+});
+
+test('제목 숫자는 화면에 나온 줄 수', () => {
+  const many = (n, r = [1, 2, 3]) => Array.from({ length: n }, (_, i) => it(`FAKE${i}`, '업종', 'US', r));
+  const shown = (items) => rankItems(items, 'US', '업종', 2, true, 15).length;
+  assert.equal(topTitle('미국 업종 ETF', shown(many(14))), '미국 업종 ETF TOP 14');
+  assert.equal(topTitle('한국 주식', shown(many(300))), '한국 주식 TOP 15');
+  assert.equal(topTitle('나라별', 8), '나라별 TOP 8');
+  const mixed = [...many(12), ...many(2, [1, 2, null])]; // 14개 중 2개는 6개월 값 없음
+  assert.equal(topTitle('미국 업종 ETF', shown(mixed)), '미국 업종 ETF TOP 12');
+  assert.equal(topTitle('미국 주식', shown([])), '미국 주식');
 });

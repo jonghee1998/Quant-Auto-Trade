@@ -28,8 +28,12 @@ const stock = (code, name, kind, market, r) => ({ code, name, kind, market, r })
 const UNIVERSE = [
   stock('TEST01', '가짜종목A', '주식', 'KR', [4.2, 9.1, 12.5]), stock('TEST02', '가짜종목B', '주식', 'KR', [-1.5, 2.2, 3.1]),
   stock('TEST04', '가짜종목D', '주식', 'KR', [3.0, 5.5, 8.0]), stock('TEST05', '가짜종목E', '주식', 'KR', [2.0, 4.5, 6.0]),
+  ...Array.from({ length: 10 }, (_, i) => stock(`TEST${String(6 + i).padStart(2, '0')}`, `가짜종목${'FGHIJKLMNO'[i]}`, '주식', 'KR', [1 + i / 10, 1 + i / 5, 2 + i / 4])),
+  stock('TEST90', '가짜종목P', '주식', 'KR', [9.5, 408.7, 300.2]), stock('TEST91', '가짜종목Q', '주식', 'KR', [20.5, 1234.5, 900.1]),
   stock('TEST03', '가짜업종ETF', '업종', 'KR', [2.4, 3.3, 5.0]), stock('FAKEA', '가짜미국주식', '주식', 'US', [1.8, 4.0, 7.2]),
-  stock('FAKEB', '가짜미국업종', '업종', 'US', [0.9, 2.1, 3.8]), stock('FAKEC', '가짜나라', '나라', 'W', [-0.7, 1.4, 2.6]),
+  stock('FAKEB', '가짜미국업종', '업종', 'US', [0.9, 2.1, 3.8]),
+  ...Array.from({ length: 13 }, (_, i) => stock(`FAKE${'DEFGHIJKLMNOP'[i]}`, `가짜미국업종${i + 2}`, '업종', 'US', [0.5 + i / 10, 1.0 + i / 5, -1 - i / 4])),
+  stock('FAKEC', '가짜나라', '나라', 'W', [-0.7, 1.4, 2.6]),
 ];
 // 목록 이름마다 한 줄: 전체 수와 몇 개 뽑았는지(합성 숫자). quant/snapshot.py coverage()와 같은 글.
 const COVERAGE = {

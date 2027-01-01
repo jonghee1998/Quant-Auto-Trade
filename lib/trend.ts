@@ -13,6 +13,11 @@ export function rankItems(items: Item[], market: Market, kind: Kind, period: 0 |
   return sorted.slice(0, n);
 }
 
+/** 목록 제목: 나온 줄이 있으면 '이름 TOP 줄수', 없으면 이름만. */
+export function topTitle(what: string, shown: number): string {
+  return shown > 0 ? `${what} TOP ${shown}` : what;
+}
+
 /** 막대 위치(0~100%): 0을 가운데, 가장 큰 절댓값을 끝으로. */
 export function barSpan(v: number, maxAbs: number): { left: number; width: number } {
   const m = maxAbs > 0 ? maxAbs : 1;

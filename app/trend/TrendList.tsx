@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import type { Item, Bench, Coverage } from '../../lib/types';
-import { rankItems, barSpan, type Market, type Kind } from '../../lib/trend';
+import { rankItems, barSpan, topTitle, type Market, type Kind } from '../../lib/trend';
 import { pct, tone } from '../../lib/format';
 import { gapListLine, noteGap, weeklyLine } from '../../lib/noteGap';
 import type { NoteRow } from '../../lib/notes';
@@ -45,7 +45,7 @@ export default function TrendList({ universe: UNIVERSE, bench: BENCH, coverage =
         </div>
       </div>
       <div style={{ margin: '18px 16px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, letterSpacing: '-0.01em' }}>{what} TOP 15</h2>
+        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, letterSpacing: '-0.01em' }}>{topTitle(what, rows.length)}</h2>
         <div className="seg fit sm" role="group" aria-label="정렬">
           <button type="button" className={strong ? 'on' : ''} aria-pressed={strong} onClick={() => setStrong(true)}>상승</button>
           <button type="button" className={!strong ? 'on' : ''} aria-pressed={!strong} onClick={() => setStrong(false)}>하락</button>
@@ -70,7 +70,7 @@ export default function TrendList({ universe: UNIVERSE, bench: BENCH, coverage =
                 <div style={{ position: 'absolute', top: 0, height: 8, borderRadius: 4, left: `${s.left}%`, width: `${s.width}%`, background: t === 'up' ? 'var(--up)' : 'var(--down)' }} />
                 <div style={{ position: 'absolute', top: -4, left: `${benchLeft}%`, width: 2, height: 16, background: 'var(--ink)' }} />
               </div>
-              <span className={`${t} b`} style={{ width: 58, textAlign: 'right', fontSize: 14 }}>{pct(r.ret)}</span>
+              <span className={`${t} b ret`} style={{ fontSize: 14 }}>{pct(r.ret)}</span>
               {noteLine(`${r.market}:${r.code}`) && <div className="sub" style={{ width: '100%', paddingLeft: 26, lineHeight: 1.45 }}>{noteLine(`${r.market}:${r.code}`)}</div>}
             </Link>
           );
