@@ -1,10 +1,11 @@
 name: deploy-cf
-# 화면 배포: main에 화면 관련 변경이 들어오면 Cloudflare Workers(무료)로 배포한다(OpenNext).
+# 화면 배포: main에 화면이나 DB 모양(db/) 변경이 들어오면 DB 칸·표를 먼저 만들고, Cloudflare Workers(무료)로 배포한다(OpenNext).
+# DB 모양을 바꾸는 곳은 여기 하나다. 실패하면 새 화면을 올리지 않는다(새 칸을 읽는 화면이 칸보다 먼저 나가지 않게).
 # 필요한 Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (없으면 건너뜀). DATABASE_URL이 있으면 Worker 비밀값으로 넣는다.
 on:
   push:
     branches: [main]
-    paths: ['app/**', 'components/**', 'lib/**', 'public/**', 'package.json', 'package-lock.json', 'next.config.ts', 'wrangler.jsonc', 'open-next.config.ts']
+    paths: ['db/**', 'app/**', 'components/**', 'lib/**', 'public/**', 'package.json', 'package-lock.json', 'next.config.ts', 'wrangler.jsonc', 'open-next.config.ts']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,10 +22,17 @@ jobs:
           T: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           A: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: if [ -n "$T" ] && [ -n "$A" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "Cloudflare 키 없음 — 건너뜀"; fi
-      - if: steps.has.outputs.run == 'true'
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # 파일마다 한 묶음(-1): 도중에 끊기면 그 파일은 통째로 안 한 것이 되고, 다음 실행이 처음부터 다시 한다(모든 파일은 여러 번 돌아도 같다).
+      # 다른 일이 표를 쓰는 중이면 30초만 기다린다(기다리는 동안 화면 읽기도 밀리므로). 넘으면 실패, 옛 화면 그대로.
+      - name: Migrate (DB가 있을 때만)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then echo "DATABASE_URL 없음 — 건너뜀"; exit 0; fi
+          for f in $(ls db/migrations/*.sql | sort); do psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -q -c "set local lock_timeout = '30s'" -f "$f"; done
       - if: steps.has.outputs.run == 'true'
         uses: actions/setup-node@v4
         with:
@@ -56,5 +64,6 @@ jobs:
             code=$(curl -s -o body.html -w '%{http_code}' --max-time 30 "$base$p")
             echo "$code $p"
             if [ "$code" != "200" ]; then fail=1; echo "--- $p 응답 앞부분"; head -c 800 body.html | sed 's/<[^>]*>/ /g' | tr -s ' \n' ' '; echo; fi
+            if grep -q '불러오지 못함' body.html; then fail=1; echo "--- $p DB 글을 불러오지 못함"; fi
           done
           exit $fail

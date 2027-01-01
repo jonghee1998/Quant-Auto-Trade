@@ -1,6 +1,6 @@
 # 데이터 소스와 비밀값
 
-수집 코드: `quant/ingest/` · 매일 실행: `.github/workflows/ingest.yml`(한국시간 14:37, 수동 실행 가능). 맨 마지막 단계는 시세가 아니라 이 저장소의 판정 Issue(라벨 `lab:judgment`)를 읽어 DB `lab_verdicts`에 넣는다(`scripts/lab_verdicts.py save`, [LAB.md](LAB.md) 규칙 8 (26)).
+수집 코드: `quant/ingest/` · 매일 실행: `.github/workflows/ingest.yml`(한국시간 14:37, 수동 실행 가능). DB 칸·표를 만드는 마이그레이션(`db/migrations/`)은 수집이 아니라 화면 배포(`.github/workflows/deploy-cf.yml`)가 화면을 올리기 전에 돌린다. 맨 마지막 단계는 시세가 아니라 이 저장소의 판정 Issue(라벨 `lab:judgment`)를 읽어 DB `lab_verdicts`에 넣는다(`scripts/lab_verdicts.py save`, [LAB.md](LAB.md) 규칙 8 (26)).
 수집 코드의 Python 패키지는 `requirements.txt` 하나로 설치한다(CI는 내려받기를 캐시하고 pytest를 병렬로 돌림, 2026-12-12).
 비밀값은 GitHub → Settings → Secrets and variables → Actions → **Secrets**에만 넣는다. 없는 키의 소스는 건너뛴다.
 
