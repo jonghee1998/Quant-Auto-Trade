@@ -158,7 +158,7 @@ def test_today_default_is_korean_date(monkeypatch):
     assert G.exit_code({"마지막 날": "2026-12-09"}, START, log=lambda *_: None) == 0
 
 
-@pytest.mark.parametrize("name", ["ledger10", "ledger_cand", "ledger16", "ledger18"])
+@pytest.mark.parametrize("name", ["ledger10", "ledger_cand", "ledger16", "ledger18", "ledger21"])
 def test_ledger_versions_unchanged(name):
     import importlib
     assert importlib.import_module(f"quant.forecast.{name}").VERSION == "v1"

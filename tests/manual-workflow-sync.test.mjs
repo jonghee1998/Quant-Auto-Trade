@@ -249,5 +249,5 @@ test("장부 빠진 날 점검(ledger_health)은 장부가 아니라 ROOT를 묻
   assert.deepEqual(ledgerModules(wf), ["ledger10", "ledger18"]);
   assert.deepEqual(ledgerManualProblems("R2: ledger/r10/v1/ ledger/r18/v1/", wf, { ledger10: fakeSrc("r10"), ledger18: fakeSrc("r18") }), []);
   assert.ok(realLedgerWf.includes("quant.forecast.ledger_health"), "실제 ledger.yml에 점검 단계가 있음");
-  assert.deepEqual(realModules, ["ledger10", "ledger_cand", "ledger16", "ledger18"]);
+  assert.deepEqual(realModules, ["ledger10", "ledger_cand", "ledger16", "ledger18", "ledger21"]);
 });
