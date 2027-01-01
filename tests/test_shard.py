@@ -2,6 +2,9 @@
 
 작업들이 나눠 돈 테스트를 합치면 빠짐·겹침 없이 전체여야 한다. 하나라도 빠지면 그 테스트는 CI에서 아무도 안 돈다.
 """
+import re
+from pathlib import Path
+
 import pytest
 
 from conftest import parse_shard, shard_keep
@@ -9,7 +12,7 @@ from conftest import parse_shard, shard_keep
 IDS = [f"tests/test_{f}.py::test_{k}" for f in "abcde" for k in range(7)] + ["tests/test_z.py::T::test_p[1-2]", "tests/test_z.py::T::test_p[3-4]"]
 
 
-@pytest.mark.parametrize("n", [1, 2, 3, 4, 6, 37, 50])
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 6, 12, 37, 50])
 def test_shards_cover_everything_once(n):
     parts = [shard_keep(IDS, f"{i}/{n}") for i in range(1, n + 1)]
     union = set().union(*parts)
@@ -54,7 +57,7 @@ from conftest import load_weights, pytest_collection_modifyitems  # noqa: E402
 W = {IDS[0]: 170.0, IDS[3]: 80.0, IDS[6]: 55.0, IDS[9]: 55.0, IDS[12]: 45.0, "tests/test_gone.py::test_renamed": 99.0}
 
 
-@pytest.mark.parametrize("n", [1, 2, 3, 4, 6, 50])
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 6, 12, 50])
 def test_weighted_shards_still_cover_everything_once(n):
     parts = [shard_keep(IDS, f"{i}/{n}", W) for i in range(1, n + 1)]
     assert set().union(*parts) == set(IDS), "합치면 전체(기록에만 있고 없는 테스트는 끼지 않음)"
@@ -115,7 +118,8 @@ def test_repo_weights_file_is_valid():
 
 
 def test_recorded_weights_split_evenly_in_ci_shards():
-    """실제 기록으로 CI의 6개로 나누면 가장 무거운 갈래가 평균의 1.2배 안(가장 무거운 테스트 하나가 그보다 크지 않은 한)."""
-    w = load_weights()
-    load = [sum(w[x] for x in shard_keep(list(w), f"{k}/6", w)) for k in range(1, 7)]
-    assert max(load) <= max(max(w.values()), 1.2 * sum(load) / 6), load
+    """실제 기록으로 CI의 갈래 수(ci.yml)로 나누면 가장 무거운 갈래가 평균의 1.2배 안(가장 무거운 테스트 하나가 그보다 크지 않은 한)."""
+    ci = (Path(__file__).parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    w, n = load_weights(), int(re.search(r"PYTEST_SHARD: \$\{\{ matrix\.shard \}\}/(\d+)", ci)[1])
+    load = [sum(w[x] for x in shard_keep(list(w), f"{k}/{n}", w)) for k in range(1, n + 1)]
+    assert max(load) <= max(max(w.values()), 1.2 * sum(load) / n), load
