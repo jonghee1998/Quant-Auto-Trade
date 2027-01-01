@@ -1,6 +1,6 @@
 """실시간 장부 빠진 날 점검 — index.json의 날짜 '있음'만 본다.
 
-장부 네 개(ledger10·ledger_cand·ledger16·ledger18)의 index.json을 KRX 거래일 달력과
+장부 다섯 개(ledger10·ledger_cand·ledger16·ledger18·ledger21)의 index.json을 달력(r21만 미국 거래일, 나머지 KRX)과
 맞춰 빠진 날·영구히 빠진 날·자료 늦음을 날짜와 건수로만 알린다.
 날 파일 안의 신호·보유·수익 값은 읽지도 출력하지도 않는다. 주문 코드 없음.
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from quant.forecast import ledger10, ledger16, ledger18, ledger_cand
+from quant.forecast import ledger10, ledger16, ledger18, ledger21, ledger_cand
 from quant.kr.ledger import ROOT as KR_ROOT, shift_ym
 
 # 장부 이름 → (ROOT, START, MAX_CATCHUP, mode). 값은 장부 모듈 상수를 그대로 쓴다.
@@ -22,7 +22,11 @@ LEDGERS = {
     "cand": (ledger_cand.ROOT, ledger_cand.START, ledger_cand.MAX_CATCHUP, "head"),
     "r16": (ledger16.ROOT, ledger16.START, ledger16.MAX_CATCHUP, "head"),
     "r18": (ledger18.ROOT, ledger18.START, ledger18.MAX_CATCHUP, "head"),
+    "r21": (ledger21.ROOT, ledger21.START, ledger21.MAX_CATCHUP, "head"),
 }
+# 미국 거래일 달력(market_calendar.us_sessions)으로 맞추는 장부 — 나머지는 KRX 달력.
+# r21 기록 날 = 시작 뒤 미국 거래일, 오늘 한국 날짜의 미국 거래일은 아직 없으므로 어제까지.
+US_LEDGERS = {"r21"}
 
 _SEVERITY = ["lost", "missing", "no_index", "stale"]
 
@@ -210,8 +214,14 @@ def _build_cal(store) -> pd.DatetimeIndex:
     return R10.kr_calendar(KI.load(store, "idx", strict=True), etf)
 
 
-def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5) -> int:
-    """네 장부를 점검해 줄을 찍는다. 장부 이름·status·날짜·건수만 — 예외 메시지·날 파일 내용은 찍지 않는다."""
+def us_calendar(start, today) -> pd.DatetimeIndex:
+    from quant.market_calendar import us_sessions
+    end = pd.Timestamp(today).normalize() - pd.Timedelta(days=1)
+    return pd.DatetimeIndex([pd.Timestamp(d) for d in us_sessions(pd.Timestamp(start).date(), end.date())])
+
+
+def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5, us_cal=None) -> int:
+    """장부 다섯 개를 점검해 줄을 찍는다. 장부 이름·status·날짜·건수만 — 예외 메시지·날 파일 내용은 찍지 않는다."""
     code = 0
     try:
         if cal is None:
@@ -226,7 +236,11 @@ def run(store, today, *, cal=None, log=print, stale_weekdays: int = 5) -> int:
     for name, (root, start, catchup, mode) in (LEDGERS.items() if cal is not None else ()):
         try:
             index = store.get_json(f"{root}/index.json", None)
-            r = check_one(name, index, cal, today, catchup=catchup, start=start, mode=mode,
+            if name in US_LEDGERS:
+                lcal = pd.DatetimeIndex(us_cal) if us_cal is not None else us_calendar(start, today)
+            else:
+                lcal = cal
+            r = check_one(name, index, lcal, today, catchup=catchup, start=start, mode=mode,
                           stale_weekdays=stale_weekdays)
             line = summarize([r])[0]
             fail = r["status"] in ("lost", "no_index", "stale") or r["stale"]

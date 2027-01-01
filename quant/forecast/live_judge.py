@@ -2,7 +2,7 @@
 
 - 날짜 관문: 2027-12-01 전 '기록만'(수익·승률·DSR·탈락 계산·출력 없음), 그 뒤 '보고만', 2028-12-01부터 '판정 가능'.
 - 1년 구간(round13.windows_pair 방식): 줄 첫 날부터 자르고 기준을 같은 날짜로 맞춘다. 줄 쪽에만 start_cost 편도.
-- 통과: 구간 13개 이상 · 이긴 비율 ≥ 0.55(같으면 짐) · 사슬 차이 > 0 · DSR ≥ 0.5(시도 수 N = 12 고정, nan이면 미달).
+- 통과: 구간 13개 이상 · 이긴 비율 ≥ 0.55(같으면 짐) · 사슬 차이 > 0 · DSR ≥ 0.5(시도 수 N = 줄 수 13 고정, nan이면 미달).
 - 조기 탈락: 줄 첫 날 + 24개월 이상인 첫 기록 날 한 번만 잰다. 사슬 차이 < 0 이고 이긴 비율 < 0.5면 이후 늘 탈락.
 - 순서: '판정 가능'에서 P3는 P2 통과일 때만, P4는 P3 통과일 때만 통과/미달을 정한다.
 """
@@ -16,13 +16,14 @@ import pandas as pd
 from quant.forecast import ledger10 as L10
 from quant.forecast import ledger16 as L16
 from quant.forecast import ledger18 as L18
+from quant.forecast import ledger21 as L21
 from quant.forecast import ledger_cand as LC
 from quant.forecast import round10 as R10
 from quant.lab import metrics as M
 from quant.lab import windows as W
 
 LIVE_LINES = ('B_8020', 'C1_RM12', 'E2_QUAL', 'C1_JAN', 'D1_HDIV', 'D2_NDX',
-              'B1_TILT', 'P1_MIX', 'P2_TRNDX', 'P3_RIDGE', 'P4_HGB', 'K1_ABN')
+              'B1_TILT', 'P1_MIX', 'P2_TRNDX', 'P3_RIDGE', 'P4_HGB', 'K1_ABN', 'V1_VMT')
 N_TRIALS = len(LIVE_LINES)
 REPORT_FROM = pd.Timestamp('2027-12-01')
 JUDGE_FROM = pd.Timestamp('2028-12-01')
@@ -112,7 +113,7 @@ def judge_line(nav, bench, as_of, start_cost=None) -> dict:
 
 
 def judge_all(navs: dict, benches: dict, as_of, start_cost: dict | None = None) -> dict:
-    """줄마다 결과 + 'N'(늘 12). 줄 이름은 LIVE_LINES 안이어야 한다."""
+    """줄마다 결과 + 'N'(늘 줄 수 13). 줄 이름은 LIVE_LINES 안이어야 한다."""
     start_cost = start_cost or {}
     for k in (*navs, *benches, *start_cost):
         if k not in LIVE_LINES:
@@ -136,7 +137,8 @@ COST = {'P1_MIX': COST_ETF, 'P2_TRNDX': COST_ETF, 'P3_RIDGE': COST_ETF, 'P4_HGB'
         'E2_QUAL': COST_ETF, 'C1_JAN': COST_ETF, 'D1_HDIV': COST_ETF, 'D2_NDX': COST_ETF, 'B1_TILT': COST_ETF,
         'B_8020': R10.Knobs().cost, 'C1_RM12': R10.Knobs().cost}
 # 기준(구현 고정): 10차 줄·B1_TILT는 10차 표 'U'(같은 출처), 그 밖은 후보 장부 B_SPX ETF 종가.
-BENCH_SOURCE = {ln: ('r10' if ln in ('B_8020', 'C1_RM12', 'B1_TILT') else 'cand') for ln in LIVE_LINES}
+BENCH_SOURCE = {ln: ('r10' if ln in ('B_8020', 'C1_RM12', 'B1_TILT') else 'spy' if ln == 'V1_VMT' else 'cand') for ln in LIVE_LINES}
+# V1_VMT(21차)는 같은 DB의 SPY 수정 종가(달러)가 기준.
 CASH = 'C'
 W_8020 = 0.2                                                          # B_8020 한국 목표 몫
 P1_PARTS = ('E2_QUAL', 'C1_JAN', 'D1_HDIV', 'D2_NDX', 'B1_TILT')
@@ -302,6 +304,25 @@ def nav_recorded(records):
     return pd.Series(vals, index=pd.DatetimeIndex(days), dtype=float), {'채운 날': filled, '건너뛴 날': 0}
 
 
+def nav_v1(records, line: str = 'V1_VMT'):
+    """V1_VMT: 기록 '기록'[줄]['nav'](체결 비용이 이미 들어 있음)를 첫 숫자로 나눠 1에서 시작. 날짜순, 중간 None은 앞 값('채운 날')."""
+    days, vals, filled, base = [], [], 0, None
+    for r in _sorted(records):
+        x = ((r.get('기록') or {}).get(line) or {}).get('nav')
+        if base is None:
+            if x is None:
+                continue
+            base = float(x)
+        if x is None:
+            filled += 1
+            v = vals[-1]
+        else:
+            v = float(x) / base
+        days.append(pd.Timestamp(r['date']))
+        vals.append(v)
+    return pd.Series(vals, index=pd.DatetimeIndex(days), dtype=float), {'채운 날': filled, '건너뛴 날': 0}
+
+
 def nav_p1_mix(navs5: dict, cost: float):
     """P1_MIX(LAB.md 16차 식): 후보 5줄 평가액을 1/5씩. 시작 = 다섯 줄이 모두 기록된 첫 날의 다음 거래일(그날 종가에 1/5, 비용 없음).
     해마다 첫 거래일 종가 신호 → 다음 거래일 종가에 1/5로 되맞추며 바뀐 비중 합 × 편도. 그 사이에는 흘러가게.
@@ -337,10 +358,12 @@ def nav_p1_mix(navs5: dict, cost: float):
 JUDGE_ROOT = 'ledger/judge/v1'
 ST_NODATA = '자료 없음'
 START_COST_K1 = 0.0015                                                # K1_ABN 1년 구간 시작 편도(round18 COST_K 0.15%) — 평가액엔 체결 비용이 이미 들어 있음
+START_COST_REC = {'K1_ABN': START_COST_K1, 'V1_VMT': 0.0015}         # 기록 평가액을 쓰는 줄의 1년 구간 시작 편도(V1_VMT: 21차 0.15%)
 BOOKS = {'r10': (L10.ROOT, ('B_8020', 'C1_RM12')),
          'cand': (LC.ROOT, ('E2_QUAL', 'C1_JAN', 'D1_HDIV', 'D2_NDX', 'B1_TILT')),
          'r16': (L16.ROOT, ('P2_TRNDX', 'P3_RIDGE', 'P4_HGB')),
-         'r18': (L18.ROOT, ('K1_ABN',))}
+         'r18': (L18.ROOT, ('K1_ABN',)),
+         'r21': (L21.ROOT, ('V1_VMT',))}
 BOOK_OF = {ln: b for b, (_, lines) in BOOKS.items() for ln in lines} | {'P1_MIX': 'cand'}
 
 
@@ -379,6 +402,8 @@ def _line_days(books: dict, line: str) -> list:
     recs = books.get(BOOK_OF[line]) or []
     if line == 'K1_ABN':
         ok = recs
+    elif line == 'V1_VMT':
+        ok = [r for r in recs if (r.get('기록') or {}).get(line)]
     elif line == 'P1_MIX':
         ok = [r for r in recs if all(_rule(r, p) is not None for p in P1_PARTS)]
     else:
@@ -400,15 +425,17 @@ def build_navs(books: dict, prices: dict, picks: dict) -> tuple[dict, dict, dict
     navs, benches, sc, cnt = {}, {}, {}, {}
     r10, etf, spx = prices.get('r10'), prices.get('etf'), picks.get('B_SPX')
     b_r10 = r10['U'].astype(float).ffill() if r10 is not None and 'U' in r10.columns else None
+    spy = prices.get('spy')
+    b_spy = spy.astype(float).sort_index().ffill() if spy is not None and len(spy) else None
     b_cand = etf[spx].astype(float).ffill() if etf is not None and spx and spx in etf.columns else None
 
     def put(line, res, held=None):
         nav, c = res
-        bench = b_r10 if BENCH_SOURCE[line] == 'r10' else b_cand
+        bench = {'r10': b_r10, 'spy': b_spy}.get(BENCH_SOURCE[line], b_cand)
         if not len(nav) or bench is None:
             return
         navs[line], benches[line], cnt[line] = nav, bench, c
-        sc[line] = start_cost(nav, START_COST_K1 if line == 'K1_ABN' else COST[line], held)
+        sc[line] = start_cost(nav, START_COST_REC.get(line, COST.get(line)), held)
 
     rec10, recc = books.get('r10') or [], books.get('cand') or []
     if r10 is not None:
@@ -424,6 +451,7 @@ def build_navs(books: dict, prices: dict, picks: dict) -> tuple[dict, dict, dict
                 if _single_needs(recs, line) <= set(etf.columns):
                     put(line, nav_single(recs, line, etf, COST[line]), held_series(recs, line))
     put('K1_ABN', nav_recorded(books.get('r18') or []))
+    put('V1_VMT', nav_v1(books.get('r21') or []))
     if all(p in navs for p in P1_PARTS):
         put('P1_MIX', nav_p1_mix({p: navs[p] for p in P1_PARTS}, COST['P1_MIX']))
     return navs, benches, sc, cnt
@@ -447,7 +475,7 @@ def _picks(store) -> dict:
 
 
 def run(store, prices: dict | None, as_of, log=print) -> dict:
-    """as_of까지의 장부 기록으로 12줄 판정. '기록만'이면 prices를 보지 않는다. 결과는 ledger/judge/v1/<as_of>.json에 한 번만 적는다."""
+    """as_of까지의 장부 기록으로 13줄 판정. '기록만'이면 prices를 보지 않는다. 결과는 ledger/judge/v1/<as_of>.json에 한 번만 적는다."""
     as_of = pd.Timestamp(as_of).normalize()
     st = stage(as_of)
     books = {b: read_book(store, root, as_of) for b, (root, _) in BOOKS.items()}
@@ -485,6 +513,17 @@ def _etf_prices(store, picks: dict) -> pd.DataFrame | None:
     return etf_table(etf, cal, picks)
 
 
+def _spy_prices(conn, end) -> pd.Series | None:
+    """같은 DB의 SPY 수정 종가(달러, close × adj_factor). 없으면 None."""
+    with conn.cursor() as cur:
+        cur.execute("""select p.date, p.close * p.adj_factor from prices_daily p join instruments i on i.id = p.instrument_id
+                       where i.market = 'US' and i.code = 'SPY' and p.date <= %s""", (pd.Timestamp(end).date(),))
+        rows = cur.fetchall()
+    if not rows:
+        return None
+    return pd.Series([float(v) for _, v in rows], index=pd.DatetimeIndex([pd.Timestamp(d) for d, _ in rows])).sort_index()
+
+
 def main() -> int:
     import os
     from quant.dl.store import R2, configured
@@ -503,11 +542,14 @@ def main() -> int:
             from quant import dbconn
             with dbconn.connect(os.environ['DATABASE_URL']) as conn:
                 inp = R10.load_inputs(conn, store)
+                spy = _spy_prices(conn, as_of)
             t = r10_table(inp, as_of)
             if t is not None:
                 prices['r10'] = t
+            if spy is not None:
+                prices['spy'] = spy
         else:
-            print('DATABASE_URL 없음 → 10차 표 없이(10차 두 줄·B1_TILT·P1_MIX 자료 없음)')
+            print('DATABASE_URL 없음 → 10차 표·SPY 없이(10차 두 줄·B1_TILT·P1_MIX·V1_VMT 자료 없음)')
     run(store, prices, as_of)
     return 0
 
