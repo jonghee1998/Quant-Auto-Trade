@@ -1,4 +1,5 @@
 """통합 바구니(#701) 시험 도우미: 합성 시세·가짜 종목·가짜 저장소/연결. 인터넷·DB 없음(종목 이름·코드는 모두 가짜)."""
+import dataclasses as dc
 import json
 from datetime import date
 
@@ -45,7 +46,12 @@ def make_bundle(*, seed=1, n_ke=0, n_ks=0, ke_from="2004-01-02", ks_from="2004-0
         kr[f"KS_{i}"] = s
     book = pd.DataFrame({**cols, **kr})
     fx = pd.Series(1300.0, index=IDX)
-    tab = FE.krw_table(book[["SPX", *US]], fx, book[list(kr)] if kr else None)[list(book.columns)]
+    def make_tab(t=None, fx_=None):
+        f, u, k = (fx if fx_ is None else fx_), book[["SPX", *US]], (book[list(kr)] if kr else None)
+        if t is not None:
+            f, u, k = f.loc[:ts(t)], u.loc[:ts(t)], (k.loc[:ts(t)] if k is not None else None)
+        return FE.krw_table(u, f, k, lag=1)[list(book.columns)]
+    tab = make_tab()
     ke = [c for c in book.columns if c.startswith("KE_")]
     ks = [c for c in book.columns if c.startswith("KS_")]
     fin = lambda d, c: bool(np.isfinite(book.at[d, c])) if d in book.index else False  # noqa: E731
@@ -63,9 +69,19 @@ def make_bundle(*, seed=1, n_ke=0, n_ks=0, ke_from="2004-01-02", ks_from="2004-0
     cl = pd.DataFrame(50_000.0, index=IDX, columns=ks) if closes and ks else None
     if cl is not None:
         cl.iloc[:, 0] = 900_000.0                                         # 첫 주식만 칸 크기(50만 원)보다 비쌈
-    return MD.Bundle(book=book, fx=fx, div=pd.DataFrame(0.0, index=IDX, columns=book.columns), tab=tab, kinds=kinds, us_cols=list(US),
-                     k_col="K" if k else None, elig_etf=el_e, elig_stock=el_s, tradable=tradable, delist=delist or {}, closes=cl, x=x,
-                     labels={"SPX": "SPX", **{c: c for c in US}}, dv="가짜자료", raw=raw, elig_from=elig_from)
+    b = MD.Bundle(book=book, fx=fx, div=pd.DataFrame(0.0, index=IDX, columns=book.columns), tab=tab, make_tab=make_tab, kinds=kinds, us_cols=list(US),
+                  k_col="K" if k else None, elig_etf=el_e, elig_stock=el_s, tradable=tradable, delist=delist or {}, closes=cl, x=x,
+                  labels={"SPX": "SPX", **{c: c for c in US}}, dv="가짜자료", raw=raw, elig_from=elig_from)
+
+    def cut_build(t):
+        """t까지의 자료만 남겨 처음부터 다시 만든 묶음(가짜 자료는 표를 자르고 자격·점수 표를 다시 만든다)."""
+        t = ts(t)
+        raw_t = MD.cut_tables(raw, t)
+        fe, fs = elig_from(raw_t)
+        return dc.replace(b, book=book.loc[:t], fx=fx.loc[:t], div=b.div.loc[:t], tab=make_tab(t), x=MD.cut_tables(x, t), closes=MD.cut_tables(cl, t),
+                          tradable=MD.cut_tables(tradable, t), delist={c: v for c, v in (delist or {}).items() if v < t}, raw=raw_t,
+                          elig_etf=MD.Elig(fe), elig_stock=MD.Elig(fs))
+    return dc.replace(b, cut_build=cut_build)
 
 
 class FakeStore:

@@ -7,6 +7,7 @@
 공개 산출물에는 건수·날짜·분·이름만(한국 자산 이름·키 없음)."""
 from __future__ import annotations
 
+import dataclasses as _dc
 import hashlib
 import json
 import time
@@ -23,6 +24,7 @@ from quant.lab.track import spec as SP
 from quant.lab.track import windows3 as W3
 
 LIMIT_MIN = 150.0           # 판 하나가 이 분을 넘으면 '실행 불가'
+TOTAL_LIMIT_MIN = 170.0     # 통합 바구니: 두 판 합계·자료 읽기·고루 들기·한국 뺀 판·무작위 맞수를 모두 더한 어림이 이 분을 넘으면 '실행 불가'(한 번뿐인 확인이 작업 제한 3시간에 끊기지 않게)
 TOL = 1e-9
 MAX_SHAKE_DATES = 3
 
@@ -290,7 +292,33 @@ def mix_shake(bundle, var, knobs, dates=None) -> dict:
         k0, k2 = _kr_view(s0, c0, kr), _kr_view(s2, c2, kr)
         if k0[1] != k2[1] or not same_scores(k0[0], k2[0]):
             moved = True
-    return {"ok": leaks == 0 and moved, "dates": len(ds), "leaks": leaks, "sensitive": moved}
+    fx = mix_fx_check(bundle, var, knobs, ds, base)
+    return {"ok": leaks == 0 and moved and fx["ok"], "dates": len(ds), "leaks": leaks, "sensitive": moved, "fx": fx}
+
+
+def mix_fx_check(bundle, var, knobs, ds, base=None) -> dict:
+    """환율 흔들기: 결정 날 d의 환율(DEXKOUS d)을 바꿔도 d의 후보 목록·점수가 같아야 한다(점수의 원화 환산은 d−1 환율). 하루 앞(d−1) 환율을 바꾸면 달라야 한다(sensitive — 안 달라지면 이 검사가 환율을 못 보는 것).
+    원화 점수 표를 다시 만드는 연결(make_tab)이 없으면 ok False."""
+    from quant.lab.track import mixscore as MS
+    if bundle.make_tab is None:
+        return {"ok": False, "dates": 0, "leaks": 0, "sensitive": False, "why": "점수 표를 환율로 다시 만들 수 없음"}
+    base = base or MS.Scorer(bundle, var, knobs)
+    idx, leaks, moved = bundle.fx.index, 0, False
+    for t in ds:
+        s0, c0 = _snap(base, t)
+        i = int(idx.get_loc(pd.Timestamp(t)))
+        for pos, want_same in ((i, True), (i - 1, False)):
+            if pos < 0:
+                continue
+            f = bundle.fx.copy()
+            f.iloc[pos] = f.iloc[pos] * 1.37
+            s1, c1 = _snap(MS.Scorer(_dc.replace(bundle, tab=bundle.make_tab(None, f)), var, knobs), t)
+            same = c0 == c1 and same_scores(s0, s1)
+            if want_same:
+                leaks += int(not same)
+            else:
+                moved = moved or not same
+    return {"ok": bool(ds) and leaks == 0 and moved, "dates": len(ds), "leaks": leaks, "sensitive": moved}
 
 
 def pull_korea_day(data, kr):
@@ -400,7 +428,7 @@ def mix_time_check(bundle, info, knobs, years=None, clock=time.monotonic, limit=
     if not n:
         return {"ok": False, "cells": {}, "total_min": 0.0, "blocked": list(R.REBAL)}
     picks = [ctx.years[0]] + ([ctx.years[-1]] if n > 1 else [])          # 한국 ETF·주식 후보가 늦게 생기므로 첫 구간만 재면 낮게 나온다 — 앞·뒤 구간을 재어 큰 값을 쓴다
-    cells, blocked = {}, []
+    cells, blocked, secs = {}, [], {}
     for rebal in R.REBAL:
         sec = 0.0
         for y in picks:
@@ -409,15 +437,65 @@ def mix_time_check(bundle, info, knobs, years=None, clock=time.monotonic, limit=
             t0 = clock()
             MX.window_rows(one, info.main, rebal, sc.decide, stats=False)
             sec = max(sec, clock() - t0)
+        secs[rebal] = sec
         mult = 2 + (MS.N_RANDOM + 8 if rebal == info.rep else 0)
         cells[rebal] = round(sec * n * mult / 60.0, 2)
         if cells[rebal] > limit:
             blocked.append(rebal)
-    return {"ok": not blocked, "cells": cells, "total_min": round(sum(cells.values()), 2), "blocked": blocked}
+    return {"ok": not blocked, "cells": cells, "total_min": round(sum(cells.values()), 2), "blocked": blocked, "sec": secs}
 
 
-def mix_gate(bundle, info, knobs, *, seam, years=None, clock=time.monotonic, limit=LIMIT_MIN) -> dict:
-    """통합 판 관문 한 테스트: 흔들기·빈 날·이음 상관·후보 수·시간. 하나라도 실패하면 pass False. seam이 None(모름)이면 실패."""
+def mix_time_total(bundle, info, knobs, years=None, clock=time.monotonic, read_sec=0.0, limit=TOTAL_LIMIT_MIN) -> dict:
+    """통합 바구니 시간 어림 합계(분): 자료 읽기 + 판(M·Q)마다 넣은 판 + 한국 뺀 판(없으면 대표 판의 짝) + 대표 판의 무작위 맞수 200개 + 고루 들기.
+    구간 하나(첫·끝 시작 해 중 큰 쪽)를 구성 요소마다 재어 구간 수를 곱한다. 합계가 limit(170분)을 넘으면 ok False(실행 불가, 잠그기 전에 멈춤)."""
+    from quant.lab.track import mixrun as MX
+    from quant.lab.track import mixscore as MS
+    ctx = MX.Ctx(bundle, knobs, years)
+    n = len(ctx.years)
+    if not n:
+        return {"ok": False, "all_min": 0.0, "limit_min": limit, "parts": {}}
+    picks = [ctx.years[0]] + ([ctx.years[-1]] if n > 1 else [])
+
+    def timed(fn, times=1):
+        """구간 하나(첫·끝 시작 해)마다 fn(한 번 돌린 Ctx)을 times번 불러 번마다 잰 초 중 가장 긴 것(times=1이면 한 숫자)."""
+        best = [0.0] * times
+        for y in picks:
+            one = MX.Ctx(bundle, knobs, [y])
+            for k in range(times):
+                t0 = clock()
+                fn(one, k)
+                best[k] = max(best[k], clock() - t0)
+        return best[0] if times == 1 else best
+    parts = {"read": float(read_sec)}
+    for rebal in R.REBAL:
+        parts[f"main_{rebal}"] = timed(lambda one, k, r=rebal: MX.window_rows(one, info.main, r, one.scorer(info.main).decide, stats=False)) * n
+        if info.partner_kind == "kr_less" or rebal == info.rep:
+            parts[f"partner_{rebal}"] = timed(lambda one, k, r=rebal: MX.window_rows(one, info.partner, r, one.scorer(info.partner).decide, stats=False)) * n
+    # 무작위 맞수는 본판의 점수표를 공유한다: 첫 실행에는 점수표 만드는 시간이 들어 있으므로 준비는 한 번만, 맞수 하나의 시간(준비 뒤)은 200개를 곱한다
+    first, warm = timed(lambda one, k: MX.window_rows(one, info.main, info.rep, one.scorer(info.main).random_decide(k), stats=False), 2)
+    parts["random_setup"] = max(first - warm, 0.0)
+    parts["random"] = warm * n * MS.N_RANDOM
+    parts["equal"] = timed(lambda one, k: MX.equal_rows(one, info.main, info.rep)) * n
+    mins = {k: round(v / 60.0, 2) for k, v in parts.items()}
+    total_s = sum(parts.values())
+    return {"ok": total_s <= limit * 60.0, "all_min": round(total_s / 60.0, 2), "limit_min": limit, "parts": mins}
+
+
+def mix_name_changes(raw) -> dict:
+    """한국 ETF·주식 원자료(날짜별 이름표)에서 이름이 2개 이상인 코드 수(건수만). 둘 다 0이면 '이름 시점 확인 안 됨' 경고(막지는 않음)."""
+    out = {}
+    for grp in ("etf", "stock"):
+        nm = ((raw or {}).get(grp) or {}).get("name")
+        out[grp] = int((nm.nunique(dropna=True) >= 2).sum()) if isinstance(nm, pd.DataFrame) and len(nm.columns) else 0
+    out["total"] = out["etf"] + out["stock"]
+    if not out["total"]:
+        out["warn"] = "이름 시점 확인 안 됨"
+    return out
+
+
+def mix_gate(bundle, info, knobs, *, seam, years=None, clock=time.monotonic, limit=LIMIT_MIN, read_sec=0.0, total_limit=TOTAL_LIMIT_MIN) -> dict:
+    """통합 판 관문 한 테스트: 흔들기(환율 포함)·빈 날·이음 상관·후보 수·시간(판 하나·합계)·누수 관문(날짜 잘라 비교·합성 자료). 하나라도 실패하면 pass False. seam이 None(모름)이면 실패.
+    t['cut']은 cutcheck.mix_cut의 결과로, ok가 True여야 확인이 돈다."""
     t = {"pass": False, "reasons": []}
     late = sum(int((x.index > R.LAST).sum()) for x in (bundle.book, bundle.tab, bundle.fx, bundle.div, bundle.x, bundle.closes) if _dated(x))
     t["rows_after_seal"] = late
@@ -441,6 +519,15 @@ def mix_gate(bundle, info, knobs, *, seam, years=None, clock=time.monotonic, lim
         t["time"] = mix_time_check(bundle, info, knobs, years, clock, limit)
     if not t["time"]["ok"] and not t["time"].get("skipped"):
         t["reasons"].append(f"실행 불가: 판 {', '.join(t['time']['blocked'])}이 {limit:.0f}분 초과(또는 구간 없음)")
+    if t["time"]["ok"] and not t["time"].get("skipped"):
+        t["time"]["total"] = mix_time_total(bundle, info, knobs, years, clock, read_sec, total_limit)
+        if not t["time"]["total"]["ok"]:
+            t["time"]["ok"] = False
+            t["reasons"].append(f"실행 불가: 시간 어림 합계 {t['time']['total']['all_min']:.0f}분이 {total_limit:.0f}분 초과(또는 구간 없음)")
+    t["name_changes"] = mix_name_changes(bundle.raw)
+    t["cut"] = CC.mix_cut(bundle, info, knobs)
+    if not t["cut"]["ok"]:
+        t["reasons"].append("누수 검사 실패(날짜 잘라 비교·합성 자료 중 하나라도 다르거나 모름) — 확인 실행 금지")
     t["pass"] = not t["reasons"]
     return t
 
@@ -449,11 +536,13 @@ def _one_mix(conn, store, spec, clock, years=None) -> dict:
     from quant.lab.track import mixdata as MD
     from quant.lab.track import tests_mix as TM
     info = TM.MIX[spec.id]
+    t0 = clock()
     bundle, us_wait, kr_wait = MD.build_bundle(conn, store, spec, need_etf=info.main.kr_etf == "all", need_stock=info.main.stock)
+    read_sec = clock() - t0
     if bundle is None:
         return {"pass": False, "reasons": [f"{TR.WAIT}: 없는 자료 미국 {len(us_wait)}건·한국 {len(kr_wait)}건"]}
     knobs = {k: v[0] for k, v in spec.knobs.items()}
-    return mix_gate(bundle, info, knobs, seam=_seam_real(conn, store), years=years, clock=clock)
+    return mix_gate(bundle, info, knobs, seam=_seam_real(conn, store), years=years, clock=clock, read_sec=read_sec)
 
 
 def _one(conn, store, spec, clock) -> dict:
@@ -626,11 +715,12 @@ def run(conn, store, sha, out, log=print, clock=time.monotonic, code=None) -> in
             rc = TR.CALC_ERROR
         if TB.is_bo(sid):
             return {**t, "cut": BG.fresh_cut(code) if turn is None else {**turn.cut, "ok": False}}
-        return {**t, "cut": _no_link(), "data_key": key}      # 누수 검사(cutcheck)에 가공 전 자료를 넘길 연결 함수가 없는 줄기 — 확인은 이 cut 때문에 돌지 않는다. pass·reasons는 그대로
+        cut = t.get("cut") if TM.is_mix(sid) and isinstance(t.get("cut"), dict) else _no_link()      # 통합 바구니는 mix_gate가 cut을 준다. 나머지는 누수 검사(cutcheck)에 가공 전 자료를 넘길 연결 함수가 없어 확인이 돌지 않는다. pass·reasons는 그대로
+        return {**t, "cut": cut, "data_key": key}
 
     def line(sid) -> str:
         t = tests[sid]
-        return ("통과" if t["pass"] else "실패 — " + "; ".join(t["reasons"])) + _oos_note(t) + (BG.note(t) if TB.is_bo(sid) else " · 확인 실행 불가(누수 관문 연결 없음)")
+        return ("통과" if t["pass"] else "실패 — " + "; ".join(t["reasons"])) + _oos_note(t) + (BG.note(t) if TB.is_bo(sid) else (" · 누수 관문 통과" if t.get("cut", {}).get("ok") is True else " · 확인 실행 불가(누수 관문 미통과)" if t.get("cut", {}).get("why") != NO_LINK else " · 확인 실행 불가(누수 관문 연결 없음)") if TM.is_mix(sid) else " · 확인 실행 불가(누수 관문 연결 없음)")
     tests.update({sid: old[sid] if r is None else wait_for(sid) for sid, r in rank.items()})
     for sid in sorted((s for s, r in rank.items() if r is not None), key=lambda s: (rank[s], s)):
         if measured and (clock() - start) / 60.0 >= BG.STOP_MIN:

@@ -100,7 +100,7 @@ def _track_cost_checks_off(request, monkeypatch):
         monkeypatch.setenv("LAB_COST_CHECKS", "0")
 
 
-REAL_CUT_GATE = ("test_track_bo", "test_track_bo_gates", "test_track_cutcheck", "test_track_gate6", "test_track_mix", "test_track_mix_gates")
+REAL_CUT_GATE = ("test_track_bo", "test_track_bo_gates", "test_track_cutcheck", "test_track_gate6", "test_track_mix", "test_track_mix_cut", "test_track_mix_gates")
 
 
 @pytest.fixture(autouse=True)
