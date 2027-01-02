@@ -101,7 +101,7 @@ def window_rows(ctx, var, rebal, decide, *, costs=None, delay=0, bundle=None, st
     for a, z in B.window_bounds(b.book.index, ctx.years if years is None else years, us_calendar=True):
         hs = HoldStats(b.kinds) if stats else None
         res = B.run_window(b.book, b.fx, b.div, a, z, decide, var.n_e, var.n_s, rebal, b.kind_of, costs=costs, fee_gap=R.FEE_GAP, delay=delay,
-                           kr_buy_lag=1, tradable=b.tradable, stock_stop=var.stock_stop, on_day=hs)
+                           kr_buy_lag=1, tradable=b.tradable, stock_stop=var.stock_stop, on_day=hs, usd_swap=True, late_div=True)
         strat, bench = B.annualized(res["liq"]), ctx.bench(a, z, costs)
         row = {"year": int(a.year), "strat": strat, "bench": bench, "diff": strat - bench, "mdd": max_drawdown(res["nav"]),
                "mdd_spx": _spx_mdd(b.book, b.fx, a, z), "swaps": int(res["swaps"]), "stops": len(res["stops"]),
@@ -267,7 +267,7 @@ def hold_rows(ctx, col, kind, *, costs=None) -> list[dict]:
 
 def harvest(ctx) -> dict:
     """세금 중립 기준(#738 bench_window_harvest): 시작 해 → 연율."""
-    return W3.harvest_bench(ctx.b.book[[R.SPX]], ctx.b.fx, ctx.b.div, [a.year for a, _ in ctx.bounds()], us_calendar=True)
+    return W3.harvest_bench(ctx.b.book[[R.SPX]], ctx.b.fx, ctx.b.div, [a.year for a, _ in ctx.bounds()], us_calendar=True, round_trip_fx=False)
 
 
 def variant_bundle(b, kind):
