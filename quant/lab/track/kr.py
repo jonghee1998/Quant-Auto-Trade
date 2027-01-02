@@ -31,11 +31,21 @@ def _empty(why: list[str]):
     return pd.DataFrame(), pd.DataFrame(), why
 
 
-def _k_levels(store):
-    """→ (K 총수익 수준, 분배락 날 배당률 시리즈) 또는 (None, None, 이유)."""
-    from quant.forecast import round10 as R10
+def _k_frames(store):
     from quant.kr import krx_index as KI
-    idx, etf = KI.load(store, "idx"), KI.load(store, "etf")
+    return KI.load(store, "idx"), KI.load(store, "etf")
+
+
+def _upto(df, t):
+    """날짜 열이 있는 긴 표에서 t 뒤 줄을 버린다(t가 None이면 그대로)."""
+    return df if t is None else df[pd.to_datetime(df["date"]) <= t]
+
+
+def _k_levels(store, t=None, frames=None):
+    """→ (K 총수익 수준, 분배락 날 배당률 시리즈) 또는 (None, None, 이유). t를 주면 그날까지의 입력만으로 다시 만든다(관문의 날짜 잘라 비교)."""
+    from quant.forecast import round10 as R10
+    idx, etf = frames if frames is not None else _k_frames(store)
+    idx, etf = _upto(idx, t), _upto(etf, t)
     k, _info = R10.kodex_k(idx, etf)
     if k is None or len(k) < 250:
         return None, None, "한국 K 자료 없음"
@@ -51,14 +61,18 @@ def _k_levels(store):
     return k[k.index <= R.LAST], div[div.index <= R.LAST], None
 
 
-def _ewy(conn):
-    """EWY 수정 종가 × 원/달러 수준, 일 배당률 어림. → (수준, 배당률, 이유)."""
-    rows = TD._rows(conn, _EWY_SQL, (EWY, R.LAST.date()))
+def _ewy(conn, lag=0, t=None, fx=None, read=None):
+    """EWY 수정 종가 × 원/달러 수준, 일 배당률 어림. → (수준, 배당률, 이유).
+    lag=1이면 날 d의 원화 환산에 d−1 환율을 쓴다(점수용: 공식 환율은 다음 날 나온다). t를 주면 그날까지의 입력만 쓴다.
+    fx(날짜 색인 환율)를 주면 DB 환율 대신 쓴다(관문의 환율 흔들기). read = (EWY 줄, 환율 줄) 미리 읽은 것."""
+    rows = read[0] if read is not None else TD._rows(conn, _EWY_SQL, (EWY, R.LAST.date()))
     if not rows:
         return None, None, "한국 이음 자료 없음"
     df = pd.DataFrame(rows, columns=["date", "close", "adj_factor"])
     df["date"] = pd.to_datetime(df["date"])
     df = df[(df["date"] <= R.LAST) & (df["date"] >= EWY_START)]
+    if t is not None:
+        df = df[df["date"] <= t]
     df = df.drop_duplicates("date", keep="last").set_index("date").sort_index()
     close = pd.to_numeric(df["close"], errors="coerce").astype(float)
     adjf = pd.to_numeric(df["adj_factor"], errors="coerce").astype(float)
@@ -67,15 +81,22 @@ def _ewy(conn):
     if ok.sum() < 250 or ok.mean() < 0.99:
         return None, None, "한국 이음 자료 부족"
     adj, close = adj[ok], close[ok]
-    f = TD._rows(conn, TD._FX_SQL, (R.FX_SERIES, R.LAST.date()))
-    if not f:
-        return None, None, "한국 이음 환율 없음"
-    fx = pd.DataFrame(f, columns=["date", "value"]).dropna()
-    obs = pd.Series(fx["value"].astype(float).to_numpy(), index=pd.DatetimeIndex(pd.to_datetime(fx["date"])))
+    if fx is not None:
+        obs = pd.Series(fx).dropna().astype(float)
+    else:
+        f = read[1] if read is not None else TD._rows(conn, TD._FX_SQL, (R.FX_SERIES, R.LAST.date()))
+        if not f:
+            return None, None, "한국 이음 환율 없음"
+        fxr = pd.DataFrame(f, columns=["date", "value"]).dropna()
+        obs = pd.Series(fxr["value"].astype(float).to_numpy(), index=pd.DatetimeIndex(pd.to_datetime(fxr["date"])))
     obs = obs[~obs.index.duplicated(keep="last")].sort_index()
+    if t is not None:
+        obs = obs[obs.index <= t]
     fxd = TD._fx_on_calendar(obs, adj.index)
     if fxd.isna().any():
         return None, None, "한국 이음 환율 빈 날"
+    if lag:
+        fxd = fxd.shift(int(lag)).fillna(fxd.iloc[0])
     lvl = adj * fxd
     pr_ret = (close * fxd).pct_change()
     tot_ret = lvl.pct_change()
@@ -169,13 +190,8 @@ def is_common_name(code, name) -> bool:
     return re.search(r"스팩|기업인수목적|(?<!메)리츠", name) is None
 
 
-def kr_etf_load(conn, store):
-    """한국 ETF(R2 kr/etf_all) → (자료 사전, 못 읽은 이름 목록). 못 읽으면 ({}, [이름]) — 부르는 쪽은 '자료 대기'.
-    자료 사전: ret(총수익 일 수익, 상장 뒤 빈 날 0) · div(분배금 다시 넣은 일 비율) · value(거래대금) · tradable(종가 있고 거래대금>0) ·
-    name·index_name(날짜×코드, 앞으로 채움) · first(코드별 처음 본 날). 2025-06-30 뒤 줄은 읽자마자 버린다. conn은 쓰지 않는다."""
-    from quant.forecast import round10 as R10
-    from quant.forecast import round15 as R15
-    from quant.kr import panel as P
+def kr_etf_read(store):
+    """한국 ETF 긴 표 읽기(R2 kr/etf_all) → (긴 표, 못 읽은 이름 목록). 못 읽으면 ({}, [이름]) — 부르는 쪽은 '자료 대기'. 2025-06-30 뒤 줄은 만들 때 버린다."""
     try:
         man = store.get_json("kr/etf_all/manifest.json", {})
         if not isinstance(man, dict) or any(v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))) for v in man.values()):
@@ -195,6 +211,22 @@ def kr_etf_load(conn, store):
         df = pd.concat(parts, ignore_index=True)
     except Exception as e:  # noqa: BLE001
         return {}, [f"한국 ETF 읽기 실패({type(e).__name__})"]
+    return df, []
+
+
+def kr_etf_load(conn, store):
+    """한국 ETF(R2 kr/etf_all) → (자료 사전, 못 읽은 이름 목록). 못 읽으면 ({}, [이름]) — 부르는 쪽은 '자료 대기'.
+    자료 사전: ret(총수익 일 수익, 상장 뒤 빈 날 0) · div(분배금 다시 넣은 일 비율) · value(거래대금) · tradable(종가 있고 거래대금>0) ·
+    name·index_name(날짜×코드, 앞으로 채움) · first(코드별 처음 본 날). 2025-06-30 뒤 줄은 읽자마자 버린다. conn은 쓰지 않는다."""
+    df, bad = kr_etf_read(store)
+    return ({}, bad) if bad else kr_etf_make(df)
+
+
+def kr_etf_make(df):
+    """한국 ETF 긴 표(날짜·코드·이름·종가·NAV·기초지수·거래대금) → (자료 사전, 못 읽은 이름 목록). 관문은 t까지 자른 긴 표로 다시 만들어 본다."""
+    from quant.forecast import round10 as R10
+    from quant.forecast import round15 as R15
+    from quant.kr import panel as P
     need = {"date", "code", "name", "close", "nav", "index_name", "index_close", "value"}
     if not need <= set(df.columns):
         return {}, ["한국 ETF 열 부족"]
@@ -339,28 +371,50 @@ def kr_stock_load(conn, store):
     return ({}, bad) if bad else (kr_stock_make(px), [])
 
 
-def kr_load(conn, store):
-    """→ (일 수익표 {K}, 같은 열 일 배당률표, 못 읽은 이름 목록)."""
+class KInputs:
+    """한국 K 입력(R2 지수·ETF 표, DB의 EWY·환율 줄)을 처음 쓸 때 한 번만 읽어 둔다 — 같은 입력으로 장부용·점수용·날짜 잘라 다시 만들기를 모두 한다."""
+
+    def __init__(self, conn, store):
+        self.conn, self.store, self._f, self._e = conn, store, None, None
+
+    def frames(self):
+        if self._f is None:
+            self._f = _k_frames(self.store)
+        return self._f
+
+    def ewy(self):
+        if self._e is None:
+            self._e = (TD._rows(self.conn, _EWY_SQL, (EWY, R.LAST.date())), TD._rows(self.conn, TD._FX_SQL, (R.FX_SERIES, R.LAST.date())))
+        return self._e
+
+
+def kr_make(inp, fx_lag=0, t=None, fx=None, seam=True):
+    """→ (일 수익표 {K}, 같은 열 일 배당률표, 못 읽은 이름 목록). fx_lag=1이면 2010 전 EWY 이음의 원화 환산에 전날 환율(점수용).
+    t를 주면 그날까지의 입력만으로 다시 만든다(시작 전이라 K 표가 없으면 EWY만). seam=False면 이음새 상관 점검은 하지 않는다(그 판정은 2010 뒤 자료로 이을지만 정하므로 날짜 잘라 만들 때는 뺀다)."""
+    t = None if t is None else pd.Timestamp(t)
     try:
-        k, kdiv, why = _k_levels(store)
+        k, kdiv, why = _k_levels(inp.store, t, inp.frames())
     except Exception as e:  # noqa: BLE001
         return _empty([f"한국 K 읽기 실패({type(e).__name__})"])
     if why:
-        return _empty([why])
+        if t is None:
+            return _empty([why])
+        k, kdiv = pd.Series(dtype=float, index=pd.DatetimeIndex([])), pd.Series(dtype=float, index=pd.DatetimeIndex([]))
     try:
-        ew, ediv, why = _ewy(conn)
+        ew, ediv, why = _ewy(inp.conn, fx_lag, t, fx, inp.ewy())
     except Exception as e:  # noqa: BLE001
         return _empty([f"한국 이음 읽기 실패({type(e).__name__})"])
     if why:
         return _empty([why])
-    corr, n = _month_corr(ew, k)
-    if n < MIN_OVERLAP_MONTHS or not np.isfinite(corr) or corr < MIN_CORR:
-        return _empty(["한국 이음새 상관 미달"])
+    if seam:
+        corr, n = _month_corr(ew, k)
+        if n < MIN_OVERLAP_MONTHS or not np.isfinite(corr) or corr < MIN_CORR:
+            return _empty(["한국 이음새 상관 미달"])
     kr_ret = k.pct_change().dropna()
     k_ret = kr_ret[kr_ret.index >= K_START]
-    if not len(k_ret):
+    if not len(k_ret) and t is None:
         return _empty(["한국 K 2010 뒤 자료 없음"])
-    first = k_ret.index[0]
+    first = k_ret.index[0] if len(k_ret) else K_START
     e_ret = ew.pct_change().dropna()
     e_ret = e_ret[e_ret.index < first]               # K가 시작하기 전 날만 EWY로(겹치는 날은 K)
     if not len(e_ret):
@@ -373,3 +427,8 @@ def kr_load(conn, store):
     div = pd.concat([d_pre, d_post]).sort_index()
     div = div[~div.index.duplicated(keep="last")].reindex(rets.index).fillna(0.0)
     return pd.DataFrame({K_COL: rets}), pd.DataFrame({K_COL: div}), []
+
+
+def kr_load(conn, store, inp=None):
+    """→ (일 수익표 {K}, 같은 열 일 배당률표, 못 읽은 이름 목록). inp(KInputs)를 주면 이미 읽은 입력을 쓴다."""
+    return kr_make(inp if inp is not None else KInputs(conn, store))

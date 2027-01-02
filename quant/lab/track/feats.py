@@ -367,14 +367,17 @@ def first_year_after(fs) -> int | None:
 # ---------------------------------------------------------------- 통합 판(Fable 설계 #701): 원화 기준 특성·결정일 자격표
 # 공개 산출물(요약)에는 건수·날짜만 — 종목 코드·이름은 메모리 안에서만 쓴다.
 
-def krw_table(rets: pd.DataFrame, fx: pd.Series, kr_ret: pd.DataFrame | None = None) -> pd.DataFrame:
+def krw_table(rets: pd.DataFrame, fx: pd.Series, kr_ret: pd.DataFrame | None = None, lag: int = 0) -> pd.DataFrame:
     """미국 달력(rets: 날짜×자산 달러 일 수익, SPX 포함)에 맞춘 원화 일 수익표.
     미국 자산 = (1+달러 수익)×(1+환율 변화)−1. 한국 자산(kr_ret: 자기 달력의 원화 일 수익, 상장 전 NaN)은 수준을 만들어 미국 달력으로 앞으로 채워
-    옮긴다 — 날 d의 값은 d까지의 한국 종가만 쓰고, 미국 날에 한국이 쉬면 수익 0. 환율이 비었거나 0 이하면 ValueError(만들지 않음)."""
+    옮긴다 — 날 d의 값은 d까지의 한국 종가만 쓰고, 미국 날에 한국이 쉬면 수익 0. 환율이 비었거나 0 이하면 ValueError(만들지 않음).
+    lag=1이면 미국 자산의 환율 변화를 하루 늦춘다(날 d의 점수는 d−1 환율까지만 — 공식 환율은 다음 날 나오므로 통합 바구니 점수용). 첫 날은 환율 변화 0."""
     idx = pd.DatetimeIndex(rets.index)
     f = pd.Series(fx).reindex(idx).astype(float) if fx is not None and len(fx) else pd.Series(np.nan, index=idx)
     if not len(f) or f.isna().any() or not (f > 0).all():
         raise ValueError("원/달러 환율 없음")
+    if lag:
+        f = f.shift(int(lag)).fillna(f.iloc[0])
     fr = f.pct_change().fillna(0.0)
     us = (1.0 + rets.astype(float)).mul(1.0 + fr, axis=0) - 1.0
     if kr_ret is None or not kr_ret.shape[1]:

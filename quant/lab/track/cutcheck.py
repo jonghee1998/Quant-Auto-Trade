@@ -785,3 +785,159 @@ class Check:
         bad, n = diff_books(books(pack, table, *w, t), books(*alt, *w, t), t, US, False)
         plates = [b for b in bad if b.startswith("판 ")]
         return [f"하루 당겨도 같음: {k}" for k, hit in (("신호", tables), ("판", plates)) if not hit], n
+
+
+# ================================================================ 통합 바구니(#701, TK_RULE_5~9) 날짜 잘라 비교·합성 자료 관문
+# 결정 날 t까지만 남긴 자료(원자료·표·환율·BE/ME)로 점수·후보 목록·주문을 다시 만들어, 전체 자료로 만든 것과 같은지 본다. 하나라도 다르면 cut.ok False.
+# 합성 자료(정지·상장폐지·재개·편입)는 실제 코드(후보 함수·거래 가능 표·장부)를 가짜 종목으로 돌려 기대 동작과 다르면 실패한다. 결과에는 건수만 적는다.
+
+MIX_VERSION = 1
+MIX_DAYS = 2                                           # 검사 날 t마다 t 포함 마지막 결정일 몇 개를 각각 그날까지의 입력으로 다시 만들어 비교하나
+MIX_TOL = 1e-9
+NO_MIX_DAY = "검사할 날 없음"
+SYN_HALT = "거래정지·재개"
+SYN_DELIST = "상장폐지"
+SYN_JOIN = "편입"
+
+
+def _num_same(a, b) -> bool:
+    if a is None or b is None:
+        return a is b
+    a, b = float(a), float(b)
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return (math.isnan(a) and math.isnan(b)) or a == b
+    return abs(a - b) <= MIX_TOL * max(1.0, abs(a), abs(b))
+
+
+def flat_same(x: dict, y: dict) -> bool:
+    return set(x) == set(y) and all(_num_same(x[k], y[k]) for k in x)
+
+
+def _ledger(b, decide, var, info, a, z, trace=None):
+    res = B.run_window(b.book, b.fx, b.div, a, z, decide, var.n_e, var.n_s, info.rep, b.kind_of, kr_buy_lag=1, tradable=b.tradable, stock_stop=var.stock_stop, trace=trace)
+    return res["nav"], [(str(x["date"]), x["ticker"], x["side"]) for x in res["trades"]]
+
+
+def _same_nav(n0, n1) -> bool:
+    return bool(len(n0) == len(n1) and np.allclose(n0.to_numpy(float), n1.to_numpy(float), rtol=1e-9, atol=0.0, equal_nan=True))
+
+
+def _orders_at(full_b, sc, var, info, a, nxt, d) -> list:
+    """결정 날 d에 정한 주문과 걸린 대기 기록: 장부를 d 다음 거래일까지 돌려(체결은 그 뒤) d의 '목표·대기 매도·대기 매수' 기록을 모은다. 장부의 가격·분배금·거래 가능 표는 전체 자료(체결 날 값), 점수만 sc의 것."""
+    tr = []
+    _ledger(full_b, sc.decide, var, info, a, nxt, tr)
+    return [(n.kind, n.asset, tuple(round(float(v), 9) if isinstance(v, (int, float)) else v for v in n.value)) for n in tr if n.date == d]
+
+
+def mix_cut(bundle, info, knobs, *, dates=None, synthetic=True) -> dict:
+    """통합 바구니 날짜 잘라 비교 + 합성 자료. → {'ok','ver','mix_ver','cuts','days','diff','order_runs','order_diff','synthetic'}. 다른 날(diff)·다른 주문 실행(order_diff) 건수만 적는다.
+    비교하는 결정 날 d마다 그날까지의 입력(수익·환율·분배금·코스피200 이음·한국 ETF·주식 원자료·BE/ME)만으로 묶음을 처음부터 다시 만들어(bundle.cut_build) 본다:
+    ① d의 후보 목록·점수가 같나 ② d까지 장부(평가액·체결)가 같나 ③ d에 정한 주문·대기 기록이 같나.
+    검사할 날이 없거나 다시 만들 수 없거나 예외가 나면 ok False(모름은 실패)."""
+    from quant.lab.track import gates as G
+    from quant.lab.track import mixdata as MD
+    from quant.lab.track import mixscore as MS
+    out = {"ok": False, "ver": VERSION, "mix_ver": MIX_VERSION, "cuts": 0, "days": 0, "diff": 0, "order_runs": 0, "order_diff": 0}
+    try:
+        if bundle.cut_build is None:
+            return {**out, "why": "날짜를 잘라 다시 만들 수 없음"}
+        var = info.main
+        full = MS.Scorer(bundle, var, knobs)
+        ts = [pd.Timestamp(d) for d in (dates if dates is not None else G._mix_dates(bundle, full, var))]
+        if not ts:
+            return {**out, "why": NO_MIX_DAY}
+        alld = MD.decision_days(bundle.book.index)
+        idx = bundle.book.index
+        ds = sorted({d for t in ts for d in [x for x in alld if x <= t][-MIX_DAYS:]})
+        for d in ds:
+            cb = bundle.cut_build(d)
+            cs = MS.Scorer(cb, var, knobs)
+            out["cuts"] += 1
+            out["days"] += 1
+            s0, c0 = G._snap(full, d)
+            s1, c1 = G._snap(cs, d)
+            out["diff"] += int(c0 != c1 or not flat_same(s0, s1))
+            i = int(idx.get_loc(d))
+            a = idx[max(i - 260, 1)]
+            if a < d:
+                out["order_runs"] += 1
+                (n0, r0), (n1, r1) = _ledger(bundle, full.decide, var, info, a, d), _ledger(cb, cs.decide, var, info, a, d)
+                bad = r0 != r1 or not _same_nav(n0, n1)
+                if i + 1 < len(idx):
+                    bad = bad or _orders_at(bundle, full, var, info, a, idx[i + 1], d) != _orders_at(bundle, cs, var, info, a, idx[i + 1], d)
+                out["order_diff"] += int(bad)
+        if synthetic:
+            out["synthetic"] = mix_synthetic()
+        out["ok"] = (out["cuts"] > 0 and out["days"] > 0 and out["order_runs"] > 0 and out["diff"] == 0 and out["order_diff"] == 0
+                     and (not synthetic or out["synthetic"]["ok"]))
+    except Exception as e:  # noqa: BLE001 — 모르면 실패(종류만)
+        out["ok"], out["why"] = False, type(e).__name__
+    return out
+
+
+# ---- 합성 자료: 가짜 종목으로 실제 후보·거래 가능·장부 코드를 돌린다
+
+def _syn_px(days, rows):
+    """rows: {코드: (처음 줄 번호, 마지막 줄 번호, 정지 줄 번호 집합, 시총 또는 (앞 시총, 바뀌는 줄 번호, 뒤 시총))} → 긴 표(가짜 종목 이름)."""
+    recs = []
+    for code, (a, z, halt, cap) in rows.items():
+        for i in range(a, z + 1):
+            stopped = i in halt
+            c = cap if not isinstance(cap, tuple) else (cap[0] if i < cap[1] else cap[2])
+            recs.append({"date": days[i], "code": code, "market": "KOSPI", "name": f"가짜종목{code[-2]}", "close": 1000.0, "ret": 0.0, "value": 0.0 if stopped else 1e9,
+                         "mcap": float(c), "volume": 0.0 if stopped else 1e6, "high": 1000.0, "low": 1000.0})
+    return pd.DataFrame(recs)
+
+
+def _syn_ledger(days, flags, col, start, end, decide):
+    """가짜 한국 주식 한 종목 'S'(수익 col)와 SPX만 있는 장부를 돌린다. flags = (살 수 있나, 팔 수 있나) 날짜 × 'S'."""
+    book = pd.DataFrame({"SPX": 0.0, "S": col}, index=days)
+    tab = {"buy": pd.DataFrame({"S": np.asarray(flags[0], bool)}, index=days), "sell": pd.DataFrame({"S": np.asarray(flags[1], bool)}, index=days)}
+    kind = lambda c: "spx" if c == "SPX" else "kr_stock"  # noqa: E731
+    return B.run_window(book, pd.Series(1300.0, index=days), pd.DataFrame(0.0, index=days, columns=book.columns), days[start], days[end], decide, 1, 1, "M", kind,
+                        kr_buy_lag=1, tradable=tab)
+
+
+def mix_synthetic() -> dict:
+    """정지·재개·상장폐지·편입 네 경우를 가짜 종목으로 돌려 기대 동작과 같은지 본다. {'거래정지·재개','상장폐지','편입': True/False, 'ok'}. 예외는 그 경우 실패.
+    - 거래정지·재개: 정지한 날은 후보에서 빠지고 재개 날 돌아온다. 들고 있던 종목의 매도 주문은 정지 중 체결되지 않고 첫 거래 가능일에, 멈춘 채 시작한 매수도 첫 가능일에 체결된다.
+    - 상장폐지: 마지막 상장 날까지는 후보(결정 날엔 그 종목 포함), 그 뒤 후보 아님, 폐지 첫날부터 장부의 평가액은 마지막 상장 날 값 그대로.
+    - 편입: 이미 거래 중인 종목의 시총이 나중에 커져(지수 편입 같은 미래 사건) 상위에 들어도 그 전 결정 날 후보는 그날까지의 자료로 자른 것과 같고 그 종목은 없다."""
+    from quant.lab.track import feats as FE
+    from quant.lab.track import kr as KR
+    from quant.lab.track import mixdata as MD
+    days = pd.bdate_range("2020-01-02", periods=160)
+    res = {SYN_HALT: False, SYN_DELIST: False, SYN_JOIN: False}
+    h1, h2 = set(range(22, 27)), set(range(20, 25))                    # 000020: 22~26번째 날 정지(보유 중), 000050: 20~24번째 날 정지(멈춘 채 시작)
+    px = _syn_px(days, {"000010": (0, 159, set(), 500), "000020": (0, 159, h1, 900), "000030": (0, 50, set(), 800), "000040": (0, 159, set(), (100, 70, 5000)),
+                        "000050": (0, 159, h2, 700)})
+    st = KR.kr_stock_make(px)
+    p = st["panel"]
+    cand = lambda d, s=st: FE.stock_candidates(s, d, 2)  # noqa: E731
+    try:
+        buy, sell = MD._stock_flags(p, ["000020", "000050"])
+        flags = [bool(buy["000020"].iloc[i]) for i in (21, 24, 27)] + [bool(sell["000020"].iloc[i]) for i in (21, 24, 27)]
+        hold = lambda d: {"SPX": 0.0, "S": 2.5 if d < days[21] else -1.0}  # noqa: E731       # 첫 결정 날(21번째)에 팔기로 바꾼다
+        r = _syn_ledger(days, (buy["000020"], sell["000020"]), 0.0, 20, 60, hold)
+        sells = sorted(str(x["date"]) for x in r["trades"] if x["ticker"] == "S" and x["side"] == "sell")
+        r2 = _syn_ledger(days, (buy["000050"], sell["000050"]), 0.0, 20, 60, lambda d: {"SPX": 0.0, "S": 2.5})
+        buys2 = sorted(str(x["date"]) for x in r2["trades"] if x["ticker"] == "S" and x["side"] == "buy")
+        res[SYN_HALT] = (flags == [True, False, True, True, False, True] and "000020" in cand(days[21]) and "000020" not in cand(days[24]) and "000020" in cand(days[27])
+                         and sells == [str(days[27])] and buys2 == [str(days[25])])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        dm = MD.delist_map(p, ["000030"])
+        r = _syn_ledger(days, (np.ones(160, bool), np.ones(160, bool)), st["ret"]["000030"].to_numpy(), 20, 100, lambda d: {"SPX": 0.0, "S": 2.5})
+        held = r["nav"].loc[days[50]:].to_numpy(float)                   # 마지막 상장 날부터 끝까지
+        res[SYN_DELIST] = (dm["000030"] == days[50] and "000030" in cand(days[50]) and "000030" not in cand(days[51]) and bool((st["ret"]["000030"].iloc[51:] == 0.0).all())
+                           and len(held) > 1 and bool(np.isfinite(held).all()) and bool(np.allclose(held, held[0], rtol=1e-12, atol=0.0)))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        cut = KR.kr_stock_make(px[px["date"] <= days[69]])
+        ref = cand(days[69])
+        res[SYN_JOIN] = "000040" not in ref and ref == cand(days[69], cut) and "000040" in cand(days[70]) and "000040" in cand(days[100])
+    except Exception:  # noqa: BLE001
+        pass
+    return {**res, "ok": all(res.values())}
