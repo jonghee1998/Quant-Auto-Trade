@@ -30,7 +30,7 @@
       "id": "0.5",
       "title": "엔진·워크플로 설치",
       "status": "done",
-      "note": "허브 엔진을 @engine-stable 호출 파일로 부름(2026-12-11 전환, 옛 엔진 복사본 삭제) · 스위치 관문은 허브 엔진 액션이 받아 둔 gate.mjs · doc-sync·pii-scan·screens-needed는 허브 엔진 액션"
+      "note": "허브 엔진을 @engine-live로 부름(orch.yml, 2026-12-26 새 엔진) · 자동 검사와 AI 워크플로의 비밀값 검사·스위치 관문도 같은 엔진"
     },
     {
       "id": "0.6",
