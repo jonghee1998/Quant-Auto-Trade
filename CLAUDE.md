@@ -4,7 +4,7 @@
 
 - `.github/`와 `.claude/`는 고치지 않습니다. 커밋·푸시·PR은 엔진이 합니다.
 - 메모(.md)는 카드가 메모를 고치라고 할 때만 고칩니다.
-- AI를 부르는 워크플로를 새로 만들면 AI 단계 앞에 허브 엔진 액션(`orch-engine@engine-stable`)과 `node "$RUNNER_TEMP/orch/gate.mjs"`(상황판 스위치 관문)를 둡니다.
+- AI를 부르는 워크플로를 새로 만들면 AI 단계 앞에 허브 엔진의 `run: allow` 단계(상황판 스위치와 주간 잠금)를 두고, 허락이 나온 때만 AI를 부릅니다. 본보기는 `.github/workflows/brief.yml`입니다.
 
 ## 이 저장소 추가 규칙 (공개 저장소 · 개인 투자 앱)
 

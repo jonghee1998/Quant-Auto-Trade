@@ -1,22 +1,18 @@
 # 오케스트레이터 운영 매뉴얼
 
-> **새 엔진(2026-12-26부터)**: 일은 카드(Issue)에 `orch:go`를 붙이면 새 엔진이 합니다. 화면이 바뀌거나 되돌리기 어려운 일이면 합치기 전에 한 번 여쭙고, 채팅에서 답을 받은 Claude가 `orch:go`를 붙입니다. 멈추기는 `orch:human`, 그만두기는 `orch:cancel`입니다. 돈·주문·데이터 삭제 일은 옛 엔진에 맡깁니다: 옛 워크플로 파일은 남겨 두고 Actions에서 꺼 두었으니, 그 일을 할 때만 `orch.yml`을 끄고 옛것을 켭니다. 아래 글은 옛 엔진 설명입니다.
+일은 작업 명세(Issue)에 `orch:go`를 붙이면 허브 엔진이 합니다. 화면이 바뀌거나 되돌리기 어려운 일(돈·주문·데이터 삭제 포함)이면 합치기 전에 한 번 묻고, 채팅에서 답을 받은 Claude가 `orch:go`를 붙입니다. 멈추기는 `orch:human`, 그만두기는 `orch:cancel`입니다.
 
-이 저장소는 [ai-orchestrator](https://github.com/jonghee1998/ai-orchestrator) 엔진을 그대로 씁니다. 운영 방법(계획 Issue, `orch:go`, ON/OFF, 승인, 멈췄을 때)은 원본 매뉴얼을 따릅니다: https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md
+이 저장소는 [ai-orchestrator](https://github.com/jonghee1998/ai-orchestrator) 엔진을 `.github/workflows/orch.yml` 하나로 부릅니다. 운영 방법(일 맡기기, 켜고 끄기, 멈췄을 때)은 원본 매뉴얼을 따릅니다: https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md
 
 이 저장소만의 차이: 공개 저장소라 실데이터·비밀값 금지(CLAUDE.md), CI에 개인정보 검사(허브 `engine/secrets.mjs`), Python 패키지(`requirements.txt`)를 구현·검수·CI 환경이 설치합니다. CI는 pip 내려받기를 캐시하고(`setup-python` `cache: pip`), `npm test`의 pytest는 CPU 수만큼 나눠 돌립니다(`-n auto`, `pytest-xdist` — 2026-12-12, 내 컴퓨터 4코어 기준 11분 52초 → 3분 42초, 테스트 수 그대로). 무엇을 바꿨든 전체 설치 뒤 파이썬 테스트 전체를 도는데, 2026-12-22부터 CI는 이를 `pytest` 작업 6개(2026-12-23부터, 처음엔 3개)로 나눠 동시에 돌립니다(`PYTEST_SHARD=1/6…6/6`, `tests/conftest.py`가 모든 테스트를 이름 순으로 세워 k번째를 k % 6 몫에 줌 — 모두 합치면 빠짐·겹침 없이 전체, `tests/test_shard.py`). 타입·node 테스트·빌드는 `checks` 작업, 필수 검사 이름 `test`는 둘이 모두 통과해야 통과하는 모음 작업이 맡습니다(저장소 필수 검사 목록은 그대로). 로컬 `npm test`는 전처럼 전체를 한 번에 돕니다. 지킴이: `tests/ci-speed.test.mjs`. 사용량 측정·아이디어함은 ai-orchestrator에서만 합니다.
 
-엔진 전환(2026-12-11, 허브 엔진 2.23.2): 옛 엔진 복사본 `scripts/orch/`를 지우고 허브 엔진을 `@engine-stable` 호출 파일로 부릅니다(허브 카나리를 통과한 엔진만 옵니다). 자동 검사가 쓰는 도구(비밀값, 브라우저 깔기, 사진 확인)는 새 엔진의 `run: tools`로 받습니다. 동시 실행은 엔진 기본 2라 이 저장소에 변수를 넣지 않습니다(끄려면 Variable `ORCH_PARALLEL`=1, 엔진 2.23.3 — 허브 매뉴얼 8장). 토큰 점검은 순찰이 함(엔진 2.23.2).
+자동 검사가 쓰는 도구(비밀값, 브라우저 깔기, 사진 확인)는 엔진의 `run: tools`로 받습니다.
 
 CI `screens` 잡의 스크린샷 업로드(`actions/upload-artifact@v4`)는 `.screens/`가 숨김 폴더라 `include-hidden-files: true`가 있어야 남습니다(빠지면 "No files were found"로 사진 0장, 2026-12-18 고침, 허브 엔진 2.104.1 — 허브 설정 점검 6번이 빠지면 알려 줌).
 
-엔진 2.15.1(2026-12-11): 선행 계획을 기다리던(`orch:wait`) 계획을 취소하면 취소 상태를 남겨, 그 계획을 `after`로 기다리던 계획이 바로 시작합니다. 취소했던 계획에 `orch:go`를 다시 붙이면 처음 시작과 똑같이 선행 계획 확인과 대기 순서를 거칩니다.
+## 사람이 승인하는 일
 
-엔진 2.15.0(2026-12-11): 대체 검수가 판정 없이 끝나면 한 번 자동으로 다시 요청하고(일시정지·작업 시간대 밖이면 기다림), 재개(`orch:go`) 뒤에는 이번 요청 이후의 판정만 읽어 예전 오류로 바로 다시 멈추지 않습니다. 자동 모드에서 새 계획은 저장소마다 하나씩 시작합니다(저장소 잠금 `refs/orch-lock/start`). 검수 워크플로가 엔진을 깨울 때 실행 번호(`review_run`)를 넘겨, 오래된 실패 알림은 무시합니다. 자세한 내용은 [허브 매뉴얼](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md)의 '대체 검수가 판정 없이 끝났을 때'.
-
-## 자동 모드 (`ORCH_AUTO`)
-
-상황판(ai-orchestrator) AI 팀 탭의 **자동 모드** 스위치로 켜고 끕니다. 규칙은 [ai-orchestrator 매뉴얼 '자동 모드'](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#자동-모드-orch_auto-상황판-ai-팀-탭-스위치)를 따릅니다. 단, 이 저장소에서는 실전 매매(6단계)와 주문 코드 변경은 사람이 승인합니다.
+이 저장소에서는 실전 매매(6단계)와 주문 코드 변경은 사람이 승인합니다.
 
 ## 공개 로그 규칙
 
@@ -37,7 +33,7 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 - daily_brief에 사용할 수 있는 요약 없음 → 요약 없음
 - DB 읽기 오류 → DB 연결 실패
 
-지금 이 규칙과 어긋나는 보호 경로 두 곳은 PM PR로 고칩니다: `deploy-cf.yml`(smoke 실패 응답 본문 출력, 옛 빈 데이터 문구), `codex-login.yml`(승인 코드 출력). 워크플로 본문 검사: tests/public-log.test.mjs (고칠 예정 목록 PENDING_PM_PR). `curl -o`·`tee`·`sort -o`·`cp`·`mv`·리다이렉션으로 응답 본문을 실행 요약(`$GITHUB_STEP_SUMMARY`)이나 `/dev/stderr`에 바로 쓰는 것도 이 검사가 막습니다. codex-login 승인 코드는 허브 본문이라 이 저장소 워크플로로 검사할 수 없습니다. securityStatusProblems는 PENDING_PM_PR가 남았거나, 이 문단 도입 문장 표시 또는 codex-login 승인 코드 출력 표시 중 하나라도 남아 있으면 로드맵 0.18을 done/na로 두지 못하게 막습니다.
+지금 이 규칙과 어긋나는 보호 경로 한 곳은 PM PR로 고칩니다: `deploy-cf.yml`(smoke 실패 응답 본문 출력, 옛 빈 데이터 문구). 워크플로 본문 검사: tests/public-log.test.mjs (고칠 예정 목록 PENDING_PM_PR). `curl -o`·`tee`·`sort -o`·`cp`·`mv`·리다이렉션으로 응답 본문을 실행 요약(`$GITHUB_STEP_SUMMARY`)이나 `/dev/stderr`에 바로 쓰는 것도 이 검사가 막습니다. securityStatusProblems는 PENDING_PM_PR가 남았거나, 이 문단 도입 문장 표시 또는 codex-login 승인 코드 출력 표시 중 하나라도 남아 있으면 로드맵 0.18을 done/na로 두지 못하게 막습니다.
 
 ## 워크플로 실패 숨김 방지
 
@@ -49,13 +45,12 @@ Actions 로그·step summary·notice는 누구나 볼 수 있는 공개 기록�
 
 ## 이 저장소 설정
 
-공통 설정(엔진 Secrets·스위치 Variables·상황판)은 [허브 매뉴얼 8장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다. 아래는 이 저장소에서 쓰는 이름 전체입니다(값은 쓰지 않음). CI `doc-sync`가 코드·워크플로가 읽는 이름이 이 표에 모두 있는지 확인합니다. 데이터 출처별 설명은 [DATA_SOURCES.md](DATA_SOURCES.md), 구조 변경 규칙은 [허브 매뉴얼 11장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업).
+공통 설정(엔진 Secrets·스위치 Variables·상황판)은 [허브 매뉴얼 5장](https://github.com/jonghee1998/ai-orchestrator/blob/main/docs/ORCH_MANUAL.md#5-처음-한-번-설정-저장소마다) 표를 따릅니다. 아래는 이 저장소에서 쓰는 이름 전체입니다(값은 쓰지 않음). CI `doc-sync`가 코드·워크플로가 읽는 이름이 이 표에 모두 있는지 확인합니다. 데이터 출처별 설명은 [DATA_SOURCES.md](DATA_SOURCES.md).
 
 | 이름 | 종류 · 설정 위치 | 쓰는 곳 | 없거나 틀리면 |
 | --- | --- | --- | --- |
-| `CLAUDE_CODE_OAUTH_TOKEN`·`BOT_PAT`·`CODEX_AUTH_KEY` | Secret · 이 저장소 | 엔진, `brief`·`lab-fable`·`lab-idea` | 허브 8장 |
+| `CLAUDE_CODE_OAUTH_TOKEN`·`BOT_PAT`·`CODEX_AUTH_KEY` | Secret · 이 저장소 | 엔진, `brief`·`lab-fable`·`lab-idea` | 허브 5장 |
 | `ORCH_PAUSED`·`ORCH_FABLE`·`ORCH_OPUS`·`ORCH_SONNET` | Variable · 이 저장소(상황판 스위치가 씀) | 엔진, 엔진 밖 AI 워크플로(엔진의 `run: allow` — `brief`·`lab-fable`·`lab-idea`) | 허브 4장 기본값 |
-| `ORCH_PARALLEL` | Variable · 선택(넣지 않음 — 엔진 기본 2, 끄려면 1) | 엔진(동시 실행 스텝 수) | 허브 8장 |
 | `LAB_AUTO` | Variable · 선택 | `lab-idea` 주간 자동 아이디어(`on`일 때만) | 자동 아이디어 없음 |
 | `LAB_COST_CHECKS` | 환경변수 · 선택(`0`이면 끔, 넣지 않으면 켬) | 새 기준 트랙 실행기(`quant/lab/track/run.py`)의 보고만 비용 검사(비용 2배·1975-05 전 0.50%·5거래일 늦춤) | 켬(판정·장부엔 영향 없음) |
 | `LAB_MONTHLY_PLANS` | Variable · 선택 | `lab-idea` 월 실험 계획 상한(기본 10) | 기본값 |
