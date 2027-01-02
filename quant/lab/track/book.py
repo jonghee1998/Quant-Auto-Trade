@@ -299,6 +299,12 @@ class _Acct:
         due, b.cash = b.taxes - t0, cash0
         return due
 
+    def pay_fx(self, t, amt) -> None:
+        """환전 전 돈을 원화 자산 t로 바꾸는 환전비 amt를 현금에서 빼고 비용에 적는다."""
+        if amt > 0:
+            self.b.cash -= amt
+            self._cost(t, amt)
+
     def year_end(self, row, rate, d, waits=(), skip=()) -> None:
         """해외 상장 그해 손익 통산·공제·22%(household.year_end). 모자란 현금은 보유분 비례 매도로 마련하되,
         그 매도의 실현손익·즉시 세금도 같은 해에 넣어 다시 계산한다(필요한 현금이 채워질 때까지 되풀이).
@@ -459,7 +465,7 @@ def bench_window_harvest(rets, fx, div_yield, start, end, *, costs: Costs5 | Non
 def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of, *,
                costs: Costs5 | None = None, fee_gap: float = R.FEE_GAP, fee_before=None, delay: int = 0,
                kr_buy_lag: int = 0, tradable: pd.DataFrame | None = None, stock_stop: bool = True, on_day=None,
-               no_stop: pd.DataFrame | None = None, tax_skip: pd.DataFrame | None = None, late_div: bool = False, trace: list | None = None) -> dict:
+               no_stop: pd.DataFrame | None = None, tax_skip: pd.DataFrame | None = None, late_div: bool = False, trace: list | None = None, usd_swap: bool = False) -> dict:
     """구간 하나. (보고만 비용 검사용 기본값 꺼짐: fee_before=None = 날짜별 수수료 없음, delay=0 = 결정 다음 거래일 체결. delay=k>0이면
     결정은 그대로 두고 체결만 k거래일 뒤 종가로, 구간 끝을 넘으면 마지막 날에.) decide(d) 또는 decide(d, held) → {자산: 점수}(SPX 포함). held = 결정 날 지금 들고 있는 자산 목록
     (칸 순서, 중복 없음, 빈 칸 제외; 구간 첫날 결정은 []). 둘째 인자를 받지 않는 decide는 예전처럼 부른다. 돌려주는 값: liq·nav·trades·stops·taxes_by_class·swaps
@@ -479,7 +485,10 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
     - tax_skip: 같은 모양. True인 날의 연말 세금용 비례 매도에서 그 자산을 뺀다. 두 표 모두 없는 날짜·열은 False.
     - late_div=True: 배당세의 크기·취득가는 그날 체결 전 보유로 정하고, 현금에서는 그날 체결이 모두 끝난 뒤(손절 판단·연말 정산·순자산·청산 앞)에 뺀다
       — 한국 종가에 정하는 수량이 그날 밤 환율로 정한 세금에 따라 달라지지 않게.
-    - trace: 체결·비용·세금과 결정한 날의 목표 비중·대기 매수·대기 매도 기록을 받을 목록(숫자에 영향 없음)."""
+    - trace: 체결·비용·세금과 결정한 날의 목표 비중·대기 매수·대기 매도 기록을 받을 목록(숫자에 영향 없음).
+    - usd_swap=True(기본 꺼짐 = 예전과 같음, 통합 바구니만 켠다): 달러 자산을 팔 때 환전비를 떼지 않고(no_fx) 판 돈(대기 칸 포함)에 '환전 전' 표시(pre = 판 금액)를 단다.
+      그 돈으로 달러 자산을 사면 환전비 없음, 원화 자산을 살 때만 판 금액 전체의 환전비를 한 번 낸다(대기 돈이 연말 세금으로 줄어도 같은 금액).
+      구간 끝까지 못 산 환전 전 돈은 청산 때 한 번 낸다. 대기 중 목표가 바뀌어도 표시는 남는다."""
     if int(kr_buy_lag) != kr_buy_lag or kr_buy_lag not in (0, 1):
         raise ValueError("kr_buy_lag는 0 또는 1")
     w_e, w_s = sleeve_weights(n_e, n_s)
@@ -544,9 +553,15 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
         for s in sleeves:
             last["scores"][s] = candidates(scores, s, d)
 
-    def place(sl, t, row, rt, amt, d):
+    def place(sl, t, row, rt, amt, d, pre=0.0):
+        """pre>0: 환전 전 돈(판 금액 pre). 달러 자산이면 환전비 없이, 원화 자산이면 pre 전체의 환전비를 한 번 내고 산다."""
         q0 = b.q.get(t, 0.0)
-        acct.buy(t, amt, row, rt, d)
+        kr = t in acct.hh.krw
+        if pre and kr:
+            fee = min(pre * acct.hh.c.fx_spread, amt)
+            acct.pay_fx(t, fee)
+            amt -= fee
+        acct.buy(t, amt, row, rt, d, no_fx=bool(pre and not kr))
         sl["asset"] = t if t in b.q else None
         sl["q"] = b.q.get(t, 0.0) - q0 if sl["asset"] else 0.0
         if sl["asset"]:
@@ -596,7 +611,7 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
             tot = sum(x["q"] for ss in slots.values() for x in ss if x["asset"] == SPX)
             if tot > sl["q"]:
                 qty = b.q.get(SPX, 0.0) * sl["q"] / tot
-        got = acct.sell(a, row, rt, d, qty=qty)
+        got = acct.sell(a, row, rt, d, qty=qty, no_fx=usd_swap and a not in acct.hh.krw)
         sl["asset"], sl["q"] = None, 0.0
         return got
 
@@ -639,16 +654,17 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
                 op["due"] = i + 1                              # 못 파는 날: 다음 날 다시
                 pending.append(op)
                 continue
-            done.append((op, sl, sell_slot(sl, row, rt, d), kinds.get(a)))
-        for op, sl, got, sold_kind in done:
+            done.append((op, sl, sell_slot(sl, row, rt, d), kinds.get(a), usd_swap and a is not None and a not in acct.hh.krw))
+        for op, sl, got, sold_kind, us in done:
             t = op["to"] or pick_stop(op["sleeve"])
+            pre = got if us else 0.0
             lagged = kr_buy_lag and kinds.get(t) in R.KR_LAG_KINDS and sold_kind not in R.KR_MARKET_KINDS
             if not force and got > 0 and (lagged or not can(t, d, "buy")):
-                sl["wait"] = {"to": t, "amt": got, "due": i + 1}   # 판 돈은 현금으로 두고 다음 거래일(한국 d+2)에 산다
+                sl["wait"] = {"to": t, "amt": got, "due": i + 1, "pre": pre}   # 판 돈은 현금으로 두고 다음 거래일(한국 d+2)에 산다
                 if trace is not None:
                     trace.append(Note(d, night, "대기 매수", t, (op["sleeve"], op["slot"], float(got), i + 1)))
             else:
-                place(sl, t, row, rt, got, d)
+                place(sl, t, row, rt, got, d, pre)
             swaps += 1
             if op.get("rec") is not None:
                 op["rec"]["sold"] = d
@@ -679,6 +695,10 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
                 pending = []
             if late_div:
                 b.cash -= owed
+            for ss in slots.values():                # 끝까지 못 산 환전 전 대기 돈: 청산 때 한 번 환전
+                for sl in ss:
+                    if sl["wait"] and sl["wait"].get("pre"):
+                        acct.pay_fx(sl["wait"]["to"], min(sl["wait"]["pre"] * acct.hh.c.fx_spread, max(0.0, b.cash)))
             nav.append(acct.nav(row, rt))
             if on_day is not None:
                 on_day(d, b.q, row, rt, nav[-1])
@@ -688,7 +708,7 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
                 w = sl["wait"]
                 if w and w["due"] <= i and can(w["to"], d, "buy"):
                     sl["wait"] = None
-                    place(sl, w["to"], row, rt, min(w["amt"], b.cash), d)
+                    place(sl, w["to"], row, rt, min(w["amt"], b.cash), d, w.get("pre", 0.0))
         if pending:
             ready = [op for op in pending if op["due"] <= i]
             pending = [op for op in pending if op["due"] > i]
@@ -708,7 +728,7 @@ def run_window(rets, fx, div_yield, start, end, decide, n_e, n_s, rebal, kind_of
                     sl = ss[j]
                     if sl["wait"]:                                  # 사려고 기다리는 칸: 새 결정이 대기 목표를 대신한다
                         if t != sl["wait"]["to"]:                   # 목표가 바뀌면 그 돈으로 새 목표를 다음 거래일에 산다
-                            sl["wait"] = {"to": t, "amt": sl["wait"]["amt"], "due": i + 1 + delay}
+                            sl["wait"] = {**sl["wait"], "to": t, "due": i + 1 + delay}
                         continue
                     if t != held[j]:
                         rec = None
